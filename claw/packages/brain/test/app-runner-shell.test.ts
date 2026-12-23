@@ -17,8 +17,8 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, statSync, rmSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AppManifestV1 } from "@claw/protocol";
@@ -417,4 +417,61 @@ test("a temporary file left by an interrupted write is replaced, never written t
   assert.equal(lstatSync(`${w.stateDir}/input.json`).isSymbolicLink(), false);
   assert.equal(readFileSync(`${w.stateDir}/input.json`, "utf8"), '{"a":1}');
   assert.equal(existsSync(`${w.stateDir}/input.json.tmp`), false);
+});
+
+test("a command that exits without exit.json leaves its status, and a stop still waits for the command", async () => {
+  const failed = realWorld("exit 9", { restart: { max_restarts: 0, backoff_sec: [] } });
+  const result = await failed.runner.run(SECS(40));
+  assert.equal(result.kind === "ended" && result.outcome.reason,
+    `app run ended: restarts exhausted; the app's command exited with code 9 on its last attempt, see ${failed.stateDir}/app.log`);
+
+  const slow = realWorld('trap \'sleep 1; echo stopped >> "$APP_STATE_DIR/starts.txt"; exit 5\' TERM; echo up >> "$APP_STATE_DIR/starts.txt"; while :; do sleep 0.1; done');
+  await slow.runner.reconcile();
+  await slow.runner.reconcile();
+  const leader = slow.readPid();
+  pids.push(leader);
+  await linesOnceWritten(`${slow.stateDir}/starts.txt`);
+  stopApp(leader);
+  await linesOnceWritten(`${slow.stateDir}/app.rc`);
+  assert.equal(readFileSync(`${slow.stateDir}/app.rc`, "utf8").trim(), "5");
+  assert.deepEqual(await linesOnceWritten(`${slow.stateDir}/starts.txt`), ["up", "stopped"]);
+});
+
+for (const signal of ["HUP", "USR1", "USR2"]) {
+  test(`a ${signal} sent to the group leaves the recording shell to wait for a command that handles it`, async () => {
+    const w = realWorld(`trap 'echo got >> "$APP_STATE_DIR/starts.txt"; sleep 0.5; exit 6' ${signal}; echo up >> "$APP_STATE_DIR/starts.txt"; while :; do sleep 0.1; done`);
+    await w.runner.reconcile();
+    await w.runner.reconcile();
+    const leader = w.readPid();
+    pids.push(leader);
+    await linesOnceWritten(`${w.stateDir}/starts.txt`);
+    process.kill(-leader, `SIG${signal}` as NodeJS.Signals);
+    await linesOnceWritten(`${w.stateDir}/app.rc`);
+    assert.equal(readFileSync(`${w.stateDir}/app.rc`, "utf8").trim(), "6");
+  });
+}
+
+test("an earlier attempt's status is removed: a generation killed with its shell has none", async () => {
+  const w = realWorld('kill -9 $PPID $$', { restart: { max_restarts: 0, backoff_sec: [] } });
+  mkdirSync(w.stateDir, { recursive: true });
+  writeFileSync(`${w.stateDir}/app.rc`, "7\n");
+  const result = await w.runner.run(SECS(40));
+  assert.equal(result.kind === "ended" && result.outcome.reason,
+    `app run ended: restarts exhausted; no exit status was recorded for the last attempt, see ${w.stateDir}/app.log`);
+  assert.equal(existsSync(`${w.stateDir}/app.rc`), false);
+});
+
+test("an environment name that is not a shell identifier reaches the command", { skip: !existsSync("/bin/bash") }, async () => {
+  // `env` itself is the command: a `sh` script in between may drop the name on its own.
+  const w = realWorld("", { command: ["env"] });
+  await w.runner.reconcile();
+  await w.runner.reconcile();
+  pids.push(w.readPid());
+  // Started again by hand, under bash as a sandbox runs a command: the `sh` of these tests may itself drop the name.
+  await w.exec(`rm -f ${w.stateDir}/app.sandbox ${w.stateDir}/app.pid ${w.stateDir}/app.log ${w.stateDir}/app.rc`);
+  execFileSync("/bin/bash", ["-c", startCommand(w.world.rec.manifest, w.stateDir, generationTag("wl-1", 1))], {
+    cwd: w.dir, env: { PATH: process.env.PATH ?? "", APP_STATE_DIR: w.stateDir, "a.b": "kept" }, stdio: "ignore", timeout: 20_000,
+  });
+  await linesOnceWritten(`${w.stateDir}/app.rc`);
+  assert.match(readFileSync(`${w.stateDir}/app.log`, "utf8"), /^a\.b=kept$/m);
 });

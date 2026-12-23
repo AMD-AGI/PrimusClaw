@@ -61,9 +61,9 @@ import {
   type AppLastExit, type AppRunPatch, type AppRunRecord, type AppRunState, type AppRunStore,
 } from "./app-run-store.js";
 import {
-  BOOTSTRAP_FILE_MODES, EXIT_ABSENT, INPUT_FILE, INPUT_FILE_MODES, STATE_DIR_NO_USER_DATA, USER_DATA_DIR_NOT_CREATED, buildAppEnv,
+  BOOTSTRAP_FILE_MODES, EXIT_ABSENT, INPUT_FILE, INPUT_FILE_MODES, LOG_FILE, STATE_DIR_NO_USER_DATA, USER_DATA_DIR_NOT_CREATED, buildAppEnv,
   needsUserDataPath, USER_ID_CARRIER,
-  expandStateDirCommand, generationTag, isUsableStateDir, killCommand, parseProbe, probeCommand, readExitCommand, scrub, secretValuesOf, startCommand,
+  expandStateDirCommand, generationTag, isUsableStateDir, killCommand, parseProbe, probeCommand, readExitCodeCommand, readExitCommand, scrub, secretValuesOf, startCommand,
   stopCommand, unservedSecretOverrides, writeFileCommand,
   type FileModes, type ProbeVerdict,
 } from "./app-env.js";
@@ -362,11 +362,17 @@ export function outcomeOf(exit: AppLastExit | null, stateDir: string | null = nu
   const detail = exit.cause === "exit"
     ? `app exited final with return code ${exit.returncode ?? "unknown"}`
     : `app run ended: ${exit.cause.replace(/_/g, " ")}`;
-  return {
-    success: false,
-    reason: exit.stop_reason ? `${detail} (${clip(exit.stop_reason)})` : detail,
-    ...withCaptures,
-  };
+  let reason = exit.stop_reason ? `${detail} (${clip(exit.stop_reason)})` : detail;
+  // Restarts run out for lost sandboxes and failed starts too; only a command that exited is said to have.
+  if (exit.cause === "restarts_exhausted" && exit.last_cause === "exit") {
+    const code = exit.returncode ?? exit.process_exit_code;
+    // With no status recorded (the whole group killed, the container restarted) it is not said that the command exited.
+    reason += (code === undefined
+      ? "; no exit status was recorded for the last attempt"
+      : `; the app's command exited with code ${code} on its last attempt`)
+      + (stateDir ? `, see ${stateDir}/${LOG_FILE}` : "");
+  }
+  return { success: false, reason, ...withCaptures };
 }
 
 /** The runner was told to let go of the run (lease released, drain): it must not write or start anything more. */
@@ -1107,10 +1113,24 @@ export class AppRunner {
     const exit = await this.readExit(inst, stateDir);
     if (exit.kind === "unreadable") return { done: false };
     if (exit.kind === "exit" && exit.final) return this.finishFromExit(exit);
-    const last: AppLastExit = exit.kind === "exit"
-      ? this.exitRecord(exit, "exit")
-      : { at: this.iso(), cause: "exit", final: false };
+    // The application's own return code comes first; the shell's record stands in for a file that gives none.
+    const last: AppLastExit = {
+      ...(exit.kind === "exit" ? this.exitRecord(exit, "exit") : { at: this.iso(), cause: "exit" as const, final: false }),
+      ...(exit.kind === "exit" && exit.returncode !== null ? {} : await this.readExitCode(inst, stateDir)),
+    };
     return this.countedRestart("exit", last);
+  }
+
+  /** Best effort: a status that cannot be read is left unknown and does not hold the restart. */
+  private async readExitCode(inst: SandboxInstance, stateDir: string): Promise<Pick<AppLastExit, "process_exit_code">> {
+    try {
+      const r = await this.deps.sandbox.exec(inst, readExitCodeCommand(stateDir), EXEC_TIMEOUT, { untracked: true });
+      const text = r.stdout.trim();
+      return r.exitCode === 0 && /^\d{1,3}$/.test(text) ? { process_exit_code: Number(text) } : {};
+    } catch (err) {
+      logger.warn({ runId: this.runId, err: this.safeText(err) }, "app_run.exit_code_read_failed");
+      return {};
+    }
   }
 
   private async finishFromExit(exit: Extract<ExitRead, { kind: "exit" }>, sandboxGone = false): Promise<TickResult> {
@@ -1165,7 +1185,9 @@ export class AppRunner {
     if (rec.restarts >= maxRestarts(rec.manifest)) {
       // A lost sandbox has already been looked behind (`finalAfterLoss`, through a small
       // reader sandbox): no application-sized sandbox is made only to read `exit.json`.
-      await this.move({ state: "finishing", last_exit: { ...lastExit, ...gone, cause: "restarts_exhausted" } });
+      // The attempt's own cause is kept: `restarts_exhausted` takes its place.
+      const exited = lastExit.cause === "exit" ? { last_cause: "exit" as const } : {};
+      await this.move({ state: "finishing", last_exit: { ...lastExit, ...gone, ...exited, cause: "restarts_exhausted" } });
       return { done: false };
     }
     const restarts = rec.restarts + 1;

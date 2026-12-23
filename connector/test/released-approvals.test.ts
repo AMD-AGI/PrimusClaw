@@ -1011,3 +1011,264 @@ describe("R9 a subagent that was stopped takes its cards with it", () => {
   });
 
 });
+
+describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself when nobody answers it", () => {
+  // As 2.1.355 titles the dialog of a workflow's agent, with the countdown of a safety check.
+  const WF = { agent_id: "a4a76dd0b35d5ffea", agent_type: "workflow-subagent" };
+  const wfDialog = (command: string, tail = "") => [
+    RULE, ` Bash command · from the "release" workflow${tail}`, " Run shell command", "", DASH, ` │ ${command}`, DASH, "", REASON,
+    " ⚠ Claude Code will automatically block this request in 1:57, to avoid holding up an unattended session", "",
+    " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " tab to amend · esc to cancel", "",
+  ].join("\n");
+  const DENIED = "Permission for this command was denied by a built-in Claude Code safety check, not by the user. The check stops removals.";
+  const batch = (command: string, response: string = DENIED, extra: Record<string, unknown> = WF) => ({
+    session_id: REF, hook_event_name: "PostToolBatch", ...extra,
+    tool_calls: [{ tool_name: "Bash", tool_input: { command }, tool_use_id: "toolu_01ABC", tool_response: response }],
+  });
+
+  test("its title is read: a card's answer is the key on it, and the main conversation's request does not match it", () => {
+    const wf: PromptRequest = { tool: "Bash", input: { command: RM }, agentType: "workflow-subagent", sub: true };
+    assert.deepEqual(readScreen(wfDialog(RM), wf, "allow"), { kind: "match", n: 1, label: "Yes" });
+    assert.deepEqual(readScreen(wfDialog(RM, `${" ".repeat(60)}1 of 2`), wf, "deny"), { kind: "match", n: 2, label: "No" });
+    assert.deepEqual(readScreen(wfDialog(RM), { ...wf, sub: false }, "allow"), { kind: "unsure", why: "agent" });
+  });
+
+  test("answered at the terminal: seen on the screen, then gone, and the card is withdrawn", async () => {
+    let t = 0;
+    const r = rig({ term: terminal(RM), now: () => t });
+    r.term.state.view = wfDialog(RM);
+    await r.ask(req(RM, WF));
+    await sleep(5);
+    await r.broker.lookAtPanes();
+    r.term.state.view = BOX;
+    await r.broker.lookAtPanes();
+    t = 1_100;
+    await r.broker.lookAtPanes();
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+  });
+
+  test("denied by Claude Code: the card ends at once as timed out, not as answered in the terminal", async () => {
+    for (const pane of [undefined, "none"] as const) {
+      const r = rig(pane ? { pane } : {});
+      await r.ask(req(RM, WF));
+      r.broker.settled(batch(RM));
+      assert.deepEqual(r.ends(), [[null, "timeout"]], String(pane));
+      assert.equal(r.broker.size, 0);
+      // (a held hook is let go; a released one was before)
+      assert.deepEqual(r.replies, [{ v: 1, decision: null, why: pane ? "timeout" : "released" }]);
+      assert.equal(r.audited.find((a) => a.event === "approval_withdrawn")!.detail.cause, "auto_denied");
+      r.broker.settled(stopOf(WF));
+      assert.equal(r.ends().length, 1);
+    }
+  });
+
+  test("any other batch leaves the request out: a call that ran, a denial by someone, another call, another agent", async () => {
+    const r = rig();
+    await r.ask(req(RM, WF));
+    r.broker.settled(batch(RM, "removed"));
+    r.broker.settled(batch(RM, "Permission for this tool use was denied. The user declined it."));
+    r.broker.settled(batch(RM, `$ cat log\n${DENIED}`));
+    r.broker.settled(batch(RM2));
+    r.broker.settled(batch(RM, DENIED, AGENT_B));
+    r.broker.settled(batch(RM, DENIED, {}));
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(r.ends(), []);
+  });
+
+  test("denied while a card's answer waits for its prompt: no key is pressed", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = TRANSCRIPT;
+    await r.ask(req(RM, WF));
+    r.answer("allow");
+    await until(() => r.prompts().some((p) => p.startsWith("waiting")));
+    r.broker.settled(batch(RM));
+    await until(() => r.prompts().includes("not_applied auto_denied"));
+    r.term.state.view = null;
+    await sleep(20);
+    assert.deepEqual(r.term.state.pressed, []);
+  });
+
+  test("allowed on the card just before Claude Code denied it: the answer is said not to have taken effect, though no wait was told", async () => {
+    for (const [answer, told] of [["allow", ["not_applied auto_denied"]], ["deny", []]] as const) {
+      const r = rig({ term: terminal(RM) });
+      r.term.state.view = wfDialog(RM);
+      await r.ask(req(RM, WF));
+      r.answer(answer);
+      r.term.state.view = BOX;
+      r.broker.settled(batch(RM));
+      await until(() => r.audited.some((a) => a.event === "terminal_answer"));
+      await sleep(20);
+      assert.deepEqual([r.prompts(), r.term.state.pressed], [told, []], answer);
+    }
+  });
+
+  test("a denial ends no other answer that waits, and its own dialog no longer stands in the way of the same command asked again", async () => {
+    const other = rig({ term: terminal(RM) });
+    other.term.state.view = TRANSCRIPT;
+    await other.ask(req(RM, WF));
+    other.answer("allow");
+    await until(() => other.prompts().some((p) => p.startsWith("waiting")));
+    other.broker.settled(batch(RM2));
+    await sleep(20);
+    assert.equal(other.prompts().length, 1);
+    other.term.state.view = wfDialog(RM);
+    await until(() => other.term.state.pressed.length === 1);
+
+    // An answer that could not be told from another's leaves its dialog on the screen, until the denial says that it went.
+    const again = rig({ term: terminal(RM) });
+    again.term.state.view = wfDialog(RM);
+    await again.ask(req(RM, WF));
+    await again.ask(req(RM, AGENT_B));
+    again.answer("allow", 0);
+    await until(() => again.prompts().includes("unsure ambiguous"));
+    again.broker.settled(result(RM, AGENT_B));
+    again.broker.settled(batch(RM));
+    await again.ask(req(RM, { ...WF, agent_id: "a4a76dd0b35d50000" }));
+    again.answer("allow", 2);
+    await until(() => again.term.state.pressed.length === 1);
+  });
+
+  test("the key went in as Claude Code denied it: the dialog is gone, but the answer is not said to have been pressed for it", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = wfDialog(RM);
+    await r.ask(req(RM, WF));
+    // (the denial comes as the key is sent)
+    const { pressed } = r.term.state;
+    pressed.push = (key) => { r.term.state.view = BOX; r.broker.settled(batch(RM)); return Array.prototype.push.call(pressed, key); };
+    r.answer("allow");
+    await until(() => r.prompts().length > 0);
+    assert.equal(pressed.length, 1);
+    assert.deepEqual(r.prompts(), ["not_applied auto_denied"]);
+  });
+
+  test("a request whose hook was held, allowed after Claude Code had denied it: the denial that comes with the end of the batch says so", async () => {
+    // (the main conversation's; and one of an agent whose terminal is not known)
+    for (const [who, pane] of [[{}, undefined], [{}, "none"], [WF, "none"]] as const) {
+      const r = rig(pane ? { pane } : {});
+      const told = async (answer: string, ...events: Array<Record<string, unknown>>) => {
+        const i = r.cards().length;
+        const before = r.prompts().length;
+        await r.ask(req(RM, who));
+        assert.equal(r.answer(answer, i), true);
+        for (const e of events) r.broker.settled(e);
+        await sleep(10);
+        return r.emitted.filter((e) => e.type === "terminal_prompt").slice(before).map((e) => {
+          assert.equal(e.data.actionId, r.cards()[i]!.data.actionId);
+          return `${e.data.answer} ${e.data.result} ${e.data.why}`;
+        });
+      };
+      const denied = batch(RM, DENIED, who);
+      assert.deepEqual(await told("allow", denied), ["allow not_applied auto_denied"]);
+      assert.deepEqual(await told("allow", denied, denied), ["allow not_applied auto_denied"], "said once");
+      assert.deepEqual(await told("allow", batch(RM2, DENIED, who), batch(RM, DENIED, AGENT_B)), [], "another call's, another agent's");
+      r.broker.settled(denied);
+      assert.deepEqual(await told("deny", denied), [], "denied either way");
+      assert.deepEqual(await told("allow", result(RM, who), denied), [], "it ran");
+      assert.deepEqual(await told("allow", { ...result(RM, who), hook_event_name: "PostToolUseFailure" }, denied), [], "it ran and failed");
+      const over = "agent_id" in who ? stopOf(who) : { session_id: REF, hook_event_name: "Stop" };
+      assert.deepEqual(await told("allow", over, denied), [], "its agent's turn is over");
+      assert.deepEqual(await told("allow", { session_id: REF, hook_event_name: "SessionEnd" }, denied), [], "the conversation is over");
+    }
+  });
+
+  test("allowed on a card whose dialog had gone with nothing said: the denial that comes later says that the answer did nothing", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = wfDialog(RM);
+    await r.ask(req(RM, WF));
+    await sleep(5);
+    await r.broker.lookAtPanes();
+    r.term.state.view = BOX;
+    r.answer("allow");
+    await until(() => r.audited.some((a) => a.event === "terminal_answer"));
+    await sleep(20);
+    assert.deepEqual([r.prompts(), r.term.state.pressed], [[], []]);
+    r.broker.settled(batch(RM));
+    assert.deepEqual(r.prompts(), ["not_applied auto_denied"]);
+  });
+
+  test("one denial ends one request: the same command asked twice by the same agent keeps its other card", async () => {
+    const r = rig();
+    await r.ask(req(RM, WF));
+    await r.ask(req(RM, WF));
+    r.broker.settled(batch(RM));
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(r.emitted.filter((e) => e.type === "permission_resolved").map((e) => e.data.actionId), [r.cards()[0]!.data.actionId]);
+    r.broker.settled(batch(RM));
+    assert.equal(r.broker.size, 0);
+    // Both in one batch: both end.
+    await r.ask(req(RM, WF));
+    await r.ask(req(RM, WF));
+    const both = batch(RM);
+    both.tool_calls.push({ ...both.tool_calls[0]!, tool_use_id: "toolu_02DEF" });
+    r.broker.settled(both);
+    assert.equal(r.broker.size, 0);
+  });
+
+  test("the same command asked twice, the first allowed: the denial is the first one's, whether its key still waits or its hook was held", async () => {
+    let t = 0;
+    for (const [who, waits] of [[WF, true], [{}, false]] as const) {
+      const r = rig({ term: terminal(RM), now: () => ++t });
+      r.term.state.view = TRANSCRIPT;
+      await r.ask(req(RM, who));
+      await r.ask(req(RM, who));
+      r.answer("allow", 0);
+      if (waits) await until(() => r.prompts().some((p) => p.startsWith("waiting")));
+      r.broker.settled(batch(RM, DENIED, who));
+      await until(() => r.prompts().includes("not_applied auto_denied"));
+      assert.equal(r.emitted.filter((e) => e.type === "terminal_prompt").at(-1)!.data.actionId, r.cards()[0]!.data.actionId);
+      assert.equal(r.broker.size, 1, "the second card stays");
+      // Its dialog comes up: the first answer is not pressed on it.
+      r.term.state.view = null;
+      r.term.state.queue.push(RM);
+      await sleep(20);
+      assert.deepEqual(r.term.state.pressed, []);
+      r.broker.settled(batch(RM, DENIED, who));
+      assert.equal(r.broker.size, 0);
+    }
+  });
+
+  test("the same command asked twice, the first allowed on its card and run: its result is the first one's, and the denial after it the second one's", async () => {
+    let t = 0;
+    for (const who of [WF, {}]) {
+      const r = rig({ now: () => ++t });
+      await r.ask(req(RM, who));
+      r.answer("allow", 0);
+      await r.ask(req(RM, who));
+      await sleep(10);
+      r.broker.settled(result(RM, who));
+      assert.equal(r.broker.size, 1, "the second card stays");
+      const before = r.prompts().length;
+      r.broker.settled(batch(RM, DENIED, who));
+      await sleep(10);
+      assert.deepEqual([r.broker.size, r.ends().at(-1)], [0, [null, "timeout"]]);
+      assert.equal(r.prompts().slice(before).filter((p) => p.includes("auto_denied")).length, 0, "the first ran");
+    }
+  });
+
+  test("through the real hook program: a batch with such a denial ends the card, one without sends nothing", async () => {
+    const state = tmpdir("cc-batch-");
+    const r = rig();
+    const seen: Array<Record<string, unknown>> = [];
+    const settled = r.broker.settled.bind(r.broker);
+    r.broker.settled = (raw, from) => { seen.push(raw); settled(raw, from); };
+    const close = await serveApprovals(state, r.broker, () => "/cfg", () => {});
+    const run = async (event: Record<string, unknown>) => {
+      const child = spawn(process.execPath, ["--import", "tsx", HOOK, "settled", "--dir", "/cfg", "--socket", approvalSocketFile(state), "--managed-by", "claw-connector"], {
+        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ATTENDED: "1", CLAW_APPROVAL_HOOKS: "" }, stdio: ["pipe", "ignore", "pipe"],
+      });
+      child.stdin.end(JSON.stringify(event));
+      assert.equal(await new Promise((res) => child.on("exit", res)), 0);
+      await sleep(50);
+    };
+    try {
+      await r.ask(req(RM, WF));
+      await run(batch(RM, "removed"));
+      assert.deepEqual(seen, []);
+      const both = batch(RM);
+      both.tool_calls.unshift({ tool_name: "Bash", tool_input: { command: "cat big.log" }, tool_use_id: "toolu_02", tool_response: "x".repeat(3000) });
+      await run(both);
+      assert.deepEqual((seen.at(0)!["tool_calls"] as Array<{ tool_input: unknown }>).map((c) => c.tool_input), [{ command: RM }]);
+      assert.deepEqual(r.ends(), [[null, "timeout"]]);
+    } finally { await close(); }
+  });
+});

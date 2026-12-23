@@ -94,7 +94,7 @@ test("T2 starting: state_dir expanded once and persisted, files written, app sta
   assert.equal(world.files.get(`${STATE_DIR}/boot/start.sh`), "#!/bin/sh\necho boot\n");
   assert.equal(world.starts.length, 1);
   const start = world.starts[0]!;
-  assert.match(start.command, /setsid 'python' '-m' 'app' '--name' 'it'\\''s' >>app\.log 2>&1 <\/dev\/null & echo \$! >app\.pid/);
+  assert.match(start.command, /setsid "\$shell" -c '.*' sh 'python' '-m' 'app' '--name' 'it'\\''s' >>app\.log 2>&1 <\/dev\/null & echo \$! >app\.pid/);
   assert.equal(start.tag, "wl-1:0");
 
   // The state dir is expanded only the first time, not on every start.
@@ -1389,4 +1389,42 @@ test("S4 the ended announcement is out before finishNow returns; a hung one is g
   const started = Date.now();
   assert.equal(await runner.markEnded("no key"), true);
   assert.ok(Date.now() - started < 2000, "gave up on the hung announcement");
+});
+
+test("restarts that ran out on a command that exits say so, with its status and where the log is", async () => {
+  const h = harness({ manifest: { ...MANIFEST, restart: { max_restarts: 0, backoff_sec: [] } } });
+  const wl = await toRunning(h);
+  h.world.appExits(wl);
+  h.world.files.set(`${STATE_DIR}/app.rc`, "127\n");
+  await h.runner.reconcile();
+  assert.equal(h.world.rec.last_exit?.cause, "restarts_exhausted");
+  assert.equal(h.world.rec.last_exit?.last_cause, "exit");
+  assert.equal(h.world.rec.last_exit?.process_exit_code, 127);
+  const r = await h.runner.reconcile();
+  assert.equal(r.done && r.outcome.reason,
+    `app run ended: restarts exhausted; the app's command exited with code 127 on its last attempt, see ${STATE_DIR}/app.log`);
+});
+
+test("an exit.json that is not final gives its own return code, and leaves it to the shell's record when it has none", async () => {
+  for (const [body, code] of [[{ final: false }, 9], [{ final: false, returncode: null }, 9], [{ final: false, returncode: 3 }, 3]] as const) {
+    const h = harness({ manifest: { ...MANIFEST, restart: { max_restarts: 0, backoff_sec: [] } } });
+    const wl = await toRunning(h);
+    h.world.appExits(wl);
+    h.world.files.set(`${STATE_DIR}/exit.json`, JSON.stringify(body));
+    h.world.files.set(`${STATE_DIR}/app.rc`, "9\n");
+    await h.runner.reconcile();
+    const r = await h.runner.reconcile();
+    assert.match(r.done ? r.outcome.reason : "", new RegExp(`the app's command exited with code ${code} on its last attempt`), JSON.stringify(body));
+  }
+});
+
+test("restarts that ran out on a lost sandbox or a failed start do not blame the command", () => {
+  for (const exit of [
+    { at: "t", cause: "restarts_exhausted", final: false },
+    { at: "t", cause: "restarts_exhausted", final: false, sandbox_reason: "sandbox_rejected" },
+  ] as const) {
+    assert.equal(outcomeOf(exit, STATE_DIR).reason, "app run ended: restarts exhausted");
+  }
+  assert.match(outcomeOf({ at: "t", cause: "restarts_exhausted", last_cause: "exit", final: false }, STATE_DIR).reason,
+    /^app run ended: restarts exhausted; no exit status was recorded for the last attempt, see \S+\/app\.log$/);
 });

@@ -978,6 +978,32 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
+  CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
+  keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
+  `make-dev-account.sh` run, restarts the three NATS pods one at a time.
+- Claw: an app run whose command keeps exiting says so. Its failure reason was only `app run ended: restarts exhausted`,
+  which reads like a platform fault. When the last attempt ended with the application process gone, the reason now adds the
+  exit code of the command and the path of `app.log`, or says that no exit status was recorded. To record that code for a
+  command that writes no `exit.json`, a shell (`bash`, or `sh` where there is none) now stays between the sandbox and the
+  command as the leader of its process group. Runs out of restarts for a lost sandbox or a failed start read as before.
+- Claw: a model that refuses while it is calling a tool fails the run as the model declining (`model_refused`), whether or not
+  it had written text before, and so does a sub-agent's run, which its caller is told has failed. A half written call was
+  read as a cut off answer, asked for again three times and reported as an agent error. No tool call of a refused turn is run
+  any more, complete ones included. `content_filter` on the OpenAI wire, which is how a gateway reports a refusal there, is
+  read as one, so a `content_filter` turn with nothing in it now ends a silent run as `model_refused`. A refusal that is only
+  text is the run's answer, as before.
+- Connector: a card is withdrawn when Claude Code denies the request by itself. A safety-check dialog of a workflow's agent that
+  nobody answers is denied after two minutes (measured on 2.1.354 and 2.1.355), and its card stayed on the phone until that agent
+  finished. The connector now installs a `PostToolBatch` approval hook, which carries the denial, and the card says the request is
+  no longer waiting, not that it was answered in the terminal (`by: "timeout"`). It also reads the title of a workflow agent's
+  dialog (`from the "<name>" workflow`): until now an answer on such a card was not pressed there, and the card could stay after
+  the question was answered at the terminal.
+- Connector, Claw: an answer given on a card just before Claude Code denies the request by itself is said not to have taken effect.
+  Until now the card kept showing the answer, and nothing told that the command had not run. The connector sends `terminal_prompt`
+  with `result: "not_applied", why: "auto_denied"`; a Claw without this change says that the answer was not pressed on the terminal.
+  This holds for a main conversation's request too, and when the denied call was made together with a longer one: the connector
+  remembers what was allowed on a card until the call has a result.
 - Connector: a card no longer outlives the request it is for. A subagent that the conversation stops (`TaskStop`) takes its cards
   with it at once, as does one stopped by a key while its dialog waits behind another's, within about 8 seconds. An answer given
   on such a card before that is told as not applied and presses nothing.

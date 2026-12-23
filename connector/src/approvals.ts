@@ -29,11 +29,15 @@
  * and its card withdrawn, without waiting for the call to finish. A screen that cannot be read, another view or any other dialog
  * settles nothing.
  *
+ * Claude Code also ends a request by itself: a safety-check dialog that nobody answers is denied after two minutes (measured on
+ * 2.1.354 and 2.1.355 for a workflow's agent, seen for a main conversation), with no `PermissionDenied` and no `PostToolUseFailure`. The `PostToolBatch` that
+ * follows carries the denial as the call's result, and the request is over as `timeout`.
+ *
  * Claude Code does not tell a waiting hook that the terminal answered first (it lets it run on, and ignores what it prints
  * later); it stops it (SIGTERM) when the answer interrupts the turn, and when the hook's own `timeout` is up, which leaves the dialog
  * on the screen and nobody having answered. So the same program also runs, without holding anything
  * up (`async`), on the events that follow an answer (`PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`,
- * `StopFailure`, `SubagentStop`, `SessionEnd`): the first of those for the same call settles the request, the card is withdrawn
+ * `StopFailure`, `SubagentStop`, `SessionEnd`, and `PostToolBatch` for a denial of Claude Code's own): the first of those for the same call settles the request, the card is withdrawn
  * (`permission_resolved`) and the waiting hook is let go. A hook that goes away says nothing of an answer (Claude Code stops it for
  * its `timeout` as well, Codex's gives the question back to the terminal when someone types, and either may be killed): the
  * hook's `timeout` is longer than the card's time (hooks.ts), so the card's own timer ends it first, and one that goes away at the end of
@@ -44,7 +48,8 @@
  * is settled only by an event of the agent that asked: the main conversation's new prompt or turn end settles the main
  * conversation's requests and leaves a subagent's alone; a subagent's request is settled by its own call's result, by its own
  * `SubagentStop`, or by the end of the conversation. Who ended a request says what is known: `terminal` only when the call's own
- * result shows that the call ran (someone allowed it at the terminal); `timeout` when the time was up; `moved_on` when it ended
+ * result shows that the call ran (someone allowed it at the terminal); `timeout` when the time was up, the card's or that of
+ * Claude Code's own dialog; `moved_on` when it ended
  * without such a sign: the agent's turn went on, the call failed (which shows neither that someone allowed it nor that no one did), the hook went away;
  * `session_end` when the conversation ended. Claw tells the owner "answered in the terminal" for the first only.
  *
@@ -64,7 +69,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { neverAsksIn } from "./approval-skip.js";
+import { autoDeniedCalls, neverAsksIn } from "./approval-skip.js";
 import {
   CURSOR_HOLD_DEFAULT_S, CURSOR_HOLD_MAX_S, CURSOR_HOLD_MIN_S, type CursorDecision, type CursorRules, cursorWouldAsk, loadCursorRules, mapCursorRequest,
   parseCursorEvent,
@@ -552,10 +557,17 @@ interface Waiting {
   agentId: string | null;
   tool: string;
   input: string;
+  askedAt: number;
   ended: boolean;
+  /** Whether Claude Code denied the call by itself meanwhile: whatever became of the key, the answer did not decide it. */
+  denied: boolean;
   /** Whether the person was told that the answer waits. */
   told: boolean;
 }
+
+/** A request allowed on its card, whose call has no result yet. */
+interface Given { ref: string; sessionId: string; actionId: string; agentId: string | null; tool: string; input: string; askedAt: number }
+const GIVEN_MAX = 256;
 
 /** A released request's card: *Yes* and *No* only, as a key can give them (no rule for the session, no stop). */
 const releasedCards = (m: Mapping): Mapping => ({
@@ -613,6 +625,12 @@ export class ApprovalBroker {
   private readonly byAction = new Map<string, Pending>();
   /** Released requests whose card was answered and whose key waits for its prompt (terminal-answer.ts). */
   private readonly waiting = new Set<Waiting>();
+  /**
+   * Requests allowed on their card, until something says what became of the call. An *allow* that comes after Claude Code denied the call by
+   * itself does nothing, and the card is still out until that is known (`PostToolBatch` comes when the whole batch is over): the
+   * denial is then said, for a hook that was held as well as for a released one.
+   */
+  private readonly given = new Set<Given>();
   private watcher: NodeJS.Timeout | null = null;
   private looking = false;
   /** Until when (the connector's clock) a prompt not yet seen is looked for often. */
@@ -924,6 +942,10 @@ export class ApprovalBroker {
     if (p.cards.some((c) => c.chosen === null)) return true;
     const decision = p.mapping.decide(p.cards.map((c) => c.chosen!));
     this.settle(p, decision, "phone");
+    if (p.cards.length === 1 && (optionId === "allow" || optionId === "allow-session")) {
+      this.given.add({ ref: p.ref, sessionId: p.sessionId, actionId, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt });
+      if (this.given.size > GIVEN_MAX) this.given.delete(this.given.values().next().value!);
+    }
     this.answerScreen(p, optionId);
     return true;
   }
@@ -941,7 +963,7 @@ export class ApprovalBroker {
     const { promptReq: req, pane } = p;
     const actionId = p.cards[0]!.actionId;
     const held: Waiting | null = p.released
-      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, ended: false, told: false }
+      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt, ended: false, denied: false, told: false }
       : null;
     if (held) this.waiting.add(held);
     const wait: AnswerJob["wait"] = held ? {
@@ -980,10 +1002,14 @@ export class ApprovalBroker {
       if (held && !this.waiting.has(held)) return;
       // A wait that was said ends here with no key pressed: the request ended (its call ran, its turn went on) or its prompt went
       // (Esc, or answered in the terminal). That is said too; on a session that is closed by now, nothing is.
-      const dropped = !!held?.told && (r.result === "ended" || r.result === "cleared") && this.owned.has(p.sessionId);
+      // One that Claude Code denied by itself before the key was in is said even when no wait was: the card shows the answer that was
+      // given, and an *allow* on it would be read as the call having run. (A *deny* came to the same.)
+      const denied = !!held?.denied && (answer === "allow" || held.told);
+      const dropped = (denied || (!!held?.told && (r.result === "ended" || r.result === "cleared"))) && this.owned.has(p.sessionId);
       if (!dropped && r.result !== "answered" && r.result !== "still_showing" && r.result !== "unsure" && r.result !== "send_failed" && r.result !== "not_applied") return;
       this.d.emit(p.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, {
-        actionId, answer, result: dropped ? "not_applied" : r.result, ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}),
+        actionId, answer, result: dropped ? "not_applied" : r.result,
+        ...(denied ? { why: "auto_denied" } : { ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}) }),
       });
     }, (err: unknown) => {
       this.d.audit("terminal_answer_error", { request: p.id, action_id: actionId, error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
@@ -1035,6 +1061,7 @@ export class ApprovalBroker {
     const stopped = (agentId: string | null) => agentId !== null && ids.includes(agentId);
     for (const p of mine) if (stopped(p.agentId)) this.settle(p, null, SETTLED_MOVED_ON, false, "agent_stopped");
     this.endWaiting((w) => w.ref === ref && stopped(w.agentId));
+    this.forgetGiven((g) => g.ref === ref && stopped(g.agentId));
     this.forgetLingering((l) => l.ref === ref && stopped(l.agentId));
   }
 
@@ -1042,7 +1069,8 @@ export class ApprovalBroker {
    * An event that follows an answer in the terminal. It settles only the requests of the agent it is about: a subagent's events name
    * it (`agent_id`), the main conversation's do not, and a request is the main conversation's or one subagent's. A tool's result
    * settles the waiting request for the same call (answered at the terminal); a new prompt or a turn's end settles that agent's
-   * requests (its turn went on, so none of them waits any more); a subagent's stop settles that subagent's; the session's end
+   * requests (its turn went on, so none of them waits any more); a batch with a call Claude Code denied by itself settles that
+   * call's request as timed out; a subagent's stop settles that subagent's; the session's end
    * settles every request of the conversation.
    */
   settled(raw: Record<string, unknown>, from: { agent?: HookAgent; configDir?: string; tty?: unknown } = {}): void {
@@ -1063,23 +1091,41 @@ export class ApprovalBroker {
       // The call ran: someone allowed it at the terminal. A call's failure or refusal does not show that anyone answered (it may have been allowed
       // there and failed after, or failed or been refused by a rule or the auto mode classifier without anyone being asked, and the event does not
       // tell which), so only its success is told as an answer: the card says no more than that it no longer waits.
-      const answered = hit ? undefined : [...this.waiting].find((w) => !w.ended && w.ref === ref && w.agentId === who && w.tool === tool && w.input === input);
-      if (hit) this.settle(hit, null, event === "PostToolUse" ? "terminal" : SETTLED_MOVED_ON);
-      else if (answered) answered.ended = true;
+      // (of the same call asked twice, the one asked first has its result first, whether its card still waits or was answered)
+      const answered = this.firstAnswered((x) => x.ref === ref && x.agentId === who && x.tool === tool && (x.input === input || MATCH_BY_NAME.has(tool)));
+      if (hit && !(answered && answered.askedAt <= hit.askedAt)) this.settle(hit, null, event === "PostToolUse" ? "terminal" : SETTLED_MOVED_ON);
+      else if (answered) this.answeredOver(answered);
       // (a call's result, when no pending request is its: that of one dropped earlier, whose prompt is gone with it)
       else this.forgetLingering((l) => l.ref === ref && l.agentId === who && l.tool === tool && l.input === input, true);
+    } else if (event === "PostToolBatch") {
+      // Claude Code denied the call itself because nobody answered its dialog: the request's time was up, and no answer was given
+      // anywhere, or it came too late. The event names the call by its id and the request does not have it, so each denial ends one
+      // request for that call: the one asked first, whether its card still waits or was answered.
+      for (const c of autoDeniedCalls(raw.tool_calls)) {
+        const input = canon(c.tool_input);
+        const same = (x: { ref: string; agentId: string | null; tool: string; input: string }) =>
+          x.ref === ref && x.agentId === who && x.tool === c.tool_name && x.input === input;
+        const p = own.find((x) => this.pending.has(x.id) && same(x));
+        const answered = this.firstAnswered(same);
+        if (p && !(answered && answered.askedAt <= p.askedAt)) this.settle(p, null, "timeout", false, "auto_denied");
+        else if (answered) this.deniedAfterAnswer(answered);
+        this.forgetLingering(same, true);
+      }
     } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure") {
       for (const p of own) this.settle(p, null, SETTLED_MOVED_ON);
       this.endWaiting((w) => w.ref === ref && w.agentId === who);
+      this.forgetGiven((g) => g.ref === ref && g.agentId === who);
       this.forgetLingering((l) => l.ref === ref && l.agentId === who);
     } else if (event === "SubagentStop") {
       // Only a subagent's own request: the event of a stop that names none settles nothing.
       if (who !== null) for (const p of own) this.settle(p, null, SETTLED_MOVED_ON);
       if (who !== null) this.endWaiting((w) => w.ref === ref && w.agentId === who);
+      if (who !== null) this.forgetGiven((g) => g.ref === ref && g.agentId === who);
       if (who !== null) this.forgetLingering((l) => l.ref === ref && l.agentId === who);
     } else if (event === "SessionEnd") {
       for (const p of mine) this.settle(p, null, "session_end");
       this.endWaiting((w) => w.ref === ref);
+      this.forgetGiven((g) => g.ref === ref);
       this.forgetLingering((l) => l.ref === ref);
     }
     if (event === "Stop" || event === "StopFailure" || event === "SessionEnd") {
@@ -1280,10 +1326,36 @@ export class ApprovalBroker {
     for (const w of this.waiting) if (which(w)) w.ended = true;
   }
 
+  /** The request asked first of those whose card was answered and whose call has no result yet: its key is still to be pressed, or it was allowed. */
+  private firstAnswered(same: (x: Waiting | Given) => boolean): Waiting | Given | undefined {
+    // (a waiting one that was allowed is in both: the waiting record is taken, as its screen is still being answered)
+    return [...[...this.waiting].filter((w) => !w.ended), ...this.given].filter(same).reduce<Waiting | Given | undefined>((a, x) => (a && a.askedAt <= x.askedAt ? a : x), undefined);
+  }
+
+  /** The call of a request whose card was answered has its result: nothing waits for it any more. */
+  private answeredOver(x: Waiting | Given): void {
+    this.forgetGiven((g) => g.actionId === x.actionId);
+    if ("ended" in x) x.ended = true;
+  }
+
+  /** Claude Code denied a call by itself whose card was answered: that answer did not decide it. */
+  private deniedAfterAnswer(x: Waiting | Given): void {
+    this.answeredOver(x);
+    // (its screen is still being answered: answerScreen says it, once the key is in or given up)
+    if ("ended" in x) { x.denied = true; return; }
+    if (this.owned.has(x.sessionId)) this.d.emit(x.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: x.actionId, answer: "allow", result: "not_applied", why: "auto_denied" });
+  }
+
+  /** Forget requests allowed on their card: the call has a result, or its agent went on (one match only when `once`). */
+  private forgetGiven(over: (g: Given) => boolean, once = false): void {
+    for (const g of [...this.given]) if (over(g)) { this.given.delete(g); if (once) return; }
+  }
+
   /** A close from Claw: its waiting requests go back to the terminal, and the next request opens a session again. */
   close(sessionId: string): void {
     for (const p of [...this.pending.values()]) if (p.sessionId === sessionId) this.settle(p, null, "session_end", true);
     this.endWaiting((w) => w.sessionId === sessionId);
+    this.forgetGiven((g) => g.sessionId === sessionId);
     for (const [ref, sid] of this.sessions) if (sid === sessionId) this.sessions.delete(ref);
     this.owned.delete(sessionId);
     this.d.emit(sessionId, "session_closed", { reason: "closed" });
@@ -1301,6 +1373,7 @@ export class ApprovalBroker {
       w.ended = true;
     }
     this.waiting.clear();
+    this.given.clear();
     this.unwatch();
     for (const e of this.endings.values()) { clearTimeout(e.timer); e.gone = { stopped: true }; }
     for (const e of this.opening) e.gone = { stopped: true };
