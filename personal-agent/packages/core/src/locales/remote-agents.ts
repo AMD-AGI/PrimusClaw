@@ -42,8 +42,9 @@ export const remoteAgentText = defineCatalog({
         : `Got it. This one goes to the terminal in order, as number ${String(p.n)}.`,
     /** The message waits for the turn the terminal is running (`terminal_input_queued`, `terminal_working`), said once per message. */
     terminalBusy: "The session is busy: your message is queued and goes in when the current turn ends.",
-    /** ... and it is in Claude Code's own queue there (`held: "terminal"`): only the terminal can take it back. */
-    terminalBusyHeld: " To withdraw it, press ↑ in that terminal: the queued message goes back into its input box.",
+    /** Said instead when Claude Code's own queue there has it (`held: "terminal"`): it does not wait for the turn to end, and only the terminal can take it back. */
+    terminalBusyHeld:
+      "Your message is in the terminal. The agent is busy and takes it in at its next step. To withdraw it, press ↑ in that terminal: the queued message goes back into its input box.",
     /** A message said to wait that the terminal's own queue has taken since: where it is now, and how to take it back from there. */
     terminalBusyNowHeld:
       "Your queued message is now in the terminal's own queue. To withdraw it, press ↑ in that terminal.",
@@ -223,7 +224,8 @@ export const remoteAgentText = defineCatalog({
         ? "收到。agent 还在处理你上一条消息，这条会接着送进终端。"
         : `收到。这条是第 ${String(p.n)} 条，会按顺序送进终端。`,
     terminalBusy: "会话正忙，已排队，当前回合结束后发送。",
-    terminalBusyHeld: "要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
+    terminalBusyHeld:
+      "已送进终端。agent 正忙，做完手头这一步就会处理。要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
     terminalBusyNowHeld: "排队的消息已进入终端自己的队列。要撤回：在那台机器的终端里按 ↑。",
     stopFirst: "还有任务在运行。先发 /stop。",
     notAttached: "你还没有接入远程会话。用 `/agent new AGENT PATH` 开一个，或者发 `/agent attach N`。",
