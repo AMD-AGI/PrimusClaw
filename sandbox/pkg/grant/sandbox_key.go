@@ -221,7 +221,8 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 		}
 		// Activate only after the API server has persisted the requested restriction.
 		if g.Spec.SandboxKey == nil || g.Spec.SandboxKey.EgressPolicy != req.EgressPolicy {
-			return opErr(http.StatusInternalServerError, "grant_create_failed", "sandbox key policy was not persisted")
+			return opErr(http.StatusInternalServerError, "egress_policy_not_stored",
+				"the SandboxGrant CRD of the cluster does not store spec.sandboxKey.egressPolicy; apply the CRD of this release")
 		}
 		g.Status.State = runtimev1alpha1.GrantStateActive
 		g.Status.KeyHashes = hashes
