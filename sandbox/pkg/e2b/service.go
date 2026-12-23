@@ -1088,7 +1088,7 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 		return CreateResult{}, failed
 	}
 	if egressErr != nil {
-		if err := s.refuseEgress(ctx, grantID, sandboxID, egressErr); err != nil {
+		if err := s.refuseEgress(ctx, grantID, sandboxID, egressCreateError(egressErr)); err != nil {
 			return CreateResult{}, err
 		}
 	}

@@ -110,13 +110,19 @@ func (s *Service) confirmEgress(ctx context.Context, sandboxID, policy string) e
 	}
 }
 
-// refuseEgress ends a sandbox that did not take its egress policy because of cause, deletes its
-// Workload and returns the answer of its create. It returns nil and leaves the sandbox when that
-// is running: the replica that marked it running confirmed the policy.
-func (s *Service) refuseEgress(ctx context.Context, grantID, sandboxID string, cause error) error {
+// refuseEgress ends a sandbox that did not take its egress policy with failed, deletes its
+// Workload and returns failed. It returns nil and leaves the sandbox when that is running: the
+// replica that marked it running confirmed the policy. When the record cannot be read or written
+// it returns that error and leaves the Workload to a later adoption or to the pending timeout.
+func (s *Service) refuseEgress(ctx context.Context, grantID, sandboxID string, failed *grant.OpError) error {
 	ctx = context.WithoutCancel(ctx)
-	failed := egressCreateError(cause)
-	if ended, err := s.grants.ExpirePending(ctx, grantID, sandboxID, failed.Error()); err == nil && !ended {
+	ended, err := s.grants.ExpirePending(ctx, grantID, sandboxID, failed.Error())
+	switch {
+	case grant.IsReason(err, "sandbox_not_found"), grant.IsReason(err, "grant_not_found"):
+		// No record holds the sandbox, so nothing else deletes its Workload.
+	case err != nil:
+		return err
+	case !ended:
 		return nil
 	}
 	_ = s.runner.Delete(ctx, sandboxID)
@@ -146,7 +152,8 @@ func (s *Service) confirmsEgress(sandboxID string) bool {
 
 // adoptRestricted confirms policy for an adopted sandbox in the background, so that a sandbox
 // that does not answer holds up neither the grant reaper nor a replay, and then finishes the
-// adoption. The sandbox is ended when it does not take the policy in the time a create gives it.
+// adoption. The sandbox is ended when it does not take the policy in the time a create gives it,
+// and as pending_timeout when its pending timeout ends first.
 func (s *Service) adoptRestricted(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef, up grant.RunningUpdate, policy string) {
 	if _, confirming := s.confirming.LoadOrStore(ref.ID, struct{}{}); confirming {
 		return
@@ -154,10 +161,19 @@ func (s *Service) adoptRestricted(ctx context.Context, grantID string, ref runti
 	ctx = context.WithoutCancel(ctx)
 	go func() {
 		defer s.confirming.Delete(ref.ID)
-		err := s.confirmEgress(ctx, ref.ID, policy)
-		if err != nil {
-			err = s.refuseEgress(ctx, grantID, ref.ID, err)
-		} else {
+		pending := time.Duration(ref.PendingTimeoutSec) * time.Second
+		asking, cancel := ctx, context.CancelFunc(func() {})
+		if pending > 0 && !ref.StartedAt.IsZero() {
+			asking, cancel = context.WithDeadline(ctx, ref.StartedAt.Add(pending))
+		}
+		defer cancel()
+		err := s.confirmEgress(asking, ref.ID, policy)
+		switch {
+		case asking.Err() != nil:
+			err = s.refuseEgress(ctx, grantID, ref.ID, pendingTimeoutError(pending, ""))
+		case err != nil:
+			err = s.refuseEgress(ctx, grantID, ref.ID, egressCreateError(err))
+		default:
 			_, _, err = s.finishAdoption(ctx, grantID, ref, up)
 		}
 		if err != nil {

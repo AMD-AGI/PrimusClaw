@@ -12,12 +12,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -80,6 +83,13 @@ func egressPlane(t *testing.T, sw EgressSwitcher) (*Service, *fakeRunner, client
 	plane, runner, cl, _, _ := keyPlane(t, nil)
 	plane.egress = sw
 	plane.egressWait, plane.egressPoll = 100*time.Millisecond, time.Millisecond
+	putEgressTemplate(t, cl)
+	return plane, runner, cl
+}
+
+// putEgressTemplate stores the user template llm-tpl of u-2 for lab, with storage off and egressControl.
+func putEgressTemplate(t *testing.T, cl client.Client) {
+	t.Helper()
 	putStorageTemplate(t, cl, "llm-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
 	var tpl runtimev1alpha1.CodeInterpreter
 	if err := cl.Get(context.Background(), types.NamespacedName{Name: "llm-tpl", Namespace: "agent-sandbox-system"}, &tpl); err != nil {
@@ -89,7 +99,6 @@ func egressPlane(t *testing.T, sw EgressSwitcher) (*Service, *fakeRunner, client
 	if err := cl.Update(context.Background(), &tpl); err != nil {
 		t.Fatal(err)
 	}
-	return plane, runner, cl
 }
 
 // networkRig serves the E2B routes with one running sandbox owned by the
@@ -521,6 +530,116 @@ func TestAdoptedSandboxTakesItsEgressPolicy(t *testing.T) {
 			running := tc.state == runtimev1alpha1.SandboxRunning
 			if ref.State != tc.state || (tc.sw.applied[ref.ID] == EgressLLMOnly) != running || slices.Contains(observed.deleted, ref.ID) == running {
 				t.Fatalf("state = %q, applied = %v, deleted = %v, want %s", ref.State, tc.sw.applied, observed.deleted, tc.state)
+			}
+		})
+	}
+}
+
+// TestSandboxKeyEgressPolicyWhoseRecordIsNotWritten checks that a create that
+// cannot end its sandbox in the grant record deletes no Workload, since another
+// replica may have marked the sandbox running.
+func TestSandboxKeyEgressPolicyWhoseRecordIsNotWritten(t *testing.T) {
+	ctx := context.Background()
+	var failing atomic.Bool
+	first, second, runner, cl := keyReplicas(t, nil, func(cl client.WithWatch) client.Client {
+		return interceptor.NewClient(cl, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if failing.Load() {
+					return errors.New("status update failed")
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		})
+	})
+	putEgressTemplate(t, cl)
+	sw := &fakeSwitcher{err: ErrEgressUnsupported}
+	second.egress = sw
+	key := issueKey(t, first, KeyBody{EgressPolicy: EgressLLMOnly})
+	for name, running := range map[string]bool{"pending": false, "running on another replica": true} {
+		t.Run(name, func(t *testing.T) {
+			var id string
+			sw.onSet = func(sandboxID string) {
+				id = sandboxID
+				if running {
+					if err := first.grants.MarkRunning(ctx, key.ID, id, grant.RunningUpdate{SandboxName: "pod-" + id}); err != nil {
+						t.Error(err)
+					}
+				}
+				failing.Store(true)
+			}
+			_, _, err := second.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl"})
+			failing.Store(false)
+			if err == nil && !running || len(runner.deleted) != 0 {
+				t.Fatalf("create = %v, deleted %v, want no Workload deleted", err, runner.deleted)
+			}
+			want := runtimev1alpha1.SandboxPending
+			if running {
+				want = runtimev1alpha1.SandboxRunning
+			}
+			ref, err := first.grants.Sandbox(ctx, key.ID, first.grants.OwnerRole(), id)
+			if err != nil || ref.State != want {
+				t.Fatalf("sandbox = %q, %v, want %s", ref.State, err, want)
+			}
+			if err := first.grants.EndSandbox(ctx, key.ID, id, "killed"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestAdoptedSandboxPastItsPendingTimeout checks that an adopted sandbox whose
+// pending timeout ends before or while its egress policy is confirmed is ended
+// as pending_timeout and is not marked running, and that one another replica
+// marked running is kept.
+func TestAdoptedSandboxPastItsPendingTimeout(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		sw      *fakeSwitcher
+		left    time.Duration
+		running bool
+	}{
+		"passed before the adoption": {sw: &fakeSwitcher{}, left: -time.Minute},
+		"passes while it is asked":   {sw: &fakeSwitcher{err: ErrEgressUnavailable}, left: 50 * time.Millisecond},
+		"running elsewhere":          {sw: &fakeSwitcher{}, left: -time.Minute, running: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plane, runner, cl := egressPlane(t, &fakeSwitcher{})
+			runner.started, runner.hold = make(chan struct{}), make(chan struct{})
+			key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl"})
+				done <- err
+			}()
+			awaitStarted(t, runner.started, done)
+			defer func() { close(runner.hold); <-done }()
+			pending := keySandbox(t, cl)
+			pending.PendingTimeoutSec = 60
+			pending.StartedAt = metav1.NewTime(time.Now().Add(tc.left - time.Minute))
+			if tc.running {
+				if err := plane.grants.MarkRunning(ctx, key.ID, pending.ID, grant.RunningUpdate{SandboxName: "pod-" + pending.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			observed := &fakeRunner{observed: WorkloadRunning}
+			other := New(Options{Grants: plane.grants, Runner: observed, Namespace: "agent-sandbox-system", Egress: tc.sw})
+			other.egressWait, other.egressPoll = time.Minute, time.Millisecond
+			if err := other.PromotePending(ctx, key.ID, pending); err != nil {
+				t.Fatal(err)
+			}
+			for other.confirmsEgress(pending.ID) {
+				time.Sleep(time.Millisecond)
+			}
+			ref := keySandbox(t, cl)
+			if tc.running {
+				if ref.State != runtimev1alpha1.SandboxRunning || len(observed.deleted) != 0 {
+					t.Fatalf("state = %q, deleted = %v, want it running", ref.State, observed.deleted)
+				}
+				return
+			}
+			if ref.State != runtimev1alpha1.SandboxEnded || !strings.HasPrefix(ref.EndReason, "pending_timeout") || !slices.Contains(observed.deleted, ref.ID) {
+				t.Fatalf("state = %q, reason %q, deleted = %v, want pending_timeout", ref.State, ref.EndReason, observed.deleted)
 			}
 		})
 	}
