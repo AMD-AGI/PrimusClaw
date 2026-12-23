@@ -645,6 +645,8 @@ func TestSandboxKeyDefaultTTL(t *testing.T) {
 		p.Owners["u-2"] = quota(seconds)
 		return p
 	}
+	unlimited := samplePolicy()
+	unlimited.Owners["u-8"] = quota(0)
 	section := samplePolicy()
 	section.Workspaces = map[string]grant.WorkspaceQuotas{"lab": {Owners: map[string]grant.OwnerQuota{"u-2": quota(48 * hour)}}}
 	for name, tc := range map[string]struct {
@@ -659,7 +661,7 @@ func TestSandboxKeyDefaultTTL(t *testing.T) {
 		"a lifetime of 23 hours":                  {withOwner(23 * hour), "ak-bob", 0, 24 * hour},
 		"a lifetime one second longer":            {withOwner(23*hour + 1), "ak-bob", 0, 24*hour + 1},
 		"a lifetime past the limit of a key":      {withOwner(math.MaxInt64), "ak-bob", 0, 30 * 24 * hour},
-		"an unlimited lifetime":                   {withOwner(0), "ak-bob", 0, 24 * hour},
+		"a system-admin without a lifetime limit": {unlimited, "ak-admin", 0, 73 * hour},
 		"a longer lifetime in the workspace only": {section, "ak-bob", 0, 49 * hour},
 	} {
 		t.Run(name, func(t *testing.T) {
