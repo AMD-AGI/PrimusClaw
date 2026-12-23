@@ -40,11 +40,7 @@ class Terminal extends Script {
   }
 }
 
-async function attached(
-  w: RemoteWorld,
-  lang: "en" | "zh" = "en",
-  script = new Terminal(),
-): Promise<string> {
+async function attached(w: RemoteWorld, lang: "en" | "zh" = "en", script = new Terminal()): Promise<string> {
   w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: typingCaps(w) });
   w.server.onCommand = script.hook;
   await press(w, await agentsCard(w), CONNECT[lang]);
@@ -82,7 +78,12 @@ test("/stop keeps reading the message the terminal already has: it is not said w
     const { sid, prompts } = await twoSent(w);
     await w.send("/stop");
     await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
-    assert.ok(!w.said().join("\n").includes(en.queueDropped({ n: 1 }).trim()));
+    assert.ok(
+      !w
+        .said()
+        .join("\n")
+        .includes(en.queueDropped({ n: 1 }).trim()),
+    );
     await end(w, sid, prompts[0] as FakeCommand, "cancelled");
     await w.server.say(sid, "Second answered.");
     await end(w, sid, prompts[1] as FakeCommand);

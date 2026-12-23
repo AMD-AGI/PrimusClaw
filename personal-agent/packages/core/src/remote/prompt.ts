@@ -167,8 +167,13 @@ export class Prompts {
     if (reader) return; // (the turn in front ended while it was sent: its own turn is read already)
     if (!this.state.chats.isQueued(p.chatKey, queued)) return; // (a /stop or a detach meanwhile gave it up, and said so)
     if (source === "card") this.state.view(p.chatKey, state).draft = ""; // (taken: the card's box is empty again)
-    const typed = this.state.typesIntoTerminal(p.chatKey, state);
-    await this.say(p.to, (typed ? text.queuedTyped : text.queuedBehind)({ n: waiting + 1 }));
+    await this.say(p.to, this.queuedLine(p.chatKey, state, waiting + 1));
+  }
+
+  /** What a message sent behind the running turn is told: one for a terminal is not withdrawn by a stop once it has it. */
+  private queuedLine(chatKey: string, state: RemoteState, n: number): string {
+    const text = remoteAgentText.in(this.state.lang(chatKey));
+    return (this.state.typesIntoTerminal(chatKey, state) ? text.queuedTyped : text.queuedBehind)({ n });
   }
 
   /** The terminal is using the session: what is typed here is answered, never sent. */
