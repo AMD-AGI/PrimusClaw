@@ -53,6 +53,8 @@ export interface RemoteStep {
   readonly endsSeq: number | null;
   /** The ended prompt went into the turn of an earlier one (`folded`): the reply is that one's. */
   readonly folded: boolean;
+  /** The ended turn had other messages put into it (`whole_reply`): all its text is the reply, not only the last piece. */
+  readonly wholeReply: boolean;
   readonly stopReason: string;
   /** The session ended: the reason, "" when none was given. */
   readonly closed: string | null;
@@ -110,6 +112,7 @@ export const NOTHING: RemoteStep = Object.freeze({
   finished: false,
   endsSeq: null,
   folded: false,
+  wholeReply: false,
   stopReason: "",
   closed: null,
   rejected: null,
@@ -334,6 +337,7 @@ function turnEnd(payload: Json, _kind: string, errors: PublicErrors): RemoteStep
     finished: true,
     endsSeq: seqOf(payload["cmd_seq"]),
     folded: payload["folded"] === true,
+    wholeReply: payload["whole_reply"] === true,
     stopReason: reason,
     note: error ? figured(neutral(errors.publicReason(error, "remote_turn_end"), 300), payload) : null,
   });

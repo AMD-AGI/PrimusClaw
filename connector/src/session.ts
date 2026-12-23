@@ -577,7 +577,7 @@ export class Session {
         }
       } else if (u.type === "queued_taken") {
         const t = open.find((t) => t.pasted && !t.seen && echoOf(said, t.text));
-        if (t) this.takeInQueued(t, true, true);
+        if (t) this.takeInQueued(t, true);
       } else {
         this.personQueued = false;
         for (const t of open) if (!t.seen && t.queued) this.endTerminalTurn(t, "error", "terminal_input_withdrawn");
@@ -589,7 +589,7 @@ export class Session {
       // The message typed for the phone comes back as the terminal's own prompt: it is that turn's start, not news.
       const echoed = open.find((t) => t.pasted && !t.seen && echoOf(said, t.text));
       if (echoed) {
-        if (echoed.queued) return this.takeInQueued(echoed, false, false);
+        if (echoed.queued) return this.takeInQueued(echoed, false);
         this.personQueued = false;   // (submitted straight at a prompt: nothing was waiting in the queue)
         echoed.seen = true;
         echoed.own = true;
@@ -606,7 +606,7 @@ export class Session {
       // (several queued prompts can come out of Claude Code's queue as one: a queued message is in it, never its own turn)
       const joined = open.filter((t) => t.pasted && !t.seen && t.queued && wholeLinesOf(said, t.text));
       if (joined.length) {
-        for (const t of joined) this.takeInQueued(t, false, true);
+        for (const t of joined) this.takeInQueued(t, false);
         return;
       }
       // A prompt the terminal records after the Enter in words that do not match (a paste Claude Code recorded in a shape this
@@ -624,11 +624,12 @@ export class Session {
   }
 
   /**
-   * A message out of Claude Code's queue: into the running turn (`absorbed`), or as the prompt of the next one. `shared`: that
-   * turn may carry another message of the phone's already, which then gets the reply.
+   * A message out of Claude Code's queue: into the running turn (`absorbed`), or as a prompt of the next one (several queued
+   * come out together, each as a prompt of its own). Either way an earlier message of the phone's still open in that turn
+   * gets the reply (`folded`).
    */
-  private takeInQueued(t: TerminalTurn, absorbed: boolean, shared: boolean): void {
-    t.folded = shared && this.terminalTurns.some((o) => o !== t && !o.end && o.seen);
+  private takeInQueued(t: TerminalTurn, absorbed: boolean): void {
+    t.folded = this.terminalTurns.some((o) => o !== t && !o.end && o.seen);
     t.seen = true;
     t.absorbed = absorbed;
     t.own = t.behindOwn === true && !this.personQueued;
@@ -959,8 +960,10 @@ export class Session {
       const uncertain = turn.uncertain ? { input_unconfirmed: true } : {};
       const { stopReason, error } = turn.end;
       const folded = turn.folded ? { folded: true } : {};
+      // (its turn had other messages put into it: what the agent wrote before a tool call may be the answer to one of them)
+      const whole = !turn.folded && (turn.absorbed || this.terminalTurns.some((t) => t.folded)) ? { whole_reply: true } : {};
       this.audit("terminal_turn_end", { stop_reason: stopReason, ...(error ? { error } : {}), ...uncertain, cmd_id: turn.cmdId });
-      this.emit("turn_end", { stopReason, ...(error ? { error } : {}), ...uncertain, ...folded, cmd_id: turn.cmdId, cmd_seq: turn.cmdSeq });
+      this.emit("turn_end", { stopReason, ...(error ? { error } : {}), ...uncertain, ...folded, ...whole, cmd_id: turn.cmdId, cmd_seq: turn.cmdSeq });
     }
   }
 

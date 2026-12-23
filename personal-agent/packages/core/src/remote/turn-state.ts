@@ -20,6 +20,7 @@ export class RemoteTurnState {
   stopReason = "";
   ended = false;
   folded = false;
+  private wholeReply = false;
   closed: string | null = null;
   note: string | null = null;
   private toolSinceText = true;
@@ -46,11 +47,17 @@ export class RemoteTurnState {
       this.toolSinceText = true;
     }
     if (step.finished) this.end(step.stopReason, step.note);
-    if (step.folded) this.folded = true;
+    this.mark(step);
     if (step.closed !== null) this.closed = step.closed;
     // (the connector refused this turn's own prompt: no turn_end follows that)
     if (this.refusedOwn(step)) this.end("error", step.rejected?.reason ?? null);
     return step;
+  }
+
+  /** What a turn's end says of how its reply is told. */
+  private mark(step: RemoteStep): void {
+    if (step.folded) this.folded = true;
+    if (step.wholeReply) this.wholeReply = true;
   }
 
   /** A turn end that names another prompt than this turn's. */
@@ -71,8 +78,13 @@ export class RemoteTurnState {
     this.note = note;
   }
 
-  /** The agent's last piece of text, stripped. */
+  /** The agent's last piece of text, stripped; every piece, for a turn that says its whole text is the reply. */
   get answer(): string {
+    if (this.wholeReply)
+      return this.segments
+        .map((text) => pyStrip(text))
+        .filter(Boolean)
+        .join("\n\n");
     for (let i = this.segments.length - 1; i >= 0; i -= 1) {
       const text = pyStrip(this.segments[i] ?? "");
       if (text) return text;
@@ -88,6 +100,7 @@ export class RemoteTurnState {
     this.toolSinceText = true;
     this.ended = false;
     this.folded = false;
+    this.wholeReply = false;
     this.stopReason = "";
     this.note = null;
     return text;

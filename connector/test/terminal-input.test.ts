@@ -1099,6 +1099,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.ok(e1.seq < s.says("echo: two")!.seq && s.says("echo: two")!.seq < e2.seq);
     assert.ok(e2.seq < s.says("echo: three")!.seq && s.says("echo: three")!.seq < e3.seq);
     assert.deepEqual([e1, e2, e3].map((e) => e.data.folded), [undefined, undefined, undefined], "each had a turn of its own");
+    assert.deepEqual([e1, e2, e3].map((e) => e.data.whole_reply), [undefined, undefined, undefined]);
     assert.equal(s.h.claw.eventsOf(s.sid, "user_message_chunk").filter((e) => !e.data.replay && ["one", "two", "three"].includes(e.data.update.content.text)).length, 0, "no echo of the phone's own is news");
     assert.deepEqual(s.h.claw.eventsOf(s.sid, "terminal_input_queued").map((e) => e.data.cmd_seq), [], "none behind the first is said to wait");
   });
@@ -1115,6 +1116,20 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.deepEqual(queuedIn(s.t.transcript), ["again", "again"]);
     // (the reply went with the first: the two it took in say so)
     assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.folded), [undefined, true, true]);
+    assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.whole_reply), [true, undefined, undefined], "the whole of that turn is its reply");
+  });
+
+  test("queued messages that come out together as prompts of their own: one reply, the second's end has it and the third's is folded", async () => {
+    const s = await several(5_000, { FAKE_QUEUE: "together" });
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "two");
+    const three = s.h.prompt(s.sid, "three");
+    await s.queuedNow(2);
+    await s.endOf(three);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "end_turn", undefined], [three, "end_turn", undefined]]);
+    assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.folded), [undefined, undefined, true]);
+    assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.whole_reply), [undefined, true, undefined]);
+    assert.ok((await s.endOf(one)).seq < s.says("echo: two\nthree")!.seq);
   });
 
   test("a message behind that fails while the first still runs ends after it: a chat reading the first would pass over it", async () => {
@@ -1168,6 +1183,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.deepEqual(s.ends(), [[one, "cancelled", undefined], [two, "cancelled", undefined], [three, "cancelled", undefined]]);
     assert.equal(s.escCount(), 2);
     assert.ok(!s.says("echo: two\nthree"), "stopped before it answered");
+    assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.folded), [undefined, undefined, true], "they came out as one turn, two's");
   });
 
   test("/stop before a message behind was submitted: it is refused by name and never sent", async () => {
@@ -1247,6 +1263,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     await s.h.claw.until("that nothing was interrupted", () => s.rejected().length > 0, 8_000);
     const end = await s.endOf(one, 30_000);
     assert.deepEqual([end.data.stopReason, end.data.folded], ["end_turn", undefined], "the first of the phone's: the reply is its own");
+    assert.equal(end.data.whole_reply, true, "taken in midway: its answer may come before a later tool call");
     assert.equal(s.escCount(), 0);
     assert.ok(s.says("echo: one"));
   });
@@ -1263,6 +1280,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     s.h.start();
     await s.endOf(three);
     assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "error", "connector_restarted"], [three, "error", "connector_restarted"]]);
+    assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.folded), [undefined, undefined, true], "the first one left says it for both");
   });
 
   test("closing the session with several messages in flight ends every one of them", async () => {
@@ -1301,6 +1319,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     s.h.start();
     await s.endOf(three);
     assert.deepEqual(s.ends(), [one, two, three].map((q) => [q, "error", "connector_restarted"]));
+    assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.folded), [undefined, true, true]);
     await new Promise((r) => setTimeout(r, 1_500));
     assert.deepEqual(queuedIn(s.t.transcript), ["two", "three"], "not typed again");
   });

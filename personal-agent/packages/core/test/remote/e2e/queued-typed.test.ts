@@ -219,19 +219,82 @@ test("/stop the connector did not interrupt anything for: the chat says so, and 
     assert.equal(w.answer(), "Second answered.");
   }));
 
-test("a message a connector restart cut off in a terminal says to look there before sending it again", () =>
+test('a connector restart over three messages in a terminal is said once, with no "continue" and no "cut short"', () =>
   remoteWorld(async (w) => {
-    const { sid, prompts } = await twoSent(w);
-    for (const cmd of prompts)
+    const prompts: FakeCommand[] = [];
+    const script = new Terminal();
+    script.onPrompt = (_srv: FakeRemote, _sid: string, cmd: FakeCommand) => {
+      prompts.push(cmd);
+      return Promise.resolve();
+    };
+    const sid = await attached(w, "en", script);
+    for (const n of [0, 1, 2]) {
+      await w.send(`message ${String(n)}`);
+      await w.until(() => prompts.length === n + 1);
+    }
+    const before = w.said().length;
+    await w.server.emit(sid, "session_recovered", {
+      reason: "connector_restart",
+      interrupted: true,
+      continuing: false,
+    });
+    for (const [i, cmd] of prompts.entries())
       await w.server.emit(sid, "turn_end", {
         stopReason: "error",
         error: "connector_restarted",
+        ...(i > 0 ? { folded: true } : {}),
         cmd_id: cmd.cmd_id ?? null,
         cmd_seq: seqOf(w, cmd),
       });
     await w.idle();
-    assert.ok(
-      w.said().some((t) => t.includes(en.restartedTyped)),
-      w.said().join("\n"),
-    );
+    const after = w.said().slice(before);
+    const words = remoteText.in("en");
+    const told = after.filter((t) => t.includes("connector of"));
+    assert.equal(told.length, 1, after.join("\n---\n"));
+    assert.match(told[0] ?? "", /check the terminal before you send it again/);
+    assert.doesNotMatch(after.join("\n"), /continue|cut the last turn/);
+    const zh = remoteText.in("zh").recoveredTyped({ where: "w" });
+    assert.match(zh, /终端里可能还在执行，重发前先看终端/);
+    assert.doesNotMatch(zh, /继续|打断/);
+    assert.equal(after.filter((t) => t.includes(words.noTextOutput)).length, 0, after.join("\n"));
   }));
+
+test('a restart the follower hears of, in a terminal, asks for no "continue" either', () =>
+  remoteWorld(async (w) => {
+    const sid = await attached(w);
+    await w.server.emit(sid, "session_recovered", {
+      reason: "connector_restart",
+      interrupted: true,
+      continuing: false,
+    });
+    await w.until(() => w.said().some((t) => t.includes("check the terminal before you send it again")));
+    assert.doesNotMatch(w.said().join("\n"), /send "continue"/);
+  }));
+
+for (const streaming of [false, true]) {
+  test(`the answer to a message put into the running turn, written before a later tool call, is not lost (${streaming ? "streaming" : "progress message"})`, () =>
+    remoteWorld(
+      async (w) => {
+        const { sid, prompts } = await twoSent(w);
+        await w.server.say(sid, "17*23 = 391.");
+        await w.server.emit(sid, "tool_call", { update: { toolCallId: "t1", title: "echo step2" } });
+        await w.server.say(sid, "DONE-ONE");
+        await w.server.emit(sid, "turn_end", {
+          stopReason: "end_turn",
+          whole_reply: true,
+          cmd_id: prompts[0]?.cmd_id ?? null,
+          cmd_seq: seqOf(w, prompts[0] as FakeCommand),
+        });
+        await w.server.emit(sid, "turn_end", {
+          stopReason: "end_turn",
+          folded: true,
+          cmd_id: prompts[1]?.cmd_id ?? null,
+          cmd_seq: seqOf(w, prompts[1] as FakeCommand),
+        });
+        await w.idle();
+        assert.equal(w.answer(), "17*23 = 391.<br><br>DONE-ONE");
+        assert.equal(emptyEndings(w), 0, w.said().join("\n"));
+      },
+      { streaming },
+    ));
+}

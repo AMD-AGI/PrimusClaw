@@ -1020,15 +1020,16 @@ release version, and its `appVersion` stays `latest`.
   work in the terminal: it says that the message goes to the terminal.
 - Connector and personal agent, for a conversation typed into a tmux pane:
   - a message that went into the turn of an earlier one ends with `folded: true`, and the chat says nothing for it instead of
-    "no text output";
+    "no text output"; the turn that took it in ends with `whole_reply: true`, and the chat shows all of its text, so an
+    answer written before a later tool call is not lost;
   - `/stop` during an answer sends the part already written before the turn's end, so it no longer shows at the top of the
     next reply;
   - a `/stop` while the person at the terminal is using it interrupts nothing and no longer reports the submitted messages
     `cancelled`: they are followed to their ends, and the chat says nothing was interrupted
     (`terminal_not_interrupted`);
   - a second `/stop` before the stopped turn's end was read no longer drops the queued messages the chat said it keeps;
-  - after a connector restart the chat says the terminal may still be running the message: look there before sending it
-    again.
+  - after a connector restart the chat says once that the terminal may still be running what was sent: look there before
+    sending it again. It no longer says the turn was cut short, or to send "continue".
 - Known limits of the above: a Claw assistant task item does not report the instructions the terminal keeps after a `/stop`,
   and its end of a `folded` message carries no answer text of its own. With the connector offline, `/stop`, and leaving the
   session, still say the queued messages were dropped, although those the terminal already has run.

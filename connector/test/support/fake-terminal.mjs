@@ -20,6 +20,8 @@
  * `queued_command` attachment, answered in that turn), or else after that turn's end (`dequeue`, then a turn of its own as a
  * prompt with `promptSource: "queued"`), one turn per message.
  * FAKE_QUEUE=absorb-now: taken into the running turn 300 ms after it was queued, while the turn goes on.
+ * FAKE_QUEUE=together: after the running turn's end, everything queued comes out at once, each a prompt of its own, answered by
+ * one turn (Claude Code 2.1.355 after a turn that wrote text, measured).
  * FAKE_ESC_STOPS=1: an Esc while a turn runs stops it, as Claude Code 2.1.355 does (measured): no `turn_duration`, only the
  * `[Request interrupted by user]` note; what is queued starts at once as the next turn (all of it, one turn).
  * FAKE_ESC_LAG_MS: what a stopped turn leaves in the transcript is written this much after the Esc, as Claude Code writes it late:
@@ -172,11 +174,9 @@ function runTurn(text, ms) {
     line({ type: "system", subtype: "turn_duration", durationMs: ms });
     working = false;
     status(idleStatus);
-    const next = queue.shift();
-    if (next !== undefined) {
-      line({ type: "queue-operation", operation: "dequeue" });
-      return dequeued([next]);
-    }
+    const next = queue.splice(0, process.env.FAKE_QUEUE === "together" ? queue.length : 1);
+    for (const _ of next) line({ type: "queue-operation", operation: "dequeue" });
+    if (next.length) return dequeued(next);
     draw();
   }, ms);
 }

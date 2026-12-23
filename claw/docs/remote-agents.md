@@ -80,9 +80,12 @@ and its dropped prompts are not refused.
 
 A connector that types into a terminal adds `data.folded: true` to the `turn_end` of a message that went into the turn
 of an earlier message sent from there: the reply is that earlier one's, so a client shows nothing for this end rather
-than "no output". Its `cancel` may also send no key, when the turn running in the terminal is not the client's own: it
+than "no output". To the `turn_end` of the message whose turn took others in (or of one taken into a turn already
+running) it adds `data.whole_reply: true`: all the text of that turn is the reply, not only the last piece after its tool
+calls. After a restart of the connector, the messages typed behind the first one end `connector_restarted` with
+`folded: true` too: the first one's end says it for all. Its `cancel` may also send no key, when the turn running in the terminal is not the client's own: it
 then answers `command_rejected` with `data.type: "cancel"`, `data.reason: "terminal_not_interrupted"`, and the prompts
-already submitted there keep their own `turn_end`s. Claw stores and relays both as they are; a client that knows neither
+already submitted there keep their own `turn_end`s. Claw stores and relays these fields as they are; a client that knows none of them
 ignores them.
 
 A turn the agent takes by itself, with no prompt running (the agent answering a command it put in the background, once

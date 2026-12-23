@@ -171,6 +171,8 @@ ${p.quoted}`,
       `✅ Recovered: the connector of ${p.where} restarted; it is going on from where it stopped, and what was waiting for your approval comes back as a new card.`,
     recoveredInterrupted: (p: { where: string }) =>
       `✅ Recovered: the connector of ${p.where} restarted and cut the last turn short; the session is still there, send "continue" to have it go on.`,
+    recoveredTyped: (p: { where: string }) =>
+      `✅ Recovered: the connector of ${p.where} restarted and stopped following what you sent. The terminal may still be running it: check the terminal before you send it again.`,
     recovered: (p: { where: string }) =>
       `✅ Recovered: the connector of ${p.where} restarted; the session is connected again, just keep writing.`,
     back: "—— Back to the assistant ——",
@@ -378,6 +380,8 @@ ${p.quoted}`,
       `✅ 已恢复：${p.where} 的连接器重启过，正在从断点接着做；刚才等你批准的操作会重新发一张卡。`,
     recoveredInterrupted: (p) =>
       `✅ 已恢复：${p.where} 的连接器重启过，刚才那一轮被打断了；会话还在，发「继续」让它接着做。`,
+    recoveredTyped: (p) =>
+      `✅ 已恢复：${p.where} 的连接器重启过，发进终端的消息没能跟到结束。终端里可能还在执行，重发前先看终端。`,
     recovered: (p) => `✅ 已恢复：${p.where} 的连接器重启过，会话已重新接上，接着发消息就行。`,
     back: "—— 已回到助理 ——",
     leftRunning: "这一轮还在机器上接着跑，没有被打断；手机不再接收它的输出。",

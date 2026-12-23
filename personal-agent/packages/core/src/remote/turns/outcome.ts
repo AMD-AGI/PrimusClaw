@@ -29,7 +29,7 @@ export interface TurnEnd {
   readonly closed: string | null;
   /** The person asked to stop it. */
   readonly stopRequested: boolean;
-  /** The message went into the turn of an earlier one, which got the reply. */
+  /** An earlier message's end says what there is to say of this one: it went into that turn, or a restart cut both. */
   readonly folded?: boolean;
 }
 
@@ -63,9 +63,8 @@ async function notesOf(end: TurnEnd, say: EndSayers, told: string): Promise<stri
   const reason = end.stopReason;
   if (end.closed !== null) notes.push(await say.sessionEnded(end.closed));
   else if (reason === "error" && end.note === CONNECTOR_RESTARTED) {
-    // The connector restarted and ended this turn: the session is back and resumes with the next message.
-    const line = recoveredLine(say.label, say.host, say.lang, true, false);
-    notes.push(say.typed ? `${line}\n${remoteAgentText.in(say.lang).restartedTyped}` : line);
+    // The connector restarted and ended this turn: the session is back. Of several messages in a terminal, the first says so.
+    if (!end.folded) notes.push(recoveredLine(say.label, say.host, say.lang, true, false, say.typed));
   } else if (isStopReason(reason) && reason !== "cancelled") notes.push(stopNote(reason, say.lang));
   else if (!["end_turn", "cancelled", ""].includes(reason)) {
     if (end.note && isCode(end.note)) notes.push(await say.turnIncomplete(end.note));
@@ -79,7 +78,7 @@ function partsOf(end: TurnEnd, say: EndSayers, answer: string, tail: string, tol
   if (answer) return say.sign ? say.sign(answerParts(answer, say.lang)) : answerParts(answer, say.lang);
   // (the note alone says so: a session that closed under the turn did not finish it)
   if (told || end.note === NOT_DELIVERED || end.note === DELIVERY_UNCONFIRMED || end.closed !== null) return [];
-  // (an earlier message's turn took it in and got the reply: nothing to say of this one)
+  // (an earlier message's end says it: nothing to say of this one)
   if (end.folded === true && !tail) return [];
   if (end.stopRequested || end.stopReason === "cancelled") return [saidIn(say.lang, "stopped")];
   // (a turn that did not complete, or stopped at a limit, with no words: never "Done")

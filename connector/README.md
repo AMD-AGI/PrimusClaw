@@ -567,7 +567,10 @@ unwrapped, line breaks and every run of white space as one, one Unicode form); w
 terminal recorded a prompt after the message's Enter (and did not queue the message), that prompt is taken as the message's and its
 turn ends as any other, with `input_unconfirmed: true` on its `turn_end`. One Claude Code queued whose queue went back into the box (`popAll`, to be edited there) as
 `terminal_input_withdrawn`. A message that went into the turn of an earlier message of the phone's says `folded: true` on its
-`turn_end`: the reply is the earlier one's, and a client shows nothing for it rather than "no output". A
+`turn_end`: the reply is the earlier one's, and a client shows nothing for it rather than "no output". The `turn_end` of
+the message whose turn took others in, or of a message taken into a turn already running, says `whole_reply: true`: an
+answer to a message put in midway may be text written before a later tool call, so a client shows all of that turn's text,
+not only its last piece. A
 `cancel` presses Esc in the terminal, once, only for a turn of the phone's own: one its message started (submitted straight at a
 prompt), or one that took in from Claude Code's queue a message sent while such a turn ran (with nothing the person at the
 terminal queued in between). That stops the turn and ends the messages it had taken in as `cancelled`; what the agent had written
@@ -580,7 +583,8 @@ key is sent: every submitted message is followed to its own end, as the terminal
 takes it out again before the next message goes in; a message whose Enters did not submit it is taken out when it is refused. Either
 only while the box holds exactly that text and no question shows; anything else in the box is waited for. After a restart of
 the connector every message typed and not ended yet ends by name (`connector_restarted`), none typed again; the terminal may
-still be running those it has, so look at it before sending one again. A mode change is refused (`terminal_session`): the terminal keeps
+still be running those it has, so look at it before sending one again. Every end after the first says `folded: true`, so a chat
+says this once. A mode change is refused (`terminal_session`): the terminal keeps
 its own mode.
 
 **The terminal's own permission mode applies to what is typed.** The terminal's owner chose that mode, and a message from the phone

@@ -69,6 +69,10 @@ export class FollowControl {
       conversationFor: (reference) => this.ctx.conversationFor(reference),
       showPermission: (key, sid, request, to) => this.hooks.showPermission(key, sid, request, to),
       lang: () => this.state.lang(chatKey),
+      typed: () => {
+        const attached = this.state.attached(chatKey);
+        return attached !== null && this.state.typesIntoTerminal(chatKey, attached);
+      },
       direct: () => this.state.direct(chatKey),
       botName: this.ctx.settings.botName,
       describeEnd: (reason) => this.hooks.describeEnd(chatKey, attached.connectorId, reason),

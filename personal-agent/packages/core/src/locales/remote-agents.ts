@@ -95,8 +95,6 @@ export const remoteAgentText = defineCatalog({
     modesUnknown: "I do not know the agent's modes yet; they are known once the session has started.",
     nothingRunning: "Nothing is running.",
     stopping: "Stopping the agent.",
-    /** After `connector_restarted` of a message typed into a terminal. */
-    restartedTyped: "The terminal may still be running it: check the terminal before you send it again.",
     stopQueuedOffline:
       "That machine is offline. The stop is queued and the agent stops when it is back; I stopped watching. What it says after that reaches you here.",
     stoppedWatching:
@@ -268,7 +266,6 @@ export const remoteAgentText = defineCatalog({
     modesUnknown: "我还不知道这个 agent 有哪些模式；会话启动后就知道了。",
     nothingRunning: "现在没有在运行的任务。",
     stopping: "正在停止 agent。",
-    restartedTyped: "终端里可能还在执行，重发前先看终端。",
     stopQueuedOffline:
       "那台机器离线了。停止指令已排队，机器回来后 agent 就会停下；我先不跟了，之后它说的话会发到这里。",
     stoppedWatching:
