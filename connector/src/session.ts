@@ -126,6 +126,10 @@ const AGENT_TURN_UPDATES = new Set(["agent_message_chunk", "agent_thought_chunk"
 export const READ_ONLY_REASON = "read_only_live_session";
 /** Why a mode change or a decision for a conversation that is typed into in its terminal is refused: the terminal owns those. */
 export const TERMINAL_OWNS_REASON = "terminal_session";
+/** Why a `cancel` sent no Esc though a message submitted to the terminal is still to be handled there: the turn is not the phone's. */
+export const NOT_INTERRUPTED_REASON = "terminal_not_interrupted";
+/** How long a `cancel` waits for the transcript to show a message just submitted, or the mark of the turn it stopped. */
+const STOP_MARK_MS = 2_000;
 /** What a terminal that typed messages wait for is doing, as the queue notice says it. */
 const WAIT_WHY: Record<Exclude<Readiness, { ready: true }>["why"] | "other" | "unknown", string> = {
   typing: "terminal_typing", screen: "terminal_screen", copy_mode: "terminal_scrolled", gone: "terminal_gone", dialog: "terminal_dialog", other: "terminal_switched",
@@ -163,6 +167,10 @@ interface TerminalTurn {
   behindOwn?: boolean;
   /** Claude Code took it into a turn already running: its words are not the prompt that turn started with. */
   absorbed?: boolean;
+  /** It went into the turn of an earlier message of the phone's: its end says `folded`, as the reply is that message's. */
+  folded?: boolean;
+  /** A `cancel` pressed Esc on its turn: however its end then shows (the note, an idle terminal), it ends as `cancelled`. */
+  halting?: boolean;
   /** Claude Code queued it (it was submitted while a turn ran): it is taken in at that turn's next step, or once the turn ends. */
   queued?: boolean;
   /** The keys are being typed, Enter not yet gone (a question on the screen may hold it): the echo is not waited for yet. */
@@ -321,6 +329,8 @@ export class Session {
   /** A prompt the person at the terminal queued is (or may be) in Claude Code's queue: a turn taken from it may hold theirs. */
   private personQueued = false;
   private terminalPumping = false;
+  /** The `cancel`s of a typed conversation, one after another: a second never sends its Esc while the first one's turn is ending. */
+  private terminalCancels: Promise<void> = Promise.resolve();
   /** The box is being watched for a stopped message Claude Code may put back ({@link watchOwn}): nothing is typed meanwhile. */
   private takingBack: Promise<void> | null = null;
   /** Whether this session recorded once that its terminal's Claude Code version is not one measured for `busy` (it waits as before). */
@@ -569,7 +579,7 @@ export class Session {
         }
       } else if (u.type === "queued_taken") {
         const t = open.find((t) => t.pasted && !t.seen && echoOf(said, t.text));
-        if (t) this.takeInQueued(t, true);
+        if (t) this.takeInQueued(t, true, true);
       } else {
         this.personQueued = false;
         for (const t of open) if (!t.seen && t.queued) this.endTerminalTurn(t, "error", "terminal_input_withdrawn");
@@ -581,7 +591,7 @@ export class Session {
       // The message typed for the phone comes back as the terminal's own prompt: it is that turn's start, not news.
       const echoed = open.find((t) => t.pasted && !t.seen && echoOf(said, t.text));
       if (echoed) {
-        if (echoed.queued) return this.takeInQueued(echoed, false);
+        if (echoed.queued) return this.takeInQueued(echoed, false, false);
         this.personQueued = false;   // (submitted straight at a prompt: nothing was waiting in the queue)
         echoed.seen = true;
         echoed.own = true;
@@ -598,7 +608,7 @@ export class Session {
       // (several queued prompts can come out of Claude Code's queue as one: a queued message is in it, never its own turn)
       const joined = open.filter((t) => t.pasted && !t.seen && t.queued && wholeLinesOf(said, t.text));
       if (joined.length) {
-        for (const t of joined) this.takeInQueued(t, false);
+        for (const t of joined) this.takeInQueued(t, false, true);
         return;
       }
       // A prompt the terminal records after the Enter in words that do not match (a paste Claude Code recorded in a shape this
@@ -615,8 +625,12 @@ export class Session {
     this.emit(u.type, { ...data, ...(this.terminal ? {} : { read_only: true }), ...(replay && u.type !== "user_message_retracted" ? { replay: true } : {}) }, undefined, entryTime(u.at));
   }
 
-  /** A message out of Claude Code's queue: into the running turn (`absorbed`), or as the prompt of the next one. */
-  private takeInQueued(t: TerminalTurn, absorbed: boolean): void {
+  /**
+   * A message out of Claude Code's queue: into the running turn (`absorbed`), or as the prompt of the next one. `shared`: that
+   * turn may carry another message of the phone's already, which then gets the reply.
+   */
+  private takeInQueued(t: TerminalTurn, absorbed: boolean, shared: boolean): void {
+    t.folded = shared && this.terminalTurns.some((o) => o !== t && !o.end && o.seen);
     t.seen = true;
     t.absorbed = absorbed;
     t.own = t.behindOwn === true && !this.personQueued;
@@ -924,7 +938,7 @@ export class Session {
 
   private endTerminalTurn(turn: TerminalTurn, stopReason: string, error?: string): void {
     if (turn.end) return;
-    turn.end = { stopReason, ...(error ? { error } : {}) };
+    turn.end = error ? { stopReason, error } : { stopReason: turn.halting ? "cancelled" : stopReason };
     turn.done();
     this.flushTerminalTurns();
   }
@@ -946,8 +960,9 @@ export class Session {
       this.recordTerminalTurns();
       const uncertain = turn.uncertain ? { input_unconfirmed: true } : {};
       const { stopReason, error } = turn.end;
+      const folded = turn.folded ? { folded: true } : {};
       this.audit("terminal_turn_end", { stop_reason: stopReason, ...(error ? { error } : {}), ...uncertain, cmd_id: turn.cmdId });
-      this.emit("turn_end", { stopReason, ...(error ? { error } : {}), ...uncertain, cmd_id: turn.cmdId, cmd_seq: turn.cmdSeq });
+      this.emit("turn_end", { stopReason, ...(error ? { error } : {}), ...uncertain, ...folded, cmd_id: turn.cmdId, cmd_seq: turn.cmdSeq });
     }
   }
 
@@ -2003,48 +2018,15 @@ export class Session {
   /**
    * `cancel`: stop the turn, drop what was queued, answer every waiting permission request `cancelled`. Each prompt dropped
    * unrun is refused by name (`command_rejected`, reason `cancelled`, with its `cmd_id` and `cmd_seq`): it never gets a `turn_end`.
+   * A conversation typed into its terminal is stopped there instead ({@link cancelTerminal}).
    */
-  async cancel(): Promise<void> {
+  async cancel(cmdId: string | null = null): Promise<void> {
     if (this.readOnly && (this.terminal || this.terminalQueue.length)) {
       const queued = this.terminalQueue.length;
       this.dropTerminalQueue("cancelled");
-      // (what the terminal recorded since the last look decides what is running and what still waits in its queue)
-      for (const u of this.tail?.poll() ?? []) this.emitTranscript(u, false);
-      const open = this.terminalTurns.filter((t) => !t.end);
-      // Esc only for a turn the phone's message started itself, as the person at the terminal would stop it. Not while the message
-      // is still being put in (a question on the screen may be the person's, and Esc would deny it: the wait just ends, and any text
-      // already in the box stays there), nor while Claude Code holds it queued or took it into a turn already running (the turn is
-      // the person's: the phone stops following it, and the message, if still queued, is Claude Code's to run).
-      // (`own` is set only once the transcript shows it in a turn: by then it was submitted, whatever the typing still checks)
-      // One Esc, never two: a second right after it would pull the queued messages back into the box.
-      const interrupt = open.some((t) => t.seen && t.own === true);
-      // What ends here: the first (the turn a chat reads), whatever the stopped turn had taken in, and whatever was never submitted.
-      // A message in Claude Code's queue stays there and runs next (the Esc starts it at once): it is followed to its own end.
-      const submitted = (t: TerminalTurn) => t.seen || t.queued === true || t.entered === true;
-      const ended = open.filter((t, i) => i === 0 || (interrupt && t.seen) || !submitted(t));
-      // (never submitted, behind another: refused by name, before anything can type it; the pump sends no further key for it)
-      const unrun = ended.filter((t) => !submitted(t) && t !== open[0]);
-      for (const t of unrun) {
-        this.dropTerminalTurn(t);
-        this.rejectCommand("prompt", t.cmdId, "cancelled", t.cmdSeq);
-        this.emit("turn_end", { stopReason: "cancelled", cmd_id: t.cmdId, cmd_seq: t.cmdSeq });
-      }
-      // (the first one, still being typed: its Enter must not go while the Esc is on its way)
-      const unsent = open[0] && !submitted(open[0]) ? open[0] : null;
-      if (unsent) this.endTerminalTurn(unsent, "cancelled");
-      const term = this.terminal;
-      if (interrupt && term) await term.interrupt().catch(() => undefined);
-      this.audit("cancelled", { turn_running: open.length > 0, queued_dropped: queued + unrun.length, terminal: true, interrupted: interrupt, kept: open.length - ended.length });
-      // Stopped before any answer came, Claude Code puts the message back into its box (2.1.327): the phone asked to stop it, so it is
-      // taken out again, not left there to be read as someone typing (every later message would wait behind it). Set before the turn
-      // ends, so the next message waits for it: one with the same words must not be taken for the stopped one and cleared.
-      // (several that started one turn together come back as their lines; nothing comes back while others wait in the queue)
-      const prompts = ended.filter((t) => t.seen && !t.absorbed).map((t) => t.text);
-      const first = open[0];
-      if (interrupt && term && first && prompts.length && ended.length === open.length) this.watchOwn(term, prompts.join("\n"), first.cmdId, "stopped");
-      for (const t of ended) this.endTerminalTurn(t, "cancelled");
-      if (!open.length) this.emit("turn_end", { stopReason: "cancelled", cmd_id: null, cmd_seq: null });
-      return;
+      const stopped = this.terminalCancels.then(() => this.cancelTerminal(cmdId, queued));
+      this.terminalCancels = stopped.catch(() => undefined);
+      return stopped;
     }
     // A turn that may only answer still being readied (its mode switched, no session/prompt sent yet): the session/cancel below reaches
     // no turn, so it is told here that the user is present, and it never runs (`enterAnswerOnly`, `runTurnReady`).
@@ -2063,6 +2045,71 @@ export class Session {
     // A running turn ends with its own `turn_end` (stopReason cancelled, naming its prompt). With none running, say so once,
     // naming no prompt: it ended none.
     if (!wasRunning) this.emit("turn_end", { stopReason: "cancelled", cmd_id: null, cmd_seq: null });
+  }
+
+  /** What the terminal recorded since the last look, read now. */
+  private readTail(): void {
+    for (const u of this.tail?.poll() ?? []) this.emitTranscript(u, false);
+  }
+
+  /** Read the transcript until `done`, for {@link STOP_MARK_MS} at most. */
+  private async readTailUntil(done: () => boolean): Promise<void> {
+    const by = Date.now() + STOP_MARK_MS;
+    while (!done() && !this.closed && Date.now() < by) {
+      await sleep(50);
+      this.readTail();
+    }
+  }
+
+  /** The typed messages of a `cancel`; `queued`: how many not typed yet it has dropped already. */
+  private async cancelTerminal(cmdId: string | null, queued: number): Promise<void> {
+    // (what the terminal recorded since the last look decides what is running and what still waits in its queue)
+    this.readTail();
+    // (the first one submitted and not read back yet: whether it started a turn of its own is known in a moment)
+    const just = this.terminalTurns.find((t) => !t.end);
+    if (just?.entered && !just.seen && !just.queued) await this.readTailUntil(() => Boolean(just.seen || just.queued || just.end));
+    const open = this.terminalTurns.filter((t) => !t.end);
+    // Esc only for a turn the phone's message started itself, as the person at the terminal would stop it. Not while the message
+    // is still being put in (a question on the screen may be the person's, and Esc would deny it: the wait just ends, and any text
+    // already in the box stays there), nor while Claude Code holds it queued or took it into a turn already running (the turn is
+    // the person's).
+    // (`own` is set only once the transcript shows it in a turn: by then it was submitted, whatever the typing still checks)
+    // One Esc, never two: a second right after it would pull the queued messages back into the box.
+    const interrupt = open.some((t) => t.seen && t.own === true);
+    // What ends here: whatever was never submitted; with the Esc, the first (the turn a chat reads) and whatever the stopped turn
+    // had taken in. A message in Claude Code's queue stays there and runs next (the Esc starts it at once), and without the Esc
+    // every submitted one is still the terminal's to run: each of those is followed to its own end.
+    const submitted = (t: TerminalTurn) => t.seen || t.queued === true || t.entered === true;
+    const ended = open.filter((t, i) => !submitted(t) || (interrupt && (i === 0 || t.seen)));
+    // (never submitted, behind another: refused by name, before anything can type it; the pump sends no further key for it)
+    const unrun = ended.filter((t) => !submitted(t) && t !== open[0]);
+    for (const t of unrun) {
+      this.dropTerminalTurn(t);
+      this.rejectCommand("prompt", t.cmdId, "cancelled", t.cmdSeq);
+      this.emit("turn_end", { stopReason: "cancelled", cmd_id: t.cmdId, cmd_seq: t.cmdSeq });
+    }
+    // (the first one, still being typed: its Enter must not go while the Esc is on its way)
+    const unsent = open[0] && !submitted(open[0]) ? open[0] : null;
+    if (unsent) this.endTerminalTurn(unsent, "cancelled");
+    const kept = open.length - ended.length;
+    this.audit("cancelled", { turn_running: open.length > 0, queued_dropped: queued + unrun.length, terminal: true, interrupted: interrupt, kept });
+    if (!interrupt && kept) this.rejectCommand("cancel", cmdId, NOT_INTERRUPTED_REASON);
+    const term = this.terminal;
+    if (interrupt && term) {
+      for (const t of ended) t.halting = true;
+      await term.interrupt().catch(() => undefined);
+      // Stopped before any answer came, Claude Code puts the message back into its box (2.1.327): the phone asked to stop it, so it is
+      // taken out again, not left there to be read as someone typing (every later message would wait behind it). Set before the turn
+      // ends, so the next message waits for it: one with the same words must not be taken for the stopped one and cleared.
+      // (several that started one turn together come back as their lines; nothing comes back while others wait in the queue)
+      const prompts = ended.filter((t) => t.seen && !t.absorbed).map((t) => t.text);
+      const first = open[0];
+      if (first && prompts.length && !kept) this.watchOwn(term, prompts.join("\n"), first.cmdId, "stopped");
+      // (what the agent had written of its answer reaches the transcript with the mark of the stop: it goes out before the end)
+      await this.readTailUntil(() => ended.every((t) => t.end || !this.terminalTurns.includes(t)));
+    }
+    for (const t of ended) this.endTerminalTurn(t, "cancelled");
+    if (!open.length) this.emit("turn_end", { stopReason: "cancelled", cmd_id: null, cmd_seq: null });
   }
 
   // --- ending ----------------------------------------------------------------------------

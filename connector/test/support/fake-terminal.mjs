@@ -21,6 +21,8 @@
  * prompt with `promptSource: "queued"`), one turn per message.
  * FAKE_ESC_STOPS=1: an Esc while a turn runs stops it, as Claude Code 2.1.355 does (measured): no `turn_duration`, only the
  * `[Request interrupted by user]` note; what is queued starts at once as the next turn (all of it, one turn).
+ * FAKE_ESC_LAG_MS: what a stopped turn leaves in the transcript is written this much after the Esc, as Claude Code writes it late:
+ * with FAKE_ESC_PARTIAL=1 first the part of the answer written so far (`half: <prompt>`), then the note.
  * FAKE_BUSY_MS: a turn of its own runs from the start for this long (a prompt that is not the phone's; `esc to interrupt` below the
  * box, the row `busy`).
  * FAKE_DIALOG_FILE: an adversary. Once anything is typed or pasted (the first time only), a permission question is drawn under the box (the
@@ -176,8 +178,16 @@ function stop() {
   if (process.env.FAKE_ESC_STOPS !== "1" || !working || turnTimer === null) return;
   clearTimeout(turnTimer);
   turnTimer = null;
+  const text = turnText;
   turnText = null;
+  const lag = Number(process.env.FAKE_ESC_LAG_MS || "0");
+  if (lag > 0) return void setTimeout(() => { stopped(text); draw(); }, lag);
+  stopped(text);
+}
+
+function stopped(text) {
   working = false;
+  if (process.env.FAKE_ESC_PARTIAL === "1") line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `half: ${text}` }], stop_reason: null } });
   const next = queue.splice(0);
   for (const _ of next) line({ type: "queue-operation", operation: "dequeue" });
   line({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } });

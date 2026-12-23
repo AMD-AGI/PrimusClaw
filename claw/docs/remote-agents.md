@@ -78,6 +78,13 @@ Claw matches on `cmd_seq`: a `cmd_id` may be a client's `Idempotency-Key`, which
 events can change, and a number it never does. A connector from before this change sends neither in `turn_end`,
 and its dropped prompts are not refused.
 
+A connector that types into a terminal adds `data.folded: true` to the `turn_end` of a message that went into the turn
+of an earlier message sent from there: the reply is that earlier one's, so a client shows nothing for this end rather
+than "no output". Its `cancel` may also send no key, when the turn running in the terminal is not the client's own: it
+then answers `command_rejected` with `data.type: "cancel"`, `data.reason: "terminal_not_interrupted"`, and the prompts
+already submitted there keep their own `turn_end`s. Claw stores and relays both as they are; a client that knows neither
+ignores them.
+
 A turn the agent takes by itself, with no prompt running (the agent answering a command it put in the background, once
 that command finished), is streamed as any turn's updates are, and from connector 0.3.3 on it ends with a `turn_end`
 that names no prompt: `cmd_seq` and `cmd_id` `null`, `agent_initiated: true`, and `ended_by` (`result`: the usage the

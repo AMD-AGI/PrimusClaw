@@ -1098,6 +1098,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.ok(s.says("echo: one")!.seq < e1.seq);
     assert.ok(e1.seq < s.says("echo: two")!.seq && s.says("echo: two")!.seq < e2.seq);
     assert.ok(e2.seq < s.says("echo: three")!.seq && s.says("echo: three")!.seq < e3.seq);
+    assert.deepEqual([e1, e2, e3].map((e) => e.data.folded), [undefined, undefined, undefined], "each had a turn of its own");
     assert.equal(s.h.claw.eventsOf(s.sid, "user_message_chunk").filter((e) => !e.data.replay && ["one", "two", "three"].includes(e.data.update.content.text)).length, 0, "no echo of the phone's own is news");
     assert.deepEqual(s.h.claw.eventsOf(s.sid, "terminal_input_queued").map((e) => e.data.cmd_seq), [], "none behind the first is said to wait");
   });
@@ -1112,6 +1113,8 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     await new Promise((r) => setTimeout(r, 500));
     assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "end_turn", undefined], [three, "end_turn", undefined]]);
     assert.deepEqual(queuedIn(s.t.transcript), ["again", "again"]);
+    // (the reply went with the first: the two it took in say so)
+    assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.folded), [undefined, true, true]);
   });
 
   test("a message behind that fails while the first still runs ends after it: a chat reading the first would pass over it", async () => {
@@ -1201,7 +1204,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     assert.equal(s.escCount(), 0);
   });
 
-  test("/stop with two messages queued behind the person's turn: no Esc, the first stops being followed, the second keeps its own end", async () => {
+  test("/stop with two messages queued behind the person's turn: no Esc, neither is said cancelled, each keeps its own end and the phone is told nothing was interrupted", async () => {
     const s = await several(2_000, { FAKE_BUSY_MS: "8000" });
     await until("the person's turn running", () => s.screen().includes("esc to interrupt"));
     const one = s.h.prompt(s.sid, "one");
@@ -1209,12 +1212,67 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     await s.queuedNow(2);
     await new Promise((r) => setTimeout(r, 500));
     s.h.claw.issue("cancel", s.sid);
-    await s.endOf(one);
-    assert.deepEqual(s.ends(), [[one, "cancelled", undefined]]);
+    await s.h.claw.until("that nothing was interrupted", () => s.rejected().length > 0, 8_000);
+    assert.deepEqual(s.h.claw.eventsOf(s.sid, "command_rejected").map((e) => [e.data.type, e.data.reason]), [["cancel", "terminal_not_interrupted"]]);
+    assert.deepEqual(s.ends(), [], "still followed");
     await s.endOf(two, 30_000);
-    assert.deepEqual(s.ends(), [[one, "cancelled", undefined], [two, "end_turn", undefined]]);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "end_turn", undefined]]);
+    assert.ok(s.says("echo: one"));
     assert.ok(s.says("echo: two"));
     assert.equal(s.escCount(), 0);
+  });
+
+  test("/stop mid-answer: what the stopped turn had written goes out before its end, and a second /stop right behind sends no second Esc", async () => {
+    const s = await several(8_000, { FAKE_ESC_LAG_MS: "600", FAKE_ESC_PARTIAL: "1" });
+    const one = await s.first("one");
+    await new Promise((r) => setTimeout(r, 500));
+    s.h.claw.issue("cancel", s.sid);
+    s.h.claw.issue("cancel", s.sid);
+    const end = await s.endOf(one);
+    assert.equal(end.data.stopReason, "cancelled");
+    await s.h.claw.until("the half answer", () => s.says("half: one"));
+    assert.ok(s.says("half: one")!.seq < end.seq, "before the end of its turn");
+    await new Promise((r) => setTimeout(r, 1_000));
+    assert.equal(s.escCount(), 1);
+  });
+
+  test("/stop when the message was taken into the person's running turn: no Esc, and it ends with that turn", async () => {
+    const s = await several(2_000, { FAKE_BUSY_MS: "8000", FAKE_QUEUE: "absorb" });
+    await until("the person's turn running", () => s.screen().includes("esc to interrupt"));
+    const one = s.h.prompt(s.sid, "one");
+    await s.queuedNow(1);
+    await new Promise((r) => setTimeout(r, 500));
+    s.h.claw.issue("cancel", s.sid);
+    await s.h.claw.until("that nothing was interrupted", () => s.rejected().length > 0, 8_000);
+    const end = await s.endOf(one, 30_000);
+    assert.deepEqual([end.data.stopReason, end.data.folded], ["end_turn", undefined], "the first of the phone's: the reply is its own");
+    assert.equal(s.escCount(), 0);
+    assert.ok(s.says("echo: one"));
+  });
+
+  test("a restart after the first message's turn ended reports only the ones still to end", async () => {
+    const s = await several(5_000);
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "two");
+    const three = s.h.prompt(s.sid, "three");
+    await s.queuedNow(2);
+    await s.endOf(one);
+    await s.h.stop();
+    s.h.connect({ timing: { spectateMs: 20, spectateCheckMs: 60_000 } as never });
+    s.h.start();
+    await s.endOf(three);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "error", "connector_restarted"], [three, "error", "connector_restarted"]]);
+  });
+
+  test("closing the session with several messages in flight ends every one of them", async () => {
+    const s = await several(20_000);
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "two");
+    const three = s.h.prompt(s.sid, "three");
+    await s.queuedNow(2);
+    s.h.claw.issue("close", s.sid);
+    await s.endOf(three);
+    assert.deepEqual(s.ends(), [one, two, three].map((q) => [q, "error", "session_closed"]));
   });
 
   test("at most five wait behind the first", async () => {
@@ -1647,11 +1705,12 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     const one = h.prompt(sid, "queued one");
     await until("the message queued by Claude Code", () => queuedIn(t.transcript).includes("queued one"), 8_000);
     h.claw.issue("cancel", sid);
-    const end1 = await h.claw.until("the queued one's end", () => h.turnEnds(sid).find((e) => e.data.cmd_seq === one), 10_000);
-    assert.equal(end1.data.stopReason, "cancelled");
+    await h.claw.until("that nothing was interrupted", () => h.claw.eventsOf(sid, "command_rejected").find((e) => e.data.reason === "terminal_not_interrupted"), 10_000);
     assert.equal(fs.existsSync(escs), false, "no Esc into the person's turn");
-    // (the queued one is still Claude Code's to run: it runs once the person's turn ends, and the phone no longer follows it)
-    await until("the queued one run and done", () => typed(t.transcript).includes("queued one") && !t.tmux("capture-pane", "-p", "-t", "%0").includes("esc to interrupt"), 30_000);
+    // (the queued one is still Claude Code's to run: it runs once the person's turn ends, and the phone follows it to its end)
+    const end1 = await h.claw.until("the queued one's end", () => h.turnEnds(sid).find((e) => e.data.cmd_seq === one), 30_000);
+    assert.equal(end1.data.stopReason, "end_turn");
+    await until("the queued one done", () => typed(t.transcript).includes("queued one") && !t.tmux("capture-pane", "-p", "-t", "%0").includes("esc to interrupt"), 30_000);
     // A turn it started itself at an idle prompt (3 s of work): a cancel stops it with Esc, as before.
     const two = h.prompt(sid, "second");
     await until("its own turn running", () => typed(t.transcript).includes("second") && t.tmux("capture-pane", "-p", "-t", "%0").includes("esc to interrupt"), 15_000);

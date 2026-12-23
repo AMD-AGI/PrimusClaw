@@ -165,7 +165,7 @@ export class SessionManager {
         s.enqueuePrompt(this.withFiles(cmd.text, cmd), cmdId, handled, cmdSeqOf(cmd), mayRun, cmd.answer_only === true, cmd.park_permissions === true);
         return true;
       case "cancel":
-        await s.cancel();
+        await s.cancel(cmdId);
         return false;
       case "withdraw":
         s.withdraw();
