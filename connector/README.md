@@ -653,7 +653,8 @@ directory only you can enter).
   connector has not rewritten yet, is a time-out as well. A
   connector that is not running, not connected, paused, or a question no card can carry (a multi-select question, more than
   four answers) leaves the question to the terminal at once.
-- **Subagents.** A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
+- **Subagents.** In bypass mode a subagent's request is refused at once and goes nowhere else (see **Subagents in bypass mode**);
+  what follows is for the other modes. A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
   subagent in its hooks (`agent_id`), the card's notice names its type, and a subagent running in the background keeps its dialog
   on screen across the main conversation's turns. Claude Code draws that dialog only once the approval hook has exited (measured on
   2.1.354 and 2.1.355). So a subagent's `Bash` request from a terminal that is a tmux pane, with `terminal_answer` on, whose dialog
@@ -674,12 +675,24 @@ directory only you can enter).
   asking (auto, accept edits, bypass).
 - **Bypass mode.** `claude --dangerously-skip-permissions` (or shift+tab into `bypassPermissions`) asks about nothing except the few
   prompts that stay and block the session until someone answers: a safety check (an `rm -rf` on a variable that may be empty, for
-  one) and a multiple-choice question. Those are carded like any other (measured on 2.1.332: Claude Code raises
+  one) and a multiple-choice question. Those of the main conversation, and any question, are carded like any other (measured on 2.1.332: Claude Code raises
   `PermissionRequest` for both, with `permission_mode: "bypassPermissions"`, and honours the hook's yes, no or chosen answer), so a
   session nobody watches that stopped at one is not left waiting for a terminal nobody looks at. Claude Code blocks a safety-check
   dialog itself after about two minutes ("to avoid holding up an unattended session"; measured on 2.1.354 and 2.1.355 for the
   agents of a workflow, seen for a main conversation, not for a background agent), so that card is worth answering at once; when Claude Code does so, the card
   is withdrawn as no longer waiting (the `PostToolBatch` hook carries the denial). Codex's bypass mode (approval policy `never`) is still left alone.
+- **Subagents in bypass mode.** When the request is a subagent's (its hook carries an `agent_id`: an agent the Agent tool
+  started, or a workflow's) and the session is in `bypassPermissions`, the hook answers it itself with a refusal, at once:
+  no card, nothing sent to your chat, no dialog left in the terminal. A subagent has nobody to ask, and a dialog of an agent
+  the Agent tool started waits until somebody answers it. The agent is told that none of the call ran, to send its parts again as
+  separate calls, a removal in a call of its own with every path written out in full (no variables, command substitutions or
+  wildcards, no `bash -c`) and only for paths it created, to write
+  a script file that holds such a command with the `Write` tool, and otherwise to leave the step undone and say so
+  (measured on 2.1.355 for both kinds of agent: each got the refusal at once and went on; the dialog can flash
+  on the screen for the moment the hook takes to start). A question to a person (`AskUserQuestion`, leaving plan mode) is not
+  refused; every other request is, also one an `ask` rule of your own raises. A running connector records each refusal in `audit.jsonl` as `approval_refused_subagent` (conversation, tool and
+  agent, not the command), so they can be counted; without one the refusal is the same. The approval hooks do this, so it stops
+  with them (`hooks uninstall --approvals`, or `CLAW_APPROVAL_HOOKS=off`); `/approvals off` in the chat does not change it.
 - **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
   seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
   been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer

@@ -23,6 +23,9 @@
  * the setting off, another tool) the hook is held as for any other, and the request says `terminal_asks: "after_answer"`: the
  * terminal asks only once the card is answered or its time is up. A request a subagent raised names its type (`asked_by`).
  *
+ * In bypass mode a subagent's request does not get here: the hook refuses it itself (approval-skip.ts, `refusedAtOnce`) and only
+ * says so, for the audit ({@link ApprovalBroker.refused}). A question to a person is not one of those.
+ *
  * An answer given at the terminal is also seen on its screen. While a `Bash` request of Claude Code's with a known pane is pending,
  * the pane is read every 2 s: once its prompt has been seen there and then two reads at least a second apart show the input box and
  * no dialog, or the next dialog of the same queue (`1 of 2`, then another request's at `2 of 2`), the request is over (`moved_on`)
@@ -707,6 +710,12 @@ export class ApprovalBroker {
       ? { req: { tool: "Bash", input: e.tool_input, agentType: agentId ? (e.agent_type ?? null) : null, sub: agentId !== null }, pane: lookup, spot } : null;
     const askedBy = agentId && e.agent_type ? oneLine(redactText(e.agent_type).text, ASKED_BY_MAX) : "";
     return this.put({ agent, configDir, ref: e.session_id, cwd: e.cwd, tool: e.tool_name, input: canon(e.tool_input), toolUseId: null, agentId, askedBy, screen, mapping, askedAt, waitMs: this.d.ttlMs }, once, () => done);
+  }
+
+  /** The hook refused a subagent's request itself (approval-skip.ts): recorded, to be counted. */
+  refused(raw: Record<string, unknown>): void {
+    const text = (v: unknown) => (typeof v === "string" ? oneLine(v, 128) : undefined);
+    this.d.audit("approval_refused_subagent", { ref: text(raw.session_id), tool: text(raw.tool_name), agent_id: text(raw.agent_id), agent_type: text(raw.agent_type) });
   }
 
   /**
@@ -1437,6 +1446,7 @@ export async function serveApprovals(stateDir: string, broker: ApprovalBroker, c
         sock.end();
         return;
       }
+      if (msg.type === "refused") { broker.refused(event); sock.end(); return; }
       if (msg.type !== "ask") { sock.destroy(); return; }
       const onReply = (r: ConnectorReply) => {
         gone = null;
