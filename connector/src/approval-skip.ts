@@ -73,15 +73,15 @@ export function refusedAtOnce(event: Record<string, unknown>): boolean {
 }
 
 /**
- * What the refused agent reads. It is no way around the check: a removal with its paths written out is the form Claude Code can check
- * (and lets through by itself), and everything else that needed a person stays undone.
+ * What the refused agent reads: the step that needs a person stays undone, and what may be sent again. It is an instruction, not a
+ * lock: in bypass mode Claude Code itself runs a removal whose paths are written out without asking anybody.
  */
 export const SUBAGENT_REFUSAL = "Claude Code wants a person to confirm this call, and a subagent has nobody to ask, so it was refused at once "
-  + "and none of it ran. If a person has to decide this, stop: leave the step undone and say so in your result. If the call was only hard to "
-  + "check, make it plain: send its parts as separate calls, and a removal in a call of its own, without `bash -c`, with every path written "
-  + "out in full (no variables, command substitutions or wildcards) and only for paths you created yourself. If it only writes a script "
-  + "file, write that file with the Write tool. Never do what was refused by running a script, or with another command or language. If a "
-  + "call is refused again, leave that step undone and say so in your result.";
+  + "and none of it ran. The step that needs a person stays undone: say so in your result, so that a person can decide it. You may send again: "
+  + "the other parts of the call, each as a call of its own (each is checked again, and one that is refused too stays undone); a script file "
+  + "the call was only writing, with the Write tool, but do not run it to do what was refused; and a removal of nothing but what you created "
+  + "yourself in this task, in a call of its own, without `bash -c`, with every path written out in full (no variables, command substitutions "
+  + "or wildcards). Never do what was refused in another way (a script, another command or language), and do not send it a third time.";
 
 /**
  * How Claude Code begins the result of a call it denied by itself because nobody answered its safety-check dialog (measured on 2.1.354

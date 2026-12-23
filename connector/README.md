@@ -684,15 +684,15 @@ directory only you can enter).
 - **Subagents in bypass mode.** When the request is a subagent's (its hook carries an `agent_id`: an agent the Agent tool
   started, or a workflow's) and the session is in `bypassPermissions`, the hook answers it itself with a refusal, at once:
   no card, nothing sent to your chat, no dialog left in the terminal. A subagent has nobody to ask, and a dialog of an agent
-  the Agent tool started waits until somebody answers it. The agent is told that none of the call ran and that a step a
-  person has to decide stays undone. A call that was only hard to check it may send again in the form Claude Code can check:
-  the parts as separate calls, a removal in a call of its own with every path written out in full (no variables, command
-  substitutions or wildcards, no `bash -c`) and only for paths it created, and a script file written with the `Write` tool.
-  It is told not to do what was refused by running a script or with another command or language, and to stop when a call is
-  refused again. This is an instruction to the agent, not a lock: in bypass mode Claude Code runs a call it can check
-  without asking. (Measured on 2.1.355 for both kinds of agent: each got the refusal at once and went on; the dialog can
-  flash on the screen for the moment the hook takes to start.) A question to a person (`AskUserQuestion`, leaving plan mode)
-  is not refused; every other request is, also one an `ask` rule of your own raises. A running connector records each
+  the Agent tool started waits until somebody answers it. The agent is told that none of the call ran and that the step that
+  needs a person stays undone and is reported, so that a person can decide it. It may send again the other parts of the
+  call, each as a call of its own (each is checked again), a script file the call was only writing, with the `Write` tool,
+  and a removal of nothing but what it created itself in this task, in a call of its own with every path written out in full
+  (no variables, command substitutions or wildcards, no `bash -c`). It is told never to do what was refused in another way.
+  This is an instruction to the agent, not a lock: in bypass mode Claude Code runs a removal whose paths are written out
+  without asking anybody. (Measured on 2.1.355 for both kinds of agent: each got the refusal at once and went on; the dialog
+  can flash on the screen for the moment the hook takes to start.) A question to a person (`AskUserQuestion`, leaving plan
+  mode) is not refused; every other request is, also one an `ask` rule of your own raises. A running connector records each
   refusal in `audit.jsonl` as `approval_refused_subagent` (conversation, tool and agent, not the command), so they can be
   counted; without one the refusal is the same. The approval hooks do this, so it stops with them (`hooks uninstall
   --approvals`, or `CLAW_APPROVAL_HOOKS=off`); `/approvals off` in the chat does not change it.
