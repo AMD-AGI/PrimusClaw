@@ -54,6 +54,8 @@
  * (`[Pasted text #n +k lines]`, not expanded): a prompt recorded in words the connector cannot compare with what it pasted.
  * FAKE_ESC_REWIND=1: an Esc while a turn of the phone's prompt runs, before its answer is written, stops it and puts the prompt back
  * into the box as it was submitted (a long paste as its `[Pasted text #n +k lines]`), as Claude Code 2.1.327 does (measured); nothing more is written for that turn.
+ * FAKE_ENTER_LAG_MS: once, on the first Enter in the box, it reads and draws nothing for this long (a Claude Code busy with something
+ * else), then handles all that came.
  * FAKE_ENTER_IGNORE=n: the first n Enters in the box are dropped (a Claude Code that lost the key): the text stays in the box.
  * FAKE_RECORD_LAG_MS: a submitted prompt is recorded in the transcript this much later (a busy Claude Code writing late); the turn
  * starts at once (the row says `busy`).
@@ -143,6 +145,7 @@ function takeIn() {
 
 /** A turn that answers `text` (null: one that is not the phone's), ending after workMs, and what was queued meanwhile. */
 let enterIgnored = 0;
+let enterLagMs = Number(process.env.FAKE_ENTER_LAG_MS || "0");
 let turnTimer = null;
 let turnText = null;
 /** Esc stops the running turn of a prompt before its answer, and the prompt goes back into the box (FAKE_ESC_REWIND=1). */
@@ -233,6 +236,10 @@ process.stdout.write("\x1b[?2004h");
 process.stdin.setEncoding("utf8");
 const showDialog = () => { dialog = true; dialogShown = true; selected = 0; };
 process.stdin.on("data", (chunk) => {
+  if (enterLagMs > 0 && !pasting && chunk.endsWith("\r")) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, enterLagMs);
+    enterLagMs = 0;
+  }
   if (process.env.FAKE_DIALOG_ON_KEY === "1" && !dialogShown) showDialog();
   if (process.env.FAKE_DIALOG_AT_ENTER === "1" && !dialogShown && !pasting && chunk.includes("\r")) showDialog();
   pending += chunk;

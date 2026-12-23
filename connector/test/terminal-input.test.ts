@@ -591,10 +591,28 @@ describe("typing into a terminal, through a real tmux", { skip: NO_TMUX }, () =>
     assert.ok(!h.audit().some((a) => a.kind === "terminal_own_text_cleared"));
   });
 
-  test("a message refused with its text left in the box (its Enter lost) is taken out at once, so the next one goes in, never held as someone typing; the same words typed by the person later are theirs", async () => {
+  test("a terminal that takes the Enter 5 s late: the message is waited for, never said to have failed while it runs", async () => {
     const work = tmpdir("cc-work-");
     const h = await Harness.create({
       work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
+      attach: { tmux: "tmux", sessions: [{ sessionId: REF, cwd: work, title: "In the terminal", updatedAt: "2026-11-07T10:00:00.000Z" }] },
+    });
+    hs.push(h);
+    const t = terminal(work, h.attachDir, 300, { FAKE_ENTER_LAG_MS: "5000" });
+    h.setLive([{ pid: t.pid, sessionId: REF, status: "idle", cwd: work }]);
+    await until("an empty box", () => inputBox(t.tmux("capture-pane", "-p", "-e", "-t", "%0")) === "empty");
+    const sid = await h.attach(REF);
+    const one = h.prompt(sid, "from the phone");
+    const end = await h.claw.until("the turn's end", () => h.turnEnds(sid).find((e) => e.data.cmd_seq === one), 25_000);
+    assert.deepEqual([end.data.stopReason, end.data.error], ["end_turn", undefined]);
+    assert.deepEqual(typed(t.transcript), ["from the phone"], "submitted once");
+    assert.deepEqual(h.claw.eventsOf(sid, "command_rejected"), []);
+  });
+
+  test("a message refused with its text left in the box (its Enter lost) is taken out at once, so the next one goes in, never held as someone typing; the same words typed by the person later are theirs", async () => {
+    const work = tmpdir("cc-work-");
+    const h = await Harness.create({
+      work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000, terminalShowMs: 4_000 } as never,
       attach: { tmux: "tmux", sessions: [{ sessionId: REF, cwd: work, title: "In the terminal", updatedAt: "2026-11-07T10:00:00.000Z" }] },
     });
     hs.push(h);

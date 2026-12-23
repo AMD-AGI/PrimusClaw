@@ -636,7 +636,8 @@ function heldExactly(lines: string[], widths: number[], boxWidth: number, text: 
 /**
  * How long the box is watched for the pasted text, from the paste. A Claude Code that is busy (a large conversation, several background
  * agents, a queued notification being taken in) can draw a paste late: the text is in its input but not yet on the screen. Read every
- * 100 ms up to ECHO_SLOW_MS, then every 250 ms; the person on the phone is told at ECHO_SLOW_MS that the message waits.
+ * 100 ms up to ECHO_SLOW_MS, then every 250 ms; the person on the phone is told at ECHO_SLOW_MS that the message waits. The Enter has
+ * as long, from the first one.
  */
 export const ECHO_WAIT_MS = 20_000;
 export const ECHO_SLOW_MS = 3_000;
@@ -783,6 +784,8 @@ export class TerminalInput {
     if (!text) throw new Error("nothing to type");
     let told = false;
     let declined = 0;
+    let enteredAt = 0;
+    let slow = false;
     let pasted = false;
     // A message no longer wanted (cancelled, closed, the terminal switched) gets no further key but one: its own text, if the box holds
     // exactly that and no question shows, is taken out again (clearOwn). Asked before every key that would go to the terminal.
@@ -818,7 +821,7 @@ export class TerminalInput {
       await this.put(text, typings === 1 ? opts.onPaste : undefined);
       pasted = true;
       const at = Date.now();
-      let slow = false;
+      slow = false;
       let dialog = false;
       for (;;) {
         await stillWanted();
@@ -851,10 +854,19 @@ export class TerminalInput {
           // End and Enter in one write (SUBMIT_BYTES): the box takes them as "to the end, submit"; a question that came up after the read
           // above takes End as its last option, "No", and Enter chooses that. Never a "Yes".
           await this.tmux.run(["send-keys", "-t", this.ref.pane, "-H", ...SUBMIT_BYTES]);
-          // Submitted, or did a question take the keys? A box that still holds exactly the text, or a question on the screen, means the
-          // keys did not submit it: that is waited out and tried again.
-          await sleep(this.settleMs);
-          const after = await this.screen();
+          enteredAt ||= Date.now();
+          // Submitted, or did a question take the keys? A question on the screen is waited out, and the keys sent again. A box that still
+          // holds exactly the text is a key lost, or a busy terminal that has not read it yet: said to have failed, that message would run
+          // all the same. So each Enter is given time before the next, and the last one what is left of `echoWaitMs`.
+          const by = declined < MAX_TYPINGS ? Date.now() + Math.min(ECHO_SLOW_MS, this.echoWaitMs / (MAX_TYPINGS + 1)) : enteredAt + this.echoWaitMs;
+          let after: string;
+          for (;;) {
+            await sleep(this.settleMs);
+            after = await this.screen();
+            if (dialogInPlace(after) || enterGuard(after, text) !== null || opts.submitted?.() || Date.now() >= by) break;
+            await stillWanted();
+            if (!slow && Date.now() - enteredAt >= Math.min(ECHO_SLOW_MS, this.echoWaitMs)) { slow = true; opts.onSlow?.(); }
+          }
           if (dialogInPlace(after)) { if (++declined > MAX_TYPINGS) throw new TerminalNotSubmitted("a question took the Enter, again and again"); dialog = true; continue; }
           if (enterGuard(after, text) === null && !opts.submitted?.()) {
             // (given up with its text in the box, which was just read to hold exactly that: taken out, so that nothing reads it later as
