@@ -1035,7 +1035,7 @@ release version, and its `appVersion` stays `latest`.
 - Connector: a message typed into a busy terminal that took the Enter more than about 3 seconds late was reported
   `terminal_input_failed` although it ran, so sending it again ran it twice. The Enter now has as long as the pasted text has to
   show (20 seconds) before the message is said to have failed.
-- The entries above need connector 0.3.20 and the personal agent release with this entry; Claw needs nothing. Upgrade the
+- The entries above need connector 0.3.20 and personal agent 0.16.3; Claw needs nothing. Upgrade the
   personal agent first: with an older one, connector 0.3.20 leaves the chat saying "no text output" for a message that went
   into an earlier turn, and that `/stop` withdrew queued messages which still run. With an older connector the newer
   personal agent tells each message's end as before, except for its new line about a restart, said once per message.

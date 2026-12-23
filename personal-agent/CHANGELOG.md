@@ -15,16 +15,15 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
-## [Unreleased]
+## 0.16.3
 
-**Connector:** the entry about a conversation typed into a terminal needs connector 0.3.20; upgrade the personal agent before the
-connector (with an older one, the chat says that `/stop` withdrew messages which still run).
+A patch release over [0.16.2](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.2). It carries two changes: a chat attached to a conversation in a terminal follows messages that are typed there at once, without waiting for the running turn (#1125), and a notification for a person who has blocked the bot is dropped after one try (#1120). No plugin port (core's `src/plugins/`) changed and the store is unchanged.
 
-**Claw:** any release takes the new answer and stops retrying; reading `blocked` as a service notice's reason needs the Claw
-release with this entry (an older one records `no_chat`, and leaves a held notice `held`).
+**Connector:** `connector-v0.3.20` or newer for the first change; with an older one, messages wait for the running turn as before. Upgrade the personal agent before the connector: with connector 0.3.20 and an older personal agent, the chat says that `/stop` withdrew messages which still run.
 
-**Incompatible:** none. The exports only grow: core gains `isRecipientBlocked`, and `ServiceNoticeReleaseState` gains
-`"blocked"`, so code of your own that switches over it exhaustively needs a case for it.
+**Claw:** any release takes the new answer about a blocked bot and stops retrying. Reading `blocked` as a service notice's reason needs the first release after `claw-v0.7.12`; an older one records `no_chat`, and leaves a held notice `held`.
+
+**Incompatible:** none. The exports only grow: core gains `isRecipientBlocked`, and `ServiceNoticeReleaseState` gains `"blocked"`, so code of your own that switches over it exhaustively needs a case for it.
 
 ### Fixed
 
@@ -36,14 +35,14 @@ release with this entry (an older one records `no_chat`, and leaves a held notic
   - a message sent while the agent works is no longer answered with an offer to send `/stop`, and `/stop` no longer says that
     queued messages were withdrawn: it goes on reading those the terminal runs, and says so when nothing was interrupted
     because the person at the terminal is using it;
-  - a connector restart is told once, as "the terminal may still be running it", not as a turn cut short.
+  - a connector restart is told once, as "the terminal may still be running it", not as a turn cut short. (#1125)
 - `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent-teams`: a notification from Claw for a person who has
   blocked the bot (Teams answers `ConversationBlockedByUser`) is answered `410` with `{"status": "blocked"}` instead of
   `503`, so Claw drops it rather than sending it again for up to 24 hours. A copy of the same event is answered the same
   without another send; a new event is tried as usual. This is for `OUTBOUND_MODE=direct`, where the send's own answer is
-  Teams': through the outbound queue a notification counts as sent once it is queued, as before.
+  Teams': through the outbound queue a notification counts as sent once it is queued, as before. (#1120)
 - `@primusclaw/personal-agent`: with `OUTBOUND_MODE=direct`, notices held for a person who then blocked the bot are tried once
-  when they are due and not held again; Claw is told `blocked` for each service notice among them.
+  when they are due and not held again; Claw is told `blocked` for each service notice among them. (#1120)
 
 ## 0.16.2
 
