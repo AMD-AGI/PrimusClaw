@@ -1237,10 +1237,11 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   });
 
   test("/stop when the message was taken into the person's running turn: no Esc, and it ends with that turn", async () => {
-    const s = await several(2_000, { FAKE_BUSY_MS: "8000", FAKE_QUEUE: "absorb" });
+    const s = await several(2_000, { FAKE_BUSY_MS: "8000", FAKE_QUEUE: "absorb-now" });
     await until("the person's turn running", () => s.screen().includes("esc to interrupt"));
     const one = s.h.prompt(s.sid, "one");
     await s.queuedNow(1);
+    await until("taken into that turn", () => fs.readFileSync(s.t.transcript, "utf8").includes("queued_command"));
     await new Promise((r) => setTimeout(r, 500));
     s.h.claw.issue("cancel", s.sid);
     await s.h.claw.until("that nothing was interrupted", () => s.rejected().length > 0, 8_000);

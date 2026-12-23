@@ -329,8 +329,6 @@ export class Session {
   /** A prompt the person at the terminal queued is (or may be) in Claude Code's queue: a turn taken from it may hold theirs. */
   private personQueued = false;
   private terminalPumping = false;
-  /** The `cancel`s of a typed conversation, one after another: a second never sends its Esc while the first one's turn is ending. */
-  private terminalCancels: Promise<void> = Promise.resolve();
   /** The box is being watched for a stopped message Claude Code may put back ({@link watchOwn}): nothing is typed meanwhile. */
   private takingBack: Promise<void> | null = null;
   /** Whether this session recorded once that its terminal's Claude Code version is not one measured for `busy` (it waits as before). */
@@ -2024,9 +2022,7 @@ export class Session {
     if (this.readOnly && (this.terminal || this.terminalQueue.length)) {
       const queued = this.terminalQueue.length;
       this.dropTerminalQueue("cancelled");
-      const stopped = this.terminalCancels.then(() => this.cancelTerminal(cmdId, queued));
-      this.terminalCancels = stopped.catch(() => undefined);
-      return stopped;
+      return this.cancelTerminal(cmdId, queued);
     }
     // A turn that may only answer still being readied (its mode switched, no session/prompt sent yet): the session/cancel below reaches
     // no turn, so it is told here that the user is present, and it never runs (`enterAnswerOnly`, `runTurnReady`).
@@ -2069,6 +2065,8 @@ export class Session {
     const just = this.terminalTurns.find((t) => !t.end);
     if (just?.entered && !just.seen && !just.queued) await this.readTailUntil(() => Boolean(just.seen || just.queued || just.end));
     const open = this.terminalTurns.filter((t) => !t.end);
+    // (a `cancel` already stopping them, this one run ahead of the session's other commands: no second Esc, nothing more to say)
+    if (open.some((t) => t.halting)) return;
     // Esc only for a turn the phone's message started itself, as the person at the terminal would stop it. Not while the message
     // is still being put in (a question on the screen may be the person's, and Esc would deny it: the wait just ends, and any text
     // already in the box stays there), nor while Claude Code holds it queued or took it into a turn already running (the turn is

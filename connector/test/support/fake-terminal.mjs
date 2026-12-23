@@ -19,6 +19,7 @@
  * enqueue with its text at once; then, with FAKE_QUEUE=absorb, taken into the running turn (`remove` absorbed_mid_turn and a
  * `queued_command` attachment, answered in that turn), or else after that turn's end (`dequeue`, then a turn of its own as a
  * prompt with `promptSource: "queued"`), one turn per message.
+ * FAKE_QUEUE=absorb-now: taken into the running turn 300 ms after it was queued, while the turn goes on.
  * FAKE_ESC_STOPS=1: an Esc while a turn runs stops it, as Claude Code 2.1.355 does (measured): no `turn_duration`, only the
  * `[Request interrupted by user]` note; what is queued starts at once as the next turn (all of it, one turn).
  * FAKE_ESC_LAG_MS: what a stopped turn leaves in the transcript is written this much after the Esc, as Claude Code writes it late:
@@ -91,6 +92,7 @@ const QUESTION = {
   warning: "Dangerous rm operation on statically-unresolvable target: command substitution output", width: 100,
 };
 const queue = [];
+const takenIn = [];   // (FAKE_QUEUE=absorb-now: taken into the running turn, answered at its end)
 const footer = () => (mode === "none" ? "  ? for shortcuts" : mode === "default"
   ? "  \x1b[38;5;246m⏸ manual mode on · ? for shortcuts\x1b[39m"
   : `  \x1b[38;5;147m⏵⏵ ${INDICATOR[mode] ?? mode} on\x1b[38;5;246m (shift+tab to cycle)\x1b[39m          ◐ medium · /effort`);
@@ -125,6 +127,16 @@ function draw() {
   process.stdout.write(`\x1b[2J\x1b[H${queued}${working ? "✻ Working…" : "  ready"}\r\n${top}\r\n${box.join("\r\n")}\r\n${rule}\r\n${footer()}${working ? " · esc to interrupt" : ""}\r\n${question}`);
 }
 
+/** The oldest queued message goes into the running turn now, as at its next step. */
+function takeIn() {
+  const q = queue.shift();
+  if (q === undefined || !working) return;
+  takenIn.push(q);
+  line({ type: "queue-operation", operation: "remove", content: q, reason: "absorbed_mid_turn" });
+  line({ type: "attachment", attachment: { type: "queued_command", prompt: q, commandMode: "prompt" } });
+  draw();
+}
+
 /** A turn that answers `text` (null: one that is not the phone's), ending after workMs, and what was queued meanwhile. */
 let enterIgnored = 0;
 let turnTimer = null;
@@ -156,6 +168,7 @@ function runTurn(text, ms) {
         line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `echo: ${q}` }], stop_reason: "end_turn" } });
       }
     }
+    for (const q of takenIn.splice(0)) line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `echo: ${q}` }], stop_reason: "end_turn" } });
     line({ type: "system", subtype: "turn_duration", durationMs: ms });
     working = false;
     status(idleStatus);
@@ -275,6 +288,7 @@ process.stdin.on("data", (chunk) => {
         // (Claude Code queues it: taken at the running turn's next step, or once it ends)
         queue.push(buffer);
         line({ type: "queue-operation", operation: "enqueue", content: expand(buffer) });
+        if (process.env.FAKE_QUEUE === "absorb-now") setTimeout(takeIn, 300);
         buffer = "";
       }
       continue;
