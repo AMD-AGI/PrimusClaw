@@ -311,10 +311,10 @@ A sandbox key is a short-lived key for one task. An account issues it with its S
 | -------------- | -------- | --------------------------------------------------------------------------- |
 | `workspace`    | yes      | The only workspace the key creates sandboxes in                             |
 | `name`         | no       | Label: 1 to 63 letters, digits, `.`, `_` and `-`                            |
-| `ttlSeconds`   | no       | Lifetime, 1 to 2592000 (30 days). Default: one day, or the max sandbox lifetime of the account plus one hour when that is longer |
+| `ttlSeconds`   | no       | Lifetime, 1 to 2592000 (30 days). Default: the larger of one day and the max sandbox lifetime of the account in this workspace plus one hour, at most 30 days |
 | `mounts`       | no       | The directories the key may mount: `path`, and `mode` `ro` (default) or `rw` |
-| `maxSandboxes` | no       | Sandboxes the key holds at a time. Default: the quota of the account        |
-| `maxGpus`      | no       | GPUs the key holds at a time. Default: the quota of the account             |
+| `maxSandboxes` | no       | Sandboxes the key holds at a time. Default: the quota of the account in this workspace |
+| `maxGpus`      | no       | GPUs the key holds at a time. Default: the quota of the account in this workspace |
 | `egressPolicy` | no       | `llm-only` restricts the outbound traffic of every sandbox of the key; the key cannot open it |
 
 A key cannot be extended or changed. Its sandboxes end when it expires, so `ttlSeconds` covers the whole task.
