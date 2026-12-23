@@ -354,6 +354,7 @@ interface OutboxSummary { delivered: boolean; open: boolean; statuses: string[];
 export function stateFromOutbox(rows: OutboxSummary | undefined): { state: ServiceNoticeRecipientState; reason?: string } {
   if (!rows || rows.open) return { state: rows?.delivered ? "delivered" : "pending" };
   if (rows.delivered) return { state: "delivered" };
+  if (rows.statuses.includes("http_410_blocked")) return { state: "unreachable", reason: "blocked" };
   if (rows.statuses.includes("http_410")) return { state: "unreachable", reason: "no_chat" };
   if (rows.statuses.includes("subscription_gone")) return { state: "unreachable", reason: "subscription_disabled" };
   if (rows.quarantined) return { state: "failed", reason: "quarantined" };
@@ -476,28 +477,29 @@ export function registerServiceNoticeDeliveryHook(): void {
 }
 
 /**
- * The person's chat app sent a notice it held (quiet hours, a pause) from its own store, or muted it then: the person's state
- * moves on from `held`. Only `held` moves; the same report again is answered as done, so the app may repeat it. `not_found` for a
+ * The person's chat app sent a notice it held (quiet hours, a pause) from its own store, muted it then, or found itself
+ * blocked: the person's state moves on from `held`. Only `held` moves; the same report again is answered as done, so the app may repeat it. `not_found` for a
  * notice that is not the person's or no longer kept.
  */
 export async function releaseHeldNotice(
   userId: string, noticeId: string, to: ServiceNoticeReleaseState,
 ): Promise<{ outcome: "moved" | "already"; state: ServiceNoticeReleaseState } | { outcome: "not_found" } | { outcome: "not_held"; state: ServiceNoticeRecipientState }> {
+  const recorded = to === "blocked" ? { state: "unreachable", reason: "blocked" } : { state: to, reason: null };
   const row = (await db.query(
-    `UPDATE claw_service_notice_recipients r SET state = $3, reason = NULL, updated_at = NOW()
+    `UPDATE claw_service_notice_recipients r SET state = $3, reason = $4, updated_at = NOW()
        FROM claw_service_notices n
       WHERE r.notice_id = $1 AND r.user_id = $2 AND n.notice_id = r.notice_id AND n.expires_at > NOW() AND r.state = 'held'
       RETURNING r.state`,
-    [noticeId, userId, to],
+    [noticeId, userId, recorded.state, recorded.reason],
   )).rows[0];
   if (row) return { outcome: "moved", state: to };
   const now = (await db.query(
-    `SELECT r.state FROM claw_service_notice_recipients r JOIN claw_service_notices n ON n.notice_id = r.notice_id
+    `SELECT r.state, r.reason FROM claw_service_notice_recipients r JOIN claw_service_notices n ON n.notice_id = r.notice_id
       WHERE r.notice_id = $1 AND r.user_id = $2 AND n.expires_at > NOW()`,
     [noticeId, userId],
-  )).rows[0] as { state: ServiceNoticeRecipientState } | undefined;
+  )).rows[0] as { state: ServiceNoticeRecipientState; reason: string | null } | undefined;
   if (!now) return { outcome: "not_found" };
-  if (now.state === to) return { outcome: "already", state: to };
+  if (now.state === recorded.state && now.reason === recorded.reason) return { outcome: "already", state: to };
   return { outcome: "not_held", state: now.state };
 }
 

@@ -37,6 +37,10 @@ export class UndeliverableError extends Error {
     this.status = details.status ?? 0;
     this.code = details.code ?? "";
   }
+  /** The person has blocked the bot (core's `isRecipientBlocked`): told by the code, a 403 alone can be anything. */
+  get recipientBlocked(): boolean {
+    return this.code === "ConversationBlockedByUser";
+  }
 }
 
 /** A send that was not confirmed as delivered, as `ConnectorOutbox.publish` throws it: any retry its failure allows is over, the reason is in the error. */

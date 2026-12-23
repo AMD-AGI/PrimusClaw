@@ -15,6 +15,24 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## [Unreleased]
+
+**Claw:** any release takes the new answer and stops retrying; reading `blocked` as a service notice's reason needs the Claw
+release with this entry (an older one records `no_chat`, and leaves a held notice `held`).
+
+**Incompatible:** none. The exports only grow: core gains `isRecipientBlocked`, and `ServiceNoticeReleaseState` gains
+`"blocked"`, so code of your own that switches over it exhaustively needs a case for it.
+
+### Fixed
+
+- `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent-teams`: a notification from Claw for a person who has
+  blocked the bot (Teams answers `ConversationBlockedByUser`) is answered `410` with `{"status": "blocked"}` instead of
+  `503`, so Claw drops it rather than sending it again for up to 24 hours. A copy of the same event is answered the same
+  without another send; a new event is tried as usual. This is for `OUTBOUND_MODE=direct`, where the send's own answer is
+  Teams': through the outbound queue a notification counts as sent once it is queued, as before.
+- `@primusclaw/personal-agent`: with `OUTBOUND_MODE=direct`, notices held for a person who then blocked the bot are tried once
+  when they are due and not held again; Claw is told `blocked` for each service notice among them.
+
 ## 0.16.2
 
 A patch release over [0.16.1](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.1). It carries one change: the card of a permission request or question that a Claude Code subagent raised in a terminal names the subagent, and says so when the terminal asks only after the card (#1104). No plugin port (core's `src/plugins/`) changed and the store is unchanged.

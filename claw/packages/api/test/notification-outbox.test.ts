@@ -360,6 +360,21 @@ describe("notification outbox", { skip }, () => {
       assert.equal(after.failing_since, null, "recovery clears the outage clock");
     });
 
+    test("a run's end refused as blocked is tried once, not counted delivered, and runs no delivered hook", async () => {
+      await subscribe();
+      await seedRun({ sid: "s-blocked", tid: "t-blocked", trigger: "trg" });
+      assert.equal(await outbox.recordRunFinished({ sessionId: "s-blocked", taskIds: ["t-blocked"], outcome: "completed" }), 1);
+      const taken: string[] = [];
+      outbox.onDelivered(["run.completed"], async (row) => { taken.push(row.eventId); });
+      const blocked: Transport = async (req) => { sent.push(req); return { code: 410, status: "blocked" }; };
+      const run = () => outbox.deliverDue({ transport: blocked, resolve: pub, allowedHosts: new Set() });
+      assert.deepEqual(await run(), { delivered: 0, failed: 1 });
+      await makeDue();
+      assert.deepEqual(await run(), { delivered: 0, failed: 0 });
+      const r = (await rows())[0];
+      assert.deepEqual([sent.length, r.attempts, r.delivered_at, !!r.dropped_at, taken], [1, 1, null, true, []]);
+    });
+
     test("a 410 drops that event at once and is not a failure of the subscription, even past the disable age", async () => {
       const sub = await subscribe();
       const subRow = async () => (await q("SELECT enabled, auto_disabled, consecutive_failures, failing_since FROM claw_notification_subscriptions WHERE subscription_id = $1", [sub.id])).rows[0] as any;
