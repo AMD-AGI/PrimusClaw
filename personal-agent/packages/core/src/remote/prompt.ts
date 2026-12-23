@@ -139,7 +139,7 @@ export class Prompts {
       start: () => {
         const now = this.state.attached(p.chatKey);
         if (now?.sessionId !== sid) return false; // (the chat left that session meanwhile)
-        this.started(p, now, source, () => cmdSeq);
+        this.started(p, now, source, () => cmdSeq, this.state.typesIntoTerminal(p.chatKey, now));
         reader = this.state.chats.turns.get(p.chatKey);
         return true;
       },
@@ -266,7 +266,13 @@ export class Prompts {
     return failureText(error, this.ctx.errors, this.ctx.clock.epochMs() / 1000, this.state.lang(chatKey));
   }
 
-  private started(p: Prompt, state: RemoteState, source: SentFrom, cmdSeq?: () => number | undefined): void {
+  private started(
+    p: Prompt,
+    state: RemoteState,
+    source: SentFrom,
+    cmdSeq?: () => number | undefined,
+    behind = false,
+  ): void {
     this.ctx.remoteState.setRemoteTurn(p.chatKey, state.sessionId ?? "", true);
     const view = this.state.view(p.chatKey, state); // (every message that went to the session is what the card says was sent)
     view.sent = p.text;
@@ -281,6 +287,7 @@ export class Prompts {
       state,
       replyTo: p.messageId || undefined,
       cmdSeq,
+      behind,
     });
     this.board.touchStatus(p.chatKey, p.to, "working", undefined, true);
   }
@@ -329,19 +336,24 @@ export class Prompts {
       return true;
     }
     if (turn?.stopRequested === true) {
-      // asked before and the agent has not ended the turn: stop waiting for it (and for what waits behind it)
-      const line = this.state.typesIntoTerminal(chatKey, state)
-        ? this.keptLine(chatKey)
-        : this.droppedLine(chatKey, this.state.chats.dropQueued(chatKey));
-      this.runner.cancel(chatKey);
-      this.closeTurn(chatKey, state);
-      await this.say(to, saidIn(lang, "stoppedWatching") + line);
+      await this.stopWaiting(chatKey, state, to);
       return true;
     }
     if (turn) turn.stopRequested = true;
     else this.closeTurn(chatKey, state); // (nothing reads this turn: nothing would ever end it)
     await this.cancel(chatKey, key, state, to);
     return true;
+  }
+
+  /** Asked before and the agent has not ended the turn: stop waiting for it (and for what waits behind it). */
+  private async stopWaiting(chatKey: string, state: RemoteState, to: Conversation): Promise<void> {
+    // (in a terminal what was sent behind still runs: only this turn is let go of, and the next one's is read)
+    const typed = this.state.typesIntoTerminal(chatKey, state);
+    const line = typed ? this.keptLine(chatKey) : this.droppedLine(chatKey, this.state.chats.dropQueued(chatKey));
+    if (typed) this.runner.stopReading(chatKey);
+    else this.runner.cancel(chatKey);
+    this.closeTurn(chatKey, state);
+    await this.say(to, saidIn(this.state.lang(chatKey), "stoppedWatching") + line);
   }
 
   /** The Stop card's turn is still the one running for the chat, and the chat is still attached. */

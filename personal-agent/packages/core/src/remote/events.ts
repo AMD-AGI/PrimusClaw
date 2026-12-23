@@ -51,6 +51,8 @@ export interface RemoteStep {
   readonly finished: boolean;
   /** Claw's number of the prompt whose turn ended (a `turn_end` that names it), null when it does not say. */
   readonly endsSeq: number | null;
+  /** The ended prompt went into the turn of an earlier one (`folded`): the reply is that one's. */
+  readonly folded: boolean;
   readonly stopReason: string;
   /** The session ended: the reason, "" when none was given. */
   readonly closed: string | null;
@@ -107,6 +109,7 @@ export const NOTHING: RemoteStep = Object.freeze({
   started: false,
   finished: false,
   endsSeq: null,
+  folded: false,
   stopReason: "",
   closed: null,
   rejected: null,
@@ -330,6 +333,7 @@ function turnEnd(payload: Json, _kind: string, errors: PublicErrors): RemoteStep
   return remoteStep({
     finished: true,
     endsSeq: seqOf(payload["cmd_seq"]),
+    folded: payload["folded"] === true,
     stopReason: reason,
     note: error ? figured(neutral(errors.publicReason(error, "remote_turn_end"), 300), payload) : null,
   });

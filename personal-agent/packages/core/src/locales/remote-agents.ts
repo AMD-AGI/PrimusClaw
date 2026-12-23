@@ -33,9 +33,8 @@ export const remoteAgentText = defineCatalog({
     queuedRefused: (p: { reason: string }) => `A message you queued was not run on the machine: ${p.reason}`,
     /** `/stop` in a chat whose messages are typed into a terminal: what waits behind is not given up here (the connector says which it drops). */
     queuedKept: (p: { n: number }) =>
-      p.n === 1
-        ? " The message queued behind it is not withdrawn: if the terminal already has it, it still runs, so do not send it again. You will be told if it was not sent."
-        : ` The ${String(p.n)} messages queued behind it are not withdrawn: those the terminal already has still run, so do not send them again. You will be told of any that was not sent.`,
+      (p.n === 1 ? " The message queued behind it:" : ` The ${String(p.n)} messages queued behind it:`) +
+      " any stopped along with this turn is not handled; any still in the terminal's queue runs next; you will be told of any never typed in.",
     /** `queuedBehind` for a chat whose messages are typed into a terminal. `/stop` is not named: it would interrupt the work there. */
     queuedTyped: (p: { n: number }) =>
       p.n === 1
@@ -96,6 +95,8 @@ export const remoteAgentText = defineCatalog({
     modesUnknown: "I do not know the agent's modes yet; they are known once the session has started.",
     nothingRunning: "Nothing is running.",
     stopping: "Stopping the agent.",
+    /** After `connector_restarted` of a message typed into a terminal. */
+    restartedTyped: "The terminal may still be running it: check the terminal before you send it again.",
     stopQueuedOffline:
       "That machine is offline. The stop is queued and the agent stops when it is back; I stopped watching. What it says after that reaches you here.",
     stoppedWatching:
@@ -217,9 +218,8 @@ export const remoteAgentText = defineCatalog({
       p.n === 1 ? "排在后面的那条消息也一起撤回了。" : `排在后面的 ${String(p.n)} 条消息也一起撤回了。`,
     queuedRefused: (p) => `你排队的一条消息没有在机器上运行：${p.reason}`,
     queuedKept: (p) =>
-      p.n === 1
-        ? "排在后面的那条消息没有撤回：已经打进终端的话还会接着处理，不用重发；没打进去的话会另外告诉你。"
-        : `排在后面的 ${String(p.n)} 条消息没有撤回：已经打进终端的会接着处理，不用重发；没打进去的会另外告诉你。`,
+      (p.n === 1 ? "排在后面的那条消息：" : `排在后面的 ${String(p.n)} 条消息：`) +
+      "跟着这一轮一起停的不再处理，还在终端队列里的会接着处理，没打进去的会另外告诉你。",
     queuedTyped: (p) =>
       p.n === 1
         ? "收到。agent 还在处理你上一条消息，这条会接着送进终端。"
@@ -268,6 +268,7 @@ export const remoteAgentText = defineCatalog({
     modesUnknown: "我还不知道这个 agent 有哪些模式；会话启动后就知道了。",
     nothingRunning: "现在没有在运行的任务。",
     stopping: "正在停止 agent。",
+    restartedTyped: "终端里可能还在执行，重发前先看终端。",
     stopQueuedOffline:
       "那台机器离线了。停止指令已排队，机器回来后 agent 就会停下；我先不跟了，之后它说的话会发到这里。",
     stoppedWatching:

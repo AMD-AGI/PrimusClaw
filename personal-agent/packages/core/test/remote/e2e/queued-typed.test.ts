@@ -8,7 +8,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { remoteAgentText } from "../../../src/locales/remote-agents.js";
+import { remoteText } from "../../../src/locales/remote.js";
+import { turnText } from "../../../src/locales/turn.js";
 import { QUEUED_PROMPTS_MAX } from "../../../src/remote/chats.js";
+import { describe } from "../../../src/remote/connector/reasons.js";
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
 import { AAD, en } from "./helpers.js";
@@ -129,4 +132,86 @@ test("no message sent behind a turn in a terminal is answered with an offer to /
     }
     for (const cmd of prompts.slice()) await end(w, sid, cmd);
     await w.idle();
+  }));
+
+/** How often the chat was given a text that says nothing came: "no text output" or a bare "Done". */
+const emptyEndings = (w: RemoteWorld): number =>
+  w.said().filter((t) => t.includes(remoteText.in("en").noTextOutput) || t === turnText.in("en").doneShort).length;
+
+test("the end of a message an earlier one's turn took in (`folded`) says nothing: no 'no output', no message", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await twoSent(w);
+    await w.server.say(sid, "One reply for both.");
+    await end(w, sid, prompts[0] as FakeCommand);
+    await w.server.emit(sid, "turn_end", {
+      stopReason: "end_turn",
+      folded: true,
+      cmd_id: prompts[1]?.cmd_id ?? null,
+      cmd_seq: seqOf(w, prompts[1] as FakeCommand),
+    });
+    await w.idle();
+    assert.equal(w.answer(), "One reply for both.");
+    assert.equal(emptyEndings(w), 0, w.said().join("\n"));
+  }));
+
+test("a folded end that was stopped says nothing either", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await twoSent(w);
+    await w.send("/stop");
+    await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
+    await end(w, sid, prompts[0] as FakeCommand, "cancelled");
+    await w.server.emit(sid, "turn_end", {
+      stopReason: "cancelled",
+      folded: true,
+      cmd_id: prompts[1]?.cmd_id ?? null,
+      cmd_seq: seqOf(w, prompts[1] as FakeCommand),
+    });
+    await w.idle();
+    assert.equal(w.said().filter((t) => t === en.stopped).length, 1, w.said().join("\n"));
+  }));
+
+test("a second /stop before the stopped turn's end was read keeps reading the queued message, as it says", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await twoSent(w);
+    await w.send("/stop");
+    await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
+    await w.send("/stop");
+    await w.until(() => w.said().includes(en.stoppedWatching + en.queuedKept({ n: 1 })));
+    await end(w, sid, prompts[0] as FakeCommand, "cancelled");
+    await w.server.say(sid, "Second answered.");
+    await end(w, sid, prompts[1] as FakeCommand);
+    await w.idle();
+    assert.equal(w.answer(), "Second answered.");
+  }));
+
+test("/stop the connector did not interrupt anything for: the chat says so, and the turn is not told as stopped", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await twoSent(w);
+    await w.send("/stop");
+    await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
+    await w.server.emit(sid, "command_rejected", { type: "cancel", reason: "terminal_not_interrupted", cmd_id: "c-9" });
+    await w.until(() => w.said().includes(describe("terminal_not_interrupted", "en")));
+    await end(w, sid, prompts[0] as FakeCommand); // (no words of its own: still not "Stopped")
+    await w.server.say(sid, "Second answered.");
+    await end(w, sid, prompts[1] as FakeCommand);
+    await w.idle();
+    assert.ok(!w.said().includes(en.stopped), w.said().join("\n"));
+    assert.equal(w.answer(), "Second answered.");
+  }));
+
+test("a message a connector restart cut off in a terminal says to look there before sending it again", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await twoSent(w);
+    for (const cmd of prompts)
+      await w.server.emit(sid, "turn_end", {
+        stopReason: "error",
+        error: "connector_restarted",
+        cmd_id: cmd.cmd_id ?? null,
+        cmd_seq: seqOf(w, cmd),
+      });
+    await w.idle();
+    assert.ok(
+      w.said().some((t) => t.includes(en.restartedTyped)),
+      w.said().join("\n"),
+    );
   }));

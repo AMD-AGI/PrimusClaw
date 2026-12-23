@@ -29,6 +29,8 @@ export interface TurnEnd {
   readonly closed: string | null;
   /** The person asked to stop it. */
   readonly stopRequested: boolean;
+  /** The message went into the turn of an earlier one, which got the reply. */
+  readonly folded?: boolean;
 }
 
 /** What says a turn's end in words: the session's end, a connector's code, a raw error withheld. */
@@ -36,6 +38,8 @@ export interface EndSayers {
   readonly label: string;
   readonly host: string;
   readonly lang: Lang;
+  /** The chat's messages are typed into a terminal. */
+  readonly typed?: boolean;
   splitErrorTail(text: string): { readonly kept: string; readonly tail: string };
   /** Log the raw error of a failed call and return its reference. */
   withhold(error: string): string;
@@ -60,13 +64,26 @@ async function notesOf(end: TurnEnd, say: EndSayers, told: string): Promise<stri
   if (end.closed !== null) notes.push(await say.sessionEnded(end.closed));
   else if (reason === "error" && end.note === CONNECTOR_RESTARTED) {
     // The connector restarted and ended this turn: the session is back and resumes with the next message.
-    notes.push(recoveredLine(say.label, say.host, say.lang, true, false));
+    const line = recoveredLine(say.label, say.host, say.lang, true, false);
+    notes.push(say.typed ? `${line}\n${remoteAgentText.in(say.lang).restartedTyped}` : line);
   } else if (isStopReason(reason) && reason !== "cancelled") notes.push(stopNote(reason, say.lang));
   else if (!["end_turn", "cancelled", ""].includes(reason)) {
     if (end.note && isCode(end.note)) notes.push(await say.turnIncomplete(end.note));
     else notes.push(withReason(remoteAgentText.in(say.lang).turnEnded({ reason: neutral(reason, 40) }), end.note));
   }
   return notes;
+}
+
+/** The messages the end of a turn is said with, before the lines of ours (`told`: one of them says the failed call). */
+function partsOf(end: TurnEnd, say: EndSayers, answer: string, tail: string, told: boolean): string[] {
+  if (answer) return say.sign ? say.sign(answerParts(answer, say.lang)) : answerParts(answer, say.lang);
+  // (the note alone says so: a session that closed under the turn did not finish it)
+  if (told || end.note === NOT_DELIVERED || end.note === DELIVERY_UNCONFIRMED || end.closed !== null) return [];
+  // (an earlier message's turn took it in and got the reply: nothing to say of this one)
+  if (end.folded === true && !tail) return [];
+  if (end.stopRequested || end.stopReason === "cancelled") return [saidIn(say.lang, "stopped")];
+  // (a turn that did not complete, or stopped at a limit, with no words: never "Done")
+  return tail ? [] : answerParts("", say.lang);
 }
 
 /** The answer and the lines of ours, as the person is told the end of the turn. */
@@ -80,15 +97,7 @@ export async function turnOutcome(end: TurnEnd, say: EndSayers): Promise<TurnOut
     if (split.tail) told = remoteAgentText.in(say.lang).turnFailed({ ref: say.withhold(split.tail) });
   }
   const tail = (await notesOf(end, say, told)).join("\n\n");
-  let parts: string[];
-  const silent = told !== "" || end.note === NOT_DELIVERED || end.note === DELIVERY_UNCONFIRMED || end.closed !== null;
-  if (answer) parts = say.sign ? say.sign(answerParts(answer, say.lang)) : answerParts(answer, say.lang);
-  else if (silent)
-    parts = []; // (the note alone says so: a session that closed under the turn did not finish it)
-  else if (end.stopRequested || end.stopReason === "cancelled") parts = [saidIn(say.lang, "stopped")];
-  else if (tail)
-    parts = []; // (a turn that did not complete, or stopped at a limit, with no words: never "Done")
-  else parts = answerParts("", say.lang);
+  let parts = partsOf(end, say, answer, tail, told !== "");
   if (tail) parts = parts.length > 0 ? [...parts.slice(0, -1), `${parts.at(-1) ?? ""}\n\n${tail}`] : [tail];
   return { parts, tail, ai: Boolean(answer) };
 }

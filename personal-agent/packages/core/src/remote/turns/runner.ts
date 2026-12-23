@@ -28,7 +28,9 @@ import { failureText, saidIn } from "../refusals.js";
 import { type ChatState, isTransport } from "../state.js";
 import { actionIdOf } from "../tail.js";
 import { Task } from "../tasks.js";
+import { ChatTurn } from "./chat-turn.js";
 import type { TurnDisplay } from "./display.js";
+import { LATE_BEGIN_MS, LateTurn } from "./late.js";
 import { turnOutcome } from "./outcome.js";
 import type { Signer } from "./signer.js";
 
@@ -39,6 +41,8 @@ export const RECONNECT_BACKOFF_SECONDS = 1.0;
 export const CURSOR_EVERY = 25;
 /** A stream that keeps dropping is given up after this many tries in a row. */
 export const STREAM_ATTEMPTS = 4;
+/** The connector's answer to a `cancel` that sent no key to the terminal: the turn there is not the chat's. */
+export const NOT_INTERRUPTED = "terminal_not_interrupted";
 /** Why a message waits that is the terminal's running turn (`terminal_input_queued`): the person is told so once per message. */
 export const BUSY_REASONS: ReadonlySet<string> = new Set(["terminal_working", "terminal_waiting"]);
 /** The messages a chat was told wait for a busy terminal, remembered per chat (the newest) so each is told once. */
@@ -63,6 +67,8 @@ export interface TurnRequest {
   readonly replyTo: string | undefined;
   /** Claw's number of the prompt the turn answers, read as events come (undefined: not known, any turn end ends it). */
   readonly cmdSeq?: (() => number | undefined) | undefined;
+  /** A message sent behind another one's turn into a terminal. */
+  readonly behind?: boolean | undefined;
 }
 
 export class TurnRunner {
@@ -139,7 +145,13 @@ export class TurnRunner {
 
   private async run(request: TurnRequest, turn: RemoteTurn, signal: AbortSignal): Promise<void> {
     const { chatKey, to, state } = request;
-    const { display, signer } = this.display(request);
+    const made = this.display(request);
+    const signer = made.signer;
+    // (a message sent behind another may be over already, taken in by that one's turn: nothing is opened for it until it shows)
+    const display =
+      request.behind === true && made.display instanceof ChatTurn
+        ? new LateTurn(made.display, (cut) => (this.ctx.paceClock ?? this.ctx.clock).sleep(LATE_BEGIN_MS, cut))
+        : made.display;
     turn.display = display;
     display.begin();
     const fold = new RemoteTurnState(this.ctx.errors, request.cmdSeq);
@@ -170,11 +182,13 @@ export class TurnRunner {
         note: fold.note,
         closed: fold.closed,
         stopRequested: turn.stopRequested,
+        folded: fold.folded,
       },
       {
         label: state.agentLabel,
         host: state.host,
         lang,
+        typed: this.state.typesIntoTerminal(chatKey, state),
         splitErrorTail: (text) => this.ctx.errors.splitErrorTail(text),
         withhold: (detail) => this.ctx.errors.withhold("remote_turn_failed", detail, { session: state.sessionId }),
         sessionEnded: (reason) =>
@@ -284,9 +298,7 @@ export class TurnRunner {
     const { chatKey, to } = request;
     const sid = request.state.sessionId ?? "";
     noteWaiting(this.state.chats.turns.get(chatKey), step);
-    if (step.rejected?.type === "prompt" && step.rejected.cmdSeq !== null) {
-      await this.queuedRefused(chatKey, to, step.rejected.cmdSeq, step.rejected.reason, display);
-    }
+    await this.sayRefused(chatKey, to, step, display);
     if (step.queued !== null) await this.showWait(request, step, display);
     else display.progress(step);
     await this.terminalNotes(chatKey, sid, to, step, display, signal);
@@ -301,6 +313,16 @@ export class TurnRunner {
       // (a turn the restart ended says so as its own end, which comes next)
       await this.sayRecovered(chatKey, to, step.recovered.interrupted, step.recovered.continuing, display);
     }
+  }
+
+  /** A command the connector refused while this turn is read: a queued message, or a `/stop` that interrupted nothing. */
+  private async sayRefused(chatKey: string, to: Conversation, step: RemoteStep, display: TurnDisplay): Promise<void> {
+    const rejected = step.rejected;
+    if (rejected === null) return;
+    if (rejected.type === "prompt" && rejected.cmdSeq !== null)
+      await this.queuedRefused(chatKey, to, rejected.cmdSeq, rejected.reason, display);
+    else if (rejected.type === "cancel" && rejected.reason === NOT_INTERRUPTED)
+      await this.sayNotInterrupted(chatKey, to, display);
   }
 
   /** What the terminal's own doing says to the chat while this turn reads the session: a prompt it took back, a registry row it cannot read. */
@@ -370,6 +392,18 @@ export class TurnRunner {
       await to.send(textMessage(text));
     } catch (error) {
       this.ctx.logger.warn("that the message waits for a busy terminal could not be told", { error: errorName(error) });
+    }
+  }
+
+  /** A `/stop` that sent no key: the turn in the terminal goes on, so this one is not a stopped one any more. */
+  private async sayNotInterrupted(chatKey: string, to: Conversation, display: TurnDisplay): Promise<void> {
+    const turn = this.state.chats.turns.get(chatKey);
+    if (turn) turn.stopRequested = false;
+    display.movedOn?.();
+    try {
+      await to.send(textMessage(describe(NOT_INTERRUPTED, this.state.lang(chatKey))));
+    } catch (error) {
+      this.ctx.logger.warn("that the stop interrupted nothing could not be told", { error: errorName(error) });
     }
   }
 

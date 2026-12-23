@@ -19,6 +19,7 @@ export class RemoteTurnState {
   readonly segments: string[] = [];
   stopReason = "";
   ended = false;
+  folded = false;
   closed: string | null = null;
   note: string | null = null;
   private toolSinceText = true;
@@ -45,6 +46,7 @@ export class RemoteTurnState {
       this.toolSinceText = true;
     }
     if (step.finished) this.end(step.stopReason, step.note);
+    if (step.folded) this.folded = true;
     if (step.closed !== null) this.closed = step.closed;
     // (the connector refused this turn's own prompt: no turn_end follows that)
     if (this.refusedOwn(step)) this.end("error", step.rejected?.reason ?? null);
@@ -85,6 +87,7 @@ export class RemoteTurnState {
     this.segments.length = 0;
     this.toolSinceText = true;
     this.ended = false;
+    this.folded = false;
     this.stopReason = "";
     this.note = null;
     return text;
