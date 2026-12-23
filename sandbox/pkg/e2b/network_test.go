@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
 )
 
 // fakeSwitcher records egress switches and answers with a fixed error.
@@ -190,6 +191,39 @@ func TestSandboxKeyEgressPolicyOutlivesItsField(t *testing.T) {
 	}
 	if _, err := plane.SetNetwork(ctx, key.Key, sandbox.SandboxID, EgressLLMOnly); err != nil {
 		t.Fatalf("set llm-only: %v", err)
+	}
+}
+
+// TestSandboxKeyCreateAfterItsLimitsAreDropped checks that a sandbox key whose
+// record lost spec.sandboxKey, and keeps the annotation of its egressPolicy,
+// creates no sandbox on a public template with storage off.
+func TestSandboxKeyCreateAfterItsLimitsAreDropped(t *testing.T) {
+	ctx := context.Background()
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
+	var tpl runtimev1alpha1.CodeInterpreter
+	if err := cl.Get(ctx, types.NamespacedName{Name: "off-tpl", Namespace: "agent-sandbox-system"}, &tpl); err != nil {
+		t.Fatal(err)
+	}
+	tpl.Labels[grant.TemplatePublicLabel] = "true"
+	if err := cl.Update(ctx, &tpl); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"}); err != nil {
+		t.Fatalf("create with the limits of the key: %v", err)
+	}
+	var g runtimev1alpha1.SandboxGrant
+	if err := cl.Get(ctx, types.NamespacedName{Name: key.ID, Namespace: "agent-sandbox-system"}, &g); err != nil {
+		t.Fatal(err)
+	}
+	g.Spec.SandboxKey = nil
+	if err := cl.Update(ctx, &g); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	wantOp(t, err, http.StatusForbidden, "template_not_allowed")
+	if len(runner.created) != 1 {
+		t.Fatalf("sandboxes created = %d, want 1", len(runner.created))
 	}
 }
 

@@ -391,8 +391,10 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err := checkCallerMetadata(body.Metadata); err != nil {
 		return SandboxResponse{}, 0, err
 	}
-	if snap.SandboxKey != nil {
-		who.key, who.userID = snap.SandboxKey, snap.UserID
+	// A create takes the limits of the spec only: a record without them is no sandbox key here.
+	who.key = snap.SandboxKey
+	if who.key != nil {
+		who.userID = snap.UserID
 	}
 	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)
 	if err != nil {
