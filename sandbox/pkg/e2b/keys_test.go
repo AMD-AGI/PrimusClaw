@@ -626,6 +626,59 @@ func TestSandboxKeyIssueRules(t *testing.T) {
 	}
 }
 
+// TestSandboxKeyDefaultTTL checks the expiry of a key issued without ttlSeconds:
+// one day, or the max sandbox lifetime of the account in the workspace plus one
+// hour when that is longer, at most 30 days. A given ttlSeconds is used as it is.
+func TestSandboxKeyDefaultTTL(t *testing.T) {
+	const hour = int64(3600)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	plane, _, _, ids, az := keyPlane(t, func() time.Time { return now })
+	ids.tokens["ak-admin"] = identity.Token{Subject: "u-8"}
+	az.workspaces["u-8"] = []string{"*"}
+	quota := func(seconds int64) grant.OwnerQuota {
+		return grant.OwnerQuota{MaxSandboxes: 2, MaxGPUs: 8, MaxSandboxSeconds: seconds}
+	}
+	builtIn := samplePolicy()
+	builtIn.Default, builtIn.Owners = nil, nil
+	withOwner := func(seconds int64) grant.OwnerPolicy {
+		p := samplePolicy()
+		p.Owners["u-2"] = quota(seconds)
+		return p
+	}
+	unlimited := samplePolicy()
+	unlimited.Owners["u-8"] = quota(0)
+	section := samplePolicy()
+	section.Workspaces = map[string]grant.WorkspaceQuotas{"lab": {Owners: map[string]grant.OwnerQuota{"u-2": quota(48 * hour)}}}
+	for name, tc := range map[string]struct {
+		policy grant.OwnerPolicy
+		apiKey string
+		ttl    int64
+		want   int64
+	}{
+		"a user with the built-in quota":          {builtIn, "ak-bob", 0, 24 * hour},
+		"a system-admin with the built-in quota":  {builtIn, "ak-admin", 0, 73 * hour},
+		"a system-admin with a given ttl":         {builtIn, "ak-admin", 60, 60},
+		"a lifetime of 23 hours":                  {withOwner(23 * hour), "ak-bob", 0, 24 * hour},
+		"a lifetime one second longer":            {withOwner(23*hour + 1), "ak-bob", 0, 24*hour + 1},
+		"a lifetime past the limit of a key":      {withOwner(math.MaxInt64), "ak-bob", 0, 30 * 24 * hour},
+		"a system-admin without a lifetime limit": {unlimited, "ak-admin", 0, 73 * hour},
+		"a longer lifetime in the workspace only": {section, "ak-bob", 0, 49 * hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := plane.grants.SetOwnerPolicy(context.Background(), tc.policy); err != nil {
+				t.Fatal(err)
+			}
+			key, err := plane.CreateKey(context.Background(), tc.apiKey, KeyBody{Workspace: "lab", TTLSeconds: tc.ttl})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := now.Add(time.Duration(tc.want) * time.Second).Format(time.RFC3339); key.ExpiresAt != want {
+				t.Fatalf("expiresAt = %s, want %s", key.ExpiresAt, want)
+			}
+		})
+	}
+}
+
 // TestSandboxKeyAccountQuota checks that the sandboxes of an account and of
 // its sandbox keys together stay within the quota of the account, and that a
 // replay at the quota is still answered.

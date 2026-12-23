@@ -47,6 +47,9 @@ type CreateRequest struct {
 	OwnerKey bool
 	// SandboxKey marks a create with a sandbox key.
 	SandboxKey bool
+	// EgressPolicy is the egress policy the sandbox is switched to once the runner
+	// placed it and before it is marked running; empty switches nothing.
+	EgressPolicy string
 	// SubjectKey is the identity key attested for the sandbox owner. An identity-key
 	// create uses the caller's key. A grant-key create uses the grant's platform key
 	// when the owner is rechecked, and is empty otherwise.

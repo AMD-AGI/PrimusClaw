@@ -50,6 +50,8 @@ func TestWorkloadRecordsEgressModeWithRisingVersion(t *testing.T) {
 // fakeEgressSwitcher records egress switches.
 type fakeEgressSwitcher struct{ sets []string }
 
+func (f *fakeEgressSwitcher) SwitchesTo(string) bool { return true }
+
 func (f *fakeEgressSwitcher) QueryEgress(context.Context, string) (e2b.EgressState, error) {
 	return e2b.EgressState{Policy: e2b.EgressLLMOnly, Version: 4, Supported: true}, nil
 }
