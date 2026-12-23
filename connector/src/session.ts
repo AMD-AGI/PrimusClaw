@@ -175,6 +175,8 @@ interface TerminalTurn {
   halting?: boolean;
   /** Claude Code queued it (it was submitted while a turn ran): it is taken in at that turn's next step, or once the turn ends. */
   queued?: boolean;
+  /** Its place in the order everything was queued in, the prompts of the person at the terminal included. */
+  queuedNo?: number;
   /** The keys are being typed, Enter not yet gone (a question on the screen may hold it): the echo is not waited for yet. */
   typing?: boolean;
   /** Its text went into the box: only from then on can the transcript show it (the same words before are someone else's). */
@@ -330,6 +332,9 @@ export class Session {
   private terminalTurns: TerminalTurn[] = [];
   /** A prompt the person at the terminal queued is (or may be) in Claude Code's queue: a turn taken from it may hold theirs. */
   private personQueued = false;
+  /** Those prompts, until they come out of the queue; `no`: the place in the order everything was queued in. */
+  private personWaiting: { text: string; no: number }[] = [];
+  private queuedCount = 0;
   private terminalPumping = false;
   /** The box is being watched for a stopped message Claude Code may put back ({@link watchOwn}): nothing is typed meanwhile. */
   private takingBack: Promise<void> | null = null;
@@ -572,16 +577,19 @@ export class Session {
         const t = open.find((t) => t.pasted && !t.seen && !t.queued && echoOf(said, t.text));
         if (t) {
           t.queued = true;
+          t.queuedNo = ++this.queuedCount;
           this.tellWorking(t, true);
           t.done();
         } else if (!replay && isPersonPrompt({}, said)) {
           this.personQueued = true;
+          this.personWaiting.push({ text: said, no: ++this.queuedCount });
         }
       } else if (u.type === "queued_taken") {
         const t = open.find((t) => t.pasted && !t.seen && echoOf(said, t.text));
-        if (t) this.takeInQueued(t, true);
+        if (t && !this.personsFirst(said, t)) this.takeInQueued(t, true);
       } else {
         this.personQueued = false;
+        this.personWaiting = [];
         for (const t of open) if (!t.seen && t.queued) this.endTerminalTurn(t, "error", "terminal_input_withdrawn");
       }
       return;
@@ -590,15 +598,17 @@ export class Session {
       const said = String((u.update.content as { text?: unknown } | undefined)?.text ?? "");
       // The message typed for the phone comes back as the terminal's own prompt: it is that turn's start, not news.
       const echoed = open.find((t) => t.pasted && !t.seen && echoOf(said, t.text));
-      if (echoed) {
+      const persons = echoed !== undefined && this.personsFirst(said, echoed);
+      if (echoed && !persons) {
         if (echoed.queued) return this.takeInQueued(echoed, false);
+        this.personWaiting = [];
         this.personQueued = false;   // (submitted straight at a prompt: nothing was waiting in the queue)
         echoed.seen = true;
         echoed.own = true;
         return echoed.done();
       }
       // (taken already, uncertain, for a prompt that came before it: this one, matching, is the message's after all)
-      const late = open.find((t) => t.uncertain && echoOf(said, t.text));
+      const late = persons ? undefined : open.find((t) => t.uncertain && echoOf(said, t.text));
       if (late) {
         late.uncertain = false;
         late.own = !late.queued;
@@ -606,7 +616,7 @@ export class Session {
         return;
       }
       // (several queued prompts can come out of Claude Code's queue as one: a queued message is in it, never its own turn)
-      const joined = open.filter((t) => t.pasted && !t.seen && t.queued && wholeLinesOf(said, t.text));
+      const joined = persons ? [] : open.filter((t) => t.pasted && !t.seen && t.queued && wholeLinesOf(said, t.text));
       if (joined.length) {
         for (const t of joined) this.takeInQueued(t, false);
         return;
@@ -616,7 +626,7 @@ export class Session {
       // taken as gone in with it (watchTerminalTurn), uncertain, rather than ended as unconfirmed while the terminal answers it; one
       // that matches meanwhile is the message's, whatever came before it. Shown as it was recorded either way (the phone sees what
       // went in). (A message Claude Code holds queued is never given up at the echo wait's end, so this never decides for it.)
-      for (const t of open) if (t.entered && !t.seen) t.candidate = true;
+      if (!persons) for (const t of open) if (t.entered && !t.seen) t.candidate = true;
     }
     const text = u.type === "agent_message_chunk" ? String((u.update.content as { text?: unknown } | undefined)?.text ?? "") : "";
     if (text && this.env.config.dropMessagePatterns.some((re) => re.test(text))) return;
@@ -625,12 +635,22 @@ export class Session {
     this.emit(u.type, { ...data, ...(this.terminal ? {} : { read_only: true }), ...(replay && u.type !== "user_message_retracted" ? { replay: true } : {}) }, undefined, entryTime(u.at));
   }
 
+  /** `said` came out of Claude Code's queue and could be `t`: is it the same words of the person's at the terminal, queued before it? */
+  private personsFirst(said: string, t: TerminalTurn): boolean {
+    const i = this.personWaiting.findIndex((p) => echoOf(said, p.text) && (t.queuedNo === undefined || p.no < t.queuedNo));
+    if (i < 0) return false;
+    this.personWaiting.splice(0, i + 1);
+    return true;
+  }
+
   /**
    * A message out of Claude Code's queue: into the running turn (`absorbed`), or as a prompt of the next one (several queued
    * come out together, each as a prompt of its own). Either way an earlier message of the phone's still open in that turn
    * gets the reply (`folded`).
    */
   private takeInQueued(t: TerminalTurn, absorbed: boolean): void {
+    // (the queue is taken in order: whatever the person had queued before it is out of it as well)
+    this.personWaiting = this.personWaiting.filter((p) => t.queuedNo !== undefined && p.no > t.queuedNo);
     t.folded = this.terminalTurns.some((o) => o !== t && !o.end && o.seen);
     t.seen = true;
     t.absorbed = absorbed;

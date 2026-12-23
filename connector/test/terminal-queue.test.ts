@@ -190,6 +190,23 @@ describe("messages sent while a turn runs in the terminal, through a real tmux",
     assert.equal(s.escCount(), 0);
   });
 
+  for (const queue of ["next", "absorb"]) {
+    test(`the same words queued by the person at the terminal and then by the phone: the first out are the person's (${queue})`, async () => {
+      const s = await several(3_000, { FAKE_QUEUE: queue });
+      const one = await s.first("one");
+      s.t.tmux("send-keys", "-t", "%0", "-l", "go on");
+      s.t.tmux("send-keys", "-t", "%0", "Enter");
+      await s.queuedNow(1);
+      await new Promise((r) => setTimeout(r, 500));
+      const two = s.h.prompt(s.sid, "go on");
+      await s.queuedNow(2);
+      await s.endOf(two);
+      assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "end_turn", undefined]]);
+      const answers = s.h.claw.eventsOf(s.sid, "agent_message_chunk").filter((e) => e.data.update.content.text === "echo: go on").length;
+      if (queue === "next") assert.equal(answers, 2, "the phone's ended with its own turn, not with the person's before it");
+    });
+  }
+
   test("/stop with two messages queued behind the person's turn: no Esc, neither is said cancelled, each keeps its own end and the phone is told nothing was interrupted", async () => {
     const s = await several(2_000, { FAKE_BUSY_MS: "8000" });
     await until("the person's turn running", () => s.screen().includes("esc to interrupt"));
