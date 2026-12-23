@@ -19,6 +19,7 @@ The public Ingress forwards these path prefixes to the Router unchanged:
 | Path prefix                                                          | Purpose                              |
 | -------------------------------------------------------------------- | ------------------------------------ |
 | `/ext/v1/templates`                                                  | Template management                  |
+| `/ext/v1/keys`                                                       | [Sandbox keys](#sandbox-keys)        |
 | `/sandboxes`, `/v2/sandboxes`                                        | E2B control plane ([E2B.md](E2B.md)) |
 | `/files`, `/ext/v1/files`, `/process.Process`, `/filesystem.Filesystem` | E2B data plane                    |
 
@@ -31,6 +32,9 @@ When the Router runs with `--enable-auth`, every `/v1/*` request must carry
 `Authorization: Bearer <credential>`: a platform API key (`ak-...`) or an access
 token issued by the identity provider for this service. The credential is
 validated through identity provider token introspection.
+
+The credential can also be sent as `X-API-Key`. A [sandbox key](#sandbox-keys)
+(`e2b_...`) is accepted on the E2B routes only.
 
 Missing or invalid credentials return `401` with `{"error": "...", "code": "..."}`.
 An identity provider that cannot answer returns `503` (`caller_auth_unavailable`).
@@ -65,6 +69,11 @@ Source: `pkg/router/server.go`
 | GET    | `/ext/v1/templates/{namespace}/{name}` | Get a template                        |
 | PUT    | `/ext/v1/templates/{namespace}/{name}` | Update a template (full spec replace) |
 | DELETE | `/ext/v1/templates/{namespace}/{name}` | Delete a template (cascades WarmPool) |
+| POST   | `/ext/v1/keys`                         | Issue a sandbox key                   |
+| GET    | `/ext/v1/keys`                         | List the caller's sandbox keys        |
+| DELETE | `/ext/v1/keys/{id}`                    | Revoke a sandbox key, end its sandboxes |
+| GET    | `/ext/v1/keys/{id}/sandboxes`          | List the sandboxes of a sandbox key   |
+| DELETE | `/ext/v1/keys/{id}/sandboxes/{sandboxID}` | End one sandbox of a sandbox key   |
 | GET    | `/v1/sandbox/sessions/{id}/policy`     | Get egress policy                     |
 | PATCH  | `/v1/sandbox/sessions/{id}/policy`     | Update egress policy                  |
 | GET    | `/v1/sandbox/sessions/{id}/logs`       | Get session logs                      |
@@ -284,6 +293,98 @@ List query parameters:
 | `order`     | `desc` (default) or `asc`                           |
 
 The list response is `{"totalCount": <n>, "items": [...]}`. Update returns `200` with the template, and delete returns `204`; a get, update or delete of a missing template returns `404`. `PUT` accepts `"public": true|false` from a `system-admin` to change visibility.
+
+### Sandbox keys
+
+A sandbox key is a short-lived key for one task. An account issues it with its SaFE API key and hands it to code that must not hold that key, such as an agent inside a sandbox. The holder:
+
+- creates sandboxes in one workspace, and lists, reads, connects to, extends and kills only the ones it created;
+- mounts only the directories the key lists, each up to its mode;
+- stays within the sandbox and GPU limits of the key, until the key expires or is revoked;
+- cannot manage templates or keys, and is not accepted by SaFE.
+
+`/ext/v1/keys` takes a SaFE API key; a sandbox key or a grant key gets `403 keys_not_allowed`.
+
+**Request body of `POST /ext/v1/keys`**
+
+| Field          | Required | Description                                                                 |
+| -------------- | -------- | --------------------------------------------------------------------------- |
+| `workspace`    | yes      | The only workspace the key creates sandboxes in                             |
+| `name`         | no       | Label: 1 to 63 letters, digits, `.`, `_` and `-`                            |
+| `ttlSeconds`   | no       | Lifetime, 1 to 2592000 (30 days). Default: one day, or the max sandbox lifetime of the account plus one hour when that is longer |
+| `mounts`       | no       | The directories the key may mount: `path`, and `mode` `ro` (default) or `rw` |
+| `maxSandboxes` | no       | Sandboxes the key holds at a time. Default: the quota of the account        |
+| `maxGpus`      | no       | GPUs the key holds at a time. Default: the quota of the account             |
+| `egressPolicy` | no       | `llm-only` restricts the outbound traffic of every sandbox of the key; the key cannot open it |
+
+A key cannot be extended or changed. Its sandboxes end when it expires, so `ttlSeconds` covers the whole task.
+
+**Example: a key for one task**
+
+```bash
+# 1. Once, with the SaFE API key: a template without the storage of the workspace
+curl -s -X POST $BASE/ext/v1/templates \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "task-python",
+    "workspace": "<workspace-id>",
+    "spec": {
+      "template": {
+        "fromImage": "python:3.12-slim",
+        "workspaceStorage": "off",
+        "resources": {
+          "requests": {"cpu": "2", "memory": "4Gi"},
+          "limits": {"cpu": "2", "memory": "4Gi"}
+        }
+      }
+    }
+  }'
+
+# 2. For each task, with the SaFE API key: issue a key. The directories exist before the create.
+curl -s -X POST $BASE/ext/v1/keys \
+  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "task-1",
+    "workspace": "<workspace-id>",
+    "ttlSeconds": 14400,
+    "maxSandboxes": 1,
+    "maxGpus": 0,
+    "mounts": [
+      {"path": "/shared/models", "mode": "ro"},
+      {"path": "/shared/tasks/task-1", "mode": "rw"}
+    ]
+  }'
+# -> 201 {"id": "key-...", "key": "e2b_...", "expiresAt": "...", "state": "active", ...}
+#    "key" is in this answer only.
+
+# 3. In the task, with the sandbox key: create a sandbox
+curl -s -X POST $BASE/sandboxes \
+  -H "X-API-Key: $SANDBOX_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "templateID": "task-python",
+    "timeout": 3600,
+    "metadata": {"agent-sandbox.io/mounts": "/shared/models:ro,/shared/tasks/task-1:rw"}
+  }'
+
+# 4. After the task, with the SaFE API key: list the keys, then revoke this one, which ends its sandboxes
+curl -s -H "X-API-Key: $KEY" $BASE/ext/v1/keys
+curl -s -X DELETE -H "X-API-Key: $KEY" $BASE/ext/v1/keys/<key-id>
+```
+
+| Status | Code                        | Meaning                                                                   |
+| ------ | --------------------------- | ------------------------------------------------------------------------- |
+| 400    | `invalid_key_request`       | The body of `POST /ext/v1/keys` is malformed                              |
+| 403    | `keys_not_allowed`          | A sandbox key or a grant key called `/ext/v1/keys`                        |
+| 403    | `user_not_in_workspace`     | The account cannot use the workspace                                      |
+| 404    | `key_not_found`             | The key does not exist or belongs to another account                      |
+| 429    | `key_limit_exceeded`        | The account holds 256 usable keys                                         |
+| 403    | `mounts_not_allowed`        | A create names a directory, or a mode, the key does not list              |
+| 403    | `template_not_allowed`      | A create names a template the key cannot use, such as one with the workspace's storage on |
+| 403    | `egress_policy_not_allowed` | A key with `llm-only` sets `default`                                      |
+| 429    | `grant_quota_exceeded`      | A create passes `maxSandboxes` or `maxGpus` of the key, or the quota of the account |
+| 401    | `grant_revoked`, `grant_expired`, `invalid_key` | The sandbox key is revoked, expired or unknown        |
+
+[E2B.md](E2B.md#sandbox-keys) has the complete rules: mount paths, lifetimes, quotas, egress control and revocation.
 
 ---
 
