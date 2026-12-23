@@ -29,11 +29,15 @@
  * and its card withdrawn, without waiting for the call to finish. A screen that cannot be read, another view or any other dialog
  * settles nothing.
  *
+ * Claude Code also ends a request by itself: a safety-check dialog of a workflow's agent that nobody answers is denied after two
+ * minutes (measured on 2.1.354 and 2.1.355), with no `PermissionDenied` and no `PostToolUseFailure`. The `PostToolBatch` that
+ * follows carries the denial as the call's result, and the request is over as `timeout`.
+ *
  * Claude Code does not tell a waiting hook that the terminal answered first (it lets it run on, and ignores what it prints
  * later); it stops it (SIGTERM) when the answer interrupts the turn, and when the hook's own `timeout` is up, which leaves the dialog
  * on the screen and nobody having answered. So the same program also runs, without holding anything
  * up (`async`), on the events that follow an answer (`PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`,
- * `StopFailure`, `SubagentStop`, `SessionEnd`): the first of those for the same call settles the request, the card is withdrawn
+ * `StopFailure`, `SubagentStop`, `SessionEnd`, and `PostToolBatch` for a denial of Claude Code's own): the first of those for the same call settles the request, the card is withdrawn
  * (`permission_resolved`) and the waiting hook is let go. A hook that goes away says nothing of an answer (Claude Code stops it for
  * its `timeout` as well, Codex's gives the question back to the terminal when someone types, and either may be killed): the
  * hook's `timeout` is longer than the card's time (hooks.ts), so the card's own timer ends it first, and one that goes away at the end of
@@ -44,7 +48,8 @@
  * is settled only by an event of the agent that asked: the main conversation's new prompt or turn end settles the main
  * conversation's requests and leaves a subagent's alone; a subagent's request is settled by its own call's result, by its own
  * `SubagentStop`, or by the end of the conversation. Who ended a request says what is known: `terminal` only when the call's own
- * result shows that the call ran (someone allowed it at the terminal); `timeout` when the time was up; `moved_on` when it ended
+ * result shows that the call ran (someone allowed it at the terminal); `timeout` when the time was up, the card's or that of
+ * Claude Code's own dialog; `moved_on` when it ended
  * without such a sign: the agent's turn went on, the call failed (which shows neither that someone allowed it nor that no one did), the hook went away;
  * `session_end` when the conversation ended. Claw tells the owner "answered in the terminal" for the first only.
  *
@@ -64,7 +69,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { neverAsksIn } from "./approval-skip.js";
+import { autoDeniedCalls, neverAsksIn } from "./approval-skip.js";
 import {
   CURSOR_HOLD_DEFAULT_S, CURSOR_HOLD_MAX_S, CURSOR_HOLD_MIN_S, type CursorDecision, type CursorRules, cursorWouldAsk, loadCursorRules, mapCursorRequest,
   parseCursorEvent,
@@ -1042,7 +1047,8 @@ export class ApprovalBroker {
    * An event that follows an answer in the terminal. It settles only the requests of the agent it is about: a subagent's events name
    * it (`agent_id`), the main conversation's do not, and a request is the main conversation's or one subagent's. A tool's result
    * settles the waiting request for the same call (answered at the terminal); a new prompt or a turn's end settles that agent's
-   * requests (its turn went on, so none of them waits any more); a subagent's stop settles that subagent's; the session's end
+   * requests (its turn went on, so none of them waits any more); a batch with a call Claude Code denied by itself settles that
+   * call's request as timed out; a subagent's stop settles that subagent's; the session's end
    * settles every request of the conversation.
    */
   settled(raw: Record<string, unknown>, from: { agent?: HookAgent; configDir?: string; tty?: unknown } = {}): void {
@@ -1068,6 +1074,16 @@ export class ApprovalBroker {
       else if (answered) answered.ended = true;
       // (a call's result, when no pending request is its: that of one dropped earlier, whose prompt is gone with it)
       else this.forgetLingering((l) => l.ref === ref && l.agentId === who && l.tool === tool && l.input === input, true);
+    } else if (event === "PostToolBatch") {
+      // Claude Code denied the call itself because nobody answered its dialog: the request's time was up, and no answer was given
+      // anywhere. (A batch is over as a whole, so none of these calls still asks.)
+      for (const c of autoDeniedCalls(raw.tool_calls)) {
+        const input = canon(c.tool_input);
+        const same = (x: { tool: string; input: string }) => x.tool === c.tool_name && x.input === input;
+        for (const p of own.filter(same)) this.settle(p, null, "timeout", false, "auto_denied");
+        this.endWaiting((w) => w.ref === ref && w.agentId === who && same(w));
+        this.forgetLingering((l) => l.ref === ref && l.agentId === who && same(l));
+      }
     } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure") {
       for (const p of own) this.settle(p, null, SETTLED_MOVED_ON);
       this.endWaiting((w) => w.ref === ref && w.agentId === who);

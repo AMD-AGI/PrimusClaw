@@ -10,8 +10,8 @@
  *   `approval-hook.js ask|settled --agent cursor --hold <seconds> --dir <Cursor config dir> --socket <connector socket> --managed-by claw-connector`
  *
  * `ask` (the `PermissionRequest` hook) hands the request to the running connector and prints the owner's decision, if one
- * comes; `settled` (the events that follow an answer: a call's result, a new prompt, the end of a turn, of a subagent or of the
- * session; run in the background) only tells the connector, event as Claude Code sent it, `agent_id` of a subagent included. On the end of a turn
+ * comes; `settled` (the events that follow an answer: a call's result, a batch with a call Claude Code denied by itself, a new prompt,
+ * the end of a turn, of a subagent or of the session; run in the background) only tells the connector, event as Claude Code sent it, `agent_id` of a subagent included. On the end of a turn
  * (`Stop`, `StopFailure`) it also names the terminal the session runs in (`tty`), whose last input tells the connector whether
  * anyone is at it. Only a session with a
  * person at its terminal is handed on (approval-skip.ts): not `claude -p`, not one the connector itself runs (it already asks
@@ -43,7 +43,7 @@
  * the terminal) the connector sees the socket close and withdraws the card.
  */
 import net from "node:net";
-import { optedOut, skipReason } from "./approval-skip.js";
+import { autoDeniedCalls, optedOut, skipReason } from "./approval-skip.js";
 import { codexTuiTranscript, lastInputMs, terminalOf } from "./codex-terminal.js";
 
 const CONNECT_MS = 300;
@@ -89,6 +89,13 @@ async function main(): Promise<void> {
   try { event = JSON.parse(text); } catch { return; }
   if (typeof event !== "object" || event === null || Array.isArray(event)) return;
   if (agent !== "cursor" && skipReason(process.env, event as Record<string, unknown>, mode, agent) !== null) return;
+
+  // Of a finished batch of calls only those Claude Code denied by itself say anything: any other batch is not sent at all.
+  if (mode === "settled" && (event as { hook_event_name?: unknown }).hook_event_name === "PostToolBatch") {
+    const denied = autoDeniedCalls((event as { tool_calls?: unknown }).tool_calls);
+    if (!denied.length) return;
+    event = { ...event, tool_calls: denied };
+  }
 
   // Codex: only the TUI, only a terminal nobody is typing in, and only until someone does.
   let tty: string | null = null;

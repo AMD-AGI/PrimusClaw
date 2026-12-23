@@ -695,18 +695,20 @@ describe("installing the approval hooks", () => {
     assert.deepEqual(read(dir).hooks, { PermissionRequest: [{ matcher: "Bash", hooks: [mine] }] });
   });
 
-  test("approval hooks installed before the SubagentStop hook existed get it on the next install, the rest unchanged", () => {
+  test("approval hooks installed before the SubagentStop or PostToolBatch hook existed get them on the next install, the rest unchanged", () => {
     const dir = tmpdir("cc-claude-");
     installApprovalHooks(dir, NODE, SCRIPT, SOCK);
     const doc = read(dir);
     delete doc.hooks.SubagentStop;
+    delete doc.hooks.PostToolBatch;
     fs.writeFileSync(settingsFile(dir), JSON.stringify(doc, null, 2));
     const old = approvalHooksStatus(dir);
     assert.equal(old.installed, false, "a missing hook is not 'installed'");
-    assert.ok(!old.events.includes("SubagentStop"));
+    assert.ok(!old.events.includes("SubagentStop") && !old.events.includes("PostToolBatch"));
     assert.equal(installApprovalHooks(dir, NODE, SCRIPT, SOCK).changed, true);
     const after = read(dir);
     assert.equal(after.hooks.SubagentStop.length, 1);
+    assert.equal(after.hooks.PostToolBatch.length, 1);
     for (const h of APPROVAL_HOOKED) assert.equal((after.hooks[h.event] as any[]).flatMap((g) => g.hooks).length, 1, h.event);
     assert.equal(approvalHooksStatus(dir).installed, true);
     // And the uninstall takes it out with the others.

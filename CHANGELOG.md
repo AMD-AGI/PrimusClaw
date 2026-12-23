@@ -993,6 +993,12 @@ release version, and its `appVersion` stays `latest`.
   any more, complete ones included. `content_filter` on the OpenAI wire, which is how a gateway reports a refusal there, is
   read as one, so a `content_filter` turn with nothing in it now ends a silent run as `model_refused`. A refusal that is only
   text is the run's answer, as before.
+- Connector: a card is withdrawn when Claude Code denies the request by itself. A safety-check dialog of a workflow's agent that
+  nobody answers is denied after two minutes (measured on 2.1.354 and 2.1.355), and its card stayed on the phone until that agent
+  finished. The connector now installs a `PostToolBatch` approval hook, which carries the denial, and the card says the request is
+  no longer waiting, not that it was answered in the terminal (`by: "timeout"`). It also reads the title of a workflow agent's
+  dialog (`from the "<name>" workflow`): until now an answer on such a card was not pressed there, and the card stayed after the
+  question was answered at the terminal.
 - Connector: a card no longer outlives the request it is for. A subagent that the conversation stops (`TaskStop`) takes its cards
   with it at once, as does one stopped by a key while its dialog waits behind another's, within about 8 seconds. An answer given
   on such a card before that is told as not applied and presses nothing.

@@ -1011,3 +1011,107 @@ describe("R9 a subagent that was stopped takes its cards with it", () => {
   });
 
 });
+
+describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself when nobody answers it", () => {
+  // As 2.1.355 titles the dialog of a workflow's agent, with the countdown of a safety check.
+  const WF = { agent_id: "a4a76dd0b35d5ffea", agent_type: "workflow-subagent" };
+  const wfDialog = (command: string, tail = "") => [
+    RULE, ` Bash command · from the "release" workflow${tail}`, " Run shell command", "", DASH, ` │ ${command}`, DASH, "", REASON,
+    " ⚠ Claude Code will automatically block this request in 1:57, to avoid holding up an unattended session", "",
+    " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " tab to amend · esc to cancel", "",
+  ].join("\n");
+  const DENIED = "Permission for this command was denied by a built-in Claude Code safety check, not by the user. The check stops removals.";
+  const batch = (command: string, response: string = DENIED, extra: Record<string, unknown> = WF) => ({
+    session_id: REF, hook_event_name: "PostToolBatch", ...extra,
+    tool_calls: [{ tool_name: "Bash", tool_input: { command }, tool_use_id: "toolu_01ABC", tool_response: response }],
+  });
+
+  test("its title is read: a card's answer is the key on it, and the main conversation's request does not match it", () => {
+    const wf: PromptRequest = { tool: "Bash", input: { command: RM }, agentType: "workflow-subagent", sub: true };
+    assert.deepEqual(readScreen(wfDialog(RM), wf, "allow"), { kind: "match", n: 1, label: "Yes" });
+    assert.deepEqual(readScreen(wfDialog(RM, `${" ".repeat(60)}1 of 2`), wf, "deny"), { kind: "match", n: 2, label: "No" });
+    assert.deepEqual(readScreen(wfDialog(RM), { ...wf, sub: false }, "allow"), { kind: "unsure", why: "agent" });
+  });
+
+  test("answered at the terminal: seen on the screen, then gone, and the card is withdrawn", async () => {
+    let t = 0;
+    const r = rig({ term: terminal(RM), now: () => t });
+    r.term.state.view = wfDialog(RM);
+    await r.ask(req(RM, WF));
+    await sleep(5);
+    await r.broker.lookAtPanes();
+    r.term.state.view = BOX;
+    await r.broker.lookAtPanes();
+    t = 1_100;
+    await r.broker.lookAtPanes();
+    assert.deepEqual(r.ends(), [[null, "moved_on"]]);
+  });
+
+  test("denied by Claude Code: the card ends at once as timed out, not as answered in the terminal", async () => {
+    for (const pane of [undefined, "none"] as const) {
+      const r = rig(pane ? { pane } : {});
+      await r.ask(req(RM, WF));
+      r.broker.settled(batch(RM));
+      assert.deepEqual(r.ends(), [[null, "timeout"]], String(pane));
+      assert.equal(r.broker.size, 0);
+      // (a held hook is let go; a released one was before)
+      assert.deepEqual(r.replies, [{ v: 1, decision: null, why: pane ? "timeout" : "released" }]);
+      assert.equal(r.audited.find((a) => a.event === "approval_withdrawn")!.detail.cause, "auto_denied");
+      r.broker.settled(stopOf(WF));
+      assert.equal(r.ends().length, 1);
+    }
+  });
+
+  test("any other batch leaves the request out: a call that ran, a denial by someone, another call, another agent", async () => {
+    const r = rig();
+    await r.ask(req(RM, WF));
+    r.broker.settled(batch(RM, "removed"));
+    r.broker.settled(batch(RM, "Permission for this tool use was denied. The user declined it."));
+    r.broker.settled(batch(RM, `$ cat log\n${DENIED}`));
+    r.broker.settled(batch(RM2));
+    r.broker.settled(batch(RM, DENIED, AGENT_B));
+    r.broker.settled(batch(RM, DENIED, {}));
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(r.ends(), []);
+  });
+
+  test("denied while a card's answer waits for its prompt: no key is pressed", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = TRANSCRIPT;
+    await r.ask(req(RM, WF));
+    r.answer("allow");
+    await until(() => r.prompts().some((p) => p.startsWith("waiting")));
+    r.broker.settled(batch(RM));
+    await until(() => r.prompts().includes("not_applied"));
+    r.term.state.view = null;
+    await sleep(20);
+    assert.deepEqual(r.term.state.pressed, []);
+  });
+
+  test("through the real hook program: a batch with such a denial ends the card, one without sends nothing", async () => {
+    const state = tmpdir("cc-batch-");
+    const r = rig();
+    const seen: Array<Record<string, unknown>> = [];
+    const settled = r.broker.settled.bind(r.broker);
+    r.broker.settled = (raw, from) => { seen.push(raw); settled(raw, from); };
+    const close = await serveApprovals(state, r.broker, () => "/cfg", () => {});
+    const run = async (event: Record<string, unknown>) => {
+      const child = spawn(process.execPath, ["--import", "tsx", HOOK, "settled", "--dir", "/cfg", "--socket", approvalSocketFile(state), "--managed-by", "claw-connector"], {
+        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ATTENDED: "1", CLAW_APPROVAL_HOOKS: "" }, stdio: ["pipe", "ignore", "pipe"],
+      });
+      child.stdin.end(JSON.stringify(event));
+      assert.equal(await new Promise((res) => child.on("exit", res)), 0);
+      await sleep(50);
+    };
+    try {
+      await r.ask(req(RM, WF));
+      await run(batch(RM, "removed"));
+      assert.deepEqual(seen, []);
+      const both = batch(RM);
+      both.tool_calls.unshift({ tool_name: "Bash", tool_input: { command: "cat big.log" }, tool_use_id: "toolu_02", tool_response: "x".repeat(3000) });
+      await run(both);
+      assert.deepEqual((seen.at(0)!["tool_calls"] as Array<{ tool_input: unknown }>).map((c) => c.tool_input), [{ command: RM }]);
+      assert.deepEqual(r.ends(), [[null, "timeout"]]);
+    } finally { await close(); }
+  });
+});
