@@ -46,23 +46,23 @@ const U: ToolHints = {};
 export const TOOL_CATALOG: ToolCatalog = {
   // SaFE: annotates its reads only, so every write is decided below.
   safe: {
-    listedAt: "2026-11-06",
+    listedAt: "2026-12-22",
     tools: {
       apikey_create: U, apikey_current: R, apikey_delete: U, apikey_list: R, cluster_create: U, cluster_delete: U, cluster_get: R,
       cluster_list: R, cluster_logs: R, cluster_manage_nodes: U, cluster_update: U, flavor_avail: R, flavor_get: R, flavor_list: R,
-      node_cordon: U, node_create: U, node_delete: U, node_drain: U, node_export: R, node_get: R, node_list: R, node_pod_logs: R,
-      node_reboot: U, node_reboot_logs: R, node_status: R, node_uncordon: U, node_update: U, opsjob_create: U, opsjob_delete: U,
+      node_create: U, node_delete: U, node_export: R, node_get: R, node_list: R, node_pod_logs: R,
+      node_reboot: U, node_reboot_logs: R, node_status: R, node_update: U, opsjob_create: U, opsjob_delete: U,
       opsjob_get: R, opsjob_list: R, opsjob_stop: U, secret_list: R, user_self: R, workload_batch_delete: U, workload_batch_stop: U,
-      workload_create: U, workload_delete: U, workload_events: R, workload_get: R, workload_list: R, workload_logs: R,
-      workload_logs_download: U, workload_pod_containers: R, workload_pod_logs: R, workload_resume: U, workload_stop: U,
-      workload_update: U, workspace_create: U, workspace_delete: U, workspace_get: R, workspace_list: R, workspace_manage_nodes: U,
-      workspace_scale: U, workspace_update: U,
+      workload_arc_logs: R, workload_create: U, workload_delete: U, workload_events: R, workload_get: R, workload_list: R,
+      workload_log_context: R, workload_logs: R,
+      workload_logs_download: U, workload_pending_reason: R, workload_pod_containers: R, workload_pod_logs: R, workload_resume: U,
+      workload_service: R, workload_stop: U, workload_update: U, workspace_create: U, workspace_delete: U, workspace_get: R,
+      workspace_list: R, workspace_manage_nodes: U, workspace_scale: U, workspace_update: U,
     },
     reviewed: {
       apikey_create: "write", apikey_delete: "write",
       cluster_create: "write", cluster_delete: "write", cluster_manage_nodes: "write", cluster_update: "write",
-      node_cordon: "write", node_create: "write", node_delete: "write", node_drain: "write", node_reboot: "write",
-      node_uncordon: "write", node_update: "write",
+      node_create: "write", node_delete: "write", node_reboot: "write", node_update: "write",
       opsjob_create: "write", opsjob_delete: "write", opsjob_stop: "write",
       workload_batch_delete: "write", workload_batch_stop: "write", workload_create: "write", workload_delete: "write",
       // Dispatches a stopped workload again: it starts work on the cluster as its owner.
@@ -82,12 +82,13 @@ export const TOOL_CATALOG: ToolCatalog = {
   },
   // Autopilot's admin MCP: get_* read; preview_* answer what an apply would do; apply_* change the fleet.
   autopilot: {
-    listedAt: "2026-11-06",
+    listedAt: "2026-12-22",
     tools: {
       apply_allocation_resolve: WD, apply_allocation_stop: WD, apply_gpupool_create: W, apply_gpupool_delete: WD, apply_gpupool_layout: W,
       apply_gpupool_spec: W, apply_host_exclusion_add: WD, apply_host_exclusion_remove: W, apply_pool_limits: W,
       apply_submit_account_exclusion_add: WD, apply_submit_account_exclusion_remove: W, get_allocation_marker: R, get_audit: R,
-      get_events: R, get_gpupools: R, get_host_exclusions: R, get_metrics: R, get_pods: R, get_status: R, get_submit_account_exclusions: R,
+      get_events: R, get_gpupools: R, get_host_exclusions: R, get_metrics: R, get_nodeclasses: R, get_pods: R, get_status: R,
+      get_submit_account_exclusions: R,
       get_whoami: R, preview_allocation_resolve: W, preview_allocation_stop: W, preview_gpupool_delete: W, preview_gpupool_layout: W,
       preview_gpupool_spec: W, preview_host_exclusion_add: W, preview_host_exclusion_remove: W, preview_pool_limits: W,
       preview_submit_account_exclusion_add: W, preview_submit_account_exclusion_remove: W,
@@ -120,12 +121,18 @@ export const TOOL_CATALOG: ToolCatalog = {
     reviewed: {},
   },
   pulse: {
-    listedAt: "2026-11-06",
+    listedAt: "2026-12-22",
     tools: {
       cost_overview: R, leaderboard_history: R, leaderboard_list: R, leaderboard_show: R, leaderboard_summary: R, leaderboard_top: R,
-      upstream_issue: R, upstream_issues: R, upstream_pr: R, upstream_prs: R,
+      running_sessions: R, today_summary: R, token_usage: R, top_model_ci: R, upstream_issue: R, upstream_issues: R, upstream_pr: R,
+      upstream_prs: R,
     },
     reviewed: {},
+    // Kept back until Pulse's owner says whether every user may see them. A worker's call follows the server's spec.
+    notForRouter: {
+      today_summary: "answers total spend: who may see it is not decided yet",
+      running_sessions: "who may see it is not decided yet",
+    },
   },
   // The agent board (Gitea's MCP).
   "agent-board": {

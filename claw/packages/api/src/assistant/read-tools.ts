@@ -53,6 +53,10 @@ export const ROUTER_LOG_READS: Readonly<Record<string, Readonly<Record<string, s
   safe: {
     workload_logs: "limit", workload_events: "limit", workload_pod_logs: "tail_lines", node_pod_logs: "tail_lines",
     node_reboot_logs: "limit", cluster_logs: "tail_lines", workload_pod_containers: "",
+    // The runner controller's lines about a CI workload, and the lines on each side of one stored line.
+    workload_arc_logs: "limit", workload_log_context: "limit",
+    // SaFE's explanation of a Pending workload, which it may write from the pods' log ends: masked only.
+    workload_pending_reason: "",
     // A workload's own record, whose environment a job's owner filled: credential-shaped values in it are masked before the router reads them,
     // and the router's rule is that it names a variable and never states its value (`ROUTER_SECRETS_RULE`).
     workload_get: "",
