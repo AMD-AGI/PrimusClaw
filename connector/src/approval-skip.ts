@@ -72,12 +72,16 @@ export function refusedAtOnce(event: Record<string, unknown>): boolean {
     && !(typeof event.tool_name === "string" && ASKS_A_PERSON.has(event.tool_name));
 }
 
-/** What the refused agent reads. */
+/**
+ * What the refused agent reads: the step that needs a person stays undone, and what may be sent again. It is an instruction, not a
+ * lock: in bypass mode Claude Code itself runs a removal whose paths are written out without asking anybody.
+ */
 export const SUBAGENT_REFUSAL = "Claude Code wants a person to confirm this call, and a subagent has nobody to ask, so it was refused at once "
-  + "and none of it ran. Send its parts again as separate calls. A part that removes files goes in a call of its own, without `bash -c`, "
-  + "with every path to remove written out in full (no variables, command substitutions or wildcards), and only paths you created "
-  + "yourself. To write a script file that contains such a command, use the Write tool. If you cannot write the paths out in full, or "
-  + "the call is refused again, do not do that step some other way: leave it undone and say so in your result.";
+  + "and none of it ran. The step that needs a person stays undone: say so in your result, so that a person can decide it. You may send again: "
+  + "the other parts of the call, each as a call of its own (each is checked again, and one that is refused too stays undone); a script file "
+  + "the call was only writing, with the Write tool, but do not run it to do what was refused; and a removal of nothing but what you created "
+  + "yourself in this task, in a call of its own, without `bash -c`, with every path written out in full (no variables, command substitutions "
+  + "or wildcards). Never do what was refused in another way (a script, another command or language), and do not send it a third time.";
 
 /**
  * How Claude Code begins the result of a call it denied by itself because nobody answered its safety-check dialog (measured on 2.1.354

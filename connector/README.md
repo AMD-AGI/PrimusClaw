@@ -684,15 +684,18 @@ directory only you can enter).
 - **Subagents in bypass mode.** When the request is a subagent's (its hook carries an `agent_id`: an agent the Agent tool
   started, or a workflow's) and the session is in `bypassPermissions`, the hook answers it itself with a refusal, at once:
   no card, nothing sent to your chat, no dialog left in the terminal. A subagent has nobody to ask, and a dialog of an agent
-  the Agent tool started waits until somebody answers it. The agent is told that none of the call ran, to send its parts again as
-  separate calls, a removal in a call of its own with every path written out in full (no variables, command substitutions or
-  wildcards, no `bash -c`) and only for paths it created, to write
-  a script file that holds such a command with the `Write` tool, and otherwise to leave the step undone and say so
-  (measured on 2.1.355 for both kinds of agent: each got the refusal at once and went on; the dialog can flash
-  on the screen for the moment the hook takes to start). A question to a person (`AskUserQuestion`, leaving plan mode) is not
-  refused; every other request is, also one an `ask` rule of your own raises. A running connector records each refusal in `audit.jsonl` as `approval_refused_subagent` (conversation, tool and
-  agent, not the command), so they can be counted; without one the refusal is the same. The approval hooks do this, so it stops
-  with them (`hooks uninstall --approvals`, or `CLAW_APPROVAL_HOOKS=off`); `/approvals off` in the chat does not change it.
+  the Agent tool started waits until somebody answers it. The agent is told that none of the call ran and that the step that
+  needs a person stays undone and is reported, so that a person can decide it. It may send again the other parts of the
+  call, each as a call of its own (each is checked again), a script file the call was only writing, with the `Write` tool,
+  and a removal of nothing but what it created itself in this task, in a call of its own with every path written out in full
+  (no variables, command substitutions or wildcards, no `bash -c`). It is told never to do what was refused in another way.
+  This is an instruction to the agent, not a lock: in bypass mode Claude Code runs a removal whose paths are written out
+  without asking anybody. (Measured on 2.1.355 for both kinds of agent: each got the refusal at once and went on; the dialog
+  can flash on the screen for the moment the hook takes to start.) A question to a person (`AskUserQuestion`, leaving plan
+  mode) is not refused; every other request is, also one an `ask` rule of your own raises. A running connector records each
+  refusal in `audit.jsonl` as `approval_refused_subagent` (conversation, tool and agent, not the command), so they can be
+  counted; without one the refusal is the same. The approval hooks do this, so it stops with them (`hooks uninstall
+  --approvals`, or `CLAW_APPROVAL_HOOKS=off`); `/approvals off` in the chat does not change it.
 - **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
   seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
   been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
