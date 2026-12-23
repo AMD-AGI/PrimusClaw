@@ -284,13 +284,6 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	if waitErr != nil {
 		return nil, waitErr
 	}
-	// The sandbox timeout is the Workload timeout: both count from status.startTime.
-	if req.Timeout > 0 {
-		waitErr = c.StartTimeout(ctx, name, req.Timeout)
-		if waitErr != nil {
-			return nil, waitErr
-		}
-	}
 	result := &SandboxResult{
 		SandboxName:          name,
 		Namespace:            req.Workspace,
@@ -311,9 +304,9 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	return result, nil
 }
 
-// StartTimeout stores the timeout of a create on the Workload. The Workload
-// timeout is a duration from status.startTime, and so is the timeout of a
-// create: the stored value is the sandbox timeout.
+// StartTimeout stores the timeout of a create on the Workload of an adopted
+// sandbox. The Workload timeout is a duration from status.startTime, and so is
+// the timeout of a create: the stored value is the sandbox timeout.
 func (c *SafeWorkloadCreator) StartTimeout(ctx context.Context, name string, timeout time.Duration) error {
 	return c.AlignTimeout(ctx, name, timeout, time.Time{})
 }
@@ -1441,6 +1434,11 @@ func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha
 	}
 	if len(paths) > 0 {
 		spec["hostpath"] = paths
+	}
+	// SaFE counts the Workload timeout from status.startTime, the first time
+	// the Workload is Running, and so does the timeout of a create.
+	if req.Timeout > 0 {
+		spec["timeout"] = workloadTimeoutSeconds(time.Time{}, time.Time{}, req.Timeout)
 	}
 	// A grant template's hostPath volumes are read-only views of the
 	// workspace's storage, which the grant service accepts only with the

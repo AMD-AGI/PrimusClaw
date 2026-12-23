@@ -589,15 +589,15 @@ release version, and its `appVersion` stays `latest`.
   the deadline of a running or ended sandbox. A list reads the Workload of each running sandbox on its page, and ends and
   leaves out a sandbox whose Workload finished. A running sandbox whose Workload is not found after its deadline is ended
   on the next read instead of the next grant reconcile. GPU time counts from the Workload's start time to the end time of
-  the sandbox. The timeout of a create and the max lifetime of a sandbox count from the Workload's start time too, as SaFE
-  counts the timeout of a Workload: the deadline of a create is `startedAt` plus its timeout (it was the time the sandbox
-  was ready plus its timeout), and a create whose Workload is finished, not found or past that deadline once the sandbox
-  is placed returns `500 sandbox_create_failed`. SaFE writes the start time the first time the Workload is `Running` from
-  AMD-AGI/Primus-SaFE#1146 on, so the time queued and the start of the pods are part of neither and the pending timeout
-  bounds them; an earlier SaFE writes it when the Workload leaves `Pending`, and the start of the pods is part of both.
-  The timeout of `POST /sandboxes/{id}/timeout` counts from the call, as before. The `SandboxGrant` CRD gains `status.sandboxes[].timeoutAt`: apply
-  `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before the new control plane. No peer version is needed. See
-  `sandbox/docs/E2B.md`.
+  the sandbox. The timeout of a create and the max lifetime of a sandbox count from the Workload's start time too, which
+  SaFE writes the first time the Workload is `Running`: the time queued and the start of the pods are part of neither, and
+  the pending timeout bounds them. The Workload is created with the timeout of the create (it was set once the Workload
+  was running), so the deadline of a create is `startedAt` plus its timeout (it was the time the sandbox was ready plus its
+  timeout), and a timeout SaFE does not admit is refused at the create with `422 sandbox_refused`. A create whose Workload
+  is finished, not found or past that deadline once the sandbox is placed returns `500 sandbox_create_failed`. The timeout
+  of `POST /sandboxes/{id}/timeout` counts from the call, as before. The `SandboxGrant` CRD gains
+  `status.sandboxes[].timeoutAt`: apply `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before the new control plane.
+  Needs a SaFE with AMD-AGI/Primus-SaFE#1146. See `sandbox/docs/E2B.md`.
 
 - Agent Sandbox: a running sandbox that ran until its deadline ends as `expired`. Its Workload ended at or after the
   deadline (the end reason was `workload_finished: ...`), or is not found after the deadline (it was `missing`), where

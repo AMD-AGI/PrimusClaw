@@ -574,11 +574,9 @@ Two different clocks bound a sandbox, and they must not be confused:
   include the time the workload spends **Pending** waiting for resources, nor the time its
   pods take to start after it is admitted (NotReady: placement on a node, image pull,
   container start), a wait for capacity after admission included (a node being added, an
-  account at the scheduler's per-user limit). A SaFE release that writes `StartTime` when
-  the workload leaves Pending counts the time after admission in the sandbox's lifetime.
-  Brain bounds the wait for capacity by the request: `timeout` less
-  `SANDBOX_MIN_RUN_SECONDS` (default 1h), since a caller that gave the run a timeout stops
-  waiting for it once that timeout has passed.
+  account at the scheduler's per-user limit). Brain bounds the wait for capacity by the
+  request: `timeout` less `SANDBOX_MIN_RUN_SECONDS` (default 1h), since a caller that gave
+  the run a timeout stops waiting for it once that timeout has passed.
 - **`SANDBOX_PENDING_TIMEOUT_SECONDS` (Brain config, default 3h)** — the ceiling on the
   **Pending/queue wait**, and on a wait for capacity after admission. A readable Pending status (the control plane answering HTTP 2xx with a phase)
   is polled and waited on; if the workload has not reached Running within this window the
