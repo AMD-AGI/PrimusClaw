@@ -251,10 +251,11 @@ func (s *Server) Observe(ctx context.Context, sandboxID string) (e2b.CreateResul
 }
 
 // ConfirmPlaced confirms a sandbox that place just returned when Observe
-// reported it missing. On the direct backend it reads the Sandbox by the
-// placement namespace and name, so a warm-pool session annotation that is not
-// in the cache yet does not fail the create. With the SaFE Workload client it
-// re-reads the Workload by name; a missing Workload stays missing.
+// reported it missing. On the direct backend it reads the Sandbox from the API
+// server by the placement namespace and name, so a warm-pool session
+// annotation that is not in the cache yet does not fail the create; a read
+// that fails is pending. With the SaFE Workload client it re-reads the
+// Workload by name; a missing Workload stays missing.
 func (s *Server) ConfirmPlaced(ctx context.Context, placed e2b.CreateResult) (e2b.CreateResult, string, error) {
 	if s == nil {
 		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
@@ -269,8 +270,13 @@ func (s *Server) ConfirmPlaced(ctx context.Context, placed e2b.CreateResult) (e2
 	if s.k8s == nil || placed.Namespace == "" {
 		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
 	}
-	sb, err := s.k8s.GetSandbox(ctx, placed.Namespace, name)
-	if err != nil || sb.GetDeletionTimestamp() != nil {
+	sb, err := s.k8s.getSandboxLive(ctx, placed.Namespace, name)
+	switch {
+	case apierrors.IsNotFound(err):
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	case err != nil:
+		return e2b.CreateResult{}, e2b.WorkloadPending, nil
+	case sb.GetDeletionTimestamp() != nil:
 		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
 	}
 	port := placed.PodPort

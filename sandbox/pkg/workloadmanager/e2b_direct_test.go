@@ -80,6 +80,44 @@ func TestConfirmPlacedReadsTheSandboxByNamespaceAndName(t *testing.T) {
 	}
 }
 
+// TestConfirmPlacedReadsTheAPIServer checks the confirmation of a placement
+// reads the Sandbox from the API server: one that only the cache still holds
+// is missing, and a read that fails is pending.
+func TestConfirmPlacedReadsTheAPIServer(t *testing.T) {
+	scheme := policyRollbackScheme(t)
+	placed := e2b.CreateResult{SandboxName: "warm-1", Namespace: "lab", PodIP: "192.0.2.9", PodPort: 8080}
+	cached := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&sandboxv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "warm-1", Namespace: "lab"},
+	}).Build()
+	for _, c := range []struct {
+		name   string
+		getErr error
+		want   string
+	}{
+		{"deleted", nil, e2b.WorkloadMissing},
+		{"read fails", errors.New("etcd leader changed"), e2b.WorkloadPending},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			live := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, cl ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+					if c.getErr != nil {
+						return c.getErr
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+			creator := &K8sSandboxCreator{client: live}
+			if c.getErr == nil {
+				creator.cachedReader = cached
+			}
+			s := New(DefaultConfig(), store.NewMemoryStore()).WithK8s(creator)
+			if _, phase, err := s.ConfirmPlaced(context.Background(), placed); err != nil || phase != c.want {
+				t.Fatalf("confirm phase=%s err=%v, want %s", phase, err, c.want)
+			}
+		})
+	}
+}
+
 func TestE2BCreateWithoutSafeBuildsSandboxFromTemplate(t *testing.T) {
 	var created []*sandboxv1alpha1.Sandbox
 	s, st := directServer(t, &created)

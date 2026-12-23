@@ -595,7 +595,8 @@ release version, and its `appVersion` stays `latest`.
   was running), so the deadline of a create is `startedAt` plus its timeout (it was the time the sandbox was ready plus its
   timeout), and a timeout SaFE does not admit is refused at the create with `422 sandbox_refused`. A create whose Workload
   is finished, not found or past that deadline once the sandbox is placed returns `500 sandbox_create_failed`. The timeout
-  of `POST /sandboxes/{id}/timeout` counts from the call, as before. The `SandboxGrant` CRD gains
+  of `POST /sandboxes/{id}/timeout` counts from the call, as before. The Sandbox of a SaFE Workload gets no default
+  shutdown time of 24 hours: SaFE stops it at the Workload timeout. The `SandboxGrant` CRD gains
   `status.sandboxes[].timeoutAt`: apply `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before the new control plane.
   Needs a SaFE with AMD-AGI/Primus-SaFE#1146. See `sandbox/docs/E2B.md`.
 
