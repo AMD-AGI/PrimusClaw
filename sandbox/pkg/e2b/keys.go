@@ -25,7 +25,8 @@ type KeyBody struct {
 	// EgressPolicy, when specified, is llm-only: every sandbox of the key is switched to it
 	// before it runs, and the key sets no other policy.
 	EgressPolicy string `json:"egressPolicy,omitempty"`
-	// TTLSeconds is the lifetime of the key; 0 is one day.
+	// TTLSeconds is the lifetime of the key; 0 is one day, or the max sandbox lifetime of the
+	// account plus one hour when that is longer.
 	TTLSeconds int64 `json:"ttlSeconds,omitempty"`
 	// Mounts are the only directories the key may mount, each up to its mode.
 	Mounts []CreateMount `json:"mounts,omitempty"`
