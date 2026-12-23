@@ -313,6 +313,8 @@ export const APPROVAL_HOOKED = [
   { event: "PermissionRequest", arg: "ask", timeout: APPROVAL_HOOK_TIMEOUT_S, async: false },
   { event: "PostToolUse", arg: "settled", timeout: 5, async: true },
   { event: "PostToolUseFailure", arg: "settled", timeout: 5, async: true },
+  // A call Claude Code denied by itself, its safety-check dialog unanswered, has neither of those: only its batch says so.
+  { event: "PostToolBatch", arg: "settled", timeout: 5, async: true },
   { event: "UserPromptSubmit", arg: "settled", timeout: 5, async: true },
   { event: "Stop", arg: "settled", timeout: 5, async: true },
   // A turn that ended on an API error (Claude Code runs it instead of `Stop`): told to the owner like a finished one.

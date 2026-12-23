@@ -19,7 +19,7 @@
  *    Code honours the hook's allow, deny or `updatedInput.answers` for them as for any prompt (a card is answered as usual). So they
  *    are carded: nobody watching is exactly when a blocked session needs the phone. Claude Code itself blocks a safety-check dialog
  *    after about two minutes ("to avoid holding up an unattended session", measured on 2.1.332); a card still open then is withdrawn
- *    when the turn ends, as for any answer given at the terminal. `dontAsk` never asks at all.
+ *    as timed out (`autoDeniedCalls`). `dontAsk` never asks at all.
  *  - Neither stdin nor the parent's terminal tells anything: a hook's stdin is always a pipe, and the shell Claude Code starts it
  *    from has no controlling terminal, in a terminal session as much as in `-p`.
  *
@@ -52,6 +52,26 @@ export function neverAsksIn(agent: "claude" | "codex", mode: string): boolean {
 
 export function optedOut(env: Record<string, string | undefined>): boolean {
   return OFF.has((env[OPT_OUT_ENV] ?? "").trim().toLowerCase());
+}
+
+/**
+ * How Claude Code begins the result of a call it denied by itself because nobody answered its safety-check dialog (measured on 2.1.354
+ * and 2.1.355: two minutes after the request, for a workflow's agent; seen for a main conversation too). It runs no `PermissionDenied` and no `PostToolUseFailure` for
+ * it, only `PostToolBatch`, whose `tool_calls` carry this text.
+ */
+const SAFETY_DENIAL_RE = /^Permission for this [a-z ]+ was denied by a built-in Claude Code safety check\b/;
+
+/**
+ * The calls of a `PostToolBatch` event's `tool_calls` that Claude Code denied that way, each with only what names it and the start of
+ * its result: the batch carries every call's whole output, which the connector has no use for.
+ */
+export function autoDeniedCalls(calls: unknown): Array<{ tool_name: string; tool_input: unknown; tool_response: string }> {
+  if (!Array.isArray(calls)) return [];
+  return calls.flatMap((c: unknown) => {
+    const { tool_name, tool_input, tool_response } = (typeof c === "object" && c !== null ? c : {}) as Record<string, unknown>;
+    return typeof tool_name === "string" && typeof tool_response === "string" && SAFETY_DENIAL_RE.test(tool_response)
+      ? [{ tool_name, tool_input, tool_response: tool_response.slice(0, 200) }] : [];
+  });
 }
 
 /**
