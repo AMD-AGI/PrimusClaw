@@ -75,6 +75,8 @@ type Snapshot struct {
 	Attestation       string
 	// SandboxKey is what the grant is limited to when it is the record of a sandbox key.
 	SandboxKey *runtimev1alpha1.GrantSandboxKey
+	// ExpiresAt is when the grant expires; zero is never.
+	ExpiresAt time.Time
 }
 
 // RunningUpdate is the data-plane address recorded once a sandbox is up.
@@ -118,6 +120,7 @@ func (s *Service) Snapshot(ctx context.Context, grantID string) (Snapshot, error
 		Templates:         templates,
 		Attestation:       g.Spec.Attestation,
 		SandboxKey:        g.Spec.SandboxKey.DeepCopy(),
+		ExpiresAt:         g.Spec.ExpiresAt.Time,
 	}, nil
 }
 
@@ -403,8 +406,9 @@ func (s *Service) SetSandboxTimeoutAs(ctx context.Context, grantID, sandboxID st
 }
 
 // setSandboxTimeout updates the first running sandbox that match accepts and
-// returns the timeout it set. A sandbox at the end of its max lifetime is 403
-// timeout_not_allowed.
+// returns the timeout it set. A sandbox of a sandbox key runs until the key
+// expires at most. A sandbox at the end of its max lifetime, or whose key
+// expires within a second, is 403 timeout_not_allowed.
 func (s *Service) setSandboxTimeout(ctx context.Context, grantID, sandboxID string, timeoutSec int64,
 	match func(runtimev1alpha1.GrantSandboxRef) bool, capOf func(*runtimev1alpha1.SandboxGrant) int64) (int64, error) {
 	if timeoutSec <= 0 {
@@ -425,6 +429,9 @@ func (s *Service) setSandboxTimeout(ctx context.Context, grantID, sandboxID stri
 			}
 			now := s.now()
 			set = timeoutWithinLifetime(lifetimeStart(ref), now, timeoutSec, maxSec)
+			if g.Spec.SandboxKey != nil && !g.Spec.ExpiresAt.IsZero() {
+				set = min(set, int64(g.Spec.ExpiresAt.Sub(now)/time.Second))
+			}
 			if set < 1 {
 				return opErr(http.StatusForbidden, "timeout_not_allowed",
 					fmtDetail("%d > %d", timeoutSec, maxSec))

@@ -124,7 +124,8 @@ release version, and its `appVersion` stays `latest`.
   to 30 days (without `ttlSeconds`, the larger of one day and the max sandbox lifetime of the account plus one hour),
   and the sandboxes of an account and of its keys stay within the quota of the account together, also when creates
   run at the same moment. Every create with the key checks the SaFE API key that issued it and the account's access to the
-  workspace again, and stays within the max lifetime of the key and of the account; it needs the SaFE Workload backend and
+  workspace again, and stays within the max lifetime of the key and of the account; a sandbox runs until its key expires at
+  most, and its `endAt` and `timeoutAt` say so. It needs the SaFE Workload backend and
   cannot request Docker in Pod (`403 docker_in_pod_not_allowed`). The policy routes
   `/v1/sandbox/sessions/{sandboxID}/policy` answer `404` for a sandbox of a key to every caller but a `system-admin`. A
   revoke answers `204` once every sandbox of the key is ended, no control-plane replica is placing one and the Workload of
