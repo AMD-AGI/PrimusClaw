@@ -158,7 +158,7 @@ curl -s -X POST "$E2B_API_URL/ext/v1/keys" -H "X-API-Key: $SAFE_API_KEY" -H 'Con
 | -------------- | ---------------------------------------------------------------------------------------------------- |
 | `workspace`    | Required. The only workspace the key creates sandboxes in; the caller must be able to use it (`403 user_not_in_workspace`) |
 | `name`         | Optional label: 1 to 63 letters, digits, `.`, `_` and `-`                                             |
-| `ttlSeconds`   | Lifetime of the key in seconds, from 1 to 2592000 (30 days); absent is one day                       |
+| `ttlSeconds`   | Lifetime of the key in seconds, from 1 to 2592000 (30 days). Absent is the larger of one day and the max lifetime of a sandbox of the account in the workspace (see [Quotas](#quotas)) plus one hour, at most 30 days: with the built-in quotas one day for a user, and 3 days and one hour for a `system-admin`. A given value is used as it is |
 | `mounts`       | The only directories the key may mount, under the path rules of [Mounts](#mounts); `mode` is the most a create may ask for |
 | `maxSandboxes`, `maxGpus` | Sandboxes and GPUs the key holds at a time; each is at most the caller's quota, and absent is the caller's quota |
 | `egressPolicy` | Optional; the only value is `llm-only`. A key with it cannot set the egress policy of a sandbox to `default` (`403 egress_policy_not_allowed`); a key without it sets either policy. It limits that switch only and does not restrict the egress of a sandbox by itself: a new sandbox starts with `default`, on a template with or without `egressControl` (see [Egress control](#egress-control)) |
