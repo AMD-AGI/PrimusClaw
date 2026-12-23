@@ -977,6 +977,11 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- A notification whose receiver answers `410` with `{"status": "blocked"}` (the personal agent, for a person who has blocked
+  its bot) is reported to the caller of a service notice as `unreachable` with reason `blocked`. The notice state route also
+  takes `{"state": "blocked"}` for a held notice the chat app could not send. The personal agent gives the `410` from the
+  release with its own entry for this (before it, a blocked send was answered `503` and sent again for up to 24 hours). With an
+  older Claw the `410` drops the notification the same way and a service notice reads `unreachable` with reason `no_chat`.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
