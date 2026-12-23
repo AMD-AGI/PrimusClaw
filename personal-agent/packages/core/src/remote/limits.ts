@@ -13,10 +13,9 @@ export const THOUGHT_MAX = 200;
 export const SESSIONS_SHOWN = 8;
 export const ANSWER_MESSAGES_MAX = 3;
 export const ANSWER_CHARS_MAX = 3000;
-/** The answer is cut to about 9000 characters on its way out: no point holding more of it. */
+/** The answer is cut to about 9000 characters on its way out: no point holding more of it, or of the text before it (all of which
+ * is the reply of a turn that took in other messages). */
 export const SEGMENT_KEEP_CHARS = 12_000;
-/** The answer is the last text; the stretches before it are narration. */
-export const SEGMENTS_KEPT = 4;
 /** Event ids remembered for dropping a repeat (a reconnect resumes after the last event anyway). */
 export const SEEN_KEPT = 2000;
 /** Steps shown as running at once (a connector that never ends its steps cannot grow the view). */

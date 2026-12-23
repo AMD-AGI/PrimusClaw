@@ -31,6 +31,8 @@ export interface TurnEnd {
   readonly stopRequested: boolean;
   /** An earlier message's end says what there is to say of this one: it went into that turn, or a restart cut both. */
   readonly folded?: boolean;
+  /** The answer is all the turn wrote, not only its last text. */
+  readonly wholeReply?: boolean;
 }
 
 /** What says a turn's end in words: the session's end, a connector's code, a raw error withheld. */
@@ -75,7 +77,10 @@ async function notesOf(end: TurnEnd, say: EndSayers, told: string): Promise<stri
 
 /** The messages the end of a turn is said with, before the lines of ours (`told`: one of them says the failed call). */
 function partsOf(end: TurnEnd, say: EndSayers, answer: string, tail: string, told: boolean): string[] {
-  if (answer) return say.sign ? say.sign(answerParts(answer, say.lang)) : answerParts(answer, say.lang);
+  if (answer) {
+    const parts = answerParts(answer, say.lang, end.wholeReply);
+    return say.sign ? say.sign(parts) : parts;
+  }
   // (the note alone says so: a session that closed under the turn did not finish it)
   if (told || end.note === NOT_DELIVERED || end.note === DELIVERY_UNCONFIRMED || end.closed !== null) return [];
   // (an earlier message's end says it: nothing to say of this one)

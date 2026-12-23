@@ -228,6 +228,7 @@ ${p.quoted}`,
       "ℹ️ Claude Code's session record for this terminal cannot be read, so the connector recognizes the session only by the name on its input box, and a confirmation on the screen hides it. Exit Claude Code there and reopen this conversation with `claude --resume`: then it is recognized reliably.",
     noTextOutput: "Done. There was no text output.",
     answerShortened: "\n\n... (shortened: ask the agent to continue, or read the rest on your machine)",
+    answerStartCut: "(shortened: what the agent wrote before this is on your machine)\n\n",
     pairBody: (p: {
       command: string;
       minutes: string;
@@ -435,6 +436,7 @@ ${p.quoted}`,
       "ℹ️ 这个终端里 Claude Code 的会话登记读不出来，连接器只能靠输入框上的会话名认出它，终端弹出确认时就认不出了。在终端里退出 Claude Code，再用 `claude --resume` 重新打开这段会话，之后就能稳定识别。",
     noTextOutput: "完成了，没有文字输出。",
     answerShortened: "\n\n……（已截断：让 agent 接着说，或在你的机器上看其余部分）",
+    answerStartCut: "（已截断：agent 在这之前写的内容，可在你的机器上看）\n\n",
     pairBody: (
       p,
     ) => `在要连接的机器上打开终端，进入 agent 可以工作的目录，运行下面这一行（${p.minutes} 分钟内有效，只能用一次）：

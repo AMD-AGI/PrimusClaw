@@ -183,6 +183,7 @@ export class TurnRunner {
         closed: fold.closed,
         stopRequested: turn.stopRequested,
         folded: fold.folded,
+        wholeReply: fold.wholeReply,
       },
       {
         label: state.agentLabel,

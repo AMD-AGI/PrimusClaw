@@ -4,8 +4,8 @@
 import type { SseEvent } from "../claw/model.js";
 import type { PublicErrors } from "../public-error/public-errors.js";
 import { type RemoteStep, NOTHING, decode } from "./events.js";
-import { SEEN_KEPT, SEGMENT_KEEP_CHARS, SEGMENTS_KEPT } from "./limits.js";
-import { cpSlice, pyStrip } from "../text/py-text.js";
+import { SEEN_KEPT, SEGMENT_KEEP_CHARS } from "./limits.js";
+import { cpLength, cpSlice, pyStrip } from "../text/py-text.js";
 
 /**
  * One turn of a remote agent, folded event by event. The stream is read from the cursor after the previous turn's end, so every
@@ -15,12 +15,12 @@ import { cpSlice, pyStrip } from "../text/py-text.js";
 export class RemoteTurnState {
   /** Event ids already seen, oldest first (at most SEEN_KEPT). */
   readonly seen = new Set<string>();
-  /** Message text, one entry per stretch between tool calls (at most SEGMENTS_KEPT). */
+  /** Message text, one entry per stretch between tool calls (the newest, `dropOld`). */
   readonly segments: string[] = [];
   stopReason = "";
   ended = false;
   folded = false;
-  private wholeReply = false;
+  wholeReply = false;
   closed: string | null = null;
   note: string | null = null;
   private toolSinceText = true;
@@ -114,10 +114,18 @@ export class RemoteTurnState {
     }
   }
 
+  /** Forgets the oldest text that the newer text leaves no room for in the messages of a reply. */
+  private dropOld(): void {
+    let kept = 0;
+    let from = this.segments.length;
+    while (from > 0 && kept < SEGMENT_KEEP_CHARS) kept += cpLength(this.segments[(from -= 1)] ?? "");
+    this.segments.splice(0, from);
+  }
+
   private addText(text: string): void {
     if (this.toolSinceText || this.segments.length === 0) {
+      this.dropOld();
       this.segments.push("");
-      this.segments.splice(0, Math.max(0, this.segments.length - SEGMENTS_KEPT));
       this.toolSinceText = false;
     }
     const last = this.segments.length - 1;

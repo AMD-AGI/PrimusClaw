@@ -1021,7 +1021,7 @@ release version, and its `appVersion` stays `latest`.
 - Connector and personal agent, for a conversation typed into a tmux pane:
   - a message that went into the turn of an earlier one ends with `folded: true`, and the chat says nothing for it instead of
     "no text output"; the turn that took it in ends with `whole_reply: true`, and the chat shows all of its text, so an
-    answer written before a later tool call is not lost;
+    answer written before a later tool call is not lost (text too long for the chat is cut at its start, and says so);
   - `/stop` during an answer sends the part already written before the turn's end, so it no longer shows at the top of the
     next reply;
   - a `/stop` while the person at the terminal is using it interrupts nothing and no longer reports the submitted messages

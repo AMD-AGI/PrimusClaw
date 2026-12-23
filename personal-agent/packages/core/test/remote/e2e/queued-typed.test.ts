@@ -298,3 +298,41 @@ for (const streaming of [false, true]) {
       { streaming },
     ));
 }
+
+/** One of two messages goes into the other's turn: its answer, then `later` texts, each after a tool call. */
+async function answeredEarly(w: RemoteWorld, later: readonly string[]): Promise<void> {
+  const { sid, prompts } = await twoSent(w);
+  await w.server.say(sid, "17*23 = 391.");
+  for (const [i, text] of later.entries()) {
+    await w.server.emit(sid, "tool_call", { update: { toolCallId: `t${String(i)}`, title: `step ${String(i)}` } });
+    await w.server.say(sid, text);
+  }
+  for (const [i, cmd] of prompts.slice(0, 2).entries())
+    await w.server.emit(sid, "turn_end", {
+      stopReason: "end_turn",
+      ...(i > 0 ? { folded: true } : { whole_reply: true }),
+      cmd_id: cmd.cmd_id ?? null,
+      cmd_seq: seqOf(w, cmd),
+    });
+  await w.idle();
+}
+
+test("that answer is not lost behind many later steps", () =>
+  remoteWorld(async (w) => {
+    const steps = Array.from({ length: 12 }, (_, i) => `step ${String(i)} is done.`);
+    await answeredEarly(w, steps);
+    assert.equal(w.answer(), ["17*23 = 391.", ...steps].join("<br><br>"));
+  }));
+
+test("a whole reply too long for the chat is cut at its start, and says so", () =>
+  remoteWorld(async (w) => {
+    const before = w.said().length;
+    const steps = Array.from({ length: 12 }, (_, i) => `step ${String(i)}: ${"word ".repeat(300)}`);
+    await answeredEarly(w, [...steps, "All of it is done."]);
+    const said = w.said().slice(before).join("\n");
+    assert.ok(said.includes(remoteText.in("en").answerStartCut.trim()), said.slice(0, 400));
+    assert.match(said, /All of it is done\./);
+    assert.match(said, /step 11:/);
+    assert.doesNotMatch(said, /step 0:/);
+    assert.ok(!said.includes(remoteText.in("en").answerShortened.trim()));
+  }));
