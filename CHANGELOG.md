@@ -971,6 +971,10 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
+  CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
+  keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
+  `make-dev-account.sh` run, restarts the three NATS pods one at a time.
 - Connector: a card no longer outlives the request it is for. A subagent that the conversation stops (`TaskStop`) takes its cards
   with it at once, as does one stopped by a key while its dialog waits behind another's, within about 8 seconds. An answer given
   on such a card before that is told as not applied and presses nothing.
