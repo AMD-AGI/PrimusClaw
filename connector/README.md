@@ -635,8 +635,8 @@ claw-connector hooks uninstall --approvals    # "hooks install --approvals" puts
 The card names the tool that asked and the machine, as in "Claude Code in a terminal on dev-pod (fix CI, work/claw) is waiting
 for you" (or Codex, or Cursor, for their hooks below).
 
-This adds a `PermissionRequest` hook, plus `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `StopFailure`,
-`SubagentStop` (all run in the background) and `SessionEnd`, to the Claude config directory's user-level `settings.json`, merged the same way as the session
+This adds a `PermissionRequest` hook, plus `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `UserPromptSubmit`,
+`Stop`, `StopFailure`, `SubagentStop` (all run in the background) and `SessionEnd`, to the Claude config directory's user-level `settings.json`, merged the same way as the session
 hooks above (marked `--managed-by claw-connector`, nothing else in the file is touched). They run `approval-hook.js` from this
 installation, which talks to the running connector over a socket in its state directory (`approvals.sock`, 0600, in a
 directory only you can enter).
@@ -664,8 +664,9 @@ directory only you can enter).
   options, and the card says the terminal asks only once it is answered or its time is up. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
   or the end of the main conversation's turn withdraws only the main conversation's own cards, never a subagent's. A
   subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, when the conversation stops the subagent
-  (`TaskStop`, after which Claude Code runs no `SubagentStop`), by the end of the conversation, or
-  after the hour. A connector that installed the approval hooks earlier adds the `SubagentStop` hook itself on its next start.
+  (`TaskStop`, after which Claude Code runs no `SubagentStop`), by the end of the conversation, when Claude Code denies the call
+  itself (see **Bypass mode**), or after the hour. A connector that installed the approval hooks earlier adds the hooks it lacks
+  (`SubagentStop`, `PostToolBatch`) itself on its next start.
 - **What a card offers.** A command, an edit or another tool: *Yes*, *No*, *No, and stop*, and, when Claude Code suggests an
   allow rule for it, *Always allow this session: <rule>* (never written to a settings file; a rule too long to name is not offered).
   A plan: *Approve (ask before each edit)*, which also sets the session back to the mode that asks, or *Keep planning*. A
@@ -676,8 +677,9 @@ directory only you can enter).
   one) and a multiple-choice question. Those are carded like any other (measured on 2.1.332: Claude Code raises
   `PermissionRequest` for both, with `permission_mode: "bypassPermissions"`, and honours the hook's yes, no or chosen answer), so a
   session nobody watches that stopped at one is not left waiting for a terminal nobody looks at. Claude Code blocks a safety-check
-  dialog itself after about two minutes ("to avoid holding up an unattended session"), so that card is worth answering at once;
-  it is withdrawn when the turn ends. Codex's bypass mode (approval policy `never`) is still left alone.
+  dialog itself after about two minutes ("to avoid holding up an unattended session"; measured on 2.1.354 and 2.1.355 for the
+  agents of a workflow, seen for a main conversation, not for a background agent), so that card is worth answering at once; when Claude Code does so, the card
+  is withdrawn as no longer waiting (the `PostToolBatch` hook carries the denial). Codex's bypass mode (approval policy `never`) is still left alone.
 - **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
   seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
   been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
@@ -693,7 +695,8 @@ directory only you can enter).
 - **The prompt still on the terminal's screen.** Claude Code takes the hook's decision and closes its own dialog. When a card is answered
   on the phone and the dialog is still on the screen a moment later (a hard prompt bypass mode keeps, for one), and the
   terminal is a tmux pane, the connector presses the one key of the option you chose, then reads the screen again to see that the prompt
-  went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure). It
+  went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure; or that
+  the answer did not take effect, when Claude Code denied the request by itself before the key was in). It
   does so only for a `Bash` command, only for *Yes* (once, also when you chose *Always allow this session*) or *No*, only in a pane that
   tmux proves runs the process that asked (found through the hook's own process, not the session registry), and only when the screen
   shows the permission prompt for exactly that request: its title (a subagent's names its agent, by its type or by the name it was given), its description, the whole command and

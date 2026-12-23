@@ -128,11 +128,6 @@ export const TOOL_CATALOG: ToolCatalog = {
       upstream_prs: R,
     },
     reviewed: {},
-    // Kept back until Pulse's owner says whether every user may see them. A worker's call follows the server's spec.
-    notForRouter: {
-      today_summary: "answers total spend: who may see it is not decided yet",
-      running_sessions: "who may see it is not decided yet",
-    },
   },
   // The agent board (Gitea's MCP).
   "agent-board": {
