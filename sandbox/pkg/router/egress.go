@@ -112,16 +112,24 @@ func (s *Server) dataPlaneEgress(c *gin.Context, sandboxID string) e2b.EgressPol
 	return s.egressPolicy(c.Request.Context(), sandboxID)
 }
 
-// QueryEgress returns the egress state envd reports for a Workload session.
+// SwitchesTo reports whether the Router can switch a sandbox to mode: llm-only needs LLM hosts.
+func (s *Server) SwitchesTo(mode string) bool {
+	return s.egressStore != nil && (mode != e2b.EgressLLMOnly || len(s.egressHosts) > 0)
+}
+
+// QueryEgress returns the egress state envd reports for a Workload session, and whether it is
+// the policy recorded for the session.
 func (s *Server) QueryEgress(ctx context.Context, sessionID string) (e2b.EgressState, error) {
 	cluster, namespace, err := s.locateEgress(ctx, sessionID)
 	if err != nil {
 		return e2b.EgressState{}, err
 	}
-	state, err := s.envdEgress(ctx, sessionID, cluster, namespace, s.egressPolicy(ctx, sessionID))
+	recorded := s.egressPolicy(ctx, sessionID)
+	state, err := s.envdEgress(ctx, sessionID, cluster, namespace, recorded)
 	if err != nil {
 		return e2b.EgressState{}, fmt.Errorf("%w: %v", e2b.ErrEgressUnavailable, err)
 	}
+	state.Applied = recorded.Version > 0 && state.Policy == recorded.Mode && state.Version >= recorded.Version
 	return state, nil
 }
 
@@ -129,7 +137,7 @@ func (s *Server) QueryEgress(ctx context.Context, sessionID string) (e2b.EgressS
 // reports the new policy applied. A sandbox whose envd cannot restrict egress
 // is refused before anything is recorded.
 func (s *Server) SetEgress(ctx context.Context, sessionID, mode string) (e2b.EgressState, error) {
-	if s.egressStore == nil || (mode == e2b.EgressLLMOnly && len(s.egressHosts) == 0) {
+	if !s.SwitchesTo(mode) {
 		return e2b.EgressState{}, fmt.Errorf("%w: no LLM hosts are configured", e2b.ErrEgressUnsupported)
 	}
 	cluster, namespace, err := s.locateEgress(ctx, sessionID)

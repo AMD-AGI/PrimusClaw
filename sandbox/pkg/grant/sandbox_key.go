@@ -27,8 +27,10 @@ import (
 const (
 	// sandboxKeyIDPrefix starts the id of a sandbox key, which names its record.
 	sandboxKeyIDPrefix = "key-"
-	// defaultSandboxKeyTTL is the lifetime of a sandbox key issued without one.
+	// defaultSandboxKeyTTL is the shortest lifetime of a sandbox key issued without one (defaultKeyTTL).
 	defaultSandboxKeyTTL = 24 * time.Hour
+	// sandboxKeyTTLMargin is what defaultKeyTTL adds to the max lifetime of a sandbox.
+	sandboxKeyTTLMargin = time.Hour
 	// maxSandboxKeyTTL is the longest lifetime a sandbox key is issued with.
 	maxSandboxKeyTTL = 30 * 24 * time.Hour
 	// maxSandboxKeys is the number of usable sandbox keys one account holds.
@@ -63,7 +65,7 @@ type SandboxKeyRequest struct {
 	Workspace string
 	// EgressPolicy restricts the modes the key can request at runtime.
 	EgressPolicy string
-	// TTLSeconds is the lifetime of the key; 0 is defaultSandboxKeyTTL.
+	// TTLSeconds is the lifetime of the key; 0 is defaultKeyTTL.
 	TTLSeconds int64
 	// Mounts are the only directories the key may mount.
 	Mounts []runtimev1alpha1.GrantMount
@@ -178,6 +180,17 @@ func (c *ownerConfig) quotaFor(userID string, admin bool, workspace string) Owne
 	return q
 }
 
+// defaultKeyTTL returns the lifetime of a sandbox key issued without one: the larger of
+// defaultSandboxKeyTTL and the max sandbox lifetime maxSec plus sandboxKeyTTLMargin, at most
+// maxSandboxKeyTTL. A maxSec of 0 is unlimited and counts as the built-in max lifetime.
+func defaultKeyTTL(maxSec int64, admin bool) time.Duration {
+	if maxSec <= 0 {
+		maxSec = BuiltInLifetime(admin)
+	}
+	maxSec = min(maxSec, int64(maxSandboxKeyTTL/time.Second))
+	return min(max(defaultSandboxKeyTTL, time.Duration(maxSec)*time.Second+sandboxKeyTTLMargin), maxSandboxKeyTTL)
+}
+
 // IssueSandboxKey creates the record of a sandbox key and returns the key, which is not stored.
 // The key creates sandboxes as the account of req.Token in one workspace the account may use,
 // within caps that do not exceed the quota of the account, until it expires or is revoked.
@@ -204,10 +217,6 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	if req.TTLSeconds < 0 || req.TTLSeconds > int64(maxSandboxKeyTTL/time.Second) {
 		return SandboxKeyView{}, "", invalidKeyRequest(fmtDetail("ttlSeconds must be 1 to %d", int64(maxSandboxKeyTTL/time.Second)))
 	}
-	ttl := time.Duration(req.TTLSeconds) * time.Second
-	if req.TTLSeconds == 0 {
-		ttl = defaultSandboxKeyTTL
-	}
 	if err := s.checkWorkspaces(ctx, req.Token, []string{req.Workspace}); err != nil {
 		return SandboxKeyView{}, "", err
 	}
@@ -215,7 +224,12 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	if err != nil {
 		return SandboxKeyView{}, "", err
 	}
-	quota := cfg.quotaFor(userID, role == identity.RoleSystemAdmin, req.Workspace)
+	admin := role == identity.RoleSystemAdmin
+	quota := cfg.quotaFor(userID, admin, req.Workspace)
+	ttl := time.Duration(req.TTLSeconds) * time.Second
+	if req.TTLSeconds == 0 {
+		ttl = defaultKeyTTL(quota.MaxSandboxSeconds, admin)
+	}
 	maxSandboxes, err := keyCap("maxSandboxes", req.MaxSandboxes, quota.MaxSandboxes)
 	if err != nil {
 		return SandboxKeyView{}, "", err

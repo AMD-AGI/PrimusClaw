@@ -240,6 +240,7 @@ describe("assistant router read tools", { skip }, () => {
     for (const name of [
       "mcp__safe__workload_logs", "mcp__safe__workload_events", "mcp__safe__workload_pod_logs", "mcp__safe__workload_pod_containers",
       "mcp__safe__node_pod_logs", "mcp__safe__node_reboot_logs", "mcp__safe__cluster_logs", "mcp__safe__flavor_avail",
+      "mcp__safe__workload_arc_logs", "mcp__safe__workload_log_context", "mcp__safe__workload_pending_reason", "mcp__safe__workload_service",
     ]) {
       assert.ok(allows(task.tools_allowlist, name), `${name} is offered`);
       assert.ok(allows(task.read_taint.sources, name), `${name} marks the turn once it has read`);
@@ -255,6 +256,9 @@ describe("assistant router read tools", { skip }, () => {
         mcp__safe__workload_pod_containers: "",
         // A workload's record, whose environment is the job owner's: credential-shaped values masked before the router reads it.
         mcp__safe__workload_get: "",
+        mcp__safe__workload_arc_logs: "limit", mcp__safe__workload_log_context: "limit",
+        // Counts nothing; masked, since SaFE may write the explanation from the pods' log ends.
+        mcp__safe__workload_pending_reason: "",
       },
       lines: 40, chars: 6000,
     });

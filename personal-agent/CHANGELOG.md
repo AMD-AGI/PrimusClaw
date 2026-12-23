@@ -15,12 +15,18 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
-## Unreleased
+## 0.16.2
+
+A patch release over [0.16.1](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.1). It carries one change: the card of a permission request or question that a Claude Code subagent raised in a terminal names the subagent, and says so when the terminal asks only after the card (#1104). No plugin port (core's `src/plugins/`) changed and the store is unchanged.
+
+**Connector:** `connector-v0.3.15` or newer for the change. **Claw:** `claw-v0.7.12` or newer for the change. With an older one of either, the card reads as before, and nothing else in this release needs them.
+
+**Incompatible:** none. The exports only grow: `TerminalAsks`, what `remoteView.terminalAsksOf` returns, gains `"after_answer"`, so code of your own that switches over it exhaustively needs a case for the new value.
 
 ### Fixed
 
-- The card of a terminal's request that a Claude Code subagent raised says so and names the subagent's type ("subagent X of Claude Code in a terminal on ..."). It needs the Claw and the connector releases that carry `asked_by` (both unreleased); with an older one the card reads as before.
-- A subagent's request that the connector could not put to both (`terminal_asks: "after_answer"`) says that the terminal does not ask while the card waits, instead of that the first answer counts. It needs the same releases.
+- `@primusclaw/personal-agent`: the card of a terminal's request that a Claude Code subagent raised says so and names the subagent's type ("subagent X of Claude Code in a terminal on ..."). It needs `claw-v0.7.12` and `connector-v0.3.15`, the first releases that carry `asked_by`; with an older one the card reads as before. (#1104)
+- `@primusclaw/personal-agent`: a subagent's request that the connector could not put to both (`terminal_asks: "after_answer"`) says that the terminal does not ask while the card waits, instead of that the first answer counts. It needs the same releases. (#1104)
 
 ## 0.16.1
 

@@ -121,7 +121,8 @@ release version, and its `appVersion` stays `latest`.
   A sandbox key (`e2b_...`) creates sandboxes as the account in one workspace, on a user template the account may use with
   `workspaceStorage: "off"` and without hostPath volumes,
   and mounts only the paths it was issued with, each exactly as listed; it has its own sandbox and GPU caps and an expiry of up
-  to 30 days, and the sandboxes of an account and of its keys stay within the quota of the account together, also when creates
+  to 30 days (without `ttlSeconds`, the larger of one day and the max sandbox lifetime of the account plus one hour),
+  and the sandboxes of an account and of its keys stay within the quota of the account together, also when creates
   run at the same moment. Every create with the key checks the SaFE API key that issued it and the account's access to the
   workspace again, and stays within the max lifetime of the key and of the account; it needs the SaFE Workload backend and
   cannot request Docker in Pod (`403 docker_in_pod_not_allowed`). The policy routes
@@ -159,9 +160,12 @@ release version, and its `appVersion` stays `latest`.
   A create that sets no GPU count is charged the count of the user template. A create on a user template returns
   `422 sandbox_refused` when the template was replaced or its spec changed by the time its Workload is created.
   The `CodeInterpreter` CRD gains `spec.overrides`: apply `sandbox/deploy/crds/runtime/` before the new control plane.
-- Agent Sandbox: `POST /ext/v1/keys` takes an optional `egressPolicy: "llm-only"`. A sandbox key with it reads the egress policy
-  of its sandboxes and sets `llm-only`; setting `default` returns `403 egress_policy_not_allowed`. It does not set the policy a
-  sandbox starts with, and a key without it sets either policy as before. The `SandboxGrant` CRD gains
+- Agent Sandbox: `POST /ext/v1/keys` takes an optional `egressPolicy: "llm-only"`. Every sandbox of a sandbox key
+  with it is switched to `llm-only` before it can be reached, and the key cannot set `default`
+  (`403 egress_policy_not_allowed`). A create with such a key needs a template with `egressControl: true`
+  (`403 template_not_allowed`) and fails when the sandbox cannot restrict its egress (`409 egress_unsupported`) or does not
+  confirm the policy (`503 sandbox_unavailable`), and is refused where no LLM hosts are configured (`501 egress_unavailable`). The create metadata key `agent-sandbox.io/egress-policy` is reserved. A key
+  without `egressPolicy` sets either policy as before. The `SandboxGrant` CRD gains
   `spec.sandboxKey.egressPolicy`: apply `sandbox/deploy/crds/runtime/` and roll out every control-plane replica before issuing
   such a key. A key whose record does not store the field is not issued (`500 grant_status_failed`, with
   `egress_policy_not_stored` in the message), and a replica of an earlier version does not enforce it. The record repeats the
@@ -612,6 +616,13 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: the tool catalog classifies the reads SaFE (`workload_arc_logs`, `workload_log_context`,
+  `workload_pending_reason`, `workload_service`), Pulse (`today_summary`, `running_sessions`, `token_usage`,
+  `top_model_ci`) and Autopilot (`get_nodeclasses`) added. They are no longer held for approval as unknown tools:
+  whether a session holds one now follows its spec. The assistant may call them itself (the log ones bounded and masked
+  like its other log reads), except Pulse's `today_summary` and `running_sessions`: who may see those is not decided,
+  so a router turn is not offered them and leaves them to a work item. `node_cordon`, `node_drain` and `node_uncordon`,
+  which SaFE no longer serves, left the catalog; a server that still lists them has them held.
 - Agent Sandbox: the times of a sandbox are those of its SaFE Workload. `startedAt` is the Workload's start time; `endAt` of
   a running sandbox is the deadline SaFE stops the Workload at and follows `POST /sandboxes/{id}/timeout`; `endAt` of a
   sandbox ended by its Workload finishing is the Workload's end time. The sandbox detail and the lists gain `timeoutAt`,
@@ -1802,6 +1813,12 @@ release version, and its `appVersion` stays `latest`.
   in that notice also keep their parentheses as they are (stored as `Claude Code (dev pod, /home/u)`, not `Claude Code \(dev pod, /home/u\)`):
   `inertMd` takes a `plainParens` option that escapes only the `(` right after a `]`, which is what opens a link's address, so
   `[Confirm](https://…)` in a title is still not a link. Needs no other release.
+- Claw: changing a tool (`PATCH` or `PUT /v1/tools/{id}`, or an upsert or import that updates it in place) also updates the
+  copy of it in `plugins.tools` of every plugin that is not deleted, in the same statement: the `name`, `type`, `description`
+  and `config` an entry already holds. Until now the copy kept the old values, which DAG admission, the dispatch of a script
+  task (the scope of a step that names none) and the Anthropic-compatible agent view (`/anthropic/v1/agents`) read.
+  A session turn's dispatch and `GET /v1/plugins/{id}` read the tool row and are unchanged. A copy that is stale already is
+  brought up to date by the next change of its tool.
 
 ## [0.5.8] - 2026-11-18
 
