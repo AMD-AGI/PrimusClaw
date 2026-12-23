@@ -1204,6 +1204,29 @@ describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself 
     assert.equal(r.broker.size, 0);
   });
 
+  test("the same command asked twice, the first allowed: the denial is the first one's, whether its key still waits or its hook was held", async () => {
+    let t = 0;
+    for (const [who, waits] of [[WF, true], [{}, false]] as const) {
+      const r = rig({ term: terminal(RM), now: () => ++t });
+      r.term.state.view = TRANSCRIPT;
+      await r.ask(req(RM, who));
+      await r.ask(req(RM, who));
+      r.answer("allow", 0);
+      if (waits) await until(() => r.prompts().some((p) => p.startsWith("waiting")));
+      r.broker.settled(batch(RM, DENIED, who));
+      await until(() => r.prompts().includes("not_applied auto_denied"));
+      assert.equal(r.emitted.filter((e) => e.type === "terminal_prompt").at(-1)!.data.actionId, r.cards()[0]!.data.actionId);
+      assert.equal(r.broker.size, 1, "the second card stays");
+      // Its dialog comes up: the first answer is not pressed on it.
+      r.term.state.view = null;
+      r.term.state.queue.push(RM);
+      await sleep(20);
+      assert.deepEqual(r.term.state.pressed, []);
+      r.broker.settled(batch(RM, DENIED, who));
+      assert.equal(r.broker.size, 0);
+    }
+  });
+
   test("through the real hook program: a batch with such a denial ends the card, one without sends nothing", async () => {
     const state = tmpdir("cc-batch-");
     const r = rig();

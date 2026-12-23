@@ -557,6 +557,7 @@ interface Waiting {
   agentId: string | null;
   tool: string;
   input: string;
+  askedAt: number;
   ended: boolean;
   /** Whether Claude Code denied the call by itself meanwhile: whatever became of the key, the answer did not decide it. */
   denied: boolean;
@@ -565,7 +566,7 @@ interface Waiting {
 }
 
 /** A request allowed on its card, whose call has no result yet. */
-interface Given { ref: string; sessionId: string; actionId: string; agentId: string | null; tool: string; input: string }
+interface Given { ref: string; sessionId: string; actionId: string; agentId: string | null; tool: string; input: string; askedAt: number }
 const GIVEN_MAX = 256;
 
 /** A released request's card: *Yes* and *No* only, as a key can give them (no rule for the session, no stop). */
@@ -942,7 +943,7 @@ export class ApprovalBroker {
     const decision = p.mapping.decide(p.cards.map((c) => c.chosen!));
     this.settle(p, decision, "phone");
     if (p.cards.length === 1 && (optionId === "allow" || optionId === "allow-session")) {
-      this.given.add({ ref: p.ref, sessionId: p.sessionId, actionId, agentId: p.agentId, tool: p.tool, input: p.input });
+      this.given.add({ ref: p.ref, sessionId: p.sessionId, actionId, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt });
       if (this.given.size > GIVEN_MAX) this.given.delete(this.given.values().next().value!);
     }
     this.answerScreen(p, optionId);
@@ -962,7 +963,7 @@ export class ApprovalBroker {
     const { promptReq: req, pane } = p;
     const actionId = p.cards[0]!.actionId;
     const held: Waiting | null = p.released
-      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, ended: false, denied: false, told: false }
+      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt, ended: false, denied: false, told: false }
       : null;
     if (held) this.waiting.add(held);
     const wait: AnswerJob["wait"] = held ? {
@@ -1099,14 +1100,15 @@ export class ApprovalBroker {
     } else if (event === "PostToolBatch") {
       // Claude Code denied the call itself because nobody answered its dialog: the request's time was up, and no answer was given
       // anywhere, or it came too late. The event names the call by its id and the request does not have it, so each denial ends one
-      // request for that call: the first that is still pending, else one that was answered.
+      // request for that call: the one asked first, whether its card still waits or was answered.
       for (const c of autoDeniedCalls(raw.tool_calls)) {
         const input = canon(c.tool_input);
         const same = (x: { ref: string; agentId: string | null; tool: string; input: string }) =>
           x.ref === ref && x.agentId === who && x.tool === c.tool_name && x.input === input;
         const p = own.find((x) => this.pending.has(x.id) && same(x));
-        if (p) this.settle(p, null, "timeout", false, "auto_denied");
-        else this.deniedAfterAnswer(same);
+        const answered = this.firstAnswered(same);
+        if (p && !(answered && answered.askedAt <= p.askedAt)) this.settle(p, null, "timeout", false, "auto_denied");
+        else if (answered) this.deniedAfterAnswer(answered);
         this.forgetLingering(same, true);
       }
     } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure") {
@@ -1324,15 +1326,18 @@ export class ApprovalBroker {
     for (const w of this.waiting) if (which(w)) w.ended = true;
   }
 
-  /** Claude Code denied a call by itself whose card was answered: that answer (one, the first) did not decide it. */
-  private deniedAfterAnswer(same: (x: Waiting | Given) => boolean): void {
-    const w = [...this.waiting].find((x) => !x.denied && same(x));
+  /** The request asked first of those whose card was answered and whose call has no result yet: its key is still to be pressed, or it was allowed. */
+  private firstAnswered(same: (x: Waiting | Given) => boolean): Waiting | Given | undefined {
+    // (a waiting one that was allowed is in both: the waiting record is taken, as its screen is still being answered)
+    return [...[...this.waiting].filter((w) => !w.denied), ...this.given].filter(same).reduce<Waiting | Given | undefined>((a, x) => (a && a.askedAt <= x.askedAt ? a : x), undefined);
+  }
+
+  /** Claude Code denied a call by itself whose card was answered: that answer did not decide it. */
+  private deniedAfterAnswer(x: Waiting | Given): void {
+    this.forgetGiven((g) => g.actionId === x.actionId);
     // (its screen is still being answered: answerScreen says it, once the key is in or given up)
-    if (w) { w.ended = true; w.denied = true; this.forgetGiven((g) => g.actionId === w.actionId); return; }
-    const g = [...this.given].find(same);
-    if (!g) return;
-    this.given.delete(g);
-    if (this.owned.has(g.sessionId)) this.d.emit(g.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: g.actionId, answer: "allow", result: "not_applied", why: "auto_denied" });
+    if ("ended" in x) { x.ended = true; x.denied = true; return; }
+    if (this.owned.has(x.sessionId)) this.d.emit(x.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: x.actionId, answer: "allow", result: "not_applied", why: "auto_denied" });
   }
 
   /** Forget requests allowed on their card: the call has a result, or its agent went on (one match only when `once`). */
