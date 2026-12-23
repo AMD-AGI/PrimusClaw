@@ -104,6 +104,19 @@ describe("messages sent while a turn runs in the terminal, through a real tmux",
     assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "error", "terminal_input_withdrawn"]]);
   });
 
+  test("a message behind that is never typed (a slash command) is refused at once, and its end waits for the first one's", async () => {
+    const s = await several(3_000);
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "/compact");
+    const three = s.h.prompt(s.sid, "three");
+    await s.queuedNow(1);
+    assert.deepEqual(s.rejected(), [[two, "terminal_command_refused"]]);
+    assert.deepEqual(s.ends(), [], "held until the first one's end");
+    await s.endOf(three);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "error", "terminal_command_refused"], [three, "end_turn", undefined]]);
+    assert.deepEqual(typed(s.t.transcript), ["one", "three"]);
+  });
+
   test("a message sent while the first one's turn has a question up waits for it, is typed once it is answered, and both end in order", async () => {
     const question = path.join(tmpdir("cc-q-"), "up");
     const s = await several(6_000, { FAKE_QUESTION_FILE: question });
@@ -151,7 +164,7 @@ describe("messages sent while a turn runs in the terminal, through a real tmux",
     s.h.claw.issue("cancel", s.sid);
     await s.endOf(two);
     await s.endOf(one);
-    assert.deepEqual(s.ends(), [[two, "cancelled", undefined], [one, "cancelled", undefined]]);
+    assert.deepEqual(s.ends(), [[one, "cancelled", undefined], [two, "cancelled", undefined]]);
     assert.deepEqual(s.rejected(), [[two, "cancelled"]]);
     await new Promise((r) => setTimeout(r, 1_500));
     assert.deepEqual(typed(s.t.transcript), ["one"]);

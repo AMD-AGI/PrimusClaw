@@ -1011,7 +1011,8 @@ release version, and its `appVersion` stays `latest`.
   and 2.1.355); with another, the card shows the answer as before.
 - Connector: a second and later message to a conversation open in a tmux pane is typed into the terminal as soon as the one
   before it is recorded there (submitted, or in Claude Code's queue), no longer only once that one's turn has ended. Each still
-  gets its own `turn_end`, in the order sent. A `cancel` that stops a turn of the phone's own no longer drops the messages
+  gets its own `turn_end`, in the order sent: one that is refused is refused at once (`command_rejected`), and its end waits for
+  those before it. A `cancel` that stops a turn of the phone's own no longer drops the messages
   already in Claude Code's queue: they run next and are followed to their ends; only a message not submitted yet is refused
   (`cancelled`).
 - Personal agent: in a chat attached to a conversation that is typed into a terminal, `/stop` no longer says the messages sent

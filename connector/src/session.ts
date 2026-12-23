@@ -163,6 +163,8 @@ interface TerminalTurn {
   done: () => void;
   /** How it ended, once it has: said when every message sent before it has been ({@link Session.flushTerminalTurns}). */
   end?: { stopReason: string; error?: string };
+  /** It never ran and was refused by name at once: what that refusal says besides its reason, said by its end too. */
+  refused?: Record<string, unknown>;
   /** A phone's own turn was running when its Enter went: the turn that takes it in from Claude Code's queue is the phone's too. */
   behindOwn?: boolean;
   /** Claude Code took it into a turn already running: its words are not the prompt that turn started with. */
@@ -661,8 +663,9 @@ export class Session {
           this.terminalQueue.shift();
           next.started();
           this.audit("terminal_input_refused", { reason, detail: detail.slice(0, 300), cmd_id: next.cmdId, ...extra });
-          this.rejectCommand("prompt", next.cmdId, reason, next.cmdSeq, extra);
-          this.emit("turn_end", { stopReason: "error", error: reason, cmd_id: next.cmdId, cmd_seq: next.cmdSeq, ...extra });
+          const turn: TerminalTurn = { cmdId: next.cmdId, cmdSeq: next.cmdSeq, text: "", sentAt: Date.now(), startedAt: new Date().toISOString(), seen: false, idleSince: null, done: () => {} };
+          this.terminalTurns.push(turn);
+          this.refuseTerminalTurn(turn, reason, { error: reason }, extra);
         };
         const text = cleanInput(next.text);
         if (!text.trim()) { refused("empty_prompt"); continue; }
@@ -777,14 +780,12 @@ export class Session {
         // reach the disk (a restart could not end this turn), and the terminal itself (someone may have started typing, a menu may
         // be open now). Each ends the turn by name and types nothing.
         const giveUp = (reason: string | null, extra: Record<string, unknown> = {}) => {
-          const mine = wanted();
-          // (Going away: the record stays, and the next run ends this turn by name.)
-          if (mine) this.dropTerminalTurn(turn);
           // (A turn taken from here meanwhile, by a withdraw or a cancel, was already answered for by name: not a second time.)
-          if (reason === null || !mine) return;
+          if (!wanted()) return;
+          // (Going away: the record stays, and the next run ends this turn by name.)
+          if (reason === null) return this.dropTerminalTurn(turn);
           this.audit("terminal_input_refused", { reason, cmd_id: next.cmdId, ...extra });
-          this.rejectCommand("prompt", next.cmdId, reason, next.cmdSeq, extra);
-          this.emit("turn_end", { stopReason: "error", error: reason, cmd_id: next.cmdId, cmd_seq: next.cmdSeq, ...extra });
+          this.refuseTerminalTurn(turn, reason, { error: reason }, extra);
         };
         if (this.closed || this.stopping || !wanted()) { giveUp(null); continue; }
         if (!recorded) { giveUp("terminal_input_failed"); continue; }
@@ -834,14 +835,12 @@ export class Session {
           if (!wanted()) continue;
           // (refused because its Enter did not submit it: its text, still in the box, was taken out there and then, TerminalInput.type)
           if (e instanceof TerminalNotSubmitted && e.takenOut) this.audit("terminal_own_text_cleared", { why: "refused", cmd_id: next.cmdId, length: text.length });
-          this.dropTerminalTurn(turn);
           // (`TerminalNotSubmitted`: typed, but the screen did not let Enter go; no key was sent after the text, which stays in the box,
           // unless the Enters went and did not submit it: then its text, read to be still exactly in the box, was taken out.
           // `TerminalInputUnseen`: the box never showed the paste, however long it was waited for; said by a reason of its own)
           const reason = e instanceof TerminalInputUnseen ? "terminal_input_unseen" : "terminal_input_failed";
           this.audit("terminal_input_refused", { reason, detail: errMessage(e).slice(0, 300), cmd_id: next.cmdId });
-          this.rejectCommand("prompt", next.cmdId, reason, next.cmdSeq);
-          this.emit("turn_end", { stopReason: "error", error: reason, cmd_id: next.cmdId, cmd_seq: next.cmdSeq });
+          this.refuseTerminalTurn(turn, reason, { error: reason });
           continue;
         }
         // What was typed is the person's own message; the trail keeps its size and a digest, not the words.
@@ -942,7 +941,17 @@ export class Session {
     this.flushTerminalTurns();
   }
 
-  /** A typed message that never ran is taken off without a `turn_end` of this kind: whoever drops it says so by name, at once. */
+  /** A message that never ran is refused by name at once; its `turn_end` waits for the ends of the messages sent before it, as any does. */
+  private refuseTerminalTurn(turn: TerminalTurn, reason: string, how: { error?: string } = {}, extra: Record<string, unknown> = {}): void {
+    this.rejectCommand("prompt", turn.cmdId, reason, turn.cmdSeq, extra);
+    turn.refused = extra;
+    turn.end = { stopReason: how.error ? "error" : "cancelled", ...how };
+    turn.done();
+    this.recordTerminalTurns();
+    this.flushTerminalTurns();
+  }
+
+  /** A typed message that never ran is taken off without a `turn_end`: a withdraw says so by name, or the next run ends it. */
   private dropTerminalTurn(turn: TerminalTurn): void {
     const i = this.terminalTurns.indexOf(turn);
     if (i < 0) return;
@@ -962,8 +971,8 @@ export class Session {
       const folded = turn.folded ? { folded: true } : {};
       // (its turn had other messages put into it: what the agent wrote before a tool call may be the answer to one of them)
       const whole = !turn.folded && (turn.absorbed || this.terminalTurns.some((t) => t.folded)) ? { whole_reply: true } : {};
-      this.audit("terminal_turn_end", { stop_reason: stopReason, ...(error ? { error } : {}), ...uncertain, cmd_id: turn.cmdId });
-      this.emit("turn_end", { stopReason, ...(error ? { error } : {}), ...uncertain, ...folded, ...whole, cmd_id: turn.cmdId, cmd_seq: turn.cmdSeq });
+      if (!turn.refused) this.audit("terminal_turn_end", { stop_reason: stopReason, ...(error ? { error } : {}), ...uncertain, cmd_id: turn.cmdId });
+      this.emit("turn_end", { stopReason, ...(error ? { error } : {}), ...uncertain, ...folded, ...whole, cmd_id: turn.cmdId, cmd_seq: turn.cmdSeq, ...turn.refused });
     }
   }
 
@@ -2001,7 +2010,7 @@ export class Session {
     if (terminal) this.dropTerminalQueue("withdrawn");
     // A message taken off the queue whose keys have not gone yet (its turn is recorded first, then the terminal is read once more):
     // still the phone's, so it is taken back too. The pump sees its turn is gone right before typing and types nothing.
-    const pending = this.terminalTurns.at(-1);
+    const pending = this.terminalTurns.filter((t) => !t.end).at(-1);
     if (pending && !pending.keys) {
       this.dropTerminalTurn(pending);
       this.rejectCommand("prompt", pending.cmdId, "withdrawn", pending.cmdSeq);
@@ -2084,11 +2093,7 @@ export class Session {
     const ended = open.filter((t, i) => !submitted(t) || (interrupt && (i === 0 || t.seen)));
     // (never submitted, behind another: refused by name, before anything can type it; the pump sends no further key for it)
     const unrun = ended.filter((t) => !submitted(t) && t !== open[0]);
-    for (const t of unrun) {
-      this.dropTerminalTurn(t);
-      this.rejectCommand("prompt", t.cmdId, "cancelled", t.cmdSeq);
-      this.emit("turn_end", { stopReason: "cancelled", cmd_id: t.cmdId, cmd_seq: t.cmdSeq });
-    }
+    for (const t of unrun) this.refuseTerminalTurn(t, "cancelled");
     // (the first one, still being typed: its Enter must not go while the Esc is on its way)
     const unsent = open[0] && !submitted(open[0]) ? open[0] : null;
     if (unsent) this.endTerminalTurn(unsent, "cancelled");
