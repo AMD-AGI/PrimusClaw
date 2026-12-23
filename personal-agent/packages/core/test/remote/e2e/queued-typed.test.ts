@@ -324,15 +324,19 @@ test("that answer is not lost behind many later steps", () =>
     assert.equal(w.answer(), ["17*23 = 391.", ...steps].join("<br><br>"));
   }));
 
-test("a whole reply too long for the chat is cut at its start, and says so", () =>
-  remoteWorld(async (w) => {
-    const before = w.said().length;
-    const steps = Array.from({ length: 12 }, (_, i) => `step ${String(i)}: ${"word ".repeat(300)}`);
-    await answeredEarly(w, [...steps, "All of it is done."]);
-    const said = w.said().slice(before).join("\n");
-    assert.ok(said.includes(remoteText.in("en").answerStartCut.trim()), said.slice(0, 400));
-    assert.match(said, /All of it is done\./);
-    assert.match(said, /step 11:/);
-    assert.doesNotMatch(said, /step 0:/);
-    assert.ok(!said.includes(remoteText.in("en").answerShortened.trim()));
-  }));
+for (const streaming of [false, true])
+  test(`a whole reply too long for the chat keeps its end, and says what was cut (${streaming ? "streaming" : "progress message"})`, () =>
+    remoteWorld(
+      async (w) => {
+        const before = w.said().length;
+        const steps = Array.from({ length: 24 }, (_, i) => `step ${String(i)}: ${"word ".repeat(300)}`);
+        await answeredEarly(w, [...steps, "All of it is done."]);
+        const said = w.said().slice(before).join("\n");
+        assert.ok(said.includes(remoteText.in("en").answerStartCut.trim()), said.slice(0, 400));
+        assert.match(said, /All of it is done\./);
+        assert.match(said, /step 23:/);
+        assert.doesNotMatch(said, /step 14:/);
+        assert.ok(!said.includes(remoteText.in("en").answerShortened.trim()));
+      },
+      { streaming },
+    ));
