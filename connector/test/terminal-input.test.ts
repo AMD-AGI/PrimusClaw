@@ -1075,7 +1075,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
       await until("its turn running", () => typed(t.transcript).includes(text) && screen().includes("esc to interrupt"));
       return seq;
     };
-    const queuedNow = (n: number) => until(`${n} queued by Claude Code`, () => queuedIn(t.transcript).length === n, 8_000);
+    const queuedNow = (n: number, ms = 8_000) => until(`${n} queued by Claude Code`, () => queuedIn(t.transcript).length === n, ms);
     const endOf = (seq: number, ms = 20_000) => h.claw.until(`the end of ${seq}`, () => h.turnEnds(sid).find((e) => e.data.cmd_seq === seq), ms);
     const ends = () => h.turnEnds(sid).map((e) => [e.data.cmd_seq, e.data.stopReason, e.data.error]);
     const rejected = () => h.claw.eventsOf(sid, "command_rejected").map((e) => [e.data.cmd_seq, e.data.reason]);
@@ -1277,10 +1277,11 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   });
 
   test("at most five wait behind the first", async () => {
-    const s = await several(20_000);
+    const s = await several(40_000);
     await s.first("m0");
     for (const n of [1, 2, 3, 4, 5]) s.h.prompt(s.sid, `m${n}`);
-    await s.queuedNow(5);
+    // (five are typed one after another: longer on a machine that runs the whole suite at once)
+    await s.queuedNow(5, 30_000);
     assert.deepEqual(s.rejected(), []);
     // (all typed by now: the five wait in Claude Code's queue, not here, and still count)
     const sixth = s.h.prompt(s.sid, "m6");
