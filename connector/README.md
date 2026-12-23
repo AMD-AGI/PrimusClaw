@@ -701,13 +701,15 @@ directory only you can enter).
   refusal in `audit.jsonl` as `approval_refused_subagent` (conversation, tool and agent, not the command), so they can be
   counted; without one the refusal is the same. The approval hooks do this, so it stops with them (`hooks uninstall
   --approvals`, or `CLAW_APPROVAL_HOOKS=off`); `/approvals off` in the chat does not change it.
-- **A call that is over.** `PostToolBatch` comes only when every call of its batch is over, so while a Claude Code request is
-  pending, or was allowed on its card and has no result yet, the connector also reads what was appended to the asking agent's
-  transcript, at most every 10 seconds (read only; a file under the config directory's `projects`). Once the call's result is there
-  the card is withdrawn (answered in the terminal when the call ran; no longer waiting otherwise, also when Claude Code denied it
-  itself), and an *allow* that Claude Code had already denied, or that you had already refused at the terminal when you tapped it, is said
-  not to have taken effect (the record is also read the moment a card is allowed). The same command asked twice is
-  told apart by the order asked. A transcript that is missing or cannot be read changes nothing.
+- **A call that is over.** `PostToolBatch` comes only when every call of its batch is over, so while a Claude Code request
+  is pending, or was allowed on its card and has no result yet, the connector also reads what was appended to the asking
+  agent's transcript, at most every 10 seconds (read only; a file under the config directory's `projects`). Once the call's
+  result is there the card is withdrawn (answered in the terminal when the call ran; no longer waiting otherwise, also when
+  Claude Code denied it itself), and an *allow* that Claude Code had already denied, or that you had already refused at the
+  terminal when you tapped it, is said not to have taken effect (the record is also read the moment a card is allowed). A
+  refusal at the terminal is told by the `toolDenialKind` Claude Code writes beside the result (measured on 2.1.351, 2.1.354
+  and 2.1.355); with a version that does not write it, nothing is said. The same command asked twice is told apart by the
+  order asked. A transcript that is missing or cannot be read changes nothing.
 - **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
   seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
   been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
