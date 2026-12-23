@@ -604,6 +604,48 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Agent Sandbox: the times of a sandbox are those of its SaFE Workload. `startedAt` is the Workload's start time; `endAt` of
+  a running sandbox is the deadline SaFE stops the Workload at and follows `POST /sandboxes/{id}/timeout`; `endAt` of a
+  sandbox ended by its Workload finishing is the Workload's end time. The sandbox detail and the lists gain `timeoutAt`,
+  the deadline of a running or ended sandbox. A list reads the Workload of each running sandbox on its page, and ends and
+  leaves out a sandbox whose Workload finished. A running sandbox whose Workload is not found after its deadline is ended
+  on the next read instead of the next grant reconcile. GPU time counts from the Workload's start time to the end time of
+  the sandbox. The timeout of a create and the max lifetime of a sandbox count from the Workload's start time too, which
+  SaFE writes the first time the Workload is `Running`: the time queued and the start of the pods are part of neither, and
+  the pending timeout bounds them. The Workload is created with the timeout of the create (it was set once the Workload
+  was running), so the deadline of a create is `startedAt` plus its timeout (it was the time the sandbox was ready plus its
+  timeout), and a timeout SaFE does not admit is refused at the create with `422 sandbox_refused`. A create whose Workload
+  is finished, not found or past that deadline once the sandbox is placed returns `500 sandbox_create_failed`. The timeout
+  of `POST /sandboxes/{id}/timeout` counts from the call, as before. The Sandbox of a SaFE Workload gets no default
+  shutdown time of 24 hours: SaFE stops it at the Workload timeout. The `SandboxGrant` CRD gains
+  `status.sandboxes[].timeoutAt`: apply `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before the new control plane.
+  Needs a SaFE with AMD-AGI/Primus-SaFE#1146: upgrade the control plane first and SaFE after it, so that no Sandbox gets
+  the 24-hour default; until then the start of the pods counts in the timeout. See `sandbox/docs/E2B.md`.
+
+- Agent Sandbox: a create without `timeout` gets the max lifetime of its caller as its timeout (it was 300 seconds): by
+  default 12 hours for a user and 3 days for a `system-admin`, the quota of the user in the owner policy when it has one,
+  and the cap of the grant or the sandbox key for those. A caller whose max lifetime is unlimited gets the same 12 hours
+  or 3 days. A `timeout` above the max lifetime is lowered to it, and `POST /sandboxes/{id}/timeout` to the time the
+  sandbox has left within it (both were `403 timeout_not_allowed`); a `timeout` within it is used as given. The E2B Python
+  SDK sends no timeout when the caller names none. No peer version is needed. See `sandbox/docs/E2B.md`.
+
+- Agent Sandbox: `POST /sandboxes/{id}/timeout` sets the timeout of the SaFE Workload of a sandbox in the cluster of the
+  control plane. It set only the shutdown time of the Sandbox, so SaFE still stopped the sandbox at the timeout of its
+  create. No peer version is needed.
+
+- Agent Sandbox: a running sandbox that ran until its deadline ends as `expired`. Its Workload ended at or after the
+  deadline (the end reason was `workload_finished: ...`), or is not found after the deadline (it was `missing`), where
+  `endAt` is the deadline. The `reason` label of `sandbox_idle_candidates_ended_total` gains `expired`. Claw reads `expired` as a deadline
+  from this release on: upgrade Claw before or with the control plane, as an earlier Claw reads it as
+  `sandbox_workload_terminal`. See `sandbox/docs/E2B.md`.
+
+- Claw: Brain reads how a sandbox ended from the fields of its detail (`GET /ext/v1/sandboxes/{id}`). A sandbox ended as
+  `expired` is `sandbox_timed_out`. The `endPod` of a failed create or a finished Workload gives the code: a failed pod or
+  a non-zero container exit is `sandbox_container_failed`, a succeeded pod or a zero exit is `sandbox_envd_exited`, and a
+  pod that reports neither is `sandbox_workload_terminal`. A detail without `endPod` is read from the text of the end
+  reason, and `workload_finished` with SaFE's timeout message (`the workload has timed out`) stays `sandbox_timed_out`. No peer version is
+  needed. See `claw/docs/sandbox-session-lifecycle.md`.
+
 - Sandbox: an E2B create whose SaFE Workload an admission webhook of the cluster denies with 400, 403 or 422 returns
   `422 sandbox_refused` with the webhook's reason, and the sandbox of an asynchronous create ends with
   `sandbox_refused: ...`; it was `500 sandbox_create_failed`. Any other failure to create the Workload, a webhook's

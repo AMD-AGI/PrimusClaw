@@ -247,9 +247,6 @@ func TestBuiltInQuotas(t *testing.T) {
 	ctx := context.Background()
 	admin := CreateBody{TemplateID: "runner", Metadata: map[string]string{workspaceMetadata: "any-ws"}}
 
-	if _, _, err := plane.Create(ctx, "ak-alice", CreateBody{TemplateID: "runner", Timeout: 13 * 3600}); opReason(err) != "timeout_not_allowed" {
-		t.Fatalf("user 13h err = %v", err)
-	}
 	for i := 0; i < 8; i++ {
 		if _, _, err := plane.Create(ctx, "ak-alice", CreateBody{TemplateID: "runner", Timeout: 12 * 3600}); err != nil {
 			t.Fatalf("user create %d: %v", i, err)
@@ -259,10 +256,6 @@ func TestBuiltInQuotas(t *testing.T) {
 		t.Fatalf("user ninth create err = %v", err)
 	}
 
-	admin.Timeout = 3*24*3600 + 1
-	if _, _, err := plane.Create(ctx, "ak-admin", admin); opReason(err) != "timeout_not_allowed" {
-		t.Fatalf("admin over 3d err = %v", err)
-	}
 	admin.Timeout = 3 * 24 * 3600
 	for i := 0; i < 10; i++ {
 		if _, _, err := plane.Create(ctx, "ak-admin", admin); err != nil {
@@ -315,7 +308,7 @@ func TestGrantKeyCreateReviewsOwnerWorkspace(t *testing.T) {
 
 func TestOwnerRecordFollowsPolicy(t *testing.T) {
 	ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2"}}}
-	plane, _, cl := ownerPlane(t, ids, samplePolicy())
+	plane, runner, cl := ownerPlane(t, ids, samplePolicy())
 	ctx := context.Background()
 	body := CreateBody{TemplateID: "runner", Metadata: map[string]string{workspaceMetadata: "lab"}}
 	if _, _, err := plane.Create(ctx, "ak-bob", body); err != nil {
@@ -326,25 +319,40 @@ func TestOwnerRecordFollowsPolicy(t *testing.T) {
 	if err := plane.grants.SetOwnerPolicy(ctx, policy); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "runner", Timeout: 900, Metadata: body.Metadata}); opReason(err) != "timeout_not_allowed" {
-		t.Fatalf("timeout err = %v", err)
+	if _, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "runner", Timeout: 900, Metadata: body.Metadata}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.created[1].Timeout; got != 600*time.Second {
+		t.Fatalf("timeout = %s, want the max lifetime of the new policy", got)
 	}
 	var g runtimev1alpha1.SandboxGrant
 	if err := cl.Get(ctx, types.NamespacedName{Name: grant.OwnerGrantName("u-2"), Namespace: "agent-sandbox-system"}, &g); err != nil {
 		t.Fatal(err)
 	}
 	// The record carries no caps: the quota is read from the policy.
-	if g.Spec.Roles["e2b"].MaxSandboxes != -1 || g.Spec.MaxSandboxSeconds != 0 || g.Status.Usage["e2b"].Sandboxes != 1 {
+	if g.Spec.Roles["e2b"].MaxSandboxes != -1 || g.Spec.MaxSandboxSeconds != 0 || g.Status.Usage["e2b"].Sandboxes != 2 {
 		t.Fatalf("owner record = %+v %+v", g.Spec, g.Status.Usage)
 	}
 	usage, err := plane.grants.AccountUsage(ctx, "u-2", false, "lab", "")
-	if err != nil || usage == nil || usage.Quota.MaxSandboxes != 5 || usage.Quota.MaxGPUs != 16 || usage.Sandboxes != 1 {
+	if err != nil || usage == nil || usage.Quota.MaxSandboxes != 5 || usage.Quota.MaxGPUs != 16 || usage.Sandboxes != 2 {
 		t.Fatalf("account usage = %+v (%v)", usage, err)
 	}
 }
 
+// wantTimeoutNear checks the last timeout the runner received is want, less
+// at most a minute the sandbox already ran.
+func wantTimeoutNear(t *testing.T, runner *fakeRunner, want time.Duration) {
+	t.Helper()
+	if len(runner.timeouts) == 0 {
+		t.Fatal("the runner received no timeout")
+	}
+	if got := runner.timeouts[len(runner.timeouts)-1]; got > want || got < want-time.Minute {
+		t.Fatalf("timeout = %s, want %s from the start of the sandbox", got, want)
+	}
+}
+
 func TestSystemAdminReachesEverySandbox(t *testing.T) {
-	plane, _, keys := testPlane(t, 3600, []int32{1}, 2)
+	plane, runner, keys := testPlane(t, 3600, []int32{1}, 2)
 	policy := samplePolicy()
 	policy.Default = nil
 	policy.Owners = nil
@@ -402,15 +410,17 @@ func TestSystemAdminReachesEverySandbox(t *testing.T) {
 		}
 	}
 
-	if err := plane.Timeout(ctx, "ak-alice", alice.SandboxID, 13*3600); opReason(err) != "timeout_not_allowed" {
-		t.Fatalf("user 13h timeout err = %v", err)
+	if err := plane.Timeout(ctx, "ak-alice", alice.SandboxID, 13*3600); err != nil {
+		t.Fatalf("user 13h timeout: %v", err)
 	}
+	wantTimeoutNear(t, runner, 12*time.Hour)
 	if err := plane.Timeout(ctx, "ak-admin", alice.SandboxID, 6*3600); err != nil {
 		t.Fatalf("admin 6h timeout: %v", err)
 	}
-	if err := plane.Timeout(ctx, "ak-admin", alice.SandboxID, 13*3600); opReason(err) != "timeout_not_allowed" {
-		t.Fatalf("admin over the owner cap timeout err = %v", err)
+	if err := plane.Timeout(ctx, "ak-admin", alice.SandboxID, 13*3600); err != nil {
+		t.Fatalf("admin over the owner cap timeout: %v", err)
 	}
+	wantTimeoutNear(t, runner, 12*time.Hour)
 
 	if err := plane.Kill(ctx, "ak-admin", claw.SandboxID); err != nil {
 		t.Fatalf("admin kill claw: %v", err)
@@ -690,8 +700,62 @@ func TestPartialQuotasInheritByRole(t *testing.T) {
 	}
 }
 
+// TestCreateTimeoutDefaultsToTheMaxLifetime checks a create without a timeout
+// or with one above the max lifetime of its caller gets that max lifetime, and
+// a timeout within it is kept. A caller without a limit gets the built-in max
+// lifetime of its role when it names no timeout.
+func TestCreateTimeoutDefaultsToTheMaxLifetime(t *testing.T) {
+	policy := samplePolicy()
+	policy.Default = nil
+	const hour = int64(3600)
+	policy.Owners = map[string]grant.OwnerQuota{
+		"u-1": {MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 0},
+		"u-7": {MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 48 * hour},
+		"u-8": {MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 0},
+	}
+	for _, c := range []struct {
+		name, key string
+		timeout   int64
+		want      int64
+	}{
+		{"user without a timeout", "ak-user", 0, 12 * hour},
+		{"user with a timeout", "ak-user", 11 * hour, 11 * hour},
+		{"user above the max lifetime", "ak-user", 24 * hour, 12 * hour},
+		{"system-admin without a timeout", "ak-admin", 0, 72 * hour},
+		{"system-admin with a timeout", "ak-admin", 48 * hour, 48 * hour},
+		{"system-admin above the max lifetime", "ak-admin", 96 * hour, 72 * hour},
+		{"user with a quota of its own without a timeout", "ak-raised", 0, 48 * hour},
+		{"user with a quota of its own with a timeout", "ak-raised", 24 * hour, 24 * hour},
+		{"user with a quota of its own above it", "ak-raised", 96 * hour, 48 * hour},
+		{"unlimited user without a timeout", "ak-unlimited", 0, 12 * hour},
+		{"unlimited user with a timeout", "ak-unlimited", 96 * hour, 96 * hour},
+		{"unlimited system-admin without a timeout", "ak-unlimited-admin", 0, 72 * hour},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			az := defaultAuthz()
+			az.workspaces["u-7"] = []string{"lab"}
+			plane, runner, _ := ownerPlaneWith(t, &fakeIntrospector{tokens: map[string]identity.Token{
+				"ak-user":            {Subject: "u-2"},
+				"ak-unlimited":       {Subject: "u-1"},
+				"ak-raised":          {Subject: "u-7"},
+				"ak-unlimited-admin": {Subject: "u-8", Roles: []string{"system-admin"}},
+				"ak-admin":           {Subject: "u-9", Roles: []string{"system-admin"}},
+			}}, policy, az)
+			_, _, err := plane.Create(context.Background(), c.key, CreateBody{
+				TemplateID: "runner", Timeout: c.timeout, Metadata: map[string]string{workspaceMetadata: "lab"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := runner.created[0].Timeout; got != time.Duration(c.want)*time.Second {
+				t.Fatalf("timeout = %s, want %ds", got, c.want)
+			}
+		})
+	}
+}
+
 func TestAdminTimeoutCappedByTargetGrant(t *testing.T) {
-	plane, _, keys := testPlane(t, 3600, []int32{1}, 2)
+	plane, runner, keys := testPlane(t, 3600, []int32{1}, 2)
 	policy := samplePolicy()
 	policy.Default, policy.Owners = nil, nil
 	if err := plane.grants.SetOwnerPolicy(context.Background(), policy); err != nil {
@@ -703,9 +767,10 @@ func TestAdminTimeoutCappedByTargetGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := plane.Timeout(ctx, "ak-admin", claw.SandboxID, 7200); opReason(err) != "timeout_not_allowed" {
-		t.Fatalf("over grant cap err = %v", err)
+	if err := plane.Timeout(ctx, "ak-admin", claw.SandboxID, 7200); err != nil {
+		t.Fatalf("over grant cap: %v", err)
 	}
+	wantTimeoutNear(t, runner, time.Hour)
 	if err := plane.Timeout(ctx, "ak-admin", claw.SandboxID, 1800); err != nil {
 		t.Fatalf("within grant cap: %v", err)
 	}

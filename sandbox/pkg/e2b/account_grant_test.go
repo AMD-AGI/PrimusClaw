@@ -230,10 +230,10 @@ func TestGrantKeyExtensionReadsTheRecordedAccount(t *testing.T) {
 	quota := grant.OwnerQuota{MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 1800}
 	cases := []struct {
 		name, owner, platformKey, mark string
-		refused                        bool
+		want                           int64
 	}{
-		{"a user", "u-1", "ak-alice", "false", true},
-		{"a system-admin", "u-8", "ak-root", "true", false},
+		{"a user", "u-1", "ak-alice", "false", 1800},
+		{"a system-admin", "u-8", "ak-root", "true", 3000},
 	}
 	for _, tc := range cases {
 		for _, review := range []bool{true, false} {
@@ -252,14 +252,10 @@ func TestGrantKeyExtensionReadsTheRecordedAccount(t *testing.T) {
 				t.Fatalf("%s, review %t: admin mark = %q, want %q", tc.name, review, got, tc.mark)
 			}
 			ids.tokens, ids.calls = map[string]identity.Token{}, 0
-			err = plane.Timeout(ctx, key, held.SandboxID, 3000)
-			if tc.refused {
-				wantOp(t, err, http.StatusForbidden, "timeout_not_allowed")
-				err = plane.Timeout(ctx, key, held.SandboxID, 1500)
-			}
-			if err != nil {
+			if err := plane.Timeout(ctx, key, held.SandboxID, 3000); err != nil {
 				t.Fatalf("%s, review %t: extend: %v", tc.name, review, err)
 			}
+			wantLifetime(t, cl, accountGrantID, held.SandboxID, tc.want)
 			if ids.calls != 0 {
 				t.Fatalf("%s, review %t: an extension called the identity provider %d times", tc.name, review, ids.calls)
 			}
@@ -322,15 +318,17 @@ func TestGrantRecordsAnAccountThatBecameASystemAdmin(t *testing.T) {
 // grant within the max lifetime of the account that owns the grant.
 func TestSystemAdminExtensionOfAGrantSandbox(t *testing.T) {
 	quota := grant.OwnerQuota{MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 1800}
-	plane, key, _ := accountGrantPlane(t, quota, "u-1", "ak-alice", true, nil, nil)
+	plane, key, cl := accountGrantPlane(t, quota, "u-1", "ak-alice", true, nil, nil)
 	ctx := context.Background()
 	held, _, err := plane.Create(ctx, key, CreateBody{TemplateID: "runner", Timeout: 1000})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	wantOp(t, plane.Timeout(ctx, "ak-root", held.SandboxID, 3000), http.StatusForbidden, "timeout_not_allowed")
-	if err := plane.Timeout(ctx, "ak-root", held.SandboxID, 1500); err != nil {
-		t.Fatalf("extend: %v", err)
+	for asked, want := range map[int64]int64{3000: 1800, 1500: 1500} {
+		if err := plane.Timeout(ctx, "ak-root", held.SandboxID, asked); err != nil {
+			t.Fatalf("extend to %d: %v", asked, err)
+		}
+		wantLifetime(t, cl, accountGrantID, held.SandboxID, want)
 	}
 }
 

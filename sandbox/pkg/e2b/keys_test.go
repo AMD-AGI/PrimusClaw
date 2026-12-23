@@ -1242,18 +1242,31 @@ func TestSandboxKeyLifetimeCap(t *testing.T) {
 		}
 	}
 	key := issueKey(t, plane, KeyBody{})
-	_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3601})
-	wantOp(t, err, http.StatusForbidden, "timeout_not_allowed")
+	first, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3601})
+	if err != nil || runner.created[0].Timeout != time.Hour {
+		t.Fatalf("create above the cap of the key: %v, requests = %+v", err, runner.created)
+	}
+	if err := plane.Kill(ctx, key.Key, first.SandboxID); err != nil {
+		t.Fatal(err)
+	}
 
 	setCap(120)
-	_, _, err = plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3000})
-	wantOp(t, err, http.StatusForbidden, "timeout_not_allowed")
+	second, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3000})
+	if err != nil || runner.created[1].Timeout != 120*time.Second {
+		t.Fatalf("create above the cap of the account: %v, requests = %+v", err, runner.created)
+	}
+	if err := plane.Kill(ctx, key.Key, second.SandboxID); err != nil {
+		t.Fatal(err)
+	}
 	resp, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
-	if err != nil || len(runner.created) != 1 || runner.created[0].Timeout != 120*time.Second {
+	if err != nil || len(runner.created) != 3 || runner.created[2].Timeout != 120*time.Second {
 		t.Fatalf("create without a timeout: %v, requests = %+v", err, runner.created)
 	}
 	for _, apiKey := range []string{key.Key, "ak-admin"} {
-		wantOp(t, plane.Timeout(ctx, apiKey, resp.SandboxID, 3000), http.StatusForbidden, "timeout_not_allowed")
+		if err := plane.Timeout(ctx, apiKey, resp.SandboxID, 3000); err != nil {
+			t.Fatalf("extension above the cap of the account with %s: %v", apiKey, err)
+		}
+		wantTimeoutNear(t, runner, 120*time.Second)
 	}
 	for _, apiKey := range []string{key.Key, "ak-admin"} {
 		if err := plane.Timeout(ctx, apiKey, resp.SandboxID, 100); err != nil {
@@ -1262,7 +1275,10 @@ func TestSandboxKeyLifetimeCap(t *testing.T) {
 	}
 
 	setCap(7200)
-	wantOp(t, plane.Timeout(ctx, key.Key, resp.SandboxID, 3601), http.StatusForbidden, "timeout_not_allowed")
+	if err := plane.Timeout(ctx, key.Key, resp.SandboxID, 3601); err != nil {
+		t.Fatalf("extension above the cap of the key: %v", err)
+	}
+	wantTimeoutNear(t, runner, time.Hour)
 	if err := plane.Timeout(ctx, key.Key, resp.SandboxID, 3000); err != nil {
 		t.Fatalf("extension within the cap of the key: %v", err)
 	}

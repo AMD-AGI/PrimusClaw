@@ -1070,19 +1070,22 @@ func TestTimeoutCannotOutliveGrant(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 100); !IsReason(err, "sandbox_not_found") {
+	if _, err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 100); !IsReason(err, "sandbox_not_found") {
 		t.Fatalf("pending sandbox timeout err=%v", err)
 	}
 	if err := svc.MarkRunning(context.Background(), req.GrantID, "sbx-1", RunningUpdate{SandboxName: "sbx-1"}); err != nil {
 		t.Fatal(err)
 	}
 	clock = now.Add(500 * time.Second)
-	err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 101)
-	if !IsReason(err, "timeout_not_allowed") {
-		t.Fatalf("err=%v", err)
+	for _, c := range []struct{ ask, want int64 }{{101, 100}, {100, 100}, {60, 60}} {
+		set, err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", c.ask)
+		if err != nil || set != c.want {
+			t.Fatalf("timeout %d set as %d, %v, want %d", c.ask, set, err, c.want)
+		}
 	}
-	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 100); err != nil {
-		t.Fatal(err)
+	clock = now.Add(600 * time.Second)
+	if _, err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 60); !IsReason(err, "timeout_not_allowed") {
+		t.Fatalf("timeout at the end of the lifetime err=%v", err)
 	}
 }
 
@@ -1109,11 +1112,10 @@ func TestTimeoutCapCountsFromRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock = now.Add(500 * time.Second)
-	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 500); err != nil {
-		t.Fatalf("timeout within the cap from running: %v", err)
-	}
-	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 501); !IsReason(err, "timeout_not_allowed") {
-		t.Fatalf("err=%v", err)
+	for _, ask := range []int64{500, 501} {
+		if set, err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", ask); err != nil || set != 500 {
+			t.Fatalf("timeout %d set as %d, %v, want 500 from running", ask, set, err)
+		}
 	}
 }
 

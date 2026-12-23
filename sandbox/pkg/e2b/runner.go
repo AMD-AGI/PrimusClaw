@@ -125,6 +125,13 @@ type CreateResult struct {
 	Pods []WorkloadPod
 	// Deleting is true for a Workload with a deletionTimestamp whose phase is not terminal.
 	Deleting bool
+	// StartedAt is the start time of the Workload, zero when it reports none.
+	StartedAt time.Time
+	// TimeoutAt is the time the platform stops the Workload: its start time
+	// plus its timeout. Zero when it reports no start time or no timeout.
+	TimeoutAt time.Time
+	// EndedAt is the end time of a finished Workload, zero when it reports none.
+	EndedAt time.Time
 }
 
 // WorkloadPod is one pod of a sandbox Workload.
@@ -237,8 +244,17 @@ type WorkloadObserver interface {
 	Observe(ctx context.Context, sandboxID string) (CreateResult, string, error)
 }
 
+// PlacementConfirmer confirms a sandbox that place just returned when Observe
+// reported it missing. The direct backend can miss a warm-pool Sandbox whose
+// session annotation is not in the cache yet; a SaFE Workload is already
+// authoritative from Observe.
+type PlacementConfirmer interface {
+	ConfirmPlaced(ctx context.Context, placed CreateResult) (CreateResult, string, error)
+}
+
 // Adopter finishes a running sandbox whose create call no longer runs.
-// It stores the timeout, measured from now, and the running session record.
+// It stores the timeout, counted from the start time of the Workload, and the
+// running session record.
 type Adopter interface {
 	Adopt(ctx context.Context, sandboxID string, result CreateResult, timeout time.Duration) error
 }

@@ -41,6 +41,26 @@ func adminMark(t *testing.T, cl client.Client, name string) (string, bool) {
 	return mark, ok
 }
 
+// wantLifetime checks that the grant record name stores the timeout want, in seconds, for the
+// sandbox sandboxID, less at most a minute the sandbox already ran.
+func wantLifetime(t *testing.T, cl client.Client, name, sandboxID string, want int64) {
+	t.Helper()
+	var g runtimev1alpha1.SandboxGrant
+	if err := cl.Get(context.Background(), types.NamespacedName{Name: name, Namespace: "agent-sandbox-system"}, &g); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range g.Status.Sandboxes {
+		if ref.ID != sandboxID {
+			continue
+		}
+		if ref.TimeoutSec > want || ref.TimeoutSec < want-60 {
+			t.Fatalf("timeout of %s = %d, want %d", sandboxID, ref.TimeoutSec, want)
+		}
+		return
+	}
+	t.Fatalf("record %s holds no sandbox %s", name, sandboxID)
+}
+
 // recordPlane returns a plane whose users hold a max lifetime of an hour. ak-bob is the user
 // u-2, and ak-root and ak-other are the system-admins u-8 and u-9.
 func recordPlane(t *testing.T) (*Service, client.Client) {
@@ -64,11 +84,14 @@ func TestSystemAdminExtensionIgnoresTheStoredCapOfAnOwnerRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	editGrant(t, cl, grant.OwnerGrantName("u-2"), func(g *runtimev1alpha1.SandboxGrant) { g.Spec.MaxSandboxSeconds = 900 })
-	if err := plane.Timeout(ctx, "ak-root", held.SandboxID, 3000); err != nil {
-		t.Fatalf("extend within the quota of the account: %v", err)
+	name := grant.OwnerGrantName("u-2")
+	editGrant(t, cl, name, func(g *runtimev1alpha1.SandboxGrant) { g.Spec.MaxSandboxSeconds = 900 })
+	for asked, want := range map[int64]int64{3000: 3000, 4000: 3600} {
+		if err := plane.Timeout(ctx, "ak-root", held.SandboxID, asked); err != nil {
+			t.Fatalf("extend to %d: %v", asked, err)
+		}
+		wantLifetime(t, cl, name, held.SandboxID, want)
 	}
-	wantOp(t, plane.Timeout(ctx, "ak-root", held.SandboxID, 4000), http.StatusForbidden, "timeout_not_allowed")
 }
 
 // TestSystemAdminExtensionReadsTheRoleOfAnOwnerRecord checks that a system-admin extends the
@@ -86,11 +109,15 @@ func TestSystemAdminExtensionReadsTheRoleOfAnOwnerRecord(t *testing.T) {
 		t.Fatalf("admin mark of a system-admin = %q, want true", mark)
 	}
 	editGrant(t, cl, name, func(g *runtimev1alpha1.SandboxGrant) { g.Annotations[grant.OwnerAdminAnnotation] = "false" })
-	wantOp(t, plane.Timeout(ctx, "ak-root", held.SandboxID, 7000), http.StatusForbidden, "timeout_not_allowed")
+	if err := plane.Timeout(ctx, "ak-root", held.SandboxID, 7000); err != nil {
+		t.Fatalf("extend on the record of a user: %v", err)
+	}
+	wantLifetime(t, cl, name, held.SandboxID, 3600)
 	editGrant(t, cl, name, func(g *runtimev1alpha1.SandboxGrant) { delete(g.Annotations, grant.OwnerAdminAnnotation) })
 	if err := plane.Timeout(ctx, "ak-root", held.SandboxID, 7000); err != nil {
 		t.Fatalf("extend on a record without a role: %v", err)
 	}
+	wantLifetime(t, cl, name, held.SandboxID, 7000)
 }
 
 // TestOwnerRecordStatesTheRoleOfItsAccount checks that the owner record of a user states that
@@ -134,9 +161,11 @@ func TestExtensionOfAGrantWithoutAnActivePlatformKey(t *testing.T) {
 			editGrant(t, cl, accountGrantID, func(g *runtimev1alpha1.SandboxGrant) { delete(g.Annotations, grant.OwnerAdminAnnotation) })
 			delete(ids.tokens, platformKey)
 			for _, apiKey := range []string{key, "ak-other"} {
-				wantOp(t, plane.Timeout(ctx, apiKey, held.SandboxID, 3000), http.StatusForbidden, "timeout_not_allowed")
-				if err := plane.Timeout(ctx, apiKey, held.SandboxID, 1500); err != nil {
-					t.Fatalf("%s, review %t: extend: %v", owner, review, err)
+				for asked, want := range map[int64]int64{3000: 1800, 1500: 1500} {
+					if err := plane.Timeout(ctx, apiKey, held.SandboxID, asked); err != nil {
+						t.Fatalf("%s, review %t: extend to %d: %v", owner, review, asked, err)
+					}
+					wantLifetime(t, cl, accountGrantID, held.SandboxID, want)
 				}
 			}
 			if mark, ok := adminMark(t, cl, accountGrantID); ok {

@@ -173,8 +173,9 @@ func (r *SandboxReconciler) onSandboxDeleted(ctx context.Context, key types.Name
 }
 
 // ensureSessionRegistered backfills session-id and ShutdownTime on Sandbox CRs
-// that omit them (e.g. kubectl apply). Egress policy lives on the SandboxPolicy
-// CR, not on Sandbox annotations.
+// that omit them (e.g. kubectl apply). The Sandbox of a SaFE Workload gets no
+// ShutdownTime. Egress policy lives on the SandboxPolicy CR, not on Sandbox
+// annotations.
 //
 // Dual-read upgrade: new sandboxes get namespace/name. Existing annotations
 // (including legacy sess_*) are preserved so Brain can still DELETE by the id
@@ -216,8 +217,10 @@ func (r *SandboxReconciler) ensureSessionRegistered(ctx context.Context, sandbox
 
 	r.rememberSession(types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}, sessionID)
 
+	// SaFE stops the Sandbox of a Workload at the Workload timeout.
 	var defaultShutdown *metav1.Time
-	if sandbox.Spec.Lifecycle.ShutdownTime == nil || sandbox.Spec.Lifecycle.ShutdownTime.IsZero() {
+	safeManaged := sandbox.Labels[safeWorkloadIDLabel] != ""
+	if !safeManaged && (sandbox.Spec.Lifecycle.ShutdownTime == nil || sandbox.Spec.Lifecycle.ShutdownTime.IsZero()) {
 		st := shutdownTimeFromDuration(DefaultMaxSessionDuration)
 		defaultShutdown = &st
 		needsPatch = true

@@ -1123,6 +1123,19 @@ func (c *K8sSandboxCreator) SetShutdownTime(ctx context.Context, namespace, name
 	return c.client.Patch(ctx, claim, claimPatch)
 }
 
+// MoveShutdownTime is SetShutdownTime for a Sandbox that has a shutdown time.
+// A Sandbox without one, or that is not found, is left as it is.
+func (c *K8sSandboxCreator) MoveShutdownTime(ctx context.Context, namespace, name string, at time.Time) error {
+	sb, err := c.getSandboxLive(ctx, namespace, name)
+	if err != nil {
+		return ctrlclient.IgnoreNotFound(err)
+	}
+	if sb.Spec.ShutdownTime.IsZero() {
+		return nil
+	}
+	return c.SetShutdownTime(ctx, namespace, name, at)
+}
+
 // DeleteSandbox deletes a Sandbox object (Pod is cascade-deleted by controller).
 func (c *K8sSandboxCreator) DeleteSandbox(ctx context.Context, info *store.SandboxInfo) error {
 	sandbox := &sandboxv1alpha1.Sandbox{}

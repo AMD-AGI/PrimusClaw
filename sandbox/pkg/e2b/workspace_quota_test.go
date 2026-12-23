@@ -92,26 +92,28 @@ func TestWorkspaceSectionCountsItsOwnSandboxes(t *testing.T) {
 // TestWorkspaceSectionSetsTheLifetime checks that a create and an extension are held to the max
 // lifetime of the workspace the sandbox runs in, for its owner and for a system-admin.
 func TestWorkspaceSectionSetsTheLifetime(t *testing.T) {
-	plane, _ := workspacePlane(t)
+	plane, cl := workspacePlane(t)
 	ctx := context.Background()
-	_, _, err := plane.Create(ctx, "ak-bob", inWorkspace("lab", 7000))
-	wantOp(t, err, http.StatusForbidden, "timeout_not_allowed")
-	lab, _, err := plane.Create(ctx, "ak-bob", inWorkspace("lab", 600))
+	record := grant.OwnerGrantName("u-2")
+	lab, _, err := plane.Create(ctx, "ak-bob", inWorkspace("lab", 7000))
 	if err != nil {
 		t.Fatalf("create in lab: %v", err)
 	}
+	wantLifetime(t, cl, record, lab.SandboxID, 3600)
 	prod, _, err := plane.Create(ctx, "ak-bob", inWorkspace("prod", 7000))
 	if err != nil {
 		t.Fatalf("create in prod: %v", err)
 	}
+	wantLifetime(t, cl, record, prod.SandboxID, 7000)
 	for _, apiKey := range []string{"ak-bob", "ak-root"} {
-		wantOp(t, plane.Timeout(ctx, apiKey, lab.SandboxID, 4000), http.StatusForbidden, "timeout_not_allowed")
-		if err := plane.Timeout(ctx, apiKey, lab.SandboxID, 3000); err != nil {
-			t.Fatalf("%s extends in lab: %v", apiKey, err)
-		}
-		wantOp(t, plane.Timeout(ctx, apiKey, prod.SandboxID, 8000), http.StatusForbidden, "timeout_not_allowed")
-		if err := plane.Timeout(ctx, apiKey, prod.SandboxID, 7100); err != nil {
-			t.Fatalf("%s extends in prod: %v", apiKey, err)
+		for _, tc := range []struct {
+			sandboxID   string
+			asked, want int64
+		}{{lab.SandboxID, 4000, 3600}, {lab.SandboxID, 3000, 3000}, {prod.SandboxID, 8000, 7200}, {prod.SandboxID, 7000, 7000}} {
+			if err := plane.Timeout(ctx, apiKey, tc.sandboxID, tc.asked); err != nil {
+				t.Fatalf("%s extends to %d: %v", apiKey, tc.asked, err)
+			}
+			wantLifetime(t, cl, record, tc.sandboxID, tc.want)
 		}
 	}
 }
@@ -120,17 +122,18 @@ func TestWorkspaceSectionSetsTheLifetime(t *testing.T) {
 // of a Claw grant stay within the max lifetime of the account that owns the grant.
 func TestGrantKeyIsHeldToTheLifetimeOfTheAccount(t *testing.T) {
 	quota := grant.OwnerQuota{MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 1800}
-	plane, key, _ := accountGrantPlane(t, quota, "u-1", "ak-alice", true, nil, nil)
+	plane, key, cl := accountGrantPlane(t, quota, "u-1", "ak-alice", true, nil, nil)
 	ctx := context.Background()
-	_, _, err := plane.Create(ctx, key, CreateBody{TemplateID: "runner", Timeout: 3000})
-	wantOp(t, err, http.StatusForbidden, "timeout_not_allowed")
-	held, _, err := plane.Create(ctx, key, CreateBody{TemplateID: "runner", Timeout: 1000})
+	held, _, err := plane.Create(ctx, key, CreateBody{TemplateID: "runner", Timeout: 3000})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	wantOp(t, plane.Timeout(ctx, key, held.SandboxID, 3000), http.StatusForbidden, "timeout_not_allowed")
-	if err := plane.Timeout(ctx, key, held.SandboxID, 1500); err != nil {
-		t.Fatalf("extend: %v", err)
+	wantLifetime(t, cl, accountGrantID, held.SandboxID, 1800)
+	for asked, want := range map[int64]int64{3000: 1800, 1500: 1500} {
+		if err := plane.Timeout(ctx, key, held.SandboxID, asked); err != nil {
+			t.Fatalf("extend to %d: %v", asked, err)
+		}
+		wantLifetime(t, cl, accountGrantID, held.SandboxID, want)
 	}
 }
 

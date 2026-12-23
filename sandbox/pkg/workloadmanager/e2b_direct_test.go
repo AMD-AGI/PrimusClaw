@@ -56,6 +56,71 @@ func directServer(t *testing.T, created *[]*sandboxv1alpha1.Sandbox) (*Server, s
 	return New(DefaultConfig(), st).WithK8s(&K8sSandboxCreator{client: c}), st
 }
 
+// TestConfirmPlacedReadsTheSandboxByNamespaceAndName checks the direct
+// backend confirms a placement by the Sandbox object identity when the
+// session index has not caught up yet.
+func TestConfirmPlacedReadsTheSandboxByNamespaceAndName(t *testing.T) {
+	sb := &sandboxv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "warm-1", Namespace: "lab"},
+	}
+	c := fake.NewClientBuilder().WithScheme(policyRollbackScheme(t)).WithObjects(sb).Build()
+	st := store.NewMemoryStore()
+	s := New(DefaultConfig(), st).WithK8s(&K8sSandboxCreator{client: c})
+	got, phase, err := s.ConfirmPlaced(context.Background(), e2b.CreateResult{
+		SandboxName: "warm-1", Namespace: "lab", PodIP: "10.0.0.9", PodPort: 8080, NodeName: "n1",
+	})
+	if err != nil || phase != e2b.WorkloadRunning || got.SandboxName != "warm-1" || got.Namespace != "lab" || got.PodIP != "10.0.0.9" {
+		t.Fatalf("confirm = %+v phase=%s err=%v", got, phase, err)
+	}
+	_, phase, err = s.ConfirmPlaced(context.Background(), e2b.CreateResult{
+		SandboxName: "missing", Namespace: "lab", PodIP: "10.0.0.9",
+	})
+	if err != nil || phase != e2b.WorkloadMissing {
+		t.Fatalf("missing confirm phase=%s err=%v, want missing", phase, err)
+	}
+	if _, err := st.GetSandboxBySessionID(context.Background(), "sbx-warm"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("confirm must not write a session record: %v", err)
+	}
+}
+
+// TestConfirmPlacedReadsTheAPIServer checks the confirmation of a placement
+// reads the Sandbox from the API server: one that only the cache still holds
+// is missing, and a read that fails is pending.
+func TestConfirmPlacedReadsTheAPIServer(t *testing.T) {
+	scheme := policyRollbackScheme(t)
+	placed := e2b.CreateResult{SandboxName: "warm-1", Namespace: "lab", PodIP: "192.0.2.9", PodPort: 8080}
+	cached := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&sandboxv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "warm-1", Namespace: "lab"},
+	}).Build()
+	for _, c := range []struct {
+		name   string
+		getErr error
+		want   string
+	}{
+		{"deleted", nil, e2b.WorkloadMissing},
+		{"read fails", errors.New("etcd leader changed"), e2b.WorkloadPending},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			live := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, cl ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+					if c.getErr != nil {
+						return c.getErr
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+			creator := &K8sSandboxCreator{client: live}
+			if c.getErr == nil {
+				creator.cachedReader = cached
+			}
+			s := New(DefaultConfig(), store.NewMemoryStore()).WithK8s(creator)
+			if _, phase, err := s.ConfirmPlaced(context.Background(), placed); err != nil || phase != c.want {
+				t.Fatalf("confirm phase=%s err=%v, want %s", phase, err, c.want)
+			}
+		})
+	}
+}
+
 func TestE2BCreateWithoutSafeBuildsSandboxFromTemplate(t *testing.T) {
 	var created []*sandboxv1alpha1.Sandbox
 	s, st := directServer(t, &created)

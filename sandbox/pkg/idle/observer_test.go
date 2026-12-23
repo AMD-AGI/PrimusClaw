@@ -242,6 +242,7 @@ func TestEndReasonLabel(t *testing.T) {
 		"pending_timeout: not running after 300s":                           "pending_timeout",
 		"sandbox_create_failed: image pull failed":                          "sandbox_create_failed",
 		"sandbox_refused: admission denied":                                 "sandbox_refused",
+		"expired":                                                           "expired",
 		"gone":                                                              "gone",
 		"not_judged":                                                        "not_judged",
 		"CapacityGone: node lost":                                           "other",
