@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sandboxv1alpha1 "sigs.k8s.io/agent-sandbox/api/v1alpha1"
+	extensionsv1alpha1 "sigs.k8s.io/agent-sandbox/extensions/api/v1alpha1"
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -177,6 +179,63 @@ func TestE2BCreateWithoutSafeHoldsATemplateToItsAdmittedVersion(t *testing.T) {
 				t.Fatalf("create = %v with %d Sandboxes, want the Sandbox create to be attempted", err, len(created))
 			}
 		})
+	}
+}
+
+// TestE2BCreateWithoutSafeOfASizedTemplateSkipsTheWarmPool checks that a create whose template
+// size was compared with a max size builds its Sandbox from the template and claims no pod of
+// the warm pool of the template, and that any other create claims one.
+func TestE2BCreateWithoutSafeOfASizedTemplateSkipsTheWarmPool(t *testing.T) {
+	pool := int32(1)
+	cpu := resource.MustParse("1")
+	for _, sized := range []bool{true, false} {
+		ci := &runtimev1alpha1.CodeInterpreter{
+			ObjectMeta: metav1.ObjectMeta{Name: "tmpl", Namespace: "agent-sandbox-system", UID: "uid-1", Generation: 4},
+			Spec: runtimev1alpha1.CodeInterpreterSpec{
+				AuthMode:     runtimev1alpha1.AuthModeNone,
+				WarmPoolSize: &pool,
+				Template: &runtimev1alpha1.CodeInterpreterSandboxTemplate{
+					FromImage: "python:3.11",
+					Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: cpu}},
+				},
+			},
+		}
+		var sandboxes []*sandboxv1alpha1.Sandbox
+		claims := 0
+		c := fake.NewClientBuilder().WithScheme(policyRollbackScheme(t)).WithObjects(ci).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, cl ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+					switch o := obj.(type) {
+					case *sandboxv1alpha1.Sandbox:
+						sandboxes = append(sandboxes, o.DeepCopy())
+						return errStopAfterSandbox
+					case *extensionsv1alpha1.SandboxClaim:
+						claims++
+						return errStopAfterSandbox
+					}
+					return cl.Create(ctx, obj, opts...)
+				},
+			}).Build()
+		s := New(DefaultConfig(), store.NewMemoryStore()).WithK8s(&K8sSandboxCreator{client: c})
+		_, err := s.Create(context.Background(), e2b.CreateRequest{
+			SandboxID: "sbx-direct8", TemplateID: "tmpl", Namespace: "agent-sandbox-system", Workspace: "agent-sandbox-system",
+			TemplateUID: "uid-1", TemplateGeneration: 4, TemplateSized: sized,
+		})
+		if !errors.Is(err, errStopAfterSandbox) {
+			t.Fatalf("sized %t: create err = %v, want a create to be attempted", sized, err)
+		}
+		if !sized {
+			if claims != 1 || len(sandboxes) != 0 {
+				t.Fatalf("not sized: %d claims and %d Sandboxes, want one claim", claims, len(sandboxes))
+			}
+			continue
+		}
+		if claims != 0 || len(sandboxes) != 1 {
+			t.Fatalf("sized: %d claims and %d Sandboxes, want one Sandbox", claims, len(sandboxes))
+		}
+		if got := sandboxes[0].Spec.PodTemplate.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU]; got.Cmp(cpu) != 0 {
+			t.Fatalf("sized: cpu limit = %s, want that of the template", got.String())
+		}
 	}
 }
 

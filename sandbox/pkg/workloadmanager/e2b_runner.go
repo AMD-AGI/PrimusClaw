@@ -229,8 +229,11 @@ func (s *Server) createDirect(ctx context.Context, req e2b.CreateRequest, ttl ti
 		MaxSessionDuration: ttl.String(),
 	}
 	user := &UserIdentity{UserID: req.UserID, UserName: req.UserName}
-	accept := func(ci *runtimev1alpha1.CodeInterpreter) error { return checkTemplateVersion(ci, req) }
-	result, err := s.k8s.CreateSandboxIn(ctx, req.TemplateID, req.Namespace, req.Workspace, req.SandboxID, user, overrides, accept)
+	use := templateUse{
+		accept:       func(ci *runtimev1alpha1.CodeInterpreter) error { return checkTemplateVersion(ci, req) },
+		skipWarmPool: req.TemplateSized,
+	}
+	result, err := s.k8s.CreateSandboxIn(ctx, req.TemplateID, req.Namespace, req.Workspace, req.SandboxID, user, overrides, use)
 	status := "success"
 	if err != nil {
 		status = "failed"

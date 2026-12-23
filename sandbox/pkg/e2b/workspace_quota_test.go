@@ -338,8 +338,9 @@ func TestAccountSizeCeilingCountsSidecars(t *testing.T) {
 }
 
 // TestSizedTemplateIsCarriedToTheRunner checks that a create whose template size is compared
-// with a max size carries the UID and generation of the template that was read, on a template
-// of a grant too, and that a create under a quota without a max size carries none.
+// with a max size is marked as sized and carries the UID and generation of the template that
+// was read, on a template of a grant too, and that a create under a quota without a max size
+// is not marked and carries none.
 func TestSizedTemplateIsCarriedToTheRunner(t *testing.T) {
 	two := resource.MustParse("2")
 	for _, limited := range []bool{true, false} {
@@ -362,9 +363,9 @@ func TestSizedTemplateIsCarriedToTheRunner(t *testing.T) {
 			t.Fatalf("limited %t: create: %v", limited, err)
 		}
 		req := plane.runner.(*lockedRunner).created[0]
-		if req.TemplateUID != wantUID || req.TemplateGeneration != wantGeneration {
-			t.Fatalf("limited %t: the runner got template %q generation %d, want %q and %d",
-				limited, req.TemplateUID, req.TemplateGeneration, wantUID, wantGeneration)
+		if req.TemplateUID != wantUID || req.TemplateGeneration != wantGeneration || req.TemplateSized != limited {
+			t.Fatalf("limited %t: the runner got template %q generation %d sized %t, want %q and %d",
+				limited, req.TemplateUID, req.TemplateGeneration, req.TemplateSized, wantUID, wantGeneration)
 		}
 	}
 }

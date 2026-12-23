@@ -268,14 +268,23 @@ func (c *K8sSandboxCreator) CreateSandbox(
 	user *UserIdentity,
 	overrides *SandboxOverrides,
 ) (*SandboxResult, error) {
-	return c.CreateSandboxIn(ctx, ciName, namespace, namespace, sessionID, user, overrides, nil)
+	return c.CreateSandboxIn(ctx, ciName, namespace, namespace, sessionID, user, overrides, templateUse{})
+}
+
+// templateUse limits how CreateSandboxIn uses the CodeInterpreter it reads.
+type templateUse struct {
+	// accept, when not nil, is called with the CodeInterpreter; its error is
+	// returned and no Sandbox is created.
+	accept func(*runtimev1alpha1.CodeInterpreter) error
+	// skipWarmPool builds the Pod from the CodeInterpreter that was read. A Pod
+	// of a WarmPool may be of an earlier generation.
+	skipWarmPool bool
 }
 
 // CreateSandboxIn creates a Sandbox in sandboxNamespace from the CodeInterpreter
 // ciName in templateNamespace and waits for its Pod, as CreateSandbox does.
-// A WarmPool is used only when both namespaces are the same. accept, when not
-// nil, is called with the CodeInterpreter the Sandbox is built from; its error
-// is returned and no Sandbox is created.
+// A WarmPool is used only when both namespaces are the same and use does not
+// skip it.
 func (c *K8sSandboxCreator) CreateSandboxIn(
 	ctx context.Context,
 	ciName string,
@@ -284,7 +293,7 @@ func (c *K8sSandboxCreator) CreateSandboxIn(
 	sessionID string,
 	user *UserIdentity,
 	overrides *SandboxOverrides,
-	accept func(*runtimev1alpha1.CodeInterpreter) error,
+	use templateUse,
 ) (*SandboxResult, error) {
 	namespace := sandboxNamespace
 	ci := &runtimev1alpha1.CodeInterpreter{}
@@ -295,8 +304,8 @@ func (c *K8sSandboxCreator) CreateSandboxIn(
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
 	}
-	if accept != nil {
-		if err := accept(ci); err != nil {
+	if use.accept != nil {
+		if err := use.accept(ci); err != nil {
 			return nil, err
 		}
 	}
@@ -311,7 +320,7 @@ func (c *K8sSandboxCreator) CreateSandboxIn(
 
 	var result *SandboxResult
 	var err error
-	if ci.Spec.WarmPoolSize != nil && *ci.Spec.WarmPoolSize > 0 && templateNamespace == sandboxNamespace {
+	if ci.Spec.WarmPoolSize != nil && *ci.Spec.WarmPoolSize > 0 && templateNamespace == sandboxNamespace && !use.skipWarmPool {
 		result, err = c.createViaClaim(ctx, ci, sandboxName, sessionID, user, overrides)
 	} else {
 		result, err = c.createDirect(ctx, ci, sandboxName, namespace, sessionID, user, overrides)

@@ -492,6 +492,8 @@ type createPlan struct {
 	account *grant.AccountUsage
 	// maxPriority is the max priority the account has in the workspace; nil sets none.
 	maxPriority *int64
+	// sized is set when checkSize compared the template size with a max size.
+	sized bool
 }
 
 // statedPriority is the create metadata priority when applied, lowered to the
@@ -666,8 +668,9 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 // of a cluster, else the template size with the resources of the create in
 // place of the template's, and with the sidecars of the template where the
 // runner runs them. Ephemeral storage is the limit the pod is given. The plan
-// takes the UID and generation of the template that was read, unless it was
-// admitted with those of a user template.
+// is marked as sized when the template size was read, and takes the UID and
+// generation of that template, unless it was admitted with those of a user
+// template.
 func (s *Service) checkSize(ctx context.Context, plan *createPlan, quota grant.OwnerQuota) error {
 	if !quota.LimitsSize() {
 		return nil
@@ -684,6 +687,7 @@ func (s *Service) checkSize(ctx context.Context, plan *createPlan, quota grant.O
 	if err != nil {
 		return err
 	}
+	plan.sized = true
 	if !plan.tpl.User {
 		plan.tpl.UID, plan.tpl.Generation = size.UID, size.Generation
 	}
@@ -781,6 +785,7 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		GPUs:                  p.overrides.gpus,
 		TemplateUID:           p.tpl.UID,
 		TemplateGeneration:    p.tpl.Generation,
+		TemplateSized:         p.sized,
 		Labels:                p.extras.labels,
 		NodeLabels:            p.extras.nodeLabels,
 		Priority:              p.workloadPriority(),

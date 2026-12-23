@@ -80,6 +80,10 @@ type CreateRequest struct {
 	// template. The sandbox is created only while the template has both.
 	TemplateUID        types.UID
 	TemplateGeneration int64
+	// TemplateSized is set when the template size was compared with the max size
+	// of the account. The sandbox pod is then built from that template and not
+	// taken from a warm pool, whose pods may be of an earlier generation.
+	TemplateSized bool
 	// Labels are added to the Workload labels. Platform labels win.
 	Labels map[string]string
 	// NodeLabels are required node labels merged into the Workload customerLabels.
