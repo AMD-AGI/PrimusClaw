@@ -996,6 +996,13 @@ release version, and its `appVersion` stays `latest`.
   personal agent gives the `410` from the release with its own entry for this (before it, a blocked send was answered `503`
   and sent again for up to 24 hours). With an older Claw the `410` drops the notification the same way and a service notice
   reads `unreachable` with reason `no_chat`.
+- Connector: a permission request of a workflow's agent is answered through the approval hook, like the main conversation's: Claude
+  Code shows its dialog while the hook waits, so the card offers every option and its answer no longer depends on the connector
+  recognising the dialog on the screen. Only the request of a subagent the Agent tool started is still released to the terminal and
+  answered with a key; while another's request for the same command is open on that pane it is held instead, and the audit log
+  says why an Agent tool subagent's request was held (`approval_held`).
+- Connector: a card is withdrawn, and an *allow* that came too late is said, as soon as the call's result is in the asking agent's
+  transcript (read at most every 10 s), without waiting for the rest of its batch of calls.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
