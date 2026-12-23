@@ -660,6 +660,64 @@ func TestAlignTimeoutAddsElapsed(t *testing.T) {
 	}
 }
 
+// TestCapDeadlineOnlyShortens checks a Workload is shortened to end at the given
+// time and not after it, that one that ends earlier is not written, and that a
+// timeout shortened between the read and the write is kept.
+func TestCapDeadlineOnlyShortens(t *testing.T) {
+	started := time.Date(2026, 10, 23, 9, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		timeout int64
+		until   time.Duration
+		// other is a timeout another writer sets after the first read.
+		other, want int64
+		updates     int
+	}{
+		"ends later":                         {timeout: 3600, until: 20 * time.Minute, want: 1200, updates: 1},
+		"a part of a second":                 {timeout: 3600, until: 1200*time.Second + 900*time.Millisecond, want: 1200, updates: 1},
+		"ends at the time":                   {timeout: 1200, until: 20 * time.Minute, want: 1200},
+		"ends earlier":                       {timeout: 60, until: 20 * time.Minute, want: 60},
+		"no timeout":                         {until: 20 * time.Minute, want: 1200, updates: 1},
+		"less than a second after the start": {timeout: 3600, until: 500 * time.Millisecond, want: 1, updates: 1},
+		"shortened by another writer":        {timeout: 3600, until: 20 * time.Minute, other: 60, want: 60, updates: 1},
+		"extended by another writer":         {timeout: 3600, until: 20 * time.Minute, other: 7200, want: 1200, updates: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			obj := e2bWorkload(e2bWorkloadID, "Running", e2bLabels())
+			_ = unstructured.SetNestedField(obj.Object, started.Format(time.RFC3339), "status", "startTime")
+			_ = unstructured.SetNestedField(obj.Object, tc.timeout, "spec", "timeout")
+			dc := workloadStoreClient(obj)
+			updates := 0
+			dc.PrependReactor("update", "workloads", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+				updates++
+				if tc.other == 0 || updates > 1 {
+					return false, nil, nil
+				}
+				_ = unstructured.SetNestedField(obj.Object, tc.other, "spec", "timeout")
+				if err := dc.Tracker().Update(workloadGVR, obj, ""); err != nil {
+					t.Fatal(err)
+				}
+				return true, nil, apierrors.NewConflict(workloadGVR.GroupResource(), e2bWorkloadID, errors.New("changed"))
+			})
+			deadline, err := NewSafeWorkloadCreator(dc, nil).CapDeadline(ctx, e2bWorkloadID, started.Add(tc.until))
+			if want := started.Add(time.Duration(tc.want) * time.Second); err != nil || !deadline.Equal(want) {
+				t.Fatalf("deadline = %s, %v, want %s", deadline, err, want)
+			}
+			got, err := dc.Resource(workloadGVR).Get(ctx, e2bWorkloadID, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seconds, _, _ := unstructured.NestedInt64(got.Object, "spec", "timeout"); seconds != tc.want || updates != tc.updates {
+				t.Fatalf("spec.timeout = %d after %d updates, want %d after %d", seconds, updates, tc.want, tc.updates)
+			}
+		})
+	}
+	unstarted := e2bWorkload(e2bWorkloadID, "", e2bLabels())
+	if _, err := NewSafeWorkloadCreator(workloadStoreClient(unstarted), nil).CapDeadline(context.Background(), e2bWorkloadID, started); err == nil {
+		t.Fatal("a Workload without a start time was shortened")
+	}
+}
+
 func TestWorkloadTimeoutSeconds(t *testing.T) {
 	now := time.Date(2026, 10, 23, 9, 0, 0, 0, time.UTC)
 	if got := workloadTimeoutSeconds(time.Time{}, now, 300*time.Second); got != 300 {

@@ -2179,3 +2179,134 @@ func TestSandboxKeyRevokeAfterAPlacementCouldNotDeleteItsWorkload(t *testing.T) 
 		})
 	}
 }
+
+// TestSandboxKeyEndsItsSandboxesOnTime checks the deadline of a sandbox whose
+// timeout ends after its key expires: the Workload is given the time the key has
+// left once it runs, and the sandbox reports the expiry of the key as its end. A
+// timeout within the key is kept, and so is a longer one the Workload cannot be
+// given.
+func TestSandboxKeyEndsItsSandboxesOnTime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		timeout int64
+		fail    error
+		shorten bool
+	}{
+		"ends after the key":                 {timeout: 3600, shorten: true},
+		"ends with the key":                  {timeout: 600},
+		"ends after the key, not shortened":  {timeout: 3600, fail: errors.New("update refused")},
+		"no timeout, the max lifetime of 1h": {shorten: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			plane, runner, _, _, _ := keyPlane(t, nil)
+			key := issueKey(t, plane, KeyBody{TTLSeconds: 1200})
+			expires, err := time.Parse(time.RFC3339, key.ExpiresAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := time.Duration(tc.timeout) * time.Second
+			if tc.timeout == 0 {
+				asked = time.Hour
+			}
+			runner.observed, runner.timeoutFail = WorkloadRunning, tc.fail
+			runner.startedAt = time.Now().UTC().Truncate(time.Second)
+			runner.timeoutAt = runner.startedAt.Add(asked)
+			want := runner.timeoutAt
+			body := CreateBody{TemplateID: "off-tpl", Timeout: tc.timeout, Metadata: map[string]string{idempotencyMetadataKey: "k1"}}
+			created, _, err := plane.Create(ctx, key.Key, body)
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			if tc.shorten {
+				want = expires
+			}
+			if tc.shorten != (len(runner.capped) == 1 && runner.capped[0].Equal(expires)) || len(runner.timeouts) != 0 {
+				t.Fatalf("capped = %v, timeouts = %v, want shortened %v", runner.capped, runner.timeouts, tc.shorten)
+			}
+			detail, err := plane.Detail(ctx, key.Key, created.SandboxID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end, err := time.Parse(time.RFC3339, detail.EndAt)
+			if err != nil || end.Sub(want).Abs() > 2*time.Second {
+				t.Fatalf("endAt = %s, %v, want %s", detail.EndAt, err, want)
+			}
+			if again, _, err := plane.Create(ctx, key.Key, body); err != nil || again.SandboxID != created.SandboxID {
+				t.Fatalf("replay = %s, %v, want %s", again.SandboxID, err, created.SandboxID)
+			}
+		})
+	}
+}
+
+// TestSandboxKeyKeepsATimeoutShortenedMeanwhile checks that a timeout a caller
+// shortens after the deadline of the Workload was read, and before it is held to
+// the expiry of the key, is kept on the Workload and on the sandbox.
+func TestSandboxKeyKeepsATimeoutShortenedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	key := issueKey(t, plane, KeyBody{TTLSeconds: 1200})
+	runner.observed, runner.startedAt = WorkloadRunning, time.Now().UTC().Truncate(time.Second)
+	runner.timeoutAt = runner.startedAt.Add(time.Hour)
+	short := runner.startedAt.Add(time.Minute)
+	runner.onCap = func() { runner.timeoutAt = short }
+	runner.onTimeout = func(timeout time.Duration) { runner.timeoutAt = time.Now().UTC().Add(timeout) }
+	if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3600}); err != nil {
+		t.Fatal(err)
+	}
+	if got := keySandbox(t, cl).TimeoutAt; !runner.timeoutAt.Equal(short) || !got.Time.Equal(short) {
+		t.Fatalf("Workload ends at %s, sandbox at %s, want %s", runner.timeoutAt, got, short)
+	}
+}
+
+// TestSandboxKeyExtensionEndsWithTheKey checks that an extension of a sandbox of
+// a sandbox key, by the key and by a system-admin, ends when the key expires at
+// the latest, and that the sandbox of an account is not held to it.
+func TestSandboxKeyExtensionEndsWithTheKey(t *testing.T) {
+	ctx := context.Background()
+	plane, runner, _, ids, _ := keyPlane(t, nil)
+	ids.tokens["ak-admin"] = identity.Token{Subject: "u-8"}
+	key := issueKey(t, plane, KeyBody{TTLSeconds: 1200})
+	created, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, apiKey := range []string{key.Key, "ak-admin"} {
+		if err := plane.Timeout(ctx, apiKey, created.SandboxID, 3000); err != nil {
+			t.Fatalf("extension with %s: %v", apiKey, err)
+		}
+		wantTimeoutNear(t, runner, 20*time.Minute)
+		if err := plane.Timeout(ctx, apiKey, created.SandboxID, 300); err != nil {
+			t.Fatalf("extension within the key with %s: %v", apiKey, err)
+		}
+		if got := runner.timeouts[len(runner.timeouts)-1]; got != 300*time.Second {
+			t.Fatalf("extension within the key with %s = %s, want 300s", apiKey, got)
+		}
+	}
+	own, _, err := plane.Create(ctx, "ak-bob", CreateBody{TemplateID: "off-tpl", Timeout: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plane.Timeout(ctx, "ak-bob", own.SandboxID, 3000); err != nil {
+		t.Fatal(err)
+	}
+	wantTimeoutNear(t, runner, 50*time.Minute)
+}
+
+// TestAdoptedSandboxEndsWithItsKey checks that a sandbox adopted after a
+// control-plane restart is given the time its key has left.
+func TestAdoptedSandboxEndsWithItsKey(t *testing.T) {
+	ctx := context.Background()
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	key := issueKey(t, plane, KeyBody{TTLSeconds: 1200})
+	done := heldCreate(t, plane, runner, key.Key)
+	defer func() { close(runner.hold); <-done }()
+	observed := &fakeRunner{observed: WorkloadRunning, startedAt: time.Now().UTC(), timeoutAt: time.Now().UTC().Add(time.Hour)}
+	other := New(Options{Grants: plane.grants, Runner: observed, Namespace: "agent-sandbox-system"})
+	if err := other.PromotePending(ctx, key.ID, keySandbox(t, cl)); err != nil {
+		t.Fatal(err)
+	}
+	ref := keySandbox(t, cl)
+	if got := ref.TimeoutAt.UTC().Format(time.RFC3339); ref.State != runtimev1alpha1.SandboxRunning || got != key.ExpiresAt {
+		t.Fatalf("state = %q, timeoutAt = %s, want running until %s", ref.State, got, key.ExpiresAt)
+	}
+}
