@@ -72,12 +72,16 @@ export function refusedAtOnce(event: Record<string, unknown>): boolean {
     && !(typeof event.tool_name === "string" && ASKS_A_PERSON.has(event.tool_name));
 }
 
-/** What the refused agent reads. */
+/**
+ * What the refused agent reads. It is no way around the check: a removal with its paths written out is the form Claude Code can check
+ * (and lets through by itself), and everything else that needed a person stays undone.
+ */
 export const SUBAGENT_REFUSAL = "Claude Code wants a person to confirm this call, and a subagent has nobody to ask, so it was refused at once "
-  + "and none of it ran. Send its parts again as separate calls. A part that removes files goes in a call of its own, without `bash -c`, "
-  + "with every path to remove written out in full (no variables, command substitutions or wildcards), and only paths you created "
-  + "yourself. To write a script file that contains such a command, use the Write tool. If you cannot write the paths out in full, or "
-  + "the call is refused again, do not do that step some other way: leave it undone and say so in your result.";
+  + "and none of it ran. If a person has to decide this, stop: leave the step undone and say so in your result. If the call was only hard to "
+  + "check, make it plain: send its parts as separate calls, and a removal in a call of its own, without `bash -c`, with every path written "
+  + "out in full (no variables, command substitutions or wildcards) and only for paths you created yourself. If it only writes a script "
+  + "file, write that file with the Write tool. Never do what was refused by running a script, or with another command or language. If a "
+  + "call is refused again, leave that step undone and say so in your result.";
 
 /**
  * How Claude Code begins the result of a call it denied by itself because nobody answered its safety-check dialog (measured on 2.1.354

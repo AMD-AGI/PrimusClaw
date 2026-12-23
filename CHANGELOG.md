@@ -619,10 +619,10 @@ release version, and its `appVersion` stays `latest`.
 
 - Connector: in a Claude Code session in bypass mode, a subagent's request that would need a person (a safety check, for one
   an `rm` whose target cannot be worked out) is refused by the approval hook at once, with a message that tells the agent to
-  send the parts as separate calls with the paths written out in full, or leave the step undone. It used to become a card and,
-  for an agent the Agent tool started, a dialog that waited until somebody answered. The main conversation's requests, the
-  other permission modes and questions (`AskUserQuestion`) behave as before. A running connector records each as
-  `approval_refused_subagent` in `audit.jsonl`.
+  leave a step a person has to decide undone, and to send a call that was only hard to check again as separate calls with
+  the paths written out in full. It used to become a card and, for an agent the Agent tool started, a dialog that waited
+  until somebody answered. The main conversation's requests, the other permission modes and questions (`AskUserQuestion`)
+  behave as before. A running connector records each as `approval_refused_subagent` in `audit.jsonl`.
 - Agent Sandbox: `deploy/upgrade.sh` applies the `sandbox-pod-guardrails` admission policy of the checkout before it upgrades
   the charts, on a cluster that has the policy; its parameter ConfigMap and binding are kept. `sandbox/deploy/scripts/check.sh`
   reports whether the policy in the cluster matches the checkout, and warns when `SANDBOX_EGRESS_LLM_HOSTS` is set and the
