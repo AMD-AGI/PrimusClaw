@@ -612,6 +612,12 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: the tool catalog classifies the reads SaFE (`workload_arc_logs`, `workload_log_context`,
+  `workload_pending_reason`, `workload_service`), Pulse (`today_summary`, `running_sessions`, `token_usage`,
+  `top_model_ci`) and Autopilot (`get_nodeclasses`) added. The assistant may call them itself (the log ones bounded and
+  masked like its other log reads), and they are no longer held for approval as unknown tools. `node_cordon`,
+  `node_drain` and `node_uncordon`, which SaFE no longer serves, left the catalog; a server that still lists them has
+  them held.
 - Agent Sandbox: the times of a sandbox are those of its SaFE Workload. `startedAt` is the Workload's start time; `endAt` of
   a running sandbox is the deadline SaFE stops the Workload at and follows `POST /sandboxes/{id}/timeout`; `endAt` of a
   sandbox ended by its Workload finishing is the Workload's end time. The sandbox detail and the lists gain `timeoutAt`,
