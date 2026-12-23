@@ -64,7 +64,8 @@ const ASKS_A_PERSON: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlan
 /**
  * Whether Claude Code's permission request `event` is one to refuse at once: a subagent's (it carries `agent_id`, the main
  * conversation's does not) in a session in bypass mode, for anything but a question to a person. Measured on 2.1.355 for an
- * agent the Agent tool started and a workflow's: both carry the two fields, get the refusal at once, show no dialog and go on.
+ * agent the Agent tool started and a workflow's: both carry the two fields, get the refusal at once and go on, with no dialog left
+ * (one can show for the moment the hook takes to start).
  */
 export function refusedAtOnce(event: Record<string, unknown>): boolean {
   return typeof event.agent_id === "string" && event.agent_id !== "" && event.permission_mode === "bypassPermissions"

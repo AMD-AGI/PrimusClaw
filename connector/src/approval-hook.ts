@@ -20,8 +20,9 @@
  * safety check or a question, are handed on, except a subagent's, below).
  *
  * A subagent's request in a Claude Code session in bypass mode is not handed on at all (approval-skip.ts, `refusedAtOnce`): this
- * prints a `deny` that tells the agent what to do instead, so no dialog opens and no card is made, and then sends the connector
- * `refused` (which session, tool and agent, not the call) for its audit, if one is listening.
+ * prints a `deny` that tells the agent what to do instead, so no card is made and no dialog is left waiting (one can show for the
+ * moment this program takes to start), and then sends the connector `refused` (which session, tool and agent, not the call) for its
+ * audit, if one is listening.
  *
  * Claude Code (the default): for the main conversation's request Claude Code shows its own dialog while this waits, and stops this
  * with SIGTERM when the person at the terminal interrupts the turn. For a subagent's request it shows the dialog only once this has

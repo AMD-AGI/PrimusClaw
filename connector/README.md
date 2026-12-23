@@ -688,7 +688,7 @@ directory only you can enter).
   separate calls, a removal in a call of its own with every path written out in full (no variables, command substitutions or
   wildcards, no `bash -c`) and only for paths it created, to write
   a script file that holds such a command with the `Write` tool, and otherwise to leave the step undone and say so
-  (measured on 2.1.355 for both kinds of agent: each got the refusal at once and went on; a workflow agent's dialog can flash
+  (measured on 2.1.355 for both kinds of agent: each got the refusal at once and went on; the dialog can flash
   on the screen for the moment the hook takes to start). A question to a person (`AskUserQuestion`, leaving plan mode) is not
   refused; every other request is, also one an `ask` rule of your own raises. A running connector records each refusal in `audit.jsonl` as `approval_refused_subagent` (conversation, tool and
   agent, not the command), so they can be counted; without one the refusal is the same. The approval hooks do this, so it stops
