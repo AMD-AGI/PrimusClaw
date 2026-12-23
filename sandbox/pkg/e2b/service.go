@@ -118,8 +118,8 @@ func IsGrantKey(key string) bool {
 }
 
 // caller is the grant and role an API key resolves to. groups are the
-// identity groups of an identity-key owner. key is set on a create with a
-// sandbox key, whose userID is the account that issued the key.
+// identity groups of an identity-key owner. key holds the limits of a sandbox
+// key. A create with that key sets userID to the issuing account.
 type caller struct {
 	grantID string
 	role    string
@@ -137,8 +137,8 @@ type caller struct {
 // record leaves grantID empty.
 func (s *Service) lookup(ctx context.Context, apiKey string, write bool) (caller, error) {
 	if s.identity == nil || IsGrantKey(apiKey) {
-		grantID, role, err := s.grants.LookupKey(ctx, apiKey)
-		return caller{grantID: grantID, role: role}, err
+		grantID, role, key, err := s.grants.LookupKeyWithLimits(ctx, apiKey)
+		return caller{grantID: grantID, role: role, key: key}, err
 	}
 	if err := s.grants.OwnerReady(); err != nil {
 		return caller{}, err
@@ -393,8 +393,10 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 	if err := checkCallerMetadata(body.Metadata); err != nil {
 		return SandboxResponse{}, 0, err
 	}
-	if snap.SandboxKey != nil {
-		who.key, who.userID = snap.SandboxKey, snap.UserID
+	// A create takes the limits of the spec only: a record without them is no sandbox key here.
+	who.key = snap.SandboxKey
+	if who.key != nil {
+		who.userID = snap.UserID
 	}
 	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)
 	if err != nil {
