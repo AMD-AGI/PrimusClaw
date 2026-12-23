@@ -205,6 +205,7 @@ function lines(lang: Lang): string {
     ...remoteDomain.answerParts("", lang),
     remoteDomain.recoveredLine("cx-main", "devbox-7", lang, true, true),
     remoteDomain.recoveredLine("cx-main", "devbox-7", lang, true, false),
+    remoteDomain.recoveredLine("cx-main", "devbox-7", lang, true, false, true),
     remoteDomain.recoveredLine("cx-main", "devbox-7", lang, false, false),
     ...["terminal_working", "terminal_waiting", "terminal_typing", "terminal_scrolled", "other"].map((r) =>
       remoteDomain.queuedLine(r, lang),
