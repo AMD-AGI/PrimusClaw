@@ -127,7 +127,7 @@ export class Prompts {
     if (this.state.chats.queuedMessage(p.chatKey, p.messageId)) return; // (redelivered: it is queued, and was said so)
     // (the person's message is in the chat below the running turn's stream now: that turn's answer must come below it, whole)
     this.state.chats.movedOn(p.chatKey);
-    if (waiting >= QUEUED_PROMPTS_MAX) return this.say(p.to, text.queueFull({ n: QUEUED_PROMPTS_MAX }));
+    if (waiting >= QUEUED_PROMPTS_MAX) return this.say(p.to, this.queueFullLine(p.chatKey, state));
     const sid = state.sessionId;
     let cmdSeq: number | undefined = undefined; // (Claw's number of it, once the send has answered)
     let reader: RemoteTurn | undefined;
@@ -170,7 +170,13 @@ export class Prompts {
     await this.say(p.to, this.queuedLine(p.chatKey, state, waiting + 1));
   }
 
-  /** What a message sent behind the running turn is told: one for a terminal is not withdrawn by a stop once it has it. */
+  /** What a message past the limit is told: it was not sent. */
+  private queueFullLine(chatKey: string, state: RemoteState): string {
+    const typed = this.state.typesIntoTerminal(chatKey, state);
+    return remoteAgentText.in(this.state.lang(chatKey)).queueFull({ n: QUEUED_PROMPTS_MAX, typed });
+  }
+
+  /** What a message sent behind the running turn is told. In a terminal `/stop` interrupts the work there: it is not offered. */
   private queuedLine(chatKey: string, state: RemoteState, n: number): string {
     const text = remoteAgentText.in(this.state.lang(chatKey));
     return (this.state.typesIntoTerminal(chatKey, state) ? text.queuedTyped : text.queuedBehind)({ n });

@@ -1016,6 +1016,8 @@ release version, and its `appVersion` stays `latest`.
   (`cancelled`).
 - Personal agent: in a chat attached to a conversation that is typed into a terminal, `/stop` no longer says the messages sent
   behind the running turn were withdrawn, and goes on reading them: the connector refuses by name any it does not run.
+  A message sent there while the agent works is no longer answered with an offer to send `/stop`, which would interrupt the
+  work in the terminal: it says that the message goes to the terminal.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next

@@ -236,7 +236,7 @@ test("a message the busy terminal queues is said so in the chat at once, once, w
     assert.equal(w.said().filter((t) => t.startsWith(zh.terminalBusy)).length, 1, w.said().join("\n"));
     assert.equal(w.answer(), "lint 没问题。");
 
-    // The next message, still waiting on the connector (no `held`): /stop takes it back.
+    // The next message, still waiting on the connector (no `held`): only that it waits.
     await w.send("再跑一次");
     await w.until(() => prompts.length === 2);
     const next = prompts[1];
@@ -246,7 +246,7 @@ test("a message the busy terminal queues is said so in the chat at once, once, w
       cmd_seq: seqOf(w, next),
       queued: 1,
     });
-    await w.until(() => w.said().includes(zh.terminalBusy + zh.terminalBusyWaiting));
+    await w.until(() => w.said().includes(zh.terminalBusy));
     // (the busy terminal drew the paste late, then Claude Code's queue took it: where it is now, said once)
     const nowHeld = () =>
       w.server.emit(sid, "terminal_input_queued", {

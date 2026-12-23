@@ -341,8 +341,8 @@ export class TurnRunner {
 
   /**
    * This turn's message waits for the turn the terminal is running: the person is told at once, in the chat, once per message, and
-   * how to take it back (in the terminal when its own queue holds it; else /stop). A message queued behind a turn of this chat was
-   * told so when it was sent (`queuedBehind`): not again here.
+   * when the terminal's own queue holds it, how to take it back there. A message queued behind a turn of this chat was told so when it
+   * was sent (`queuedBehind`): not again here.
    */
   private async tellBusy(request: TurnRequest, step: RemoteStep, display: TurnDisplay): Promise<void> {
     const { chatKey, to } = request;
@@ -364,7 +364,7 @@ export class TurnRunner {
     const text =
       before === "waiting"
         ? words.terminalBusyNowHeld
-        : words.terminalBusy + (step.queuedHeld ? words.terminalBusyHeld : words.terminalBusyWaiting);
+        : words.terminalBusy + (step.queuedHeld ? words.terminalBusyHeld : "");
     display.movedOn?.(); // (said below the turn's stream: its answer must come below this too)
     try {
       await to.send(textMessage(text));

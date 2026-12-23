@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { remoteAgentText } from "../../../src/locales/remote-agents.js";
+import { QUEUED_PROMPTS_MAX } from "../../../src/remote/chats.js";
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
 import { AAD, en } from "./helpers.js";
@@ -105,4 +106,27 @@ test("/stop whose connector does not have the queued message yet: it is refused 
     await w.until(() => w.said().some((t) => t.startsWith(remoteAgentText.in("en").queuedRefused({ reason: "" }))));
     await end(w, sid, prompts[0] as FakeCommand, "cancelled");
     await w.idle(); // (no turn is read for the refused message)
+  }));
+
+test("no message sent behind a turn in a terminal is answered with an offer to /stop, up to the one past the limit", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await twoSent(w);
+    for (let n = 2; n <= QUEUED_PROMPTS_MAX; n++) {
+      await w.send(`message ${String(n)}`);
+      await w.until(() => w.last() === en.queuedTyped({ n }));
+    }
+    await w.send("one too many");
+    await w.until(() => w.last() === en.queueFull({ n: QUEUED_PROMPTS_MAX, typed: true }));
+    assert.doesNotMatch(w.said().join("\n"), /\/stop/);
+    for (const lang of ["en", "zh"] as const) {
+      const said = remoteAgentText.in(lang);
+      const all = [said.queuedTyped({ n: 1 }), said.queuedTyped({ n: 2 }), said.queueFull({ n: 5, typed: true })];
+      assert.doesNotMatch(
+        [...all, said.terminalBusy, said.terminalBusyHeld, said.terminalBusyNowHeld].join("\n"),
+        /\/stop/,
+        lang,
+      );
+    }
+    for (const cmd of prompts.slice()) await end(w, sid, cmd);
+    await w.idle();
   }));
