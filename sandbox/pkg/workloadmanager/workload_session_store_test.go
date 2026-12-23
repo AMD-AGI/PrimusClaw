@@ -17,7 +17,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	sandboxv1alpha1 "sigs.k8s.io/agent-sandbox/api/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
 
@@ -161,6 +163,57 @@ func TestE2BSetTimeoutUpdatesWorkloadMissingFromStore(t *testing.T) {
 	}
 	if timeout, _, _ := unstructured.NestedInt64(got.Object, "spec", "timeout"); timeout <= 300 {
 		t.Fatalf("timeout=%d", timeout)
+	}
+}
+
+// TestE2BSetTimeoutUpdatesTheWorkloadOfALocalSandbox checks set_timeout stores
+// the timeout on the Workload when the session resolves to the Sandbox SaFE
+// created for it, moves a shutdown time that Sandbox has, and sets none.
+func TestE2BSetTimeoutUpdatesTheWorkloadOfALocalSandbox(t *testing.T) {
+	for _, withShutdown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shutdownTime=%v", withShutdown), func(t *testing.T) {
+			ctx := context.Background()
+			sb := &sandboxv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: e2bWorkloadID, Namespace: "project1-dev",
+					Labels:      map[string]string{safeWorkloadIDLabel: e2bWorkloadID},
+					Annotations: map[string]string{sessionIDAnnotationKey: e2bWorkloadID},
+				},
+				Status: sandboxv1alpha1.SandboxStatus{Service: "svc"},
+			}
+			if withShutdown {
+				at := metav1.NewTime(time.Now().Add(time.Minute))
+				sb.Spec.Lifecycle.ShutdownTime = &at
+			}
+			k8s := &K8sSandboxCreator{client: fake.NewClientBuilder().WithScheme(policyRollbackScheme(t)).WithObjects(sb).Build()}
+			started := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+			workload := e2bWorkload(e2bWorkloadID, "Running", e2bLabels())
+			_ = unstructured.SetNestedField(workload.Object, started.Format(time.RFC3339), "status", "startTime")
+			dc := workloadStoreClient(workload)
+			workloads := NewSafeWorkloadCreator(dc, nil)
+			st := NewWorkloadSessionStore(NewCRStore(k8s), workloads)
+			srv := New(Config{Namespace: "ns", DefaultTTL: time.Hour}, st).WithSafeWorkloads(workloads).WithK8s(k8s)
+			if err := srv.SetTimeout(ctx, e2bWorkloadID, 10*time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			want := started.Add(11 * time.Hour)
+			got, err := dc.Resource(workloadGVR).Get(ctx, e2bWorkloadID, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seconds, _, _ := unstructured.NestedInt64(got.Object, "spec", "timeout")
+			if deadline := started.Add(time.Duration(seconds) * time.Second); deadline.Before(want) || deadline.After(want.Add(time.Minute)) {
+				t.Fatalf("spec.timeout = %d, deadline %s, want %s", seconds, deadline, want)
+			}
+			live, err := k8s.getSandboxLive(ctx, "project1-dev", e2bWorkloadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shutdown := live.Spec.Lifecycle.ShutdownTime
+			if (shutdown != nil) != withShutdown || withShutdown && shutdown.Time.Before(want.Add(-time.Second)) {
+				t.Fatalf("shutdownTime = %v, want set %v at %s", shutdown, withShutdown, want)
+			}
+		})
 	}
 }
 

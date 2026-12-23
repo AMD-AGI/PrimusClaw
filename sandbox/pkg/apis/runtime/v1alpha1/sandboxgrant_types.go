@@ -177,6 +177,7 @@ type GrantSandboxRef struct {
 	StartedAt   metav1.Time       `json:"startedAt,omitempty"`
 	RunningAt   metav1.Time       `json:"runningAt,omitempty"` // first running; GPU time is charged from here
 	EndedAt     metav1.Time       `json:"endedAt,omitempty"`
+	TimeoutAt   metav1.Time       `json:"timeoutAt,omitempty"` // time the sandbox timeout ends, set once the sandbox runs
 	Alias       string            `json:"alias,omitempty"`
 	TemplateID  string            `json:"templateID,omitempty"`
 	Namespace   string            `json:"namespace,omitempty"`

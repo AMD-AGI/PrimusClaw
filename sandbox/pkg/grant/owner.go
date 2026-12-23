@@ -111,6 +111,15 @@ var (
 	defaultAdminQuota = OwnerQuota{MaxSandboxes: -1, MaxGPUs: -1, MaxSandboxSeconds: 3 * 24 * 3600}
 )
 
+// BuiltInLifetime is the built-in max lifetime of a sandbox of a user, or of a
+// system-admin, in seconds.
+func BuiltInLifetime(admin bool) int64 {
+	if admin {
+		return defaultAdminQuota.MaxSandboxSeconds
+	}
+	return defaultUserQuota.MaxSandboxSeconds
+}
+
 // OwnerPolicy is the quota and template set for identity keys.
 // Default applies to users and Admin to system-admin. Owners maps a user id to a
 // quota that replaces both; its absent fields come from the quota of the user's role.

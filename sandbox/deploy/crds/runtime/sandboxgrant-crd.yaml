@@ -188,6 +188,9 @@ spec:
                       endedAt:
                         type: string
                         format: date-time
+                      timeoutAt:
+                        type: string
+                        format: date-time
                       alias:
                         type: string
                       templateID:

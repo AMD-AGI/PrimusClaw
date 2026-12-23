@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -195,5 +196,50 @@ func TestObserveMarksAWorkloadBeingDeleted(t *testing.T) {
 		if err != nil || observed != e2b.WorkloadFinished || result.Deleting != deleting {
 			t.Fatalf("phase=%s result=%+v observed=%q err=%v", phase, result, observed, err)
 		}
+	}
+}
+
+// TestObserveReportsTheWorkloadTimes checks Observe reports the start time
+// and the deadline of a running Workload, and also the end time of a finished one.
+func TestObserveReportsTheWorkloadTimes(t *testing.T) {
+	started := time.Date(2026, 11, 9, 3, 14, 0, 0, time.UTC)
+	workload := func(name string, spec, status map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "amd.com/v1",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": name, "labels": map[string]any{safeClusterIDLabel: "cluster-a"}},
+			"spec":       spec,
+			"status":     status,
+		}}
+	}
+	dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
+		workloadGVR: "WorkloadList",
+	})
+	for _, obj := range []*unstructured.Unstructured{
+		workload("sbx-running", map[string]any{"workspace": "ws-a", "timeout": int64(543)},
+			map[string]any{"phase": "Running", "startTime": started.Format(time.RFC3339), "nodeUsage": []any{map[string]any{"node": "node-b"}}}),
+		workload("sbx-stopped", map[string]any{"workspace": "ws-a", "timeout": int64(60)},
+			map[string]any{"phase": "Stopped", "startTime": started.Format(time.RFC3339), "endTime": started.Add(61 * time.Second).Format(time.RFC3339)}),
+		workload("sbx-queued", map[string]any{"workspace": "ws-a", "timeout": int64(60)}, map[string]any{"phase": "Pending"}),
+	} {
+		if _, err := dc.Resource(workloadGVR).Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	creator := NewSafeWorkloadCreator(dc, nil)
+	creator.SetRemoteClusters([]string{"cluster-a"})
+
+	running, phase, err := creator.Observe(context.Background(), "sbx-running")
+	if err != nil || phase != e2b.WorkloadRunning || !running.StartedAt.Equal(started) ||
+		!running.TimeoutAt.Equal(started.Add(543*time.Second)) || !running.EndedAt.IsZero() {
+		t.Fatalf("running=%+v phase=%q err=%v", running, phase, err)
+	}
+	stopped, phase, err := creator.Observe(context.Background(), "sbx-stopped")
+	if err != nil || phase != e2b.WorkloadFinished || !stopped.StartedAt.Equal(started) || !stopped.TimeoutAt.Equal(started.Add(60*time.Second)) || !stopped.EndedAt.Equal(started.Add(61*time.Second)) {
+		t.Fatalf("stopped=%+v phase=%q err=%v", stopped, phase, err)
+	}
+	queued, phase, err := creator.Observe(context.Background(), "sbx-queued")
+	if err != nil || phase != e2b.WorkloadPending || !queued.StartedAt.IsZero() || !queued.TimeoutAt.IsZero() {
+		t.Fatalf("queued=%+v phase=%q err=%v", queued, phase, err)
 	}
 }

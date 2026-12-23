@@ -366,7 +366,7 @@ func (o *Observer) Sweep(ctx context.Context) []string {
 var endReasonCodes = map[string]bool{
 	"killed": true, "missing": true, "reclaimed": true, "create_failed": true,
 	"pending_timeout": true, "sandbox_create_failed": true, "sandbox_refused": true,
-	"workload_finished": true, "gone": true, "not_judged": true,
+	"workload_finished": true, "expired": true, "gone": true, "not_judged": true,
 }
 
 // endReasonLabel returns the bounded metric label of an end reason: its code
