@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -41,9 +42,14 @@ func testClusterRequest(sandboxID string) e2b.CreateRequest {
 // TestClusterWorkloadObjectBuildsOneEntryPerRole checks the per-role lists, the env and the role layout annotation.
 func TestClusterWorkloadObjectBuildsOneEntryPerRole(t *testing.T) {
 	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
-	obj, err := workloadObject(sandboxID, testClusterRequest(sandboxID), testCodeInterpreter())
+	req := testClusterRequest(sandboxID)
+	req.Timeout = 90 * time.Second
+	obj, err := workloadObject(sandboxID, req, testCodeInterpreter())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if timeout, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout"); timeout != 90 {
+		t.Fatalf("timeout=%d, want the sandbox timeout", timeout)
 	}
 	resources, _, _ := unstructured.NestedSlice(obj.Object, "spec", "resources")
 	images, _, _ := unstructured.NestedSlice(obj.Object, "spec", "images")

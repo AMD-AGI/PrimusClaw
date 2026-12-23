@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/authz"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
 )
@@ -144,10 +146,59 @@ func (s *Service) ChecksGrantOwner() bool {
 }
 
 // CheckGrantOwner confirms that the sealed platform key of a grant still belongs
-// to the grant owner and that the owner may use workspace. It returns the platform key.
-func (s *Service) CheckGrantOwner(ctx context.Context, grantID, workspace string) (string, error) {
-	key, _, err := s.grantOwner(ctx, grantID, workspace)
-	return key, err
+// to the grant owner and that the owner may use workspace. It returns the platform key and,
+// where an owner policy is applied, whether the owner is a system-admin, which it records on
+// the grant.
+func (s *Service) CheckGrantOwner(ctx context.Context, grantID, workspace string) (string, bool, error) {
+	key, tok, err := s.grantOwner(ctx, grantID, workspace)
+	if err != nil || s.owner.Load() == nil {
+		return key, false, err
+	}
+	admin, err := s.recordAccount(ctx, grantID, tok)
+	if err != nil {
+		return "", false, err
+	}
+	return key, admin, nil
+}
+
+// accountAdmin reports whether the subject of tok is a system-admin.
+func (s *Service) accountAdmin(ctx context.Context, tok identity.Token) (bool, error) {
+	role, err := s.PlatformRole(ctx, tok)
+	if err != nil {
+		return false, err
+	}
+	return role == identity.RoleSystemAdmin, nil
+}
+
+// recordAccount records on the grant grantID whether tok, the introspection of its owner, is
+// a system-admin, and returns it.
+func (s *Service) recordAccount(ctx context.Context, grantID string, tok identity.Token) (bool, error) {
+	admin, err := s.accountAdmin(ctx, tok)
+	if err != nil {
+		return false, err
+	}
+	mark := strconv.FormatBool(admin)
+	err = s.rewrite(grantID, func() error {
+		g, err := s.get(ctx, grantID)
+		if err != nil {
+			return err
+		}
+		if g.Annotations[OwnerAdminAnnotation] == mark {
+			return nil
+		}
+		if g.Annotations == nil {
+			g.Annotations = map[string]string{}
+		}
+		g.Annotations[OwnerAdminAnnotation] = mark
+		return s.client.Update(ctx, g)
+	})
+	if _, ok := err.(*OpError); ok {
+		return false, err
+	}
+	if err != nil {
+		return false, opWrap(http.StatusInternalServerError, "grant_update_failed", "", err)
+	}
+	return admin, nil
 }
 
 // grantOwner opens the sealed platform key of a grant, introspects it as the grant owner and
@@ -157,6 +208,19 @@ func (s *Service) grantOwner(ctx context.Context, grantID, workspace string) (st
 	if err != nil {
 		return "", identity.Token{}, err
 	}
+	key, tok, err := s.sealedOwner(ctx, g)
+	if err != nil {
+		return "", identity.Token{}, err
+	}
+	if err := s.checkWorkspaces(ctx, tok, []string{workspace}); err != nil {
+		return "", identity.Token{}, err
+	}
+	return key, tok, nil
+}
+
+// sealedOwner opens the sealed platform key of g and introspects it as the owner of g. It
+// returns the platform key and its introspection.
+func (s *Service) sealedOwner(ctx context.Context, g *runtimev1alpha1.SandboxGrant) (string, identity.Token, error) {
 	if g.Spec.PlatformKeyCiphertext == "" {
 		return "", identity.Token{}, opErr(http.StatusForbidden, "platform_key_rejected", "grant holds no platform key")
 	}
@@ -170,9 +234,6 @@ func (s *Service) grantOwner(ctx context.Context, grantID, workspace string) (st
 	key := string(plain)
 	tok, err := s.ownerToken(ctx, key, g.Spec.Owner.UserID)
 	if err != nil {
-		return "", identity.Token{}, err
-	}
-	if err := s.checkWorkspaces(ctx, tok, []string{workspace}); err != nil {
 		return "", identity.Token{}, err
 	}
 	return key, tok, nil

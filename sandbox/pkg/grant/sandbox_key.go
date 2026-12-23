@@ -39,12 +39,12 @@ const (
 	// accountRecheckBackoff bounds the wait before the second of those attempts; the bound doubles
 	// with each further attempt.
 	accountRecheckBackoff = 50 * time.Millisecond
-	// SandboxKeyAccountLabel holds, on the record of a sandbox key, the hash that names the
-	// owner record of the account that issued the key.
+	// SandboxKeyAccountLabel holds, on the record of a sandbox key and on a grant, the hash that
+	// names the owner record of the account that issued the key or owns the grant.
 	SandboxKeyAccountLabel = "agent-sandbox.io/sandbox-key-account"
 )
 
-// accountLabel is the SandboxKeyAccountLabel value of the sandbox keys of userID.
+// accountLabel is the SandboxKeyAccountLabel value of the sandbox keys and the grants of userID.
 func accountLabel(userID string) string {
 	return strings.TrimPrefix(OwnerGrantName(userID), "owner-")
 }
@@ -61,6 +61,8 @@ type SandboxKeyRequest struct {
 	ParentKey string
 	Name      string
 	Workspace string
+	// EgressPolicy restricts the modes the key can request at runtime.
+	EgressPolicy string
 	// TTLSeconds is the lifetime of the key; 0 is defaultSandboxKeyTTL.
 	TTLSeconds int64
 	// Mounts are the only directories the key may mount.
@@ -75,6 +77,7 @@ type SandboxKeyView struct {
 	ID           string
 	Name         string
 	Workspace    string
+	EgressPolicy string
 	Mounts       []runtimev1alpha1.GrantMount
 	MaxSandboxes int32
 	MaxGPUs      int32
@@ -85,20 +88,91 @@ type SandboxKeyView struct {
 	Sandboxes int32
 }
 
-// AccountUsage is what the other records of an account hold in flight, and the quota of the account.
+// AccountUsage is what the other records of an account hold in flight where a create counts, and
+// the quota of the account there.
 type AccountUsage struct {
 	Sandboxes int64
 	GPUs      int64
 	Quota     OwnerQuota
+	scope     accountScope
 }
 
-// quotaFor is the quota of userID: the per-owner quota over the admin or default quota.
-func (c *ownerConfig) quotaFor(userID string, admin bool) OwnerQuota {
+// accountScope names the sandboxes of an account that count against one quota: those of one
+// workspace that has a section in the owner policy, or those of every workspace that has none.
+type accountScope struct {
+	workspace string
+	sections  map[string]WorkspaceQuotas
+}
+
+// scope returns the accountScope of a sandbox that runs in workspace.
+func (c *ownerConfig) scope(workspace string) accountScope {
+	if _, ok := c.workspaces[workspace]; ok {
+		return accountScope{workspace: workspace}
+	}
+	return accountScope{sections: c.workspaces}
+}
+
+// holds reports whether the sandbox ref of the record g counts in the scope.
+func (a accountScope) holds(g *runtimev1alpha1.SandboxGrant, ref runtimev1alpha1.GrantSandboxRef) bool {
+	workspace := SandboxWorkspace(g, ref)
+	if a.workspace != "" {
+		return workspace == a.workspace
+	}
+	_, section := a.sections[workspace]
+	return !section
+}
+
+// held returns the sandboxes and GPUs the record g holds in flight in the scope.
+func (a accountScope) held(g *runtimev1alpha1.SandboxGrant) (sandboxes, gpus int64) {
+	for _, ref := range g.Status.Sandboxes {
+		if ref.State != runtimev1alpha1.SandboxEnded && a.holds(g, ref) {
+			sandboxes++
+			gpus += int64(ref.GPUs)
+		}
+	}
+	return sandboxes, gpus
+}
+
+// WorkspaceMetadataKey is the sandbox metadata key that names the workspace of a create.
+const WorkspaceMetadataKey = "agent-sandbox.io/workspace"
+
+// SandboxWorkspace returns the workspace the sandbox ref of the record g runs in: the one
+// recorded on the ref, else the one the metadata of a sandbox on an owner record names, else
+// the workspace of a sandbox key record. It returns "" when none of them is set.
+func SandboxWorkspace(g *runtimev1alpha1.SandboxGrant, ref runtimev1alpha1.GrantSandboxRef) string {
+	if ref.Workspace != "" {
+		return ref.Workspace
+	}
+	if g.Labels[OwnerKeyLabel] == "true" {
+		return ref.Metadata[WorkspaceMetadataKey]
+	}
+	if g.Spec.SandboxKey != nil && len(g.Spec.Owner.Workspaces) > 0 {
+		return g.Spec.Owner.Workspaces[0]
+	}
+	return ""
+}
+
+// quotaFor is the quota of userID in workspace: the per-owner quota over the admin or default
+// quota, and over it the section of the workspace read the same way.
+func (c *ownerConfig) quotaFor(userID string, admin bool, workspace string) OwnerQuota {
 	q := c.quota
 	if admin {
 		q = c.admin
 	}
 	if o, ok := c.owners[userID]; ok {
+		q = o.over(q)
+	}
+	section, ok := c.workspaces[workspace]
+	if !ok {
+		return q
+	}
+	if role := section.Default; !admin && role != nil {
+		q = role.over(q)
+	}
+	if role := section.Admin; admin && role != nil {
+		q = role.over(q)
+	}
+	if o, ok := section.Owners[userID]; ok {
 		q = o.over(q)
 	}
 	return q
@@ -124,6 +198,9 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	if req.Workspace == "" {
 		return SandboxKeyView{}, "", invalidKeyRequest("workspace is required")
 	}
+	if req.EgressPolicy != "" && req.EgressPolicy != "llm-only" {
+		return SandboxKeyView{}, "", invalidKeyRequest("egressPolicy must be llm-only when specified")
+	}
 	if req.TTLSeconds < 0 || req.TTLSeconds > int64(maxSandboxKeyTTL/time.Second) {
 		return SandboxKeyView{}, "", invalidKeyRequest(fmtDetail("ttlSeconds must be 1 to %d", int64(maxSandboxKeyTTL/time.Second)))
 	}
@@ -138,7 +215,7 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	if err != nil {
 		return SandboxKeyView{}, "", err
 	}
-	quota := cfg.quotaFor(userID, role == identity.RoleSystemAdmin)
+	quota := cfg.quotaFor(userID, role == identity.RoleSystemAdmin, req.Workspace)
 	maxSandboxes, err := keyCap("maxSandboxes", req.MaxSandboxes, quota.MaxSandboxes)
 	if err != nil {
 		return SandboxKeyView{}, "", err
@@ -189,10 +266,14 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 			ExpiresAt:             expiresAtTime(s.now().Add(ttl)),
 			PlatformKeyCiphertext: sealed,
 			SandboxKey: &runtimev1alpha1.GrantSandboxKey{
-				Name:   req.Name,
-				Mounts: append([]runtimev1alpha1.GrantMount(nil), req.Mounts...),
+				Name:         req.Name,
+				EgressPolicy: req.EgressPolicy,
+				Mounts:       append([]runtimev1alpha1.GrantMount(nil), req.Mounts...),
 			},
 		},
+	}
+	if req.EgressPolicy != "" {
+		obj.Annotations[sandboxKeyEgressAnnotation] = req.EgressPolicy
 	}
 	if err := s.client.Create(ctx, obj); err != nil {
 		return SandboxKeyView{}, "", opWrap(http.StatusInternalServerError, "grant_create_failed", "", err)
@@ -211,6 +292,11 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 	if err := s.setStatus(ctx, id, func(g *runtimev1alpha1.SandboxGrant) error {
 		if err := usable(g, s.now()); err != nil {
 			return err
+		}
+		// Activate only after the API server has persisted the requested restriction.
+		if g.Spec.SandboxKey == nil || g.Spec.SandboxKey.EgressPolicy != req.EgressPolicy {
+			return opErr(http.StatusInternalServerError, "egress_policy_not_stored",
+				"the SandboxGrant CRD of the cluster does not store spec.sandboxKey.egressPolicy; apply the CRD of this release")
 		}
 		g.Status.State = runtimev1alpha1.GrantStateActive
 		g.Status.KeyHashes = hashes
@@ -363,15 +449,15 @@ func (s *Service) ConfirmDeleted(ctx context.Context, grantID string) (int, erro
 	return left, nil
 }
 
-// labelSandboxKey sets SandboxKeyAccountLabel on the record name when it is the record of a
-// sandbox key that does not carry the label.
-func (s *Service) labelSandboxKey(ctx context.Context, name string) error {
+// labelAccount sets SandboxKeyAccountLabel on the record name when it is the record of a
+// sandbox key or a grant that does not carry the label.
+func (s *Service) labelAccount(ctx context.Context, name string) error {
 	return s.rewrite(name, func() error {
 		g, err := s.get(ctx, name)
 		if err != nil {
 			return err
 		}
-		if g.Spec.SandboxKey == nil || g.Labels[SandboxKeyAccountLabel] != "" {
+		if !needsAccountLabel(g) {
 			return nil
 		}
 		if g.Labels == nil {
@@ -431,40 +517,101 @@ func (s *Service) CheckSandboxKeyOwner(ctx context.Context, grantID, workspace s
 	return key, role == identity.RoleSystemAdmin, nil
 }
 
-// AccountUsage returns what the owner record and the sandbox keys of userID hold in flight, leaving
-// out the record exclude, together with the quota of the account. It returns nil when the quota
-// caps neither sandboxes nor GPUs.
-func (s *Service) AccountUsage(ctx context.Context, userID string, admin bool, exclude string) (*AccountUsage, error) {
+// AccountUsage returns what the owner record, the sandbox keys and the grants of userID hold in
+// flight where a sandbox of workspace counts, leaving out the record exclude, together with the
+// quota of the account in workspace. A workspace with a section in the owner policy counts its
+// own sandboxes, and the workspaces without one count theirs together. It returns nil when the
+// quota caps neither sandboxes nor GPUs.
+func (s *Service) AccountUsage(ctx context.Context, userID string, admin bool, workspace, exclude string) (*AccountUsage, error) {
 	if err := s.OwnerReady(); err != nil {
 		return nil, err
 	}
-	quota := s.owner.Load().quotaFor(userID, admin)
+	cfg := s.owner.Load()
+	quota := cfg.quotaFor(userID, admin, workspace)
 	if quota.MaxSandboxes < 0 && quota.MaxGPUs < 0 {
 		return nil, nil
 	}
-	out := &AccountUsage{Quota: quota}
+	out := &AccountUsage{Quota: quota, scope: cfg.scope(workspace)}
 	var err error
-	if out.Sandboxes, out.GPUs, err = s.accountHeld(ctx, userID, exclude); err != nil {
+	if out.Sandboxes, out.GPUs, err = s.accountHeld(ctx, userID, exclude, out.scope); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// AccountLifetimeCap returns the longest lifetime the owner policy gives a sandbox of userID, in
-// seconds; zero is unlimited.
-func (s *Service) AccountLifetimeCap(userID string, admin bool) int64 {
+// GrantAccount returns the account that owns the grant grantID and whether it is a
+// system-admin, as recorded on the grant. A grant without the record takes it from the
+// platform key sealed in the grant and records it. ok is false where no owner policy is
+// applied, or the grant has no record and no identity client is configured, as no account has
+// a quota there.
+func (s *Service) GrantAccount(ctx context.Context, grantID string) (userID string, admin, ok bool, err error) {
+	if s.owner.Load() == nil {
+		return "", false, false, nil
+	}
+	g, err := s.get(ctx, grantID)
+	if err != nil {
+		return "", false, false, err
+	}
+	if mark, recorded := g.Annotations[OwnerAdminAnnotation]; recorded {
+		return g.Spec.Owner.UserID, mark == "true", true, nil
+	}
+	if s.identity == nil {
+		return "", false, false, nil
+	}
+	_, tok, err := s.sealedOwner(ctx, g)
+	if err != nil {
+		return "", false, false, err
+	}
+	if admin, err = s.recordAccount(ctx, grantID, tok); err != nil {
+		return "", false, false, err
+	}
+	return g.Spec.Owner.UserID, admin, true, nil
+}
+
+// GrantLifetimeCap returns the longest lifetime the owner policy gives a sandbox of the account
+// that owns the grant grantID in workspace, in seconds; zero is unlimited. A grant that does
+// not state the role of its account, and whose platform key is no longer active, is held to the
+// quota of a user, and no role is recorded. ok is that of GrantAccount.
+func (s *Service) GrantLifetimeCap(ctx context.Context, grantID, workspace string) (maxSec int64, ok bool, err error) {
+	userID, admin, ok, err := s.GrantAccount(ctx, grantID)
+	if IsReason(err, "platform_key_rejected") {
+		g, err := s.get(ctx, grantID)
+		if err != nil {
+			return 0, false, err
+		}
+		return s.AccountLifetimeCap(g.Spec.Owner.UserID, false, workspace), true, nil
+	}
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	return s.AccountLifetimeCap(userID, admin, workspace), true, nil
+}
+
+// AccountQuota returns the quota the owner policy gives userID in workspace. ok is false
+// while no owner policy is applied.
+func (s *Service) AccountQuota(userID string, admin bool, workspace string) (quota OwnerQuota, ok bool) {
+	cfg := s.owner.Load()
+	if cfg == nil {
+		return OwnerQuota{}, false
+	}
+	return cfg.quotaFor(userID, admin, workspace), true
+}
+
+// AccountLifetimeCap returns the longest lifetime the owner policy gives a sandbox of userID in
+// workspace, in seconds; zero is unlimited.
+func (s *Service) AccountLifetimeCap(userID string, admin bool, workspace string) int64 {
 	cfg := s.owner.Load()
 	if cfg == nil {
 		return 0
 	}
-	return cfg.quotaFor(userID, admin).MaxSandboxSeconds
+	return cfg.quotaFor(userID, admin, workspace).MaxSandboxSeconds
 }
 
-// accountHeld returns the sandboxes and GPUs the owner record and the sandbox key records of
-// userID hold in flight, leaving out the record exclude. The owner record is read by name and
-// the sandbox key records as sandboxKeys reads them.
-func (s *Service) accountHeld(ctx context.Context, userID, exclude string) (sandboxes, gpus int64, err error) {
-	records, err := s.sandboxKeys(ctx, userID)
+// accountHeld returns the sandboxes and GPUs the owner record, the sandbox key records and the
+// grants of userID hold in flight in scope, leaving out the record exclude. The owner record is
+// read by name and the other records as accountRecords reads them.
+func (s *Service) accountHeld(ctx context.Context, userID, exclude string, scope accountScope) (sandboxes, gpus int64, err error) {
+	records, err := s.accountRecords(ctx, userID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -479,10 +626,9 @@ func (s *Service) accountHeld(ctx context.Context, userID, exclude string) (sand
 		if records[i].Name == exclude {
 			continue
 		}
-		for _, usage := range records[i].Status.Usage {
-			sandboxes += int64(usage.Sandboxes)
-			gpus += int64(usage.GPUs)
-		}
+		held, heldGPUs := scope.held(&records[i])
+		sandboxes += held
+		gpus += heldGPUs
 	}
 	return sandboxes, gpus, nil
 }
@@ -490,7 +636,7 @@ func (s *Service) accountHeld(ctx context.Context, userID, exclude string) (sand
 // recheckAccount reads what every record of the account userID holds in flight, the sandbox req
 // charged included, and refuses a total that passes the quota of the account.
 func (s *Service) recheckAccount(ctx context.Context, userID string, req BeginRequest) error {
-	sandboxes, gpus, err := s.accountHeld(ctx, userID, "")
+	sandboxes, gpus, err := s.accountHeld(ctx, userID, "", req.Account.scope)
 	if err != nil {
 		return err
 	}
@@ -505,16 +651,15 @@ func (s *Service) recheckAccount(ctx context.Context, userID string, req BeginRe
 }
 
 // checkAccountQuota refuses one more sandbox with gpus GPUs on g when it passes the quota of the
-// account, counting what g and the other records of the account hold in flight. The sums are 64-bit.
+// account, counting what g and the other records of the account hold in flight where the
+// sandbox counts. The sums are 64-bit.
 func checkAccountQuota(g *runtimev1alpha1.SandboxGrant, account *AccountUsage, gpus int32) error {
 	if account == nil {
 		return nil
 	}
-	sandboxes, inUseGPUs := account.Sandboxes, account.GPUs
-	for _, usage := range g.Status.Usage {
-		sandboxes += int64(usage.Sandboxes)
-		inUseGPUs += int64(usage.GPUs)
-	}
+	sandboxes, inUseGPUs := account.scope.held(g)
+	sandboxes += account.Sandboxes
+	inUseGPUs += account.GPUs
 	if account.Quota.MaxSandboxes >= 0 && sandboxes+1 > int64(account.Quota.MaxSandboxes) {
 		return quotaExceeded("account sandboxes", 1, sandboxes, int64(account.Quota.MaxSandboxes))
 	}
@@ -524,10 +669,25 @@ func checkAccountQuota(g *runtimev1alpha1.SandboxGrant, account *AccountUsage, g
 	return nil
 }
 
-// sandboxKeys returns the records of the sandbox keys userID issued. They are listed by
-// SandboxKeyAccountLabel once a reap has seen the label on every sandbox key record, and
-// picked out of every record until then.
+// sandboxKeys returns the records of the sandbox keys userID issued, as accountRecords reads them.
 func (s *Service) sandboxKeys(ctx context.Context, userID string) ([]runtimev1alpha1.SandboxGrant, error) {
+	records, err := s.accountRecords(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var out []runtimev1alpha1.SandboxGrant
+	for i := range records {
+		if records[i].Spec.SandboxKey != nil {
+			out = append(out, records[i])
+		}
+	}
+	return out, nil
+}
+
+// accountRecords returns the records of userID beside its owner record: those of the sandbox
+// keys it issued and the grants it owns. They are listed by SandboxKeyAccountLabel once a reap
+// has seen the label on every such record, and picked out of every record until then.
+func (s *Service) accountRecords(ctx context.Context, userID string) ([]runtimev1alpha1.SandboxGrant, error) {
 	opts := []ctrlclient.ListOption{ctrlclient.InNamespace(s.namespace)}
 	if s.keysLabelled.Load() {
 		opts = append(opts, ctrlclient.MatchingLabels{SandboxKeyAccountLabel: accountLabel(userID)})
@@ -536,13 +696,20 @@ func (s *Service) sandboxKeys(ctx context.Context, userID string) ([]runtimev1al
 	if err := s.reader.List(ctx, &list, opts...); err != nil {
 		return nil, opWrap(http.StatusInternalServerError, "grant_list_failed", "", err)
 	}
+	owner := OwnerGrantName(userID)
 	var out []runtimev1alpha1.SandboxGrant
 	for i := range list.Items {
-		if list.Items[i].Spec.SandboxKey != nil && list.Items[i].Spec.Owner.UserID == userID {
+		if list.Items[i].Spec.Owner.UserID == userID && list.Items[i].Name != owner {
 			out = append(out, list.Items[i])
 		}
 	}
 	return out, nil
+}
+
+// needsAccountLabel reports whether g is the record of a sandbox key or a grant that does not
+// carry SandboxKeyAccountLabel. An owner record is read by its name and carries no such label.
+func needsAccountLabel(g *runtimev1alpha1.SandboxGrant) bool {
+	return g.Labels[OwnerKeyLabel] != "true" && g.Labels[SandboxKeyAccountLabel] == ""
 }
 
 // usableSandboxKeys counts the sandbox keys of userID that are neither revoked nor expired.
@@ -574,14 +741,37 @@ func (s *Service) keyLimitExceeded(held int) error {
 		fmtDetail("the account holds %d sandbox keys, limit %d", held, s.keyLimit()))
 }
 
+// sandboxKeyEgressAnnotation repeats, on the record of a sandbox key, the egress policy the key
+// was issued with. It stays when a CRD without spec.sandboxKey.egressPolicy is applied.
+const sandboxKeyEgressAnnotation = "agent-sandbox.io/sandbox-key-egress-policy"
+
+// sandboxKeyLimits returns a copy of the limits of the sandbox key record g, with the egress
+// policy of sandboxKeyEgressAnnotation where the spec has none. It returns nil for a record that
+// has neither, which is no sandbox key.
+func sandboxKeyLimits(g *runtimev1alpha1.SandboxGrant) *runtimev1alpha1.GrantSandboxKey {
+	limits := g.Spec.SandboxKey.DeepCopy()
+	policy := g.Annotations[sandboxKeyEgressAnnotation]
+	if policy == "" {
+		return limits
+	}
+	if limits == nil {
+		limits = &runtimev1alpha1.GrantSandboxKey{}
+	}
+	if limits.EgressPolicy == "" {
+		limits.EgressPolicy = policy
+	}
+	return limits
+}
+
 // sandboxKeyView renders the record of a sandbox key. A record past its expiry reads expired.
 func sandboxKeyView(g *runtimev1alpha1.SandboxGrant, now time.Time) SandboxKeyView {
 	out := SandboxKeyView{
-		ID:        g.Name,
-		Name:      g.Spec.SandboxKey.Name,
-		Mounts:    append([]runtimev1alpha1.GrantMount(nil), g.Spec.SandboxKey.Mounts...),
-		ExpiresAt: g.Spec.ExpiresAt.Time,
-		State:     g.Status.State,
+		ID:           g.Name,
+		Name:         g.Spec.SandboxKey.Name,
+		EgressPolicy: sandboxKeyLimits(g).EgressPolicy,
+		Mounts:       append([]runtimev1alpha1.GrantMount(nil), g.Spec.SandboxKey.Mounts...),
+		ExpiresAt:    g.Spec.ExpiresAt.Time,
+		State:        g.Status.State,
 	}
 	if len(g.Spec.Owner.Workspaces) > 0 {
 		out.Workspace = g.Spec.Owner.Workspaces[0]

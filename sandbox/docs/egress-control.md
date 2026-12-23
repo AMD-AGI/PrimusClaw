@@ -148,6 +148,7 @@ A change applies to sandboxes created afterwards. A running sandbox keeps the eg
 | Status | Code | Meaning |
 |---|---|---|
 | 400 | `invalid_policy` | The policy is neither `llm-only` nor `default` |
+| 403 | `egress_policy_not_allowed` | A sandbox key issued with `egressPolicy: "llm-only"` sets `default` |
 | 404 | `sandbox_not_found` | The sandbox does not exist or belongs to another caller |
 | 409 | `egress_unsupported` | The sandbox has no egress control |
 | 501 | `egress_unavailable` | The control plane has no egress control configured |
@@ -158,3 +159,4 @@ A change applies to sandboxes created afterwards. A running sandbox keeps the eg
 - A recreated Pod (eviction, reschedule) starts with open egress and version 0. The recorded policy is applied again with the next Router request or the next `GET /ext/v1/sandboxes/{id}/network`.
 - Packages needed at run time are installed in the template steps, or while the policy is `default`.
 - The owner of a sandbox and a `system-admin` identity key may read and switch the policy. Another key gets `404 sandbox_not_found`.
+- A [sandbox key](E2B.md#sandbox-keys) issued with `egressPolicy: "llm-only"` cannot open egress again: it sets `llm-only`, and `default` returns `403 egress_policy_not_allowed`. It does not change how a sandbox starts: a new sandbox and a recreated Pod have open egress as described above.

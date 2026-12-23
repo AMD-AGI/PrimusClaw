@@ -66,6 +66,37 @@ type fakeRunner struct {
 	deleting bool
 	// stopped holds the stop reason MarkStopped recorded per sandbox id.
 	stopped map[string]string
+	// phases is the phase Observe reports per sandbox id, ahead of observed.
+	phases map[string]string
+	// startedAt, timeoutAt and endedAt are the Workload times Observe reports
+	// once the Workload left Pending.
+	startedAt, timeoutAt, endedAt time.Time
+	// timeouts are the timeouts SetTimeout received.
+	timeouts []time.Duration
+	// onTimeout runs at the start of every SetTimeout.
+	onTimeout func(timeout time.Duration)
+	// onAdopt runs at the start of every Adopt.
+	onAdopt func(timeout time.Duration)
+	// timeoutFail is the error SetTimeout returns.
+	timeoutFail error
+	// stallObserve makes Observe wait until its context is done.
+	stallObserve bool
+	// onObserve runs at the start of every Observe.
+	onObserve func(sandboxID string)
+	// confirm is the phase ConfirmPlaced reports. Empty means the placement
+	// is still missing.
+	confirm string
+}
+
+func (f *fakeRunner) SetTimeout(_ context.Context, _ string, timeout time.Duration) error {
+	if f.onTimeout != nil {
+		f.onTimeout(timeout)
+	}
+	if f.timeoutFail != nil {
+		return f.timeoutFail
+	}
+	f.timeouts = append(f.timeouts, timeout)
+	return nil
 }
 
 func (f *fakeRunner) MarkStopped(_ context.Context, sandboxID, reason string) error {
@@ -77,6 +108,9 @@ func (f *fakeRunner) MarkStopped(_ context.Context, sandboxID, reason string) er
 }
 
 func (f *fakeRunner) Adopt(_ context.Context, _ string, _ CreateResult, timeout time.Duration) error {
+	if f.onAdopt != nil {
+		f.onAdopt(timeout)
+	}
 	f.adopted = append(f.adopted, timeout)
 	return nil
 }
@@ -102,15 +136,45 @@ func (f *fakeRunner) Create(ctx context.Context, req CreateRequest) (CreateResul
 	return CreateResult{SandboxName: "pod-" + req.SandboxID, Namespace: req.Namespace, PodIP: "10.0.0.8", PodPort: 8080, NodeName: "node-a", PreferredNodes: f.preferred}, nil
 }
 
-func (f *fakeRunner) Observe(_ context.Context, sandboxID string) (CreateResult, string, error) {
-	if f.observed == "" || f.observed == WorkloadPending {
+func (f *fakeRunner) Observe(ctx context.Context, sandboxID string) (CreateResult, string, error) {
+	if f.onObserve != nil {
+		f.onObserve(sandboxID)
+	}
+	if f.stallObserve {
+		<-ctx.Done()
+		return CreateResult{}, "", ctx.Err()
+	}
+	phase := f.observed
+	if own := f.phases[sandboxID]; own != "" {
+		phase = own
+	}
+	if phase == "" || phase == WorkloadPending {
 		return f.pending, WorkloadPending, nil
 	}
 	node := f.node
 	if node == "" {
 		node = "node-a"
 	}
-	return CreateResult{SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node, Failure: f.failure, PreferredNodes: f.preferred, Pods: f.pods, Deleting: f.deleting}, f.observed, nil
+	return CreateResult{
+		SandboxName: "pod-" + sandboxID, Namespace: "ns", PodIP: "10.0.0.8", PodPort: 8080, NodeName: node,
+		Failure: f.failure, PreferredNodes: f.preferred, Pods: f.pods, Deleting: f.deleting,
+		StartedAt: f.startedAt, TimeoutAt: f.timeoutAt, EndedAt: f.endedAt,
+	}, phase, nil
+}
+
+func (f *fakeRunner) ConfirmPlaced(_ context.Context, placed CreateResult) (CreateResult, string, error) {
+	if f.confirm == "" || f.confirm == WorkloadMissing {
+		return CreateResult{}, WorkloadMissing, nil
+	}
+	node := placed.NodeName
+	if node == "" {
+		node = "node-a"
+	}
+	return CreateResult{
+		SandboxName: placed.SandboxName, Namespace: placed.Namespace,
+		PodIP: placed.PodIP, PodPort: placed.PodPort, NodeName: node,
+		StartedAt: f.startedAt, TimeoutAt: f.timeoutAt,
+	}, f.confirm, nil
 }
 
 func (f *fakeRunner) Delete(_ context.Context, sandboxID string) error {
@@ -985,8 +1049,8 @@ func TestListFiltersHyperloomMetadata(t *testing.T) {
 	}
 }
 
-func TestCreateKeepsFreeFormMetadataAndRefusesEnvAndTimeout(t *testing.T) {
-	svc, _, keys := testPlane(t, 600, []int32{1, 8}, 4)
+func TestCreateKeepsFreeFormMetadataRefusesEnvAndLowersTimeout(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1, 8}, 4)
 	key := keys["measurement"]
 	md := map[string]string{"node-name": "n1", "idempotency-key": "once", "other": "x"}
 	for _, k := range []string{nodeNameMetadata, signingPublicKeyMetadata, ownerUserMetadata} {
@@ -1021,8 +1085,8 @@ func TestCreateKeepsFreeFormMetadataAndRefusesEnvAndTimeout(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 	_, _, err = svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1", Timeout: 1000})
-	if !grant.IsReason(err, "timeout_not_allowed") {
-		t.Fatalf("err=%v", err)
+	if err != nil || runner.created[len(runner.created)-1].Timeout != 600*time.Second {
+		t.Fatalf("create above the grant cap: %v, requests = %+v", err, runner.created)
 	}
 }
 
@@ -1055,6 +1119,19 @@ func TestCreateClampsDefaultTimeoutToGrant(t *testing.T) {
 	}
 	if len(runner.created) != 1 || runner.created[0].Timeout != 120*time.Second {
 		t.Fatalf("created=%+v", runner.created)
+	}
+}
+
+// TestCreateOnAGrantWithoutACapTakesTheUserLifetime checks a create without a
+// timeout on a grant without a lifetime cap gets the built-in max lifetime of
+// a user.
+func TestCreateOnAGrantWithoutACapTakesTheUserLifetime(t *testing.T) {
+	svc, runner, keys := testPlane(t, 0, []int32{1}, 1)
+	if _, _, err := svc.Create(context.Background(), keys["measurement"], CreateBody{TemplateID: "ar-01ja-runner-g1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.created[0].Timeout; got != 12*time.Hour {
+		t.Fatalf("timeout = %s, want 12h", got)
 	}
 }
 

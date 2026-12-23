@@ -127,9 +127,8 @@ export function workloadTimeoutSeconds(
  * waits up to 3h, and one for 1800s up to 15 minutes. A request with no timeout
  * gets the deployment's ceiling.
  *
- * Why the request bounds it: SaFE starts a sandbox's lifetime when it admits the
- * workload, so a wait after admission is spent out of the run's own time, and the
- * caller that set the timeout stops waiting for the run once it has passed.
+ * Why the request bounds it: the caller that set the timeout stops waiting for the
+ * run once it has passed.
  * Never the unschedulable limit (5 minutes): that is for a pod that waiting does
  * not help.
  *

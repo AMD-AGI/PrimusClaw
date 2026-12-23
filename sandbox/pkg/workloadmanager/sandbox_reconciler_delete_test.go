@@ -318,6 +318,36 @@ func TestReconcileReturnsSessionRegistrationError(t *testing.T) {
 	}
 }
 
+// TestReconcileSetsTheDefaultShutdownTimeOutsideSafe checks a running Sandbox
+// without a shutdown time gets the default one, and the Sandbox of a SaFE
+// Workload, which SaFE stops at the Workload timeout, gets none.
+func TestReconcileSetsTheDefaultShutdownTimeOutsideSafe(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{"without a Workload", nil, true},
+		{"of a SaFE Workload", map[string]string{safeWorkloadIDLabel: delTestSandbox}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sb := runningSandbox(delTestSession)
+			sb.Labels = c.labels
+			sb.Spec.Lifecycle.ShutdownTime = nil
+			r := deleteTestReconciler(t, nil, sb)
+			reconcileDelTest(t, r)
+
+			var got sandboxv1alpha1.Sandbox
+			if err := r.Get(context.Background(), delTestKey(), &got); err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if set := got.Spec.Lifecycle.ShutdownTime != nil; set != c.want {
+				t.Fatalf("shutdownTime = %v, want set %v", got.Spec.Lifecycle.ShutdownTime, c.want)
+			}
+		})
+	}
+}
+
 func TestReconcileLeavesExistingSessionWithoutADefaultPolicy(t *testing.T) {
 	r := deleteTestReconciler(t, store.NewMemoryStore(), runningSandbox("sess_pre_upgrade"))
 	reconcileDelTest(t, r)
