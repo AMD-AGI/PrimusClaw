@@ -39,6 +39,15 @@ container:
         drop: ["ALL"]
       seccompProfile:
         type: RuntimeDefault
+    # Without requests the pods are BestEffort: a neighbour that fills the node
+    # leaves a replica almost no CPU, and it falls out of the cluster. No CPU
+    # limit, so that the server is never throttled.
+    resources:
+      requests:
+        cpu: 250m
+        memory: 1Gi
+      limits:
+        memory: 4Gi
 
 reloader:
   image:

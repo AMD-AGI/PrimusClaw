@@ -102,6 +102,14 @@ test("the model declining is its own reason, told in the user's language and not
   assert.equal(zh.reason, "model_refused");
   assert.match(zh.userText, /^模型拒绝了这个请求/);
 
+  const midCall = new ModelRefusedError(true);
+  for (const [prompt, said] of [["star the vllm repo", /and did not complete it\./], ["帮我点个 star", /任务没有完成/]] as const) {
+    const told = classifyTaskFailure(midCall.message, midCall, { prompt });
+    assert.equal(told.reason, "model_refused");
+    assert.match(told.userText, said);
+    assertPresentable(told.userText);
+  }
+
   assert.equal(classifyTaskFailure(new ModelRefusedError().message).reason, "agent_error",
     "the class is what says it: the text alone is an ordinary error");
 });

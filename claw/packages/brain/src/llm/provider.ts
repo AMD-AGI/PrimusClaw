@@ -38,6 +38,8 @@ export interface LlmTurnResult {
   /** Normalized: "end_turn" | "tool_use" | "max_tokens" | provider-specific
    *  passthrough | null (stream truncated — callers treat this as an error). */
   stopReason: string | null;
+  /** The turn was refused while it was calling tools, and the provider left those calls out of `content`. */
+  refusedToolCalls?: boolean;
   usage: LlmTurnUsage;
   firstByteMs: number;
   /** Backend that served this turn, as the gateway or the upstream reported

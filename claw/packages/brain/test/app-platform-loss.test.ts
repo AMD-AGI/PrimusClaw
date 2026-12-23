@@ -242,6 +242,7 @@ for (const [label, manifest] of [
       assert.equal(h.world.rec.state, "finishing");
       assert.equal(h.world.rec.last_exit?.cause, "restarts_exhausted");
       assert.equal(h.world.rec.last_exit?.platform_losses, undefined, "not counted as a platform loss either");
+      assert.equal(h.world.rec.last_exit?.last_cause, undefined, "the command is not said to have exited");
       assert.equal(h.world.created.length, 1, "no second sandbox");
       assert.equal(h.world.starts.length, 1, "the application is never started again");
     }
