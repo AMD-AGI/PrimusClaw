@@ -616,6 +616,10 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Agent Sandbox: `deploy/upgrade.sh` applies the `sandbox-pod-guardrails` admission policy of the checkout before it upgrades
+  the charts, on a cluster that has the policy; its parameter ConfigMap and binding are kept. `sandbox/deploy/scripts/check.sh`
+  reports whether the policy in the cluster matches the checkout, and warns when `SANDBOX_EGRESS_LLM_HOSTS` is set and the
+  ConfigMap lacks `egress-sidecar.namespaces` or `egress-sidecar.images`.
 - Claw: the tool catalog classifies the reads SaFE (`workload_arc_logs`, `workload_log_context`,
   `workload_pending_reason`, `workload_service`), Pulse (`today_summary`, `running_sessions`, `token_usage`,
   `top_model_ci`) and Autopilot (`get_nodeclasses`) added. They are no longer held for approval as unknown tools:

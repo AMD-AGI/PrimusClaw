@@ -27,6 +27,7 @@ set -uo pipefail
 NAMESPACE="${NAMESPACE:-agent-sandbox-system}"
 RELEASE="${RELEASE:-agent-sandbox}"
 SKIP_HEALTHZ="${SKIP_HEALTHZ:-false}"
+GUARDRAILS_POLICY="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/k8s/admission/sandbox-pod-guardrails.yaml"
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
 PASS_CNT=0; FAIL_CNT=0; WARN_CNT=0
@@ -205,6 +206,34 @@ fi
 RBAC_PREFIX="$(kget get deploy agent-sandbox-controlplane \
     -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="RBAC_SUBJECT_PREFIX")].value}')"
 pass "RBAC subject prefix" "${RBAC_PREFIX:-primus: (default)}"
+
+# ── 11. Sandbox Pod guardrails ────────────────────────────────────────────────
+section "11. Sandbox Pod guardrails"
+if ! GUARDRAILS="$(kubectl get validatingadmissionpolicy sandbox-pod-guardrails --ignore-not-found -o name 2>/dev/null)"; then
+    warn_ "sandbox-pod-guardrails" "cannot be read, or the cluster serves no ValidatingAdmissionPolicy"
+elif [[ -z "${GUARDRAILS}" ]]; then
+    pass "sandbox-pod-guardrails" "skipped (not installed)"
+else
+    # kubectl diff exits 0 without a difference, 1 with one and above 1 on an error.
+    kubectl diff -f "${GUARDRAILS_POLICY}" >/dev/null 2>&1
+    case $? in
+        0) pass "sandbox-pod-guardrails policy" "matches this checkout" ;;
+        1) warn_ "sandbox-pod-guardrails policy" "differs from this checkout; apply ${GUARDRAILS_POLICY}" ;;
+        *) warn_ "sandbox-pod-guardrails policy" "cannot be compared with this checkout" ;;
+    esac
+    LLM_HOSTS="$(kget get deploy agent-sandbox-controlplane \
+        -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SANDBOX_EGRESS_LLM_HOSTS")].value}')"
+    if [[ -z "${LLM_HOSTS}" ]]; then
+        pass "egress sidecar exemption" "skipped (SANDBOX_EGRESS_LLM_HOSTS is not set)"
+    elif ! EGRESS="$(kubectl -n kube-system get configmap sandbox-pod-guardrails \
+        -o jsonpath='{.data.egress-sidecar\.namespaces}|{.data.egress-sidecar\.images}' 2>/dev/null)"; then
+        warn_ "egress sidecar exemption" "ConfigMap kube-system/sandbox-pod-guardrails cannot be read"
+    elif [[ "${EGRESS}" == "|"* || "${EGRESS}" == *"|" ]]; then
+        warn_ "egress sidecar exemption" "set egress-sidecar.namespaces and egress-sidecar.images in ConfigMap kube-system/sandbox-pod-guardrails to allow egressControl sandboxes"
+    else
+        pass "egress sidecar exemption" "namespaces=${EGRESS%%|*} images=${EGRESS#*|}"
+    fi
+fi
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo
