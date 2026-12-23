@@ -88,18 +88,18 @@ export const SUBAGENT_REFUSAL = "Claude Code wants a person to confirm this call
  * and 2.1.355: two minutes after the request, for a workflow's agent; seen for a main conversation too). It runs no `PermissionDenied` and no `PostToolUseFailure` for
  * it, only `PostToolBatch`, whose `tool_calls` carry this text.
  */
-const SAFETY_DENIAL_RE = /^Permission for this [a-z ]+ was denied by a built-in Claude Code safety check\b/;
+export const SAFETY_DENIAL_RE = /^Permission for this [a-z ]+ was denied by a built-in Claude Code safety check\b/;
 
 /**
  * The calls of a `PostToolBatch` event's `tool_calls` that Claude Code denied that way, each with only what names it and the start of
  * its result: the batch carries every call's whole output, which the connector has no use for.
  */
-export function autoDeniedCalls(calls: unknown): Array<{ tool_name: string; tool_input: unknown; tool_response: string }> {
+export function autoDeniedCalls(calls: unknown): Array<{ tool_name: string; tool_input: unknown; tool_response: string; tool_use_id?: string }> {
   if (!Array.isArray(calls)) return [];
   return calls.flatMap((c: unknown) => {
-    const { tool_name, tool_input, tool_response } = (typeof c === "object" && c !== null ? c : {}) as Record<string, unknown>;
+    const { tool_name, tool_input, tool_response, tool_use_id } = (typeof c === "object" && c !== null ? c : {}) as Record<string, unknown>;
     return typeof tool_name === "string" && typeof tool_response === "string" && SAFETY_DENIAL_RE.test(tool_response)
-      ? [{ tool_name, tool_input, tool_response: tool_response.slice(0, 200) }] : [];
+      ? [{ tool_name, tool_input, tool_response: tool_response.slice(0, 200), ...(typeof tool_use_id === "string" ? { tool_use_id } : {}) }] : [];
   });
 }
 

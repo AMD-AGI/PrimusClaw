@@ -642,7 +642,7 @@ installation, which talks to the running connector over a socket in its state di
 directory only you can enter).
 
 - **The terminal keeps asking.** For the main conversation's request Claude Code shows its own dialog while the hook waits
-  (measured on 2.1.322 and 2.1.354; a subagent's request differs, see **Subagents**). The first answer,
+  (measured on 2.1.322 and 2.1.354; a workflow agent's request is the same, an Agent tool subagent's differs, see **Subagents**). The first answer,
   in the terminal or in the chat, decides; the other is withdrawn. The card says it was answered in the terminal only when
   the connector saw the call run (its own result). When the call failed (it may have been allowed and then failed, or never asked about:
   the event does not say), the hook went away (Claude Code stops it when the person interrupts the turn and when its time is up, Codex's
@@ -656,13 +656,18 @@ directory only you can enter).
 - **Subagents.** In bypass mode a subagent's request is refused at once and goes nowhere else (see **Subagents in bypass mode**);
   what follows is for the other modes. A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
   subagent in its hooks (`agent_id`), the card's notice names its type, and a subagent running in the background keeps its dialog
-  on screen across the main conversation's turns. Claude Code draws that dialog only once the approval hook has exited (measured on
-  2.1.354 and 2.1.355). So a subagent's `Bash` request from a terminal that is a tmux pane, with `terminal_answer` on, whose dialog
-  that pane can show whole (tall enough for the command, wide enough for the title on one row), is
-  *released*: the card goes out with *Yes* and *No* only (a key cannot give a session rule or "No, and stop"), and the hook is
-  let go at once, so the question is in both places. The first answer counts; an answer on the card is one key pressed on the
-  dialog (below). Elsewhere (no tmux pane, `terminal_answer = false`, another tool, a pane too small for that dialog) the hook waits, the card keeps all its
-  options, and the card says the terminal asks only once it is answered or its time is up. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
+  on screen across the main conversation's turns. For a workflow's agent Claude Code draws that dialog while the approval hook waits, as
+  for the main conversation (measured on 2.1.354 and 2.1.355), so its request is handled the same way: every option on the card,
+  and the card's answer goes to the hook. For a subagent the Agent tool started (foreground or background) it draws the dialog only
+  once the hook has exited. The connector knows one by its record, `subagents/agent-<id>.meta.json` beside the conversation's
+  transcript; one it cannot tell is treated as a workflow's. So an Agent tool subagent's `Bash` request from a terminal that is a
+  tmux pane, with `terminal_answer` on, whose dialog that pane can show whole (tall enough for the command, wide enough for the
+  title on one row), is *released*: the card goes out with *Yes* and *No* only (a key cannot give a session rule or "No, and
+  stop"), and the hook is let go at once, so the question is in both places. The first answer counts; an answer on the card is one
+  key pressed on the dialog (below). Elsewhere (no tmux pane, `terminal_answer = false`, another tool, a pane too small for that
+  dialog, or another subagent's request for the same command still open on that pane, since a key could not tell the two dialogs
+  apart) the hook waits, the card keeps all its options and says the terminal asks only once it is answered or its time is up, and
+  the audit log says why (`approval_held`). A held request is not released later. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
   or the end of the main conversation's turn withdraws only the main conversation's own cards, never a subagent's. A
   subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, when the conversation stops the subagent
   (`TaskStop`, after which Claude Code runs no `SubagentStop`), by the end of the conversation, when Claude Code denies the call
@@ -680,7 +685,7 @@ directory only you can enter).
   session nobody watches that stopped at one is not left waiting for a terminal nobody looks at. Claude Code blocks a safety-check
   dialog itself after about two minutes ("to avoid holding up an unattended session"; measured on 2.1.354 and 2.1.355 for the
   agents of a workflow, seen for a main conversation, not for a background agent), so that card is worth answering at once; when Claude Code does so, the card
-  is withdrawn as no longer waiting (the `PostToolBatch` hook carries the denial). Codex's bypass mode (approval policy `never`) is still left alone.
+  is withdrawn as no longer waiting (the call's result in the agent's transcript, or the `PostToolBatch` hook, carries the denial). Codex's bypass mode (approval policy `never`) is still left alone.
 - **Subagents in bypass mode.** When the request is a subagent's (its hook carries an `agent_id`: an agent the Agent tool
   started, or a workflow's) and the session is in `bypassPermissions`, the hook answers it itself with a refusal, at once:
   no card, nothing sent to your chat, no dialog left in the terminal. A subagent has nobody to ask, and a dialog of an agent
@@ -696,6 +701,15 @@ directory only you can enter).
   refusal in `audit.jsonl` as `approval_refused_subagent` (conversation, tool and agent, not the command), so they can be
   counted; without one the refusal is the same. The approval hooks do this, so it stops with them (`hooks uninstall
   --approvals`, or `CLAW_APPROVAL_HOOKS=off`); `/approvals off` in the chat does not change it.
+- **A call that is over.** `PostToolBatch` comes only when every call of its batch is over, so while a Claude Code request
+  is pending, or was allowed on its card and has no result yet, the connector also reads what was appended to the asking
+  agent's transcript, at most every 10 seconds (read only; a file under the config directory's `projects`). Once the call's
+  result is there the card is withdrawn (answered in the terminal when the call ran; no longer waiting otherwise, also when
+  Claude Code denied it itself), and an *allow* that Claude Code had already denied, or that you had already refused at the
+  terminal when you tapped it, is said not to have taken effect (the record is also read the moment a card is allowed). A
+  refusal at the terminal is told by the `toolDenialKind` Claude Code writes beside the result (measured on 2.1.351, 2.1.354
+  and 2.1.355); with a version that does not write it, nothing is said. The same command asked twice is told apart by the
+  order asked. A transcript that is missing or cannot be read changes nothing.
 - **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
   seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
   been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
@@ -718,18 +732,19 @@ directory only you can enter).
   shows the permission prompt for exactly that request: its title (a subagent's names its agent, by its type or by the name it was given), its description, the whole command and
   nothing else of its own (what stands under the command, between it and the question, is Claude Code's reason for asking), the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number
   (an option a narrow pane wraps onto a second row is read whole).
-  A released request (a subagent's, above) has no hook to take the answer, so the key is the only way it is applied, and it waits
+  A released request (an Agent tool subagent's, above) has no hook to take the answer, so the key is the only way it is applied, and it waits
   for its turn: while its dialog is queued behind another's or another view is open, while the input box holds unsent text,
   a `!` command or a draft too long to show whole (Claude Code then draws the dialog above the box, where a digit goes into the
   box), while words are being added to an answer on the dialog (Tab to amend), while the highlight is on *don't ask again for: ...*
   (its rule is a text field that would take the digit), while the pane is in tmux copy mode (the mouse
   wheel is enough; it takes the key, so tmux checks the mode again in the command that sends it), or while the screen cannot be matched (a window made small), the pane is looked at again,
   about every 2 seconds and every 5 after half a minute, until the dialog can be answered, the request ends or the hour is up.
-  Only a dialog that cannot be told from another request's ends the wait before that. The chat says
+  Only a dialog that cannot be told from another request's ends the wait before that (and nothing is said of a subagent's answer
+  that its hook took when the dialog left on the screen reads the same as another open request's: it is that one's). The chat says
   once, after 10 seconds, that the answer waits and why, and says so if it was never pressed: the hour ran out, or, after it said
   that the answer waits, the request ended or its dialog went (Esc, or an answer in the terminal) while the session stayed open. A newer request in the pane
   does not hold it back when the two dialogs can be told apart by command and agent. A connector that restarts meanwhile loses the
-  waiting answer (it says so when stopped in order); a released card still unanswered then is withdrawn by the next run.
+  waiting answer (it says so when stopped in order); a card still unanswered then is withdrawn by the next run.
   Competing requests are counted by the pane the key would go to, not by conversation (after `/clear` or `/resume` a different session
   shows its prompts in the same pane): a newer ask that may run in that pane, another conversation being the last to have asked there,
   or an identical command pending, opening, just answered, or dropped (timed out, hook gone, session closed, or answered here with its
