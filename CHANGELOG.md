@@ -143,8 +143,9 @@ release version, and its `appVersion` stays `latest`.
   sandbox starts with, and a key without it sets either policy as before. The `SandboxGrant` CRD gains
   `spec.sandboxKey.egressPolicy`: apply `sandbox/deploy/crds/runtime/` and roll out every control-plane replica before issuing
   such a key. A key whose record does not store the field is not issued (`500 grant_status_failed`, with
-  `egress_policy_not_stored` in the message), and a replica of an earlier version does not enforce it. See
-  `sandbox/docs/E2B.md`, "Sandbox keys".
+  `egress_policy_not_stored` in the message), and a replica of an earlier version does not enforce it. The record repeats the
+  policy in the annotation `agent-sandbox.io/sandbox-key-egress-policy`, so a key stays limited when the CRD of an earlier
+  release is applied again. See `sandbox/docs/E2B.md`, "Sandbox keys".
 - Agent Sandbox: a SaFE API key limited to scopes is accepted when its scopes include `sandbox.api` and refused otherwise, as
   is every credential whose introspection carries scopes, except a user access token. The
   control plane sends `scoped_keys=true` at introspection and at the Workload assertion exchange, which needs

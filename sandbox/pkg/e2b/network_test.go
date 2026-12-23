@@ -13,6 +13,9 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"k8s.io/apimachinery/pkg/types"
+
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 )
 
 // fakeSwitcher records egress switches and answers with a fixed error.
@@ -144,6 +147,49 @@ func TestSandboxKeyEgressPolicyRefusesDefault(t *testing.T) {
 				t.Fatalf("sets=%v, want %v", sw.sets, want)
 			}
 		})
+	}
+}
+
+// TestSandboxKeyEgressPolicyOutlivesItsField checks that a sandbox key issued
+// with egressPolicy llm-only is still refused default, and still listed with
+// llm-only, after its record lost the field, as it does when a CRD without the
+// field is applied again, and that it is refused default after its record lost
+// spec.sandboxKey.
+func TestSandboxKeyEgressPolicyOutlivesItsField(t *testing.T) {
+	ctx := context.Background()
+	sw := &fakeSwitcher{}
+	plane, _, cl, _, _ := keyPlane(t, nil)
+	plane.egress = sw
+	key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
+	sandbox, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	prune := func(change func(*runtimev1alpha1.SandboxGrantSpec)) {
+		t.Helper()
+		var g runtimev1alpha1.SandboxGrant
+		if err := cl.Get(ctx, types.NamespacedName{Name: key.ID, Namespace: "agent-sandbox-system"}, &g); err != nil {
+			t.Fatal(err)
+		}
+		change(&g.Spec)
+		if err := cl.Update(ctx, &g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prune(func(spec *runtimev1alpha1.SandboxGrantSpec) { spec.SandboxKey.EgressPolicy = "" })
+	_, err = plane.SetNetwork(ctx, key.Key, sandbox.SandboxID, EgressDefault)
+	wantOp(t, err, http.StatusForbidden, "egress_policy_not_allowed")
+	if listed, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(listed) != 1 || listed[0].EgressPolicy != EgressLLMOnly {
+		t.Fatalf("list = %+v, %v, want egressPolicy llm-only", listed, err)
+	}
+	prune(func(spec *runtimev1alpha1.SandboxGrantSpec) { spec.SandboxKey = nil })
+	_, err = plane.SetNetwork(ctx, key.Key, sandbox.SandboxID, EgressDefault)
+	wantOp(t, err, http.StatusForbidden, "egress_policy_not_allowed")
+	if len(sw.sets) != 0 {
+		t.Fatalf("sets=%v, want none", sw.sets)
+	}
+	if _, err := plane.SetNetwork(ctx, key.Key, sandbox.SandboxID, EgressLLMOnly); err != nil {
+		t.Fatalf("set llm-only: %v", err)
 	}
 }
 

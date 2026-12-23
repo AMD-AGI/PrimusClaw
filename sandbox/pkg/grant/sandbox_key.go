@@ -201,6 +201,9 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 			},
 		},
 	}
+	if req.EgressPolicy != "" {
+		obj.Annotations[sandboxKeyEgressAnnotation] = req.EgressPolicy
+	}
 	if err := s.client.Create(ctx, obj); err != nil {
 		return SandboxKeyView{}, "", opWrap(http.StatusInternalServerError, "grant_create_failed", "", err)
 	}
@@ -586,12 +589,34 @@ func (s *Service) keyLimitExceeded(held int) error {
 		fmtDetail("the account holds %d sandbox keys, limit %d", held, s.keyLimit()))
 }
 
+// sandboxKeyEgressAnnotation repeats, on the record of a sandbox key, the egress policy the key
+// was issued with. It stays when a CRD without spec.sandboxKey.egressPolicy is applied.
+const sandboxKeyEgressAnnotation = "agent-sandbox.io/sandbox-key-egress-policy"
+
+// sandboxKeyLimits returns a copy of the limits of the sandbox key record g, with the egress
+// policy of sandboxKeyEgressAnnotation where the spec has none. It returns nil for a record that
+// has neither, which is no sandbox key.
+func sandboxKeyLimits(g *runtimev1alpha1.SandboxGrant) *runtimev1alpha1.GrantSandboxKey {
+	limits := g.Spec.SandboxKey.DeepCopy()
+	policy := g.Annotations[sandboxKeyEgressAnnotation]
+	if policy == "" {
+		return limits
+	}
+	if limits == nil {
+		limits = &runtimev1alpha1.GrantSandboxKey{}
+	}
+	if limits.EgressPolicy == "" {
+		limits.EgressPolicy = policy
+	}
+	return limits
+}
+
 // sandboxKeyView renders the record of a sandbox key. A record past its expiry reads expired.
 func sandboxKeyView(g *runtimev1alpha1.SandboxGrant, now time.Time) SandboxKeyView {
 	out := SandboxKeyView{
 		ID:           g.Name,
 		Name:         g.Spec.SandboxKey.Name,
-		EgressPolicy: g.Spec.SandboxKey.EgressPolicy,
+		EgressPolicy: sandboxKeyLimits(g).EgressPolicy,
 		Mounts:       append([]runtimev1alpha1.GrantMount(nil), g.Spec.SandboxKey.Mounts...),
 		ExpiresAt:    g.Spec.ExpiresAt.Time,
 		State:        g.Status.State,

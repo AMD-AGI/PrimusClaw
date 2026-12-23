@@ -448,7 +448,8 @@ func (s *Service) LookupKey(ctx context.Context, rawKey string) (grantID, role s
 	return grantID, role, err
 }
 
-// LookupKeyWithLimits also returns the sandbox key limits from the matching record.
+// LookupKeyWithLimits also returns the sandbox key limits of the matching record, as
+// sandboxKeyLimits reads them.
 func (s *Service) LookupKeyWithLimits(ctx context.Context, rawKey string) (string, string, *runtimev1alpha1.GrantSandboxKey, error) {
 	hash := HashKey(rawKey)
 	list, err := s.list(ctx)
@@ -468,7 +469,7 @@ func (s *Service) LookupKeyWithLimits(ctx context.Context, rawKey string) (strin
 		if err := usable(g, s.now()); err != nil {
 			return g.Name, found, nil, err
 		}
-		return g.Name, found, g.Spec.SandboxKey.DeepCopy(), nil
+		return g.Name, found, sandboxKeyLimits(g), nil
 	}
 	return "", "", nil, opErr(http.StatusUnauthorized, "invalid_key", "key does not match a grant")
 }
