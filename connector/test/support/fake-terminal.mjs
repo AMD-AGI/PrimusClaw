@@ -28,6 +28,8 @@
  * with FAKE_ESC_PARTIAL=1 first the part of the answer written so far (`half: <prompt>`), then the note.
  * FAKE_BUSY_MS: a turn of its own runs from the start for this long (a prompt that is not the phone's; `esc to interrupt` below the
  * box, the row `busy`).
+ * FAKE_HOLD_FILE: while this file exists, a running turn does not end (it ends once its time is up and the file is gone), so a
+ * test can keep a turn running until it has seen what it waits for, however slow the machine is.
  * FAKE_DIALOG_FILE: an adversary. Once anything is typed or pasted (the first time only), a permission question is drawn under the box (the
  * typed text still shows in it), and an Enter while it shows approves it: "approved" is written to this file and nothing is
  * submitted. Once the file FAKE_DIALOG_DISMISS exists, the question is answered at the terminal and goes; with FAKE_DIALOG_CLEARS=1
@@ -159,7 +161,8 @@ function runTurn(text, ms) {
   status("busy");
   draw();
   turnText = text;
-  turnTimer = setTimeout(() => {
+  const end = () => {
+    if (process.env.FAKE_HOLD_FILE && fs.existsSync(process.env.FAKE_HOLD_FILE)) { turnTimer = setTimeout(end, 50); return; }
     turnTimer = null;
     turnText = null;
     if (text !== null) line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `echo: ${text}` }], stop_reason: "end_turn" } });
@@ -178,7 +181,8 @@ function runTurn(text, ms) {
     for (const _ of next) line({ type: "queue-operation", operation: "dequeue" });
     if (next.length) return dequeued(next);
     draw();
-  }, ms);
+  };
+  turnTimer = setTimeout(end, ms);
 }
 
 /** The queued messages `texts` come out of the queue and start one turn. */

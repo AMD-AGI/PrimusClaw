@@ -1416,7 +1416,8 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     const project = fs.realpathSync(work).replace(/[^A-Za-z0-9]/g, "-");
     const tasks = path.join(tmpdir("cc-tmp-"), `claude-${uid}`, project, REF, "tasks");
     fs.mkdirSync(tasks, { recursive: true });
-    const t = terminal(fs.realpathSync(work), h.attachDir, 6_000, { FAKE_TORN_ROW: "1", FAKE_TASKS_DIR: tasks, FAKE_TITLE: "project" }, true);
+    const hold = path.join(tmpdir("cc-hold-"), "turn");
+    const t = terminal(fs.realpathSync(work), h.attachDir, 6_000, { FAKE_TORN_ROW: "1", FAKE_TASKS_DIR: tasks, FAKE_TITLE: "project", FAKE_HOLD_FILE: hold }, true);
     // The row is torn (empty, not just being written), and nothing lists the process; its conversation was written since it started.
     fs.writeFileSync(t.row, "");
     const old = (Date.now() - 3_600_000) / 1000;
@@ -1442,12 +1443,19 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     await h.claw.until("the reply", () => h.claw.eventsOf(sid, "agent_message_chunk").find((e) => e.data.update.content.text === "echo: from the phone"));
     // A turn of the terminal's own runs (`esc to interrupt` under the box, and no row says so): the phone's next message is typed at
     // once all the same, and Claude Code queues it until that turn ends.
+    // (held running until the message is seen queued: a turn that ends by the clock ended first on a busy machine)
+    fs.writeFileSync(hold, "");
     t.tmux("send-keys", "-t", "%0", "-l", "typed at the terminal");
     t.tmux("send-keys", "-t", "%0", "Enter");
     await until("its turn running on the screen", () => t.tmux("capture-pane", "-p", "-t", "%0").includes("esc to interrupt"));
     const two = h.prompt(sid, "while it works");
-    await until("the message queued by Claude Code", () => queuedIn(t.transcript).includes("while it works"), 8_000);
-    assert.deepEqual(h.claw.eventsOf(sid, "terminal_input_queued").filter((e) => e.data.cmd_seq === two), [], "never held back as busy");
+    await until("the message queued by Claude Code", () => queuedIn(t.transcript).includes("while it works"));
+    // Never held back as busy: what the phone is told is that the busy terminal has it. That notice follows the transcript's entry, so
+    // it is waited for; a slow machine may add the one for a paste drawn late (`terminal_working` with no `held`) before it.
+    await h.claw.until("held by the terminal", () => h.claw.eventsOf(sid, "terminal_input_queued").find((e) => e.data.cmd_seq === two && e.data.held === "terminal"));
+    fs.rmSync(hold);
+    assert.deepEqual(h.claw.eventsOf(sid, "terminal_input_queued").filter((e) => e.data.cmd_seq === two && !(e.data.reason === "terminal_working" && e.data.held === undefined))
+      .map((e) => [e.data.reason, e.data.held]), [["terminal_working", "terminal"]]);
     const end2 = await h.claw.until("the second turn's end", () => h.turnEnds(sid).find((e) => e.data.cmd_seq === two), 30_000);
     assert.deepEqual([end2.data.stopReason, end2.data.error], ["end_turn", undefined]);
     assert.deepEqual(typed(t.transcript), ["from the phone", "typed at the terminal", "while it works"]);
