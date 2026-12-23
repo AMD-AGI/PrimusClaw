@@ -16,7 +16,7 @@ import { mcpToolFilter, type McpToolFilter } from "./mcp-tool-filter.js";
 import { BUILTIN_WEB_TOOLS } from "../config.js";
 import { isTransientFetchError, isTransientHttpStatus } from "../infra/transient-http.js";
 import { McpPoolEntry, type McpConnectionPool } from "./mcp-pool.js";
-import { identityFetch, mcpIdentityOf, type McpIdentityExchanger } from "./mcp-identity.js";
+import { identityFetch, mcpIdentityOf, McpIdentityRefusedError, type McpIdentityExchanger } from "./mcp-identity.js";
 
 const logger = pino({ name: "mcp-clients" });
 
@@ -336,7 +336,13 @@ async function connectMcpServer(
     const transport = kind === "sse"
       ? new SSEClientTransport(new URL(url), opts)
       : new StreamableHTTPClientTransport(new URL(url), opts);
-    await c.connect(transport);
+    try {
+      await c.connect(transport);
+    } catch (err) {
+      // An SSE transport left open keeps reconnecting (and, called as the user, asking for a token) for ever.
+      await transport.close().catch(() => {});
+      throw err;
+    }
     return c;
   };
 
@@ -479,7 +485,21 @@ export function sortToolSchemasByName<T extends { name: string }>(tools: readonl
   return [...tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-export interface McpConnectFailure { name: string; reason: string }
+export interface McpConnectFailure {
+  name: string;
+  reason: string;
+  /** Not down: primus-identity refused a token to call it as the user (`McpIdentityRefusedError`), until access is granted. */
+  refused?: true;
+}
+
+/** The identity refusal behind a failed connect, through the SDK's wrapping, or null. */
+function identityRefusal(err: unknown): McpIdentityRefusedError | null {
+  for (let e: unknown = err, depth = 0; e && depth < 4; depth++) {
+    if (e instanceof McpIdentityRefusedError) return e;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return null;
+}
 
 const FAILURE_REASON_MAX_CHARS = 200;
 
@@ -502,9 +522,15 @@ function connectFailureReason(err: unknown): string {
  */
 export function mcpUnavailableNote(failed: readonly McpConnectFailure[], deferred: readonly McpDeferred[] = []): string {
   const lines: string[] = [];
-  if (failed.length) {
-    const list = failed.map((f) => `${f.name} (${f.reason})`).join("; ");
+  const down = failed.filter((f) => !f.refused);
+  const refused = failed.filter((f) => f.refused);
+  if (down.length) {
+    const list = down.map((f) => `${f.name} (${f.reason})`).join("; ");
     lines.push(`[Unavailable this turn: MCP server(s) ${list}. Their tools are not offered. If the request needs one, tell the user that service is unreachable right now rather than that you lack the capability.]`);
+  }
+  if (refused.length) {
+    const list = refused.map((f) => `${f.name} (${f.reason})`).join("; ");
+    lines.push(`[Not permitted for this user: MCP server(s) ${list}. Their tools are not offered. They are not down: access for this user has not been granted. If the request needs one, tell the user that in one sentence, with who can set it up as given above; do not say the service is down or unreachable, and do not suggest trying again later.]`);
   }
   if (deferred.length) {
     const list = deferred.map((d) => `${d.name} (${d.reason})`).join("; ");
@@ -638,7 +664,10 @@ export async function connectPlatformMcp(
       // Log URL + type so operators can diagnose 4xx / DNS / TLS without
       // cross-referencing SaFE Tools API responses.
       logger.warn({ err: outcome.err, name, url: spec.url, type: spec.type || "http" }, "mcp_client.connect_failed");
-      failed.push({ name, reason: connectFailureReason(outcome.err) });
+      const refusal = identityRefusal(outcome.err);
+      failed.push(refusal
+        ? { name, reason: connectFailureReason(refusal), refused: true }
+        : { name, reason: connectFailureReason(outcome.err) });
       return;
     }
     // Ready, or (a health check still running past the budget) the tools it listed last time.

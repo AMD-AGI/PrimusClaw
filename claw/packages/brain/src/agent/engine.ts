@@ -527,8 +527,10 @@ export class AgentEngine {
       : { clients: new Map(), schemas: [], failed: [], deferred: [], closeAll: async () => {} };
     // A server that is down is said, to the user as a progress line and to the
     // model in the prompt, instead of its tools quietly not being there.
-    if (mcpResult.failed.length) {
-      await onEvent({ type: "statusUpdate", agentStatus: "running", event: "mcp_unavailable", servers: mcpResult.failed });
+    // A server primus-identity refused to let the run call as the user is not down; the model says why instead.
+    const mcpDown = mcpResult.failed.filter((f) => !f.refused);
+    if (mcpDown.length) {
+      await onEvent({ type: "statusUpdate", agentStatus: "running", event: "mcp_unavailable", servers: mcpDown });
     }
 
     // Tools a server's `requires_approval` policy holds for a person. Built

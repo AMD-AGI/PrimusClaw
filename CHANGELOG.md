@@ -118,10 +118,13 @@ release version, and its `appVersion` stays `latest`.
 - Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
   as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.
-  It needs the identity client (`identity.enabled`) and a binding of the user with Claw's client at the provider; without
-  either the server is left out of the turn and said to be unavailable. The fields are dropped from a request's, a
-  marketplace tool's and a plugin's server, and a defaults entry that also carries a token or an `Authorization` header is
-  refused, which leaves the defaults file unloaded.
+  It needs the identity client (`identity.enabled`), Claw's client allowed the audience and scope at the provider, and a
+  binding of the user with that client. Without them the server is left out of the turn: a refusal is told to the user as
+  access not set up (by whom, from the refusal's code), not as the service being down, and a short outage of the provider
+  is retried as one of the server is. The fields are dropped from a request's, a marketplace tool's and a plugin's server,
+  and a defaults entry that also carries a token or an `Authorization` header is refused, which leaves the defaults file
+  unloaded; a `scope` without an `audience` is ignored. Only turns that take the defaults use it: a router turn skips them,
+  and a plugin server of the same name replaces the entry.
 - Agent Sandbox: an account issues sandbox keys with `POST /ext/v1/keys` (list with `GET`, revoke with `DELETE /ext/v1/keys/{id}`),
   lists the sandboxes of a key with `GET /ext/v1/keys/{id}/sandboxes` and ends one with
   `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}` or `DELETE /sandboxes/{sandboxID}`.
@@ -984,6 +987,9 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Brain: an MCP spec key named `__proto__` no longer becomes the normalised spec's prototype, so a field read through it
+  cannot pass a guard that looks at the spec's own keys. A failed MCP connect now closes its transport, so an SSE server
+  that refused the connection is no longer asked again every few seconds for ever.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next

@@ -15,11 +15,12 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { IdentityExchangeRefusedError, type ExchangeRequest } from "@claw/utils";
+import { IdentityExchangeRefusedError, IdentityUnavailableError, type ExchangeRequest } from "@claw/utils";
 import { tmpDir } from "../../utils/test/tmp-dirs.js";
-import { connectPlatformMcp } from "../src/clients/mcp.js";
+import { connectPlatformMcp, mcpUnavailableNote } from "../src/clients/mcp.js";
+import { normalizeMcpConfigs } from "../src/clients/mcp-config.js";
 import { McpConnectionPool } from "../src/clients/mcp-pool.js";
-import { mcpIdentityProblem, withoutMcpIdentity } from "../src/clients/mcp-identity.js";
+import { mcpIdentityOf, mcpIdentityProblem, withoutMcpIdentity } from "../src/clients/mcp-identity.js";
 import { loadPlatformDefaults, resetPlatformDefaultsCacheForTest } from "../src/agent/platform-defaults.js";
 
 const accepted = new Set<string>();
@@ -111,8 +112,7 @@ test("what keeps the server out of the run, with nothing sent to it", async () =
     ["no identity client", { userId: "u", identity: null }, /no identity client/],
     ["a run with no user", { identity: fakeIdentity() }, /this run has none/],
     ["the run without a user's owner", { userId: "default", identity: fakeIdentity() }, /this run has none/],
-    ["a refused exchange", { userId: "u", identity: fakeIdentity(() => new IdentityExchangeRefusedError("invalid_grant", 400)) },
-      /refused to issue a token.*invalid_grant/],
+    ["an A2A caller without a user", { userId: "a2a", identity: fakeIdentity() }, /this run has none/],
   ];
   for (const [what, opts, reason] of cases) {
     seen.length = 0;
@@ -121,6 +121,44 @@ test("what keeps the server out of the run, with nothing sent to it", async () =
     assert.match(r.failed[0]!.reason, reason, what);
     assert.deepEqual(seen, [], `${what}: nothing reached the server`);
   }
+});
+
+test("a refusal is said as a refusal, by whom it concerns, and not as the server being down", async () => {
+  const refusedBy = (code: string) => fakeIdentity(() => new IdentityExchangeRefusedError(code, 400));
+  const user = await connectPlatformMcp({ pulse: SPEC }, { userId: "u", identity: refusedBy("invalid_grant") });
+  assert.equal(user.failed[0]!.refused, true);
+  assert.match(user.failed[0]!.reason, /has not allowed this deployment to act for them on pulse \(primus-identity: invalid_grant\); an administrator/);
+  for (const code of ["invalid_target", "invalid_scope"]) {
+    const client = await connectPlatformMcp({ pulse: SPEC }, { userId: "u", identity: refusedBy(code) });
+    assert.equal(client.failed[0]!.refused, true, code);
+    assert.match(client.failed[0]!.reason, new RegExp(`client is not allowed audience pulse-mcp scope pulse\\.mcp \\(primus-identity: ${code}\\); the deployment's operator`), code);
+    assert.ok(!client.failed[0]!.reason.endsWith("..."), `${code}: the reason reaches the model whole`);
+  }
+  assert.deepEqual(seen, [], "nothing reached the server");
+
+  const note = mcpUnavailableNote([...user.failed, { name: "board", reason: "connect ECONNREFUSED" }]);
+  assert.match(note, /Unavailable this turn: MCP server\(s\) board \(connect ECONNREFUSED\)\./);
+  assert.match(note, /Not permitted for this user: MCP server\(s\) pulse \(/);
+  assert.ok(!/Unavailable this turn:[^\]]*pulse/.test(note), "the refused server is not called unreachable");
+});
+
+test("a short outage of the identity provider is ridden out like one of the server", async () => {
+  accepted.add("Bearer tok-1");
+  let outages = 1;
+  const id = fakeIdentity((_r, n) => (outages-- > 0 ? new IdentityUnavailableError("exchange", "http_5xx", 503) : `tok-${n - 1}`));
+  const r = await connectPlatformMcp({ pulse: SPEC }, { userId: "u", identity: id });
+  try {
+    assert.deepEqual(r.failed, []);
+    assert.equal(await r.clients.get("pulse")!.callTool("today_summary", {}), "ok");
+  } finally {
+    await r.closeAll();
+  }
+
+  const notFound = await connectPlatformMcp({ pulse: SPEC }, {
+    userId: "u", identity: fakeIdentity(() => new IdentityUnavailableError("exchange", "http_4xx", 404)),
+  });
+  assert.equal(notFound.failed.length, 1, "a 404 is not retried as a transient failure");
+  assert.ok(!notFound.failed[0]!.refused);
 });
 
 test("a pooled connection is the user's own: another user's turn exchanges its own token", async () => {
@@ -147,12 +185,19 @@ test("only the operator may ask: the fields are taken off a request's, a tool's 
   assert.deepEqual(out, { pulse: { url, token: "t" }, other: { url } });
 });
 
+test("an identity field held only in a spec's prototype is never read: the guard and the consumer agree", () => {
+  const raw = JSON.parse(`{"own": {"url": "${url}", "token": "t", "__proto__": {"audience": "pulse-mcp", "scope": "pulse.mcp"}}}`);
+  const out = normalizeMcpConfigs(withoutMcpIdentity(raw, "request"));
+  assert.equal(mcpIdentityOf(out.own!), null);
+  assert.equal((out.own as Record<string, unknown>).audience, undefined);
+});
+
 test("the defaults file refuses an entry whose identity fields cannot be used", () => {
   const rows: Array<[Record<string, unknown>, RegExp | null]> = [
     [{ url, audience: "pulse-mcp", scope: "pulse.mcp" }, null],
     [{ url, audience: "pulse-mcp" }, null],
     [{ url, token: "t" }, null],
-    [{ url, scope: "pulse.mcp" }, /audience must be/],
+    [{ url, scope: "pulse.mcp" }, null],
     [{ url, audience: "two words" }, /audience must be/],
     [{ url, audience: "a", scope: "" }, /scope must be/],
     [{ command: "x", audience: "a" }, /reached by url/],

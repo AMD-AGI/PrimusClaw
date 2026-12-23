@@ -37,7 +37,21 @@ default; with `PLATFORM_DEFAULTS_FILE` unset, chats are built exactly as before.
   `token` (or `api_key`); Brain sends it as `Authorization: Bearer <token>`, and
   extra `headers` are merged on top. `<SAFE_API_KEY>` is replaced inside Brain
   with the calling user's own key, so `"token": "<SAFE_API_KEY>"` authenticates
-  as the caller. A server without a token is rejected at connect time.
+  as the caller. A server without a token (or `audience`, below) is rejected at
+  connect time.
+- `audience` and `scope` (optional, this file only) call a server as the session's
+  user instead of with a token: Brain exchanges (RFC 8693) a short-lived token
+  for the user at primus-identity, with that audience and scope, and sends it as
+  the bearer. Such a server must have a `url` and no `token`, `api_key` or
+  `Authorization` header; a `scope` without an `audience` is ignored. It needs
+  the identity client on Brain (`IDENTITY_CLIENT_ENABLED`), that client allowed
+  the audience and scope at primus-identity, and a binding of each user to that
+  client: a user without one is told that access is not set up, and gets no tools
+  from the server. The fields are dropped from a request's, a `tool_ids` tool's
+  and a plugin's servers. Only a turn that takes these defaults uses it: a router
+  turn skips them, and in a worker turn a plugin server of the same name replaces
+  the entry. Moving an entry from `<SAFE_API_KEY>` to `audience` also removes its
+  origin from the hosts a plugin may send `<SAFE_API_KEY>` to (below).
 - `mcp_env_allow` (optional) lists the Brain environment names this file's
   `mcp_servers` may use as `<NAME>` placeholders, e.g. `["EXAMPLE_MCP_TOKEN"]`.
   Only this file can read the Brain's environment: a server from a request, a

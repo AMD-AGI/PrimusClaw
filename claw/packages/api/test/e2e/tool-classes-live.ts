@@ -95,9 +95,13 @@ async function main(): Promise<void> {
 
   const problems: Array<ToolProblem & { from?: string }> = [];
   const tools: Record<string, number> = {};
+  const skipped: string[] = [];
   // Each server is listed once, from the first spec that names it: the catalog is per server name.
   for (const s of sources) {
-    if (Object.hasOwn(tools, s.server)) continue;
+    if (Object.hasOwn(tools, s.server) || skipped.includes(s.server)) continue;
+    // Called with a token exchanged for the run's user, which this check does not hold; the test identity's key is not
+    // what that server takes, and a refusal of it says nothing about the server.
+    if (Object.hasOwn(s.spec, "audience")) { skipped.push(s.server); continue; }
     try {
       const got = await listed(s.spec);
       tools[s.server] = got.length;
@@ -112,10 +116,10 @@ async function main(): Promise<void> {
     const policy = approvalPolicyFromMcp({ [s.server]: s.spec }, { catalog: null });
     problems.push(...specProblems(s.server, s.spec, (t) => policy.requiresApproval(`mcp__${s.server}__${t}`)).map((p) => ({ ...p, from: s.from })));
   }
-  const result = { checked_at: new Date().toISOString(), sources: sources.map((s) => `${s.from}: ${s.server}`), tools, problems };
+  const result = { checked_at: new Date().toISOString(), sources: sources.map((s) => `${s.from}: ${s.server}`), tools, skipped, problems };
   if (process.env.CHECK_OUT) writeFileSync(process.env.CHECK_OUT, scrub(JSON.stringify(result, null, 1)) + "\n");
   for (const p of problems) console.log(scrub(`PROBLEM ${p.from ?? ""} ${p.server} ${p.tool}: ${p.problem}`));
-  console.log(scrub(JSON.stringify({ sources: result.sources.length, tools, problems: problems.length })));
+  console.log(scrub(JSON.stringify({ sources: result.sources.length, tools, skipped, problems: problems.length })));
   process.exit(problems.length ? 1 : 0);
 }
 

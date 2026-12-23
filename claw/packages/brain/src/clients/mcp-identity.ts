@@ -22,6 +22,7 @@ import {
   type ExchangedToken, type ExchangeRequest,
 } from "@claw/utils";
 import { identityClient } from "./identity.js";
+import { isTransientHttpStatus } from "../infra/transient-http.js";
 
 const logger = pino({ name: "mcp-identity" });
 
@@ -29,8 +30,10 @@ const logger = pino({ name: "mcp-identity" });
 const USER_REF_TOKEN_TYPE = "urn:primus:params:oauth:token-type:user-ref";
 const AUDIENCE = /^[\x21-\x7e]{1,256}$/;
 const SCOPE = /^[\x21-\x7e]{1,256}( [\x21-\x7e]{1,256})*$/;
-/** Owners a run has when it has none (see the API's unauthenticated callers): never exchanged for. */
-const NO_OWNER = new Set(["default", "anonymous", "dev-user"]);
+/** Owners a run has when it has none (the API's unauthenticated callers, A2A callers without a user): never exchanged for. */
+const NO_OWNER = new Set(["default", "anonymous", "dev-user", "a2a"]);
+/** Refusals that say this deployment's client may not ask for the audience or scope, not that the user is unbound. */
+const CLIENT_NOT_ALLOWED = new Set(["invalid_target", "invalid_scope", "unauthorized_client"]);
 
 export const MCP_IDENTITY_FIELDS = ["audience", "scope"] as const;
 
@@ -44,20 +47,23 @@ export interface McpIdentity {
   scope?: string;
 }
 
-/** The server's `audience` and `scope`, or null when it names neither. */
+/**
+ * A server's own `audience` (and `scope`), or null when it names no audience. Own keys only, as `withoutMcpIdentity`
+ * reads them. A `scope` without an `audience` asks for nothing and is ignored, as it was before these fields existed.
+ */
 export function mcpIdentityOf(spec: Record<string, unknown>): McpIdentity | null {
-  const { audience, scope } = spec;
-  if (audience === undefined && scope === undefined) return null;
-  return { audience: audience as string, ...(scope !== undefined ? { scope: scope as string } : {}) };
+  if (!Object.hasOwn(spec, "audience")) return null;
+  const scope = Object.hasOwn(spec, "scope") ? spec.scope : undefined;
+  return { audience: spec.audience as string, ...(scope !== undefined ? { scope: scope as string } : {}) };
 }
 
 /**
- * Why a defaults-file server's identity fields cannot be used, or null when they can (or it has none). A server that is
- * called as the user must not also carry a credential of its own: the two would be two answers to whose request it is.
+ * Why a defaults-file server's identity fields cannot be used, or null when they can (or it names no audience). A server
+ * that is called as the user must not also carry a credential of its own: the two would be two answers to whose request it is.
  */
 export function mcpIdentityProblem(spec: Record<string, unknown>): string | null {
+  if (!Object.hasOwn(spec, "audience")) return null;
   const { audience, scope } = spec;
-  if (audience === undefined && scope === undefined) return null;
   if (typeof audience !== "string" || !AUDIENCE.test(audience)) return "audience must be a non-empty token without spaces";
   if (scope !== undefined && (typeof scope !== "string" || !SCOPE.test(scope))) return "scope must be space-separated tokens";
   if (spec.command !== undefined || typeof spec.url !== "string") return "audience needs a server reached by url";
@@ -104,16 +110,41 @@ async function exchangeForOwner(
     });
     return token.accessToken;
   } catch (err) {
-    if (err instanceof IdentityExchangeRefusedError) {
-      throw new Error(
-        `primus-identity refused to issue a token for this user to call MCP server ${server} (${err.code}): `
-        + "the user is not set up to be acted for, or the binding was revoked",
-      );
-    }
+    if (err instanceof IdentityExchangeRefusedError) throw new McpIdentityRefusedError(server, id, err.code);
     if (err instanceof IdentityUnavailableError) {
-      throw new Error(`primus-identity could not be asked for a token for MCP server ${server} (${err.reason}); try again later`);
+      const failure = new Error(
+        `primus-identity could not be asked for a token for MCP server ${server} (${err.reason}); try again later`,
+        { cause: err },
+      );
+      // As the SDK's HTTP errors carry it, so a proxy's 502/503/504 is retried as one from the server would be. No other
+      // status: a 404 there reads as "session gone".
+      if (err.status !== undefined && isTransientHttpStatus(err.status)) Object.assign(failure, { code: err.status });
+      throw failure;
     }
     throw err;
+  }
+}
+
+/**
+ * primus-identity answered and said no. A decision, not an outage: it lasts until somebody grants access, so it is told
+ * to the user as that and not as the service being unreachable.
+ */
+export class McpIdentityRefusedError extends Error {
+  readonly code: string;
+  /** Who the refusal is about: the user's own binding, or this deployment's client. */
+  readonly refusedFor: "user" | "client";
+
+  constructor(server: string, id: McpIdentity, code: string) {
+    const client = CLIENT_NOT_ALLOWED.has(code);
+    // Short enough to reach the model whole (`connectFailureReason` keeps 200 characters).
+    super(client
+      ? `this deployment's client is not allowed audience ${id.audience}${id.scope ? ` scope ${id.scope}` : ""} `
+        + `(primus-identity: ${code}); the deployment's operator has to allow it`
+      : `the user has not allowed this deployment to act for them on ${server} (primus-identity: ${code}); `
+        + "an administrator of this deployment can set that up");
+    this.name = "McpIdentityRefusedError";
+    this.code = code;
+    this.refusedFor = client ? "client" : "user";
   }
 }
 
