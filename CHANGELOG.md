@@ -164,7 +164,7 @@ release version, and its `appVersion` stays `latest`.
   with it is switched to `llm-only` before it can be reached, and the key cannot set `default`
   (`403 egress_policy_not_allowed`). A create with such a key needs a template with `egressControl: true`
   (`403 template_not_allowed`) and fails when the sandbox cannot restrict its egress (`409 egress_unsupported`) or does not
-  confirm the policy (`503 sandbox_unavailable`). The create metadata key `agent-sandbox.io/egress-policy` is reserved. A key
+  confirm the policy (`503 sandbox_unavailable`), and is refused where no LLM hosts are configured (`501 egress_unavailable`). The create metadata key `agent-sandbox.io/egress-policy` is reserved. A key
   without `egressPolicy` sets either policy as before. The `SandboxGrant` CRD gains
   `spec.sandboxKey.egressPolicy`: apply `sandbox/deploy/crds/runtime/` and roll out every control-plane replica before issuing
   such a key. A key whose record does not store the field is not issued (`500 grant_status_failed`, with

@@ -343,8 +343,8 @@ func (s *Service) keyTarget(ctx context.Context, who caller, snap grant.Snapshot
 			"a sandbox key runs a user template with workspaceStorage off and without hostPath volumes; "+tpl.ID+" is not one")
 	}
 	if who.key.EgressPolicy != "" {
-		if s.egress == nil {
-			return resolvedTemplate{}, "", grant.Op(http.StatusNotImplemented, "egress_unavailable", "egress control is not configured")
+		if s.egress == nil || !s.egress.SwitchesTo(who.key.EgressPolicy) {
+			return resolvedTemplate{}, "", grant.Op(http.StatusNotImplemented, "egress_unavailable", "egress control is not configured for "+who.key.EgressPolicy)
 		}
 		if !tpl.EgressControl {
 			return resolvedTemplate{}, "", grant.Op(http.StatusForbidden, "template_not_allowed",

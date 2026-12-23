@@ -27,7 +27,6 @@ import (
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
-	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 )
 
 // sandboxDiskDefaultMB is the workload's 50Gi ephemeral storage, in MiB.
@@ -82,6 +81,8 @@ type Service struct {
 	// egressWait is how long a create waits for its sandbox to confirm its egress policy and
 	// egressPoll how often it asks; zero is defaultEgressWait and defaultEgressPoll.
 	egressWait, egressPoll time.Duration
+	// confirming holds the id of each adopted sandbox whose egress policy this process confirms.
+	confirming sync.Map
 	// metrics reads the resource samples of a running sandbox; nil answers an empty series.
 	metrics MetricsReader
 }
@@ -1003,7 +1004,8 @@ func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pen
 // keepPlacement cancelled deletes its Workload first and, unless it is past
 // its deadline, fails with the error of keepPlacement. A placement that
 // succeeds leaves the hold to MarkRunning. A sandbox with an egress policy is
-// placed once it confirmed the policy; one that does not is deleted and ended.
+// placed once it confirmed the policy, within pending; one that does not is
+// ended and deleted.
 func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest) (result CreateResult, err error) {
 	if s.runner == nil {
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
@@ -1048,6 +1050,10 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 		cancel()
 	})
 	result, runErr := s.runner.Create(runCtx, req)
+	var egressErr error
+	if runErr == nil {
+		egressErr = s.confirmEgress(runCtx, sandboxID, req.EgressPolicy)
+	}
 	timedOut = !timer.Stop() && <-expired
 	if runErr != nil {
 		if errors.Is(runErr, ErrTemplateMissing) {
@@ -1081,11 +1087,10 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 		_ = s.grants.FailSandbox(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error())
 		return CreateResult{}, failed
 	}
-	if err := s.confirmEgress(runCtx, sandboxID, req.EgressPolicy); err != nil {
-		_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
-		failed := egressCreateError(err)
-		_ = s.grants.FailSandbox(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error())
-		return CreateResult{}, failed
+	if egressErr != nil {
+		if err := s.refuseEgress(ctx, grantID, sandboxID, egressErr); err != nil {
+			return CreateResult{}, err
+		}
 	}
 	return result, nil
 }
@@ -1336,12 +1341,16 @@ func (s *Service) followWorkload(ctx context.Context, grantID string, ref runtim
 }
 
 // adoptPending marks a pending sandbox running, or ended when its Workload has finished.
-// A sandbox with an egress policy is marked running once it confirmed the policy: it is asked
-// once and stays pending without an answer, and one that cannot restrict its egress is ended.
+// A sandbox with an egress policy stays pending here: adoptRestricted marks it running, or ends
+// it, in the background, and one this process is placing is left to its placement.
 // The second result is true when the grant record was updated.
 func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) (runtimev1alpha1.GrantSandboxRef, bool, error) {
 	observer, ok := s.runner.(WorkloadObserver)
 	if !ok || ref.State != runtimev1alpha1.SandboxPending {
+		return ref, false, nil
+	}
+	policy := ref.Metadata[grant.EgressMetadataKey]
+	if policy != "" && s.confirmsEgress(ref.ID) {
 		return ref, false, nil
 	}
 	result, phase, err := observer.Observe(ctx, ref.ID)
@@ -1362,15 +1371,16 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 			return ref, false, err
 		}
 	}
-	if err := s.switchEgress(ctx, ref.ID, ref.Metadata[grant.EgressMetadataKey]); errors.Is(err, ErrEgressUnsupported) {
-		result.Failure = egressCreateError(err).Detail
-		next, done, failErr := s.failAdopted(ctx, grantID, ref, result)
-		_ = s.runner.Delete(context.WithoutCancel(ctx), ref.ID)
-		return next, done, failErr
-	} else if err != nil {
-		log.Warn("pending sandbox egress policy not applied", "sandboxId", ref.ID, "grantId", grantID, "error", err)
+	if policy != "" {
+		s.adoptRestricted(ctx, grantID, ref, up, policy)
 		return ref, false, nil
 	}
+	return s.finishAdoption(ctx, grantID, ref, up)
+}
+
+// finishAdoption marks an adopted sandbox running with the times its Workload
+// reports, or ended when the Workload has finished.
+func (s *Service) finishAdoption(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef, up grant.RunningUpdate) (runtimev1alpha1.GrantSandboxRef, bool, error) {
 	// The times are read after the adoption, which sets the timeout of the Workload.
 	seen := s.observeWorkload(ctx, ref.ID)
 	if seen.ended() {
@@ -1384,8 +1394,8 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 		return ref, false, err
 	}
 	ref.State = runtimev1alpha1.SandboxRunning
-	ref.SandboxName = result.SandboxName
-	ref.NodeName = result.NodeName
+	ref.SandboxName = up.SandboxName
+	ref.NodeName = up.NodeName
 	return ref, true, nil
 }
 
