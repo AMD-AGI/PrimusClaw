@@ -338,11 +338,30 @@ export function normalScreen(screen: string): boolean {
 /**
  * Whether the screen (a `capture-pane -e`: a dimmed suggestion is told from text) is the normal one with nothing in the input box. Only
  * this shows that a question seen there before is gone: what is typed into the box can open a menu (`@`, `/`) that covers a question
- * still waiting above it, and it comes back once the box is cleared.
+ * still waiting above it, and it comes back once the box is cleared. Nor while a `!` command runs in the foreground: Claude Code then
+ * keeps every question back, under an empty box, and draws it afterwards (measured on 2.1.355).
  */
 export function idleScreen(screen: string): boolean {
   const s = screen.replace(OSC_RE, "");
-  return normalScreen(s) && inputBox(s) === "empty";
+  return normalScreen(s) && inputBox(s) === "empty" && !shellRunning(s);
+}
+
+/** The last rows of a command that runs in the foreground: its time so far (`Running… (7s)`, `(1m 7s)` under its output), and a hint. */
+const RUNNING_RE = /^\s+(?:.*\s)?\((?:(?:\d+h )?(?:\d+m )?\d+s|ctrl\+b to run in background)\)$/;
+/** Among how many rows of text above the input box they are looked for (a notice at the right may stand between, and blank rows). */
+const RUNNING_ROWS = 6;
+
+/**
+ * Whether the last thing above the input box is a command that still runs: a `!` command of the person's. One that Claude runs has the
+ * row of its turn (`✻ Baking… (34s)`, not indented) below it, and keeps no question back.
+ */
+function shellRunning(screen: string): boolean {
+  const { plain, at } = boxOf(screen);
+  for (const row of plain.slice(0, Math.max(0, at - 1)).filter((l) => l.trim() !== "").slice(-RUNNING_ROWS).reverse()) {
+    if (RUNNING_RE.test(row)) return true;
+    if (/^\S/.test(row)) return false;
+  }
+  return false;
 }
 
 /**

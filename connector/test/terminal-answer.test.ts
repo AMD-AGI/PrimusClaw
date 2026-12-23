@@ -82,12 +82,12 @@ describe("A1 what a screen shows is matched to the pending request", () => {
     assert.ok(!p.body.join("\n").includes("Dangerous"));
   });
 
-  test("a subagent's prompt names its agent in the title: only a subagent's request of that type is its prompt", () => {
+  test("a subagent's prompt names its agent in the title: only a subagent's request is its prompt, and the name does not say which", () => {
     const req = { command: RM, description: "Remove the scratch folders" };
     assert.deepEqual(readScreen(SUB_RM, { ...sub(RM), input: req }, "allow"), { kind: "match", n: 1, label: "Yes" });
-    // The main conversation's request for the same command is not that prompt; neither is another type's.
+    // The main conversation's request for the same command is not that prompt. Another subagent's may be, whatever its type.
     assert.deepEqual(readScreen(SUB_RM, { ...main(RM), input: req }, "allow"), { kind: "unsure", why: "agent" });
-    assert.deepEqual(readScreen(SUB_RM, { ...sub(RM, "Explore"), input: req }, "allow"), { kind: "unsure", why: "agent" });
+    assert.deepEqual(readScreen(SUB_RM, { ...sub(RM, "Explore"), input: req }, "allow", [{ ...sub(RM), input: req }]), { kind: "unsure", why: "ambiguous" });
     assert.deepEqual(readScreen(SAFETY, { ...sub(RM), input: req }, "allow"), { kind: "unsure", why: "agent" });
     // A subagent whose type the hook did not name matches any subagent's prompt.
     assert.deepEqual(readScreen(SUB_RM, { ...sub(RM, null), input: req }, "allow"), { kind: "match", n: 1, label: "Yes" });
