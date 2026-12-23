@@ -985,6 +985,11 @@ export function terminalPromptNotice(result: string, option: string, zh: boolean
     if (why === "input_not_empty") return zh ? "（你的回答还没按到终端上：终端那边正停在可输入文字的地方（输入框里有没发出的文字，或弹框里正在编辑）。发出、清空或把光标移开后我再按，也可以直接在终端里回答）" : "(Your answer is not on the terminal yet: a key there would be taken as text (unsent text in its input box, or text being written on the prompt). I will press it once that is sent, cleared or left, or you can answer in the terminal)";
     return zh ? "（你的回答还没按到终端上：它的提示现在不在屏幕上（可能排在另一个后面）。轮到它时我再按，也可以直接在终端里回答）" : "(Your answer is not on the terminal yet: its prompt is not on the screen now (it may be queued behind another). I will press it when its turn comes, or you can answer in the terminal)";
   }
+  // Claude Code gave up on its own dialog before the answer was pressed: nothing waits in the terminal any more.
+  if (result === "not_applied" && why === "auto_denied") {
+    return zh ? "（你的回答没有生效：在它按到终端上之前，终端因为等太久没人回答，已经自动拒绝了这个请求，命令没有执行）"
+      : "(Your answer did not take effect: before it was pressed on the terminal, the terminal had denied the request by itself because nobody answered in time, so the command did not run)";
+  }
   if (result === "not_applied") return zh ? "（你的回答没有按到终端上：终端如果还在问，请到终端里回答）" : "(Your answer was not pressed on the terminal: if the terminal still asks, answer it there)";
   return null;
 }

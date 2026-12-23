@@ -14,8 +14,8 @@
  * be answered in the terminal):
  *  - the tool is `Bash` (the one prompt whose screen is recorded and matched here), the answer is *allow once* or *deny*;
  *  - the process is in a tmux pane that this user's tmux server proves runs it (terminal-input.ts `findPane`);
- *  - the prompt on the screen is a permission prompt for a Bash command: its title (`Bash command`, with `· from the <name> agent` for
- *    a subagent's, and not for the main conversation's), the command it shows (all of it, whitespace aside) and nothing else of the
+ *  - the prompt on the screen is a permission prompt for a Bash command: its title (`Bash command`, with `· from the <name> agent` or
+ *    `· from the "<name>" workflow` for a subagent's, and not for the main conversation's), the command it shows (all of it, whitespace aside) and nothing else of the
  *    request's own are the pending request's, and no other Bash request that may have its prompt in that pane (pending, still opening,
  *    answered a moment ago, or dropped - timed out, its hook gone, its session closed, or answered here with its prompt left on the screen -
  *    with no sign that its prompt is gone, of whatever
@@ -71,7 +71,7 @@ export interface PromptRequest {
 
 /** A permission prompt as Claude Code draws it, read from a screen. */
 export interface ParsedPrompt {
-  /** The line above the command: `Bash command`, with ` · from the general-purpose agent` for a subagent's. */
+  /** The line above the command: `Bash command`, with ` · from the general-purpose agent` (or ` · from the "release" workflow`) for a subagent's. */
   title: string;
   /** What the prompt shows of the request between its title and its question, as text (rules and reasons left out). */
   body: string[];
@@ -91,7 +91,8 @@ const QUESTION_RE = /^\s*Do you want to (?:proceed|make this edit|create)\b.*\?\
 const OPTION_RE = /^(\s*(?:[❯>]\s*)?)(\d{1,2})(\.\s+)(\S.*?)\s*$/;
 // (from 2.1.354 the title's row may carry a hint and the place in the queue at its right: `ctrl+x r to report unwanted prompt · 1 of 2`,
 // cut short on a narrow terminal)
-const TITLE_RE = /^\s*(Bash command)(?: · from the (\S.*?) agent)?(?:\s{2,}\S.*?)?\s*$/;
+// (a workflow's agent is named by its workflow instead: `· from the "release" workflow`, measured on 2.1.354 and 2.1.355)
+const TITLE_RE = /^\s*(Bash command)(?: · from the (\S.*?) (?:agent|workflow))?(?:\s{2,}\S.*?)?\s*$/;
 // (Claude Code draws it from the first column; whatever a request says is indented, measured on 2.1.355)
 const DASHED_RE = /^╌{4,}$/;
 const RULE_RE = /^\s*─{8,}(?: +\S.*? +─+)?\s*$/;
