@@ -170,8 +170,10 @@ export const REMOTE_EVENT_TERMINAL_TURN_END = "terminal_turn_end";
  * "allow" | "deny", result, option?, why?}`, said only when there is news: `answered` (the connector pressed the option's key, `option`
  * is the option's words, and the prompt went), `still_showing` (it pressed it and the prompt stayed), `unsure` (a prompt for this
  * request is on the screen but the connector could not be sure enough to press anything: `why`) and `send_failed`. A prompt that went by
- * itself after the answer, which is the usual case, is not an event. Claw says it to the person beside the card; an older Claw keeps the
- * event and says nothing.
+ * itself after the answer, which is the usual case, is not an event. For a request the connector released to the terminal (a Claude Code
+ * subagent's, whose card's answer can only be a key) also `waiting`, once, when the key could not be pressed for a while (`why`:
+ * `input_not_empty` when the key would be taken as text, or `not_on_screen`), and `not_applied` when it never was: the card's time ran out, or, after a `waiting`, the request ended or its prompt went. Claw says it to the person beside the card; an older
+ * Claw keeps the event, and says nothing of a result it does not know.
  */
 export const REMOTE_EVENT_TERMINAL_PROMPT = "terminal_prompt";
 /**
