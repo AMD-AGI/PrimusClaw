@@ -209,29 +209,49 @@ pass "RBAC subject prefix" "${RBAC_PREFIX:-primus: (default)}"
 
 # ── 11. Sandbox Pod guardrails ────────────────────────────────────────────────
 section "11. Sandbox Pod guardrails"
-if ! GUARDRAILS="$(kubectl get validatingadmissionpolicy sandbox-pod-guardrails --ignore-not-found -o name 2>/dev/null)"; then
-    warn_ "sandbox-pod-guardrails" "cannot be read, or the cluster serves no ValidatingAdmissionPolicy"
+
+# guardrails_spec reads a ValidatingAdmissionPolicy as JSON and prints its spec with the API defaults filled in.
+guardrails_spec() {
+    python3 -c '
+import json, sys
+spec = json.load(sys.stdin)["spec"]
+match = spec.get("matchConstraints", {})
+for key, value in (("matchPolicy", "Equivalent"), ("namespaceSelector", {}), ("objectSelector", {})):
+    match.setdefault(key, value)
+for rule in match.get("resourceRules", []) + match.get("excludeResourceRules", []):
+    rule.setdefault("scope", "*")
+print(json.dumps(spec, sort_keys=True))' 2>/dev/null
+}
+
+if ! ADMISSION_API="$(kubectl get --raw /apis/admissionregistration.k8s.io/v1 2>/dev/null)"; then
+    warn_ "sandbox-pod-guardrails" "the admission API cannot be read"
+elif [[ "${ADMISSION_API}" != *'"name":"validatingadmissionpolicies"'* ]]; then
+    pass "sandbox-pod-guardrails" "skipped (the cluster serves no ValidatingAdmissionPolicy)"
+elif ! GUARDRAILS="$(kubectl get validatingadmissionpolicy sandbox-pod-guardrails --ignore-not-found -o json 2>/dev/null)"; then
+    warn_ "sandbox-pod-guardrails" "cannot be read"
 elif [[ -z "${GUARDRAILS}" ]]; then
     pass "sandbox-pod-guardrails" "skipped (not installed)"
 else
-    # kubectl diff exits 0 without a difference, 1 with one and above 1 on an error.
-    kubectl diff -f "${GUARDRAILS_POLICY}" >/dev/null 2>&1
-    case $? in
-        0) pass "sandbox-pod-guardrails policy" "matches this checkout" ;;
-        1) warn_ "sandbox-pod-guardrails policy" "differs from this checkout; apply ${GUARDRAILS_POLICY}" ;;
-        *) warn_ "sandbox-pod-guardrails policy" "cannot be compared with this checkout" ;;
-    esac
-    LLM_HOSTS="$(kget get deploy agent-sandbox-controlplane \
-        -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SANDBOX_EGRESS_LLM_HOSTS")].value}')"
-    if [[ -z "${LLM_HOSTS}" ]]; then
-        pass "egress sidecar exemption" "skipped (SANDBOX_EGRESS_LLM_HOSTS is not set)"
+    if ! LIVE_SPEC="$(guardrails_spec <<<"${GUARDRAILS}")" \
+       || ! WANT_SPEC="$(kubectl create --dry-run=client -f "${GUARDRAILS_POLICY}" -o json 2>/dev/null | guardrails_spec)"; then
+        warn_ "sandbox-pod-guardrails policy" "cannot be compared with this checkout"
+    elif [[ "${LIVE_SPEC}" == "${WANT_SPEC}" ]]; then
+        pass "sandbox-pod-guardrails policy" "matches this checkout"
+    else
+        warn_ "sandbox-pod-guardrails policy" "differs from this checkout: ${GUARDRAILS_POLICY}"
+    fi
+    if ! LLM_HOSTS="$(kget get deploy agent-sandbox-controlplane \
+        -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SANDBOX_EGRESS_LLM_HOSTS")].value}')"; then
+        warn_ "egress sidecar exemption" "deploy/agent-sandbox-controlplane cannot be read"
     elif ! EGRESS="$(kubectl -n kube-system get configmap sandbox-pod-guardrails \
         -o jsonpath='{.data.egress-sidecar\.namespaces}|{.data.egress-sidecar\.images}' 2>/dev/null)"; then
         warn_ "egress sidecar exemption" "ConfigMap kube-system/sandbox-pod-guardrails cannot be read"
-    elif [[ "${EGRESS}" == "|"* || "${EGRESS}" == *"|" ]]; then
-        warn_ "egress sidecar exemption" "set egress-sidecar.namespaces and egress-sidecar.images in ConfigMap kube-system/sandbox-pod-guardrails to allow egressControl sandboxes"
-    else
+    elif [[ "${EGRESS}" != "|"* && "${EGRESS}" != *"|" ]]; then
         pass "egress sidecar exemption" "namespaces=${EGRESS%%|*} images=${EGRESS#*|}"
+    elif [[ -n "${LLM_HOSTS}" ]]; then
+        warn_ "egress sidecar exemption" "not set; egressControl sandboxes need egress-sidecar.namespaces and egress-sidecar.images in ConfigMap kube-system/sandbox-pod-guardrails"
+    else
+        pass "egress sidecar exemption" "not set; the policy does not allow egressControl sandboxes (SANDBOX_EGRESS_LLM_HOSTS is not set)"
     fi
 fi
 

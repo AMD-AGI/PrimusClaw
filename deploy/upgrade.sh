@@ -6,13 +6,13 @@
 #
 # One command. It does not call install.sh.
 #
-#   1. Once: stop the sandbox control plane, apply the SandboxPolicy CRD, and
+#   1. Apply the sandbox-pod-guardrails admission policy of this branch when the
+#      cluster has that policy. Its parameter ConfigMap and binding are kept.
+#   2. Once: stop the sandbox control plane, apply the SandboxPolicy CRD, and
 #      copy Redis session:* policies. A ConfigMap records that this finished.
 #      Later runs skip it, including after Redis has been removed. The
 #      following helm upgrade restores the control-plane replica count from
 #      the release values.
-#   2. Apply the sandbox-pod-guardrails admission policy of this branch when the
-#      cluster has that policy. Its parameter ConfigMap and binding are kept.
 #   3. helm upgrade the sandbox chart with the control-plane image and the
 #      envd injector image. The chart no longer ships Redis, so this upgrade
 #      deletes the Redis objects that belonged to the release.
