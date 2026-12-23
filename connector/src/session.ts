@@ -580,13 +580,14 @@ export class Session {
           t.queuedNo = ++this.queuedCount;
           this.tellWorking(t, true);
           t.done();
-        } else if (!replay && isPersonPrompt({}, said)) {
-          this.personQueued = true;
+        } else if (isPersonPrompt({}, said)) {
+          // (one queued before the chat attached is ahead of the chat's as well, as far back as the backlog read then goes)
           this.personWaiting.push({ text: said, no: ++this.queuedCount });
+          if (!replay) this.personQueued = true;
         }
       } else if (u.type === "queued_taken") {
         const t = open.find((t) => t.pasted && !t.seen && echoOf(said, t.text));
-        if (t && !this.personsFirst(said, t)) this.takeInQueued(t, true);
+        if (!this.personsFirst(said, t) && t) this.takeInQueued(t, true);
       } else {
         this.personQueued = false;
         this.personWaiting = [];
@@ -594,11 +595,14 @@ export class Session {
       }
       return;
     }
-    if (u.type === "user_message_chunk" && open.length) {
-      const said = String((u.update.content as { text?: unknown } | undefined)?.text ?? "");
+    const prompted = u.type === "user_message_chunk" ? String((u.update.content as { text?: unknown } | undefined)?.text ?? "") : null;
+    // (a prompt of the person's with no message of the phone's to be taken for: out of the queue, or typed at a prompt with nothing queued)
+    if (prompted !== null && !open.length && !this.personsFirst(prompted, undefined) && isPersonPrompt({}, prompted)) this.personWaiting = [];
+    if (prompted !== null && open.length) {
+      const said = prompted;
       // The message typed for the phone comes back as the terminal's own prompt: it is that turn's start, not news.
       const echoed = open.find((t) => t.pasted && !t.seen && echoOf(said, t.text));
-      const persons = echoed !== undefined && this.personsFirst(said, echoed);
+      const persons = this.personsFirst(said, echoed);
       if (echoed && !persons) {
         if (echoed.queued) return this.takeInQueued(echoed, false);
         this.personWaiting = [];
@@ -635,12 +639,18 @@ export class Session {
     this.emit(u.type, { ...data, ...(this.terminal ? {} : { read_only: true }), ...(replay && u.type !== "user_message_retracted" ? { replay: true } : {}) }, undefined, entryTime(u.at));
   }
 
-  /** `said` came out of Claude Code's queue and could be `t`: is it the same words of the person's at the terminal, queued before it? */
-  private personsFirst(said: string, t: TerminalTurn): boolean {
-    const i = this.personWaiting.findIndex((p) => echoOf(said, p.text) && (t.queuedNo === undefined || p.no < t.queuedNo));
-    if (i < 0) return false;
-    this.personWaiting.splice(0, i + 1);
-    return true;
+  /**
+   * `said` is a prompt the terminal took: is it one the person there had queued, though it could be `t` by its words? It is when it was
+   * queued before `t`, or before the Enter of a `t` that is still being typed. The queue is taken in order (several can come out as the
+   * lines of one prompt): that prompt and all before it are out of it.
+   */
+  private personsFirst(said: string, t: TerminalTurn | undefined): boolean {
+    const before = !t ? Infinity : t.queuedNo ?? (t.entered ? 0 : Infinity);
+    const i = this.personWaiting.findIndex((p) => p.no < before && echoOf(said, p.text));
+    const last = i >= 0 ? i : t ? -1 : this.personWaiting.map((p) => wholeLinesOf(said, p.text)).lastIndexOf(true);
+    if (last < 0) return false;
+    this.personWaiting.splice(0, last + 1);
+    return i >= 0;
   }
 
   /**

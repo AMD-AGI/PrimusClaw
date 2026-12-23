@@ -207,6 +207,43 @@ describe("messages sent while a turn runs in the terminal, through a real tmux",
     });
   }
 
+  test("the same words once the person's are out of the queue are the phone's: typed at a prompt, and queued behind a turn", async () => {
+    const s = await several(1_500);
+    const person = (text: string) => { s.t.tmux("send-keys", "-t", "%0", "-l", text); s.t.tmux("send-keys", "-t", "%0", "Enter"); };
+    const ran = (text: string) => typed(s.t.transcript).filter((x) => x === text).length;
+    const one = await s.first("one");
+    person("go on");
+    await s.queuedNow(1);
+    await s.endOf(one);
+    await until("the person's turn over", () => ran("go on") === 1 && !s.screen().includes("esc to interrupt"));
+    const two = s.h.prompt(s.sid, "go on");
+    assert.deepEqual([(await s.endOf(two)).data.stopReason, ran("go on")], ["end_turn", 2]);
+    const three = await s.first("three");
+    const four = s.h.prompt(s.sid, "go on");
+    assert.deepEqual([(await s.endOf(four)).data.stopReason, ran("go on")], ["end_turn", 3]);
+    assert.deepEqual(s.ends().map(([seq]) => seq), [one, two, three, four]);
+  });
+
+  test("the same words the person had queued before the chat attached come out first, and are theirs", async () => {
+    const work = tmpdir("cc-work-");
+    const h = await Harness.create({
+      work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
+      attach: { tmux: "tmux", sessions: [{ sessionId: REF, cwd: work, title: "In the terminal", updatedAt: "2026-11-07T10:00:00.000Z" }] },
+    });
+    hs.push(h);
+    const t = terminal(work, h.attachDir, 4_000);
+    h.setLive([{ pid: t.pid, sessionId: REF, status: "busy", cwd: work }]);
+    await until("an empty box", () => inputBox(t.tmux("capture-pane", "-p", "-e", "-t", "%0")) === "empty");
+    for (const text of ["a long task", "go on"]) { t.tmux("send-keys", "-t", "%0", "-l", text); t.tmux("send-keys", "-t", "%0", "Enter"); }
+    await until("the person's second queued", () => queuedIn(t.transcript).length === 1);
+    const sid = await h.attach(REF);
+    const seq = h.prompt(sid, "go on");
+    await until("the phone's queued", () => queuedIn(t.transcript).length === 2);
+    const end = await h.claw.until("its end", () => h.turnEnds(sid).find((e) => e.data.cmd_seq === seq), 25_000);
+    const answers = h.claw.eventsOf(sid, "agent_message_chunk").filter((e) => e.data.update.content.text === "echo: go on").length;
+    assert.deepEqual([end.data.stopReason, answers], ["end_turn", 2]);
+  });
+
   test("/stop with two messages queued behind the person's turn: no Esc, neither is said cancelled, each keeps its own end and the phone is told nothing was interrupted", async () => {
     const s = await several(2_000, { FAKE_BUSY_MS: "8000" });
     await until("the person's turn running", () => s.screen().includes("esc to interrupt"));

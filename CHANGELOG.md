@@ -1013,7 +1013,7 @@ release version, and its `appVersion` stays `latest`.
   before it is recorded there (submitted, or in Claude Code's queue), no longer only once that one's turn has ended. Each still
   gets its own `turn_end`, in the order sent: one that is refused is refused at once (`command_rejected`), and its end waits for
   those before it. When the person at the terminal queued the same words first, the first of the two to come out of the queue is
-  theirs. A `cancel` that stops a turn of the phone's own no longer drops the messages
+  theirs (see the known limits for what was queued before the chat attached). A `cancel` that stops a turn of the phone's own no longer drops the messages
   already in Claude Code's queue: they run next and are followed to their ends; only a message not submitted yet is refused
   (`cancelled`).
 - Personal agent: in a chat attached to a conversation that is typed into a terminal, `/stop` no longer says the messages sent
@@ -1039,7 +1039,9 @@ release version, and its `appVersion` stays `latest`.
   personal agent first: with an older one, connector 0.3.20 leaves the chat saying "no text output" for a message that went
   into an earlier turn, and that `/stop` withdrew queued messages which still run. With an older connector the newer
   personal agent tells each message's end as before, except for its new line about a restart, said once per message.
-- Known limits of the above: a Claw assistant task item does not report the instructions the terminal keeps after a `/stop`,
+- Known limits of the above: of what the person at the terminal had queued before the chat attached, only what is in the last 20
+  updates read then is known; when the chat queues the same words as an older one that still waits, its message ends with the
+  person's turn, and its own run is shown as the terminal's. A Claw assistant task item does not report the instructions the terminal keeps after a `/stop`,
   and its end of a `folded` message carries no answer text of its own. With the connector offline, `/stop`, and leaving the
   session, still say the queued messages were dropped, although those the terminal already has run.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
