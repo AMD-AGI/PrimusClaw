@@ -39,7 +39,8 @@
  * follows carries the denial as the call's result, and the request is over as `timeout`. That event waits for the whole batch,
  * and the agent's transcript has each call's result as soon as it ends: while a request is pending, or was allowed on its card and
  * has no result yet, what was appended to that transcript is read every 10 s (transcript-calls.ts), and the call's result there
- * ends the request as the event for it would.
+ * ends the request as the event for it would. It is read at once when a card is allowed: a call the person had refused at the
+ * terminal by then is said not to have been applied.
  *
  * Claude Code does not tell a waiting hook that the terminal answered first (it lets it run on, and ignores what it prints
  * later); it stops it (SIGTERM) when the answer interrupts the turn, and when the hook's own `timeout` is up, which leaves the dialog
@@ -89,7 +90,7 @@ import { redactDeep, redactText } from "./redact.js";
 import { EDIT_TOOLS, oneLine, toolTitle } from "./tool-title.js";
 import { type AnswerJob, type AnswerResult, parsePrompt, promptIs, type PromptRequest, type ScreenAnswer, WAIT_TIMING } from "./terminal-answer.js";
 import { bashDialogFits, idleScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
-import { agentTranscript, TranscriptCalls, type ToolResult } from "./transcript-calls.js";
+import { agentTranscript, canon, TranscriptCalls, type ToolResult } from "./transcript-calls.js";
 import { turnOrigin, type TurnOrigin } from "./turn-origin.js";
 
 export { toolTitle };
@@ -172,6 +173,8 @@ export const PANE_WATCH_FAST_FOR_MS = 10_000;
 export const TRANSCRIPT_WATCH_MS = 10_000;
 /** How long after a request a call written to the transcript can still be the one that asked. */
 const CALL_WRITTEN_SLACK_MS = 5_000;
+/** How long before a request its call can have been written: it may wait behind the other calls of its batch. */
+const CALL_WRITTEN_BEFORE_MS = 60 * 60_000;
 /** How many requests' calls, and ids of calls that ended one, are remembered. */
 const CALLS_MAX = 512;
 /** The longest option name the wire carries whole (`OfferedOption.name`). */
@@ -438,8 +441,8 @@ export interface BrokerDeps {
     answer(job: AnswerJob): Promise<AnswerResult>;
   };
   /**
-   * The cards of released requests, kept on disk while they are out: no hook waits for them, so a connector that ends without
-   * settling them leaves them to its next run to close (session-store.ts `takePending`).
+   * The cards that are out, kept on disk until they are answered or withdrawn: a connector that ends without doing either (it was
+   * killed) leaves them to its next run to close (session-store.ts `takePending`). Only the session's and the card's ids.
    */
   remember?: {
     /** Settles once the record is on disk: the card is not sent before that. */
@@ -612,10 +615,14 @@ interface Waiting {
   denied: boolean;
   /** Whether the person was told that the answer waits. */
   told: boolean;
+  /** When an *allow* was given (the wall clock, as the transcript's); null for a *deny*. */
+  allowedWall: number | null;
+  /** Whether the person had refused the call at the terminal before the card allowed it. */
+  refused: boolean;
 }
 
 /** A request allowed on its card, whose call has no result yet. */
-interface Given { ref: string; sessionId: string; actionId: string; agentId: string | null; tool: string; input: string; askedAt: number; call: Call | null }
+interface Given { ref: string; sessionId: string; actionId: string; agentId: string | null; tool: string; input: string; askedAt: number; call: Call | null; allowedWall: number }
 const GIVEN_MAX = 256;
 
 /** A released request's card: *Yes* and *No* only, as a key can give them (no rule for the session, no stop). */
@@ -623,9 +630,6 @@ const releasedCards = (m: Mapping): Mapping => ({
   cards: m.cards.map((c) => ({ ...c, options: c.options.filter((o) => o.optionId === "allow" || o.optionId === "deny") })),
   decide: (chosen) => m.decide(chosen),
 });
-
-/** Canonical JSON, to tell whether a later event is about the same call. */
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (isObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
 
 /** The tools whose input Claude Code changes between the request and the result (answers added, plan injected): matched by name. */
 const MATCH_BY_NAME = new Set(["AskUserQuestion", "ExitPlanMode"]);
@@ -686,7 +690,9 @@ export class ApprovalBroker {
   private readonly consumed = new Set<string>();
   private readonly transcripts = new Map<string, TranscriptCalls>();
   private transcriptWatcher: NodeJS.Timeout | null = null;
-  private reading = false;
+  /** The look at the transcripts under way or done last, and the one to follow it (one at most: it sees all asked about by then). */
+  private lastLook: Promise<void> = Promise.resolve();
+  private nextLook: Promise<void> | null = null;
   private watcher: NodeJS.Timeout | null = null;
   private looking = false;
   /** Until when (the connector's clock) a prompt not yet seen is looked for often. */
@@ -854,8 +860,8 @@ export class ApprovalBroker {
     if (!found) void q.screen?.pane?.then((r) => { if (r.ok) { p.found = { pane: r.pane, tmux: r.tmux }; this.watch(); } });
     for (const c of p.cards) {
       this.byAction.set(c.actionId, p);
-      // (a released card has no hook: it is on disk before it is sent, so that a run that ends can never leave it answerable)
-      const recorded = release ? this.d.remember?.add(sid, c.actionId) : undefined;
+      // (on disk before it is sent, so that a run that ends can never leave it answerable)
+      const recorded = this.d.remember?.add(sid, c.actionId);
       this.d.emit(sid, "permissionRequest", {
         actionId: c.actionId, tool: c.spec.tool, kind: c.spec.kind, input: c.spec.input, toolCallId: null, options: c.spec.options,
         timeout_ms: q.waitMs, origin: "terminal_hook", cwd: q.cwd,
@@ -927,23 +933,22 @@ export class ApprovalBroker {
    * is its own (the same call asked twice, in the order asked), and one whose call has its result ends as the event for it would end
    * it: `timeout` when Claude Code denied it by itself, `terminal` when it ran, and otherwise no longer waiting.
    */
-  async lookAtTranscripts(): Promise<void> {
-    if (this.reading) return;
-    this.reading = true;
-    try {
-      const agents = new Map<string, Call>();
-      for (const c of this.openCalls()) agents.set(`${c.transcript}\u0000${c.agentId ?? ""}`, c);
-      if (!agents.size) { this.unwatchTranscripts(); return; }
-      for (const [agent, c] of agents) {
-        const file = await agentTranscript(c.transcript, c.agentId);
-        if (!file) continue;
-        const t = this.transcripts.get(agent) ?? new TranscriptCalls();
-        this.transcripts.set(agent, t);
-        await t.read(file, path.join(c.configDir, "projects"));
-        this.endByTranscript(t, this.calls.filter((o) => o.transcript === c.transcript && o.agentId === c.agentId));
-      }
-    } finally {
-      this.reading = false;
+  lookAtTranscripts(): Promise<void> {
+    this.nextLook ??= this.lastLook = this.lastLook.then(() => { this.nextLook = null; return this.readTranscripts(); }).catch(() => {});
+    return this.nextLook;
+  }
+
+  private async readTranscripts(): Promise<void> {
+    const agents = new Map<string, Call>();
+    for (const c of this.openCalls()) agents.set(`${c.transcript}\u0000${c.agentId ?? ""}`, c);
+    if (!agents.size) { this.unwatchTranscripts(); return; }
+    for (const [agent, c] of agents) {
+      const file = await agentTranscript(c.transcript, c.agentId);
+      if (!file) continue;
+      const t = this.transcripts.get(agent) ?? new TranscriptCalls();
+      this.transcripts.set(agent, t);
+      await t.read(file, path.join(c.configDir, "projects"));
+      this.endByTranscript(t, this.calls.filter((o) => o.transcript === c.transcript && o.agentId === c.agentId));
     }
   }
 
@@ -951,9 +956,13 @@ export class ApprovalBroker {
     const taken = new Set(asked.flatMap((c) => (c.use ? [c.use] : [])));
     for (const c of asked) {
       if (c.use) continue;
-      // Its call: the first of the same name and input that no other request has, written by the time it asked and not over before.
-      const use = t.uses.find((u) => u.name === c.tool && !taken.has(u.id) && !this.consumed.has(u.id) && u.at <= c.askedWall + CALL_WRITTEN_SLACK_MS
-        && (MATCH_BY_NAME.has(u.name) || canon(u.input) === c.input) && !((t.results.get(u.id)?.at ?? Infinity) < c.askedWall));
+      // Its call: of the same name and input, no other request's, written by the time it asked and not over before. The one written
+      // closest to that time (an old one may have been left with no result by a crash), the first of those written together.
+      const could = t.uses.filter((u) => u.name === c.tool && !taken.has(u.id) && !this.consumed.has(u.id)
+        && u.at <= c.askedWall + CALL_WRITTEN_SLACK_MS && u.at >= c.askedWall - CALL_WRITTEN_BEFORE_MS
+        && (MATCH_BY_NAME.has(u.name) || u.input === c.input) && !((t.results.get(u.id)?.at ?? Infinity) < c.askedWall));
+      const latest = Math.max(...could.map((u) => u.at));
+      const use = could.find((u) => u.at >= latest - CALL_WRITTEN_SLACK_MS);
       if (!use) continue;
       c.use = use.id;
       taken.add(use.id);
@@ -972,6 +981,8 @@ export class ApprovalBroker {
     this.consume(c.use!);
     if (p) this.settle(p, null, denied ? "timeout" : result.failed ? SETTLED_MOVED_ON : "terminal", false, denied ? "auto_denied" : "transcript");
     else if (denied) this.deniedAfterAnswer(answered!);
+    // (refused before the card allowed it: a later refusal of that kind is a call stopped while it ran)
+    else if (result.failed && result.rejected && answered!.allowedWall !== null && result.at < answered!.allowedWall) this.refusedBeforeAnswer(answered!);
     else this.answeredOver(answered!);
     // (a dialog of this call that was left on a screen is gone with it)
     this.forgetLingering((l) => l.ref === c.ref && l.agentId === c.agentId && l.tool === c.tool && l.input === c.input, true);
@@ -1105,6 +1116,7 @@ export class ApprovalBroker {
     card.chosen = optionId;
     this.byAction.delete(actionId);
     this.d.emit(p.sessionId, "permission_resolved", { actionId, optionId, by: by ?? "phone" });
+    this.d.remember?.remove(p.sessionId, actionId);
     this.d.audit("permission_resolved", { session_id: p.sessionId, action_id: actionId, option_id: optionId, by: by ?? "phone" });
     // A question asked as several cards is answered once all of them are.
     if (p.cards.some((c) => c.chosen === null)) return true;
@@ -1112,11 +1124,14 @@ export class ApprovalBroker {
     // An Agent tool subagent's request still held has no dialog: one that reads like it is another's.
     const dialogless = unseen(p);
     this.settle(p, decision, "phone");
-    if (p.cards.length === 1 && (optionId === "allow" || optionId === "allow-session")) {
-      this.given.add({ ref: p.ref, sessionId: p.sessionId, actionId, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt, call: p.call });
+    const allowed = p.cards.length === 1 && (optionId === "allow" || optionId === "allow-session");
+    if (allowed) {
+      this.given.add({ ref: p.ref, sessionId: p.sessionId, actionId, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt, call: p.call, allowedWall: Date.now() });
       if (this.given.size > GIVEN_MAX) this.given.delete(this.given.values().next().value!);
     }
     if (!dialogless) this.answerScreen(p, optionId);
+    // (refused at the terminal before this tap: the record says so already, and the agent's end may forget the request within seconds)
+    if (allowed && p.call) void this.lookAtTranscripts();
     return true;
   }
 
@@ -1133,7 +1148,7 @@ export class ApprovalBroker {
     const { promptReq: req, pane } = p;
     const actionId = p.cards[0]!.actionId;
     const held: Waiting | null = p.released
-      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt, call: p.call, ended: false, denied: false, told: false }
+      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt, call: p.call, ended: false, denied: false, told: false, allowedWall: answer === "allow" ? Date.now() : null, refused: false }
       : null;
     if (held) this.waiting.add(held);
     const wait: AnswerJob["wait"] = held ? {
@@ -1178,12 +1193,14 @@ export class ApprovalBroker {
       // One that Claude Code denied by itself before the key was in is said even when no wait was: the card shows the answer that was
       // given, and an *allow* on it would be read as the call having run. (A *deny* came to the same.)
       const denied = !!held?.denied && (answer === "allow" || held.told);
-      const dropped = (denied || (!!held?.told && (r.result === "ended" || r.result === "cleared"))) && this.owned.has(p.sessionId);
+      const dropped = (denied || !!held?.refused || (!!held?.told && (r.result === "ended" || r.result === "cleared"))) && this.owned.has(p.sessionId);
       if (!dropped && r.result !== "answered" && r.result !== "still_showing" && r.result !== "unsure" && r.result !== "send_failed" && r.result !== "not_applied") return;
       this.d.emit(p.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, {
         actionId, answer, result: dropped ? "not_applied" : r.result,
-        ...(denied ? { why: "auto_denied" } : { ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}) }),
+        ...(denied ? { why: "auto_denied" } : held?.refused ? {} : { ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}) }),
       });
+      // (said once: the record's result, read later, has nothing to add)
+      if (dropped) this.forgetGiven((g) => g.actionId === actionId);
     }, (err: unknown) => {
       this.d.audit("terminal_answer_error", { request: p.id, action_id: actionId, error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
     }).finally(() => { this.answering.delete(mine); if (held) this.waiting.delete(held); });
@@ -1528,6 +1545,13 @@ export class ApprovalBroker {
     if (this.owned.has(x.sessionId)) this.d.emit(x.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: x.actionId, answer: "allow", result: "not_applied", why: "auto_denied" });
   }
 
+  /** A call allowed on its card that the person had already refused at the terminal: the *allow* did nothing. */
+  private refusedBeforeAnswer(x: Waiting | Given): void {
+    this.answeredOver(x);
+    if ("ended" in x) { x.refused = true; return; }
+    if (this.owned.has(x.sessionId)) this.d.emit(x.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: x.actionId, answer: "allow", result: "not_applied" });
+  }
+
   /** Forget requests allowed on their card: the call has a result, or its agent went on (one match only when `once`). */
   private forgetGiven(over: (g: Given) => boolean, once = false): void {
     for (const g of [...this.given]) if (over(g)) { this.given.delete(g); if (once) return; }
@@ -1573,7 +1597,7 @@ export class ApprovalBroker {
     // (the prompt behind this one, if any, is drawn now)
     this.fastUntil = this.now() + PANE_WATCH_FAST_FOR_MS;
     if (lingers) this.linger(p);
-    if (p.released) for (const c of p.cards) this.d.remember?.remove(p.sessionId, c.actionId);
+    for (const c of p.cards) this.d.remember?.remove(p.sessionId, c.actionId);
     for (const c of p.cards) {
       if (c.chosen !== null) continue;
       this.byAction.delete(c.actionId);

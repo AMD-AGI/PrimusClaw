@@ -12,7 +12,7 @@
  *   R3  a released request answered on the card: one key once its prompt is the one shown and the box is empty; two queued requests
  *       answered in either order; the person told once when it waits, and when it never could be pressed
  *   R4  a card is withdrawn once its prompt, seen on the screen, has given way to the normal screen
- *   R5  a released card is on disk before it is sent and while it is out, for the next run to close
+ *   R5  a card is on disk before it is sent and while it is out, for the next run to close
  *   R6  a dialog its pane could not show whole is not released
  *   R7  what keeps the key from being taken is waited out, never pressed into and never given up on: copy mode, a box in shell mode
  *       or with a long draft, words being added to the dialog, a window too small for a while
@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import { ApprovalBroker, approvalSocketFile, serveApprovals, type BrokerDeps, type ConnectorReply } from "../src/approvals.js";
 import { readPane } from "../src/screen-wait.js";
 import { SessionStore } from "../src/session-store.js";
+import { TRANSCRIPT_READ_MAX, TranscriptCalls } from "../src/transcript-calls.js";
 import { parsePrompt, readScreen, ScreenAnswerer, type AnswerJob, type PromptRequest, type WaitTiming } from "../src/terminal-answer.js";
 import { dialogOnScreen, dialogSummary, enterGuard, idleScreen, inputBox, normalScreen, TerminalInput, type PaneRef, type TmuxRunner } from "../src/terminal-input.js";
 import { tmpdir } from "./support/tmp.js";
@@ -669,7 +670,7 @@ describe("R4 a card answered at the terminal is withdrawn from its screen", () =
   });
 });
 
-describe("R5 a released card is on disk while it is out", () => {
+describe("R5 a card is on disk while it is out", () => {
   test("recorded before it is sent: the card waits for the record to be written", async () => {
     const order: string[] = [];
     const written = Promise.resolve("written");
@@ -678,7 +679,7 @@ describe("R5 a released card is on disk while it is out", () => {
     assert.deepEqual(order, ["add, 0 cards sent"]);
     assert.equal(r.emitted.find((e) => e.type === "permissionRequest")!.after, written);
     await r.ask(req("ls", {}));
-    assert.equal(r.emitted.filter((e) => e.type === "permissionRequest")[1]!.after, undefined, "a held request's card waits for nothing");
+    assert.equal(r.emitted.filter((e) => e.type === "permissionRequest")[1]!.after, written, "a held request's too");
   });
 
   test("kept until it is answered or withdrawn; a run that ends without either leaves it to the next one to close", async () => {
@@ -689,16 +690,27 @@ describe("R5 a released card is on disk while it is out", () => {
     await r.ask(req("npm test", AGENT));
     await r.ask(req("git status", AGENT_B));
     await r.ask(req("ls", {}));
-    const [first, second] = r.cards().map((e) => String(e.data.actionId));
+    const [, second, held] = r.cards().map((e) => String(e.data.actionId));
     r.broker.settled(stopOf(AGENT));
     await store.flushed();
-    // (the main conversation's card has a hook waiting for it: not kept)
-    assert.deepEqual(new SessionStore(file).takePending(), [{ session_id: SID, action_id: second }]);
-    assert.notEqual(first, second);
+    // (the main conversation's card has a hook waiting for it: kept too, and only the ids are)
+    assert.deepEqual(JSON.parse(fs.readFileSync(`${file}.pending`, "utf8")), [{ session_id: SID, action_id: second }, { session_id: SID, action_id: held }]);
     r.answer("deny", 1);
+    r.answer("allow", 2);
     await store.flushed();
     assert.deepEqual(new SessionStore(file).takePending(), []);
-    assert.ok(fs.existsSync(path.dirname(file)));
+  });
+
+  test("a question of several cards: one answered is not left to be withdrawn", async () => {
+    const out = new Set<string>();
+    const r = rig({ remember: { add: (_s, id) => { out.add(id); }, remove: (_s, id) => { out.delete(id); } } });
+    const q = (question: string) => ({ question, header: "h", options: [{ label: "a" }, { label: "b" }] });
+    await r.ask({ ...req("x", {}), tool_name: "AskUserQuestion", tool_input: { questions: [q("one?"), q("two?")] } });
+    assert.equal(out.size, 2);
+    r.answer("a0", 0);
+    assert.deepEqual([...out], [String(r.cards()[1]!.data.actionId)]);
+    r.broker.stopAll();
+    assert.equal(out.size, 0);
   });
 });
 
@@ -1508,5 +1520,169 @@ describe("R11 a call's result in the agent's transcript ends the request", () =>
     await c.ask(RM);
     c.add(c.files.agent, over("t1"));
     await until(() => c.ends().length === 1);
+  });
+
+  /** As `over`, with what Claude Code puts on a result that is the person's refusal. */
+  const refused = (id: string, at = Date.now()) => JSON.stringify({ ...JSON.parse(over(id, "Permission for this tool use was denied. The user declined it.", true, at)), toolDenialKind: "user-rejected" });
+  const notApplied = (c: ReturnType<typeof conversation>) => c.emitted.filter((e) => e.type === "terminal_prompt").map((e) => e.data);
+  const agentRecord = (c: ReturnType<typeof conversation>, id: string) => {
+    const subagents = path.join(path.dirname(c.files.main), REF, "subagents");
+    fs.writeFileSync(path.join(subagents, `agent-${id}.meta.json`), "{}");
+    return path.join(subagents, `agent-${id}.jsonl`);
+  };
+
+  test("refused at the terminal and then allowed on the card: said at once that the answer did not take effect", async () => {
+    for (const [who, file] of [[SHOWN, "agent"], [{}, "main"]] as const) {
+      const c = conversation();
+      c.add(c.files[file], use("t1", RM));
+      await c.ask(RM, who);
+      c.add(c.files[file], refused("t1"));
+      await sleep(5);
+      c.answer("allow");
+      await until(() => notApplied(c).length > 0);
+      assert.deepEqual(notApplied(c), [{ actionId: c.cards()[0]!.data.actionId, answer: "allow", result: "not_applied" }]);
+    }
+  });
+
+  test("so for a released request, whose refusal the key job cannot tell from any other end", async () => {
+    const c = conversation({ term: terminal(RM) });
+    const record = agentRecord(c, AGENT.agent_id);
+    c.add(record, use("t1", RM));
+    await c.ask(RM, AGENT);
+    c.term.state.queue = [];
+    c.add(record, refused("t1"));
+    await sleep(5);
+    c.answer("allow");
+    await until(() => notApplied(c).length > 0);
+    await sleep(30);
+    assert.deepEqual(notApplied(c), [{ actionId: c.cards()[0]!.data.actionId, answer: "allow", result: "not_applied" }]);
+    assert.deepEqual(c.term.state.pressed, []);
+  });
+
+  test("not said for a command that failed by itself, one stopped after it was allowed, or a deny", async () => {
+    // (`at`: after the request and before the tap)
+    for (const [option, line] of [
+      ["allow", (at) => over("t1", "Exit code 3", true, at)],
+      ["allow", () => refused("t1", Date.now() + 1_000)],
+      ["deny", (at) => refused("t1", at)],
+    ] as Array<[string, (at: number) => string]>) {
+      const c = conversation();
+      c.add(c.files.agent, use("t1", RM));
+      await c.ask(RM);
+      const at = Date.now();
+      await sleep(5);
+      c.answer(option);
+      c.add(c.files.agent, line(at));
+      await look(c);
+      await look(c);
+      assert.deepEqual(notApplied(c), [], option);
+    }
+  });
+
+  test("an old call left with no result is not taken for the request's", async () => {
+    for (const ago of [2 * 60 * 60_000, 10 * 60_000]) {
+      const c = conversation();
+      c.add(c.files.agent, use("t0", RM, Date.now() - ago), use("t1", RM));
+      await c.ask(RM);
+      c.add(c.files.agent, over("t1"));
+      await look(c);
+      assert.deepEqual(c.ends(), [[null, "terminal"]], String(ago));
+    }
+    // Nor when it is the only one there and very old.
+    const c = conversation();
+    c.add(c.files.agent, use("t0", RM, Date.now() - 2 * 60 * 60_000));
+    await c.ask(RM);
+    c.add(c.files.agent, over("t0"));
+    await look(c);
+    assert.deepEqual(c.ends(), []);
+  });
+
+  test("a result in the record takes the dropped request of its call off the pane", async () => {
+    const c = conversation({ term: terminal(RM) });
+    c.term.state.mode = "1";
+    c.add(c.files.agent, use("t1", RM));
+    await c.ask(RM);
+    c.answer("allow");
+    await until(() => c.prompts().length === 1);
+    await sleep(10);
+    c.add(c.files.agent, over("t1"));
+    await look(c);
+    c.term.state.mode = "0";
+    agentRecord(c, AGENT.agent_id);
+    await c.ask(RM, AGENT);
+    assert.deepEqual(c.replies.at(-1), { v: 1, decision: null, why: "released" });
+  });
+});
+
+describe("R12 the transcript reader starts again from the end", () => {
+  const line = (id: string) => `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "ls" } }] } })}\n`;
+  const reader = () => {
+    const dir = tmpdir("cc-read-");
+    const file = path.join(dir, "a.jsonl");
+    const t = new TranscriptCalls();
+    return { file, t, read: async () => { await t.read(file, dir); return t.uses.map((u) => u.id); } };
+  };
+
+  test("a file that got shorter is read again", async () => {
+    const r = reader();
+    fs.writeFileSync(r.file, line("a") + line("b"));
+    assert.deepEqual(await r.read(), ["a", "b"]);
+    fs.writeFileSync(r.file, line("c"));
+    assert.deepEqual(await r.read(), ["a", "b", "c"]);
+  });
+
+  test("of a file that grew by more than one look reads, only the end is read", async () => {
+    const r = reader();
+    fs.writeFileSync(r.file, line("a"));
+    assert.deepEqual(await r.read(), ["a"]);
+    fs.appendFileSync(r.file, `${line("skipped")}${"x".repeat(TRANSCRIPT_READ_MAX)}\n${line("b")}`);
+    assert.deepEqual(await r.read(), ["a", "b"]);
+  });
+});
+
+describe("R13 which requests stand in the way of releasing one", () => {
+  const whyHeld = (r: ReturnType<typeof rig>) => r.audited.filter((a) => a.event === "approval_held").map((a) => a.detail.why);
+
+  test("a held Agent tool request, which has no dialog, does not", async () => {
+    const r = rig();
+    r.term.state.size = "80 18";
+    await r.ask(req(RM, AGENT));
+    r.term.state.size = "200 50";
+    await r.ask(req(RM, AGENT_B));
+    assert.deepEqual(whyHeld(r), ["pane_too_small"]);
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "released" }]);
+  });
+
+  test("a workflow agent's still waiting for its Claw session does", async () => {
+    const r = rig();
+    let open!: () => void;
+    const gate = new Promise<void>((res) => { open = res; });
+    const openSession = r.deps.openSession;
+    let first = true;
+    r.deps.openSession = async (p) => { if (first) { first = false; await gate; } return openSession(p); };
+    const waiting = r.ask(req(RM, SHOWN));
+    await r.ask(req(RM, AGENT));
+    assert.deepEqual(whyHeld(r), ["same_command"]);
+    open();
+    await waiting;
+  });
+
+  test("another Agent tool request still waiting for its session does not: the first to get one is released", async () => {
+    const r = rig();
+    await Promise.all([r.ask(req(RM, AGENT)), r.ask(req(RM, AGENT_B))]);
+    assert.deepEqual(r.cards().map((c) => c.data.terminal_asks), [undefined, "after_answer"]);
+    assert.deepEqual(whyHeld(r), ["same_command"]);
+  });
+});
+
+describe("R14 an ambiguous screen", () => {
+  test("is said for the main conversation's answer", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = mainDialog(RM);
+    await r.ask(req(RM, {}));
+    await r.ask(req(RM, {}));
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    assert.deepEqual(r.prompts(), ["unsure ambiguous"]);
   });
 });

@@ -9,6 +9,7 @@
  *
  * Read-only, and only what was appended since the last look. Anything that cannot be read says nothing.
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isObject } from "./util.js";
@@ -18,8 +19,14 @@ export const TRANSCRIPT_READ_MAX = 4 * 1024 * 1024;
 /** The most calls of one transcript kept: the older ones are forgotten. */
 const USES_MAX = 1000;
 
-export interface ToolUse { id: string; name: string; input: unknown; at: number }
-export interface ToolResult { failed: boolean; text: string; at: number }
+/** `input` is the call's, as {@link canon} gives it. */
+export interface ToolUse { id: string; name: string; input: string; at: number }
+/** `rejected`: Claude Code marks the result as the person's own refusal (a call stopped while it ran is marked so too). */
+export interface ToolResult { failed: boolean; text: string; at: number; rejected: boolean }
+
+/** A hash of the canonical JSON of a call's input, to tell whether two say the same call without keeping it. */
+export const canon = (v: unknown): string => createHash("sha256")
+  .update(JSON.stringify(v, (_k, x) => (isObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x)) ?? "").digest("base64");
 
 /** An agent's record: the conversation's (`transcriptPath`) for the main one, else the subagent's, a workflow agent's one level further. */
 export async function agentTranscript(transcriptPath: string, agentId: string | null): Promise<string | null> {
@@ -86,12 +93,12 @@ export class TranscriptCalls {
     for (const b of doc.message.content) {
       if (!isObject(b)) continue;
       if (b.type === "tool_use" && typeof b.id === "string" && typeof b.name === "string") {
-        this.uses.push({ id: b.id, name: b.name, input: b.input, at });
+        this.uses.push({ id: b.id, name: b.name, input: canon(b.input), at });
         if (this.uses.length > USES_MAX) this.results.delete(this.uses.shift()!.id);
       } else if (b.type === "tool_result" && typeof b.tool_use_id === "string") {
         const parts = Array.isArray(b.content) ? b.content : [b.content];
         const first = parts.map((c) => (typeof c === "string" ? c : isObject(c) && typeof c.text === "string" ? c.text : "")).join("");
-        this.results.set(b.tool_use_id, { failed: b.is_error === true, text: first.slice(0, 200), at });
+        this.results.set(b.tool_use_id, { failed: b.is_error === true, text: first.slice(0, 200), at, rejected: doc.toolDenialKind === "user-rejected" });
       }
     }
   }

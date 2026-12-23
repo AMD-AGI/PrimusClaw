@@ -705,7 +705,8 @@ directory only you can enter).
   pending, or was allowed on its card and has no result yet, the connector also reads what was appended to the asking agent's
   transcript, at most every 10 seconds (read only; a file under the config directory's `projects`). Once the call's result is there
   the card is withdrawn (answered in the terminal when the call ran; no longer waiting otherwise, also when Claude Code denied it
-  itself), and an *allow* that Claude Code had already denied is said not to have taken effect. The same command asked twice is
+  itself), and an *allow* that Claude Code had already denied, or that you had already refused at the terminal when you tapped it, is said
+  not to have taken effect (the record is also read the moment a card is allowed). The same command asked twice is
   told apart by the order asked. A transcript that is missing or cannot be read changes nothing.
 - **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
   seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
@@ -741,7 +742,7 @@ directory only you can enter).
   once, after 10 seconds, that the answer waits and why, and says so if it was never pressed: the hour ran out, or, after it said
   that the answer waits, the request ended or its dialog went (Esc, or an answer in the terminal) while the session stayed open. A newer request in the pane
   does not hold it back when the two dialogs can be told apart by command and agent. A connector that restarts meanwhile loses the
-  waiting answer (it says so when stopped in order); a released card still unanswered then is withdrawn by the next run.
+  waiting answer (it says so when stopped in order); a card still unanswered then is withdrawn by the next run.
   Competing requests are counted by the pane the key would go to, not by conversation (after `/clear` or `/resume` a different session
   shows its prompts in the same pane): a newer ask that may run in that pane, another conversation being the last to have asked there,
   or an identical command pending, opening, just answered, or dropped (timed out, hook gone, session closed, or answered here with its

@@ -1003,6 +1003,10 @@ release version, and its `appVersion` stays `latest`.
   says why an Agent tool subagent's request was held (`approval_held`).
 - Connector: a card is withdrawn, and an *allow* that came too late is said, as soon as the call's result is in the asking agent's
   transcript (read at most every 10 s), without waiting for the rest of its batch of calls.
+- Connector: a card whose request was still waiting when the connector was killed is withdrawn at its next start (`cancelled`,
+  by `connector_restart`). Until now only a released request's was, and any other stayed in the chat.
+- Connector: an *allow* tapped on a card after the call had already been refused at the terminal is said not to have taken effect
+  (`terminal_prompt` with `result: "not_applied"`), instead of the card showing it as allowed with nothing more.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
