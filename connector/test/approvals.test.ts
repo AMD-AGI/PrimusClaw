@@ -9,12 +9,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import test, { describe } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   ApprovalBroker, approvalSocketFile, mapRequest, parsePermissionEvent, serveApprovals, type BrokerDeps, type ConnectorReply, type PermissionEvent,
 } from "../src/approvals.js";
+import { refusedAtOnce, SUBAGENT_REFUSAL } from "../src/approval-skip.js";
 import { DEFAULT_TIMING } from "../src/connector.js";
 import {
   APPROVAL_HOOK_TIMEOUT_S, APPROVAL_HOOKED, approvalHooksStatus, CODEX_APPROVAL_HOOKED, codexHooksFile, HOOKED, hooksStatus, installApprovalHooks, installCodexApprovalHooks,
@@ -652,6 +654,61 @@ describe("the hook program over the real socket", () => {
       assert.deepEqual(b, { code: 0, out: "" });
       assert.equal(r.cards().length, 0);
     } finally { await close(); }
+  });
+});
+
+describe("a subagent's request in bypass mode is refused by the hook itself", () => {
+  const BYPASS = { permission_mode: "bypassPermissions" };
+  const REFUSAL = { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: SUBAGENT_REFUSAL } } };
+  /** The hook's end; one that waits instead is killed, so the test fails rather than hangs. */
+  const ended = async (h: ReturnType<typeof runHook>) => {
+    const timer = setTimeout(() => h.child.kill("SIGKILL"), 8_000);
+    try { return await h.exited; } finally { clearTimeout(timer); }
+  };
+
+  test("only a subagent's, only in bypass mode, and never a question to a person", () => {
+    const bash = (extra: Record<string, unknown>) => refusedAtOnce(req("Bash", RM, extra));
+    assert.equal(bash({ ...SUB, ...BYPASS }), true);
+    assert.equal(refusedAtOnce(req("Write", { file_path: "/w/.claude/settings.json" }, { ...SUB, ...BYPASS })), true);
+    assert.equal(bash(BYPASS), false, "the main conversation");
+    assert.equal(bash({ ...BYPASS, agent_type: "reviewer" }), false, "a session started with --agent");
+    assert.equal(bash({ ...BYPASS, agent_id: "" }), false);
+    for (const permission_mode of ["default", "acceptEdits", "plan", "auto", undefined]) assert.equal(bash({ ...SUB, permission_mode }), false, String(permission_mode));
+    for (const tool of ["AskUserQuestion", "ExitPlanMode"]) assert.equal(refusedAtOnce(req(tool, {}, { ...SUB, ...BYPASS })), false, tool);
+  });
+
+  test("through the real hook program: denied with what to do instead, no card, and counted in the audit without the call", async () => {
+    const state = tmpdir("cc-appr-");
+    const r = rig();
+    const close = await serveApprovals(state, r.broker, (m) => String(m.dir), () => {});
+    try {
+      const { code, out } = await ended(runHook("ask", approvalSocketFile(state), req("Bash", RM, { ...SUB, ...BYPASS })));
+      assert.equal(code, 0);
+      assert.deepEqual(JSON.parse(out), REFUSAL);
+      await until(() => r.audited.length > 0);
+      assert.deepEqual(r.audited, [{ event: "approval_refused_subagent", detail: { ref: REF, tool: "Bash", agent_id: SUB.agent_id, agent_type: SUB.agent_type } }]);
+      assert.equal(r.emitted.length, 0);
+      assert.equal(r.broker.size, 0);
+    } finally { await close(); }
+  });
+
+  test("with no connector, or one that never answers, it is denied all the same, at once", async () => {
+    const state = tmpdir("cc-appr-");
+    const ask = () => ended(runHook("ask", approvalSocketFile(state), req("Bash", RM, { ...SUB, ...BYPASS })));
+    const none = await ask();
+    assert.equal(none.code, 0);
+    assert.deepEqual(JSON.parse(none.out), REFUSAL);
+    const held: net.Socket[] = [];
+    const mute = net.createServer({ allowHalfOpen: true }, (s) => { held.push(s); });
+    await new Promise<void>((resolve) => mute.listen(approvalSocketFile(state), resolve));
+    try {
+      const stuck = await ask();
+      assert.equal(stuck.code, 0, "it did not wait for the connector");
+      assert.deepEqual(JSON.parse(stuck.out), REFUSAL);
+    } finally {
+      for (const s of held) s.destroy();
+      mute.close();
+    }
   });
 });
 

@@ -616,6 +616,11 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Connector: in a Claude Code session in bypass mode, a subagent's request that would need a person (a safety check, for one
+  an `rm` whose target cannot be worked out) is refused by the approval hook at once, with a message that tells the agent to
+  send the parts as separate calls with the paths written out in full, or leave the step undone. It used to become a card and,
+  for an agent the Agent tool started, a dialog that waited until somebody answered. The main conversation's requests, the other permission modes and questions
+  (`AskUserQuestion`) behave as before. A running connector records each as `approval_refused_subagent` in `audit.jsonl`.
 - Claw: the tool catalog classifies the reads SaFE (`workload_arc_logs`, `workload_log_context`,
   `workload_pending_reason`, `workload_service`), Pulse (`today_summary`, `running_sessions`, `token_usage`,
   `top_model_ci`) and Autopilot (`get_nodeclasses`) added. They are no longer held for approval as unknown tools:
