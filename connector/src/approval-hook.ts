@@ -17,7 +17,12 @@
  * person at its terminal is handed on (approval-skip.ts): not `claude -p`, not one the connector itself runs (it already asks
  * through its own cards), not a session in `dontAsk` mode (it asks nothing), and nothing at all with `CLAW_APPROVAL_HOOKS=off`
  * (the opt-out holds for Codex too, and so does the bypass mode: for Claude Code the hard prompts that bypass mode still raises, a
- * safety check or a question, are handed on).
+ * safety check or a question, are handed on, except a subagent's, below).
+ *
+ * A subagent's request in a Claude Code session in bypass mode is not handed on at all (approval-skip.ts, `refusedAtOnce`): this
+ * prints a `deny` that tells the agent what to do instead, so no card is made and no dialog is left waiting (one can show for the
+ * moment this program takes to start), and then sends the connector `refused` (which session, tool and agent, not the call) for its
+ * audit, if one is listening.
  *
  * Claude Code (the default): for the main conversation's request Claude Code shows its own dialog while this waits, and stops this
  * with SIGTERM when the person at the terminal interrupts the turn. For a subagent's request it shows the dialog only once this has
@@ -43,7 +48,7 @@
  * the terminal) the connector sees the socket close and withdraws the card.
  */
 import net from "node:net";
-import { autoDeniedCalls, optedOut, skipReason } from "./approval-skip.js";
+import { autoDeniedCalls, optedOut, refusedAtOnce, skipReason, SUBAGENT_REFUSAL } from "./approval-skip.js";
 import { codexTuiTranscript, lastInputMs, terminalOf } from "./codex-terminal.js";
 
 const CONNECT_MS = 300;
@@ -71,6 +76,17 @@ function arg(name: string): string | undefined {
   return i > 0 ? process.argv[i + 1] : undefined;
 }
 
+/** Tell the connector something it only records: nothing is waited for past the write, and no connector is no error. */
+function note(socket: string, msg: Record<string, unknown>): Promise<void> {
+  return new Promise((resolve) => {
+    const sock = net.createConnection(socket);
+    const done = () => { clearTimeout(timer); sock.destroy(); resolve(); };
+    const timer = setTimeout(done, CONNECT_MS);
+    sock.on("error", done);
+    sock.on("connect", () => sock.end(`${JSON.stringify(msg)}\n`, done));
+  });
+}
+
 async function main(): Promise<void> {
   const mode = process.argv[2];
   const dir = arg("--dir");
@@ -92,6 +108,14 @@ async function main(): Promise<void> {
   try { event = JSON.parse(text); } catch { return; }
   if (typeof event !== "object" || event === null || Array.isArray(event)) return;
   if (agent !== "cursor" && skipReason(process.env, event as Record<string, unknown>, mode, agent) !== null) return;
+
+  if (agent === "claude" && mode === "ask" && refusedAtOnce(event as Record<string, unknown>)) {
+    const out = JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: SUBAGENT_REFUSAL } } });
+    await new Promise<void>((resolve) => process.stdout.write(out, () => resolve()));
+    const { session_id, tool_name, agent_id, agent_type } = event as Record<string, unknown>;
+    await note(socket, { v: 1, type: "refused", dir, event: { session_id, tool_name, agent_id, agent_type } });
+    return;
+  }
 
   // Of a finished batch of calls only those Claude Code denied by itself say anything: any other batch is not sent at all.
   if (mode === "settled" && (event as { hook_event_name?: unknown }).hook_event_name === "PostToolBatch") {

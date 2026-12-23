@@ -336,6 +336,44 @@ func (c *SafeWorkloadCreator) AlignTimeout(ctx context.Context, name string, tim
 	})
 }
 
+// CapDeadline shortens the timeout of a started Workload so that it ends at
+// until at the latest, and returns the deadline the Workload then has. The
+// deadline is compared in the write that shortens it, so a Workload that ends
+// earlier by then keeps its timeout.
+func (c *SafeWorkloadCreator) CapDeadline(ctx context.Context, name string, until time.Time) (time.Time, error) {
+	if c == nil || c.dynamic == nil || name == "" {
+		return time.Time{}, fmt.Errorf("safe workload client is not configured")
+	}
+	deadline := time.Time{}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj, err := c.dynamic.Resource(workloadGVR).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		started := workloadStartTime(obj)
+		if started.IsZero() {
+			return fmt.Errorf("workload %s has no start time", name)
+		}
+		seconds, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout")
+		deadline = started.Add(time.Duration(seconds) * time.Second)
+		if seconds > 0 && !deadline.After(until) {
+			return nil
+		}
+		// Whole seconds from the start, rounded down so that the Workload does not outlast until.
+		seconds = max(int64(until.Sub(started)/time.Second), 1)
+		deadline = started.Add(time.Duration(seconds) * time.Second)
+		if err := unstructured.SetNestedField(obj.Object, seconds, "spec", "timeout"); err != nil {
+			return err
+		}
+		_, err = c.dynamic.Resource(workloadGVR).Update(ctx, obj, metav1.UpdateOptions{})
+		return err
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	return deadline, nil
+}
+
 // workloadTimeoutSeconds converts a sandbox timeout into a Workload timeout.
 // A zero start means the Workload has not reported one yet, so the sandbox
 // timeout is stored as-is.

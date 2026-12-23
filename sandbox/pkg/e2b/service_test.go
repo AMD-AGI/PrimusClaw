@@ -73,6 +73,9 @@ type fakeRunner struct {
 	startedAt, timeoutAt, endedAt time.Time
 	// timeouts are the timeouts SetTimeout received.
 	timeouts []time.Duration
+	// capped are the times CapDeadline received, and onCap runs at its start.
+	capped []time.Time
+	onCap  func()
 	// onTimeout runs at the start of every SetTimeout.
 	onTimeout func(timeout time.Duration)
 	// onAdopt runs at the start of every Adopt.
@@ -97,6 +100,21 @@ func (f *fakeRunner) SetTimeout(_ context.Context, _ string, timeout time.Durati
 	}
 	f.timeouts = append(f.timeouts, timeout)
 	return nil
+}
+
+// CapDeadline ends the Workload at until unless it ends earlier.
+func (f *fakeRunner) CapDeadline(_ context.Context, _ string, until time.Time) (time.Time, error) {
+	if f.onCap != nil {
+		f.onCap()
+	}
+	if f.timeoutFail != nil {
+		return time.Time{}, f.timeoutFail
+	}
+	f.capped = append(f.capped, until)
+	if f.timeoutAt.After(until) {
+		f.timeoutAt = until
+	}
+	return f.timeoutAt, nil
 }
 
 func (f *fakeRunner) MarkStopped(_ context.Context, sandboxID, reason string) error {
