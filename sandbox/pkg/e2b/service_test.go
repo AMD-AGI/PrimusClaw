@@ -83,6 +83,9 @@ type fakeRunner struct {
 	stallObserve bool
 	// onObserve runs at the start of every Observe.
 	onObserve func(sandboxID string)
+	// confirm is the phase ConfirmPlaced reports. Empty means the placement
+	// is still missing.
+	confirm string
 }
 
 func (f *fakeRunner) SetTimeout(_ context.Context, _ string, timeout time.Duration) error {
@@ -157,6 +160,21 @@ func (f *fakeRunner) Observe(ctx context.Context, sandboxID string) (CreateResul
 		Failure: f.failure, PreferredNodes: f.preferred, Pods: f.pods, Deleting: f.deleting,
 		StartedAt: f.startedAt, TimeoutAt: f.timeoutAt, EndedAt: f.endedAt,
 	}, phase, nil
+}
+
+func (f *fakeRunner) ConfirmPlaced(_ context.Context, placed CreateResult) (CreateResult, string, error) {
+	if f.confirm == "" || f.confirm == WorkloadMissing {
+		return CreateResult{}, WorkloadMissing, nil
+	}
+	node := placed.NodeName
+	if node == "" {
+		node = "node-a"
+	}
+	return CreateResult{
+		SandboxName: placed.SandboxName, Namespace: placed.Namespace,
+		PodIP: placed.PodIP, PodPort: placed.PodPort, NodeName: node,
+		StartedAt: f.startedAt, TimeoutAt: f.timeoutAt,
+	}, f.confirm, nil
 }
 
 func (f *fakeRunner) Delete(_ context.Context, sandboxID string) error {

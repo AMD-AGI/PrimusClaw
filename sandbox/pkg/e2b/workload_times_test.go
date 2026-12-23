@@ -468,6 +468,54 @@ func TestAdoptedSandboxWhoseWorkloadFinishedIsEnded(t *testing.T) {
 	<-done
 }
 
+// TestCreateKeepsAPlacedSandboxWhenTheSessionIndexMisses checks a create
+// whose Observe reports the Workload missing after the placement still
+// marks the sandbox running when ConfirmPlaced finds it: a direct-backend
+// warm-pool Sandbox can miss the session index until the cache catches up.
+func TestCreateKeepsAPlacedSandboxWhenTheSessionIndexMisses(t *testing.T) {
+	svc, runner, keys := testPlane(t, 3600, []int32{1}, 2)
+	ctx := context.Background()
+	started := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Second)
+	deadline := started.Add(300 * time.Second)
+	runner.observed = WorkloadMissing
+	runner.confirm = WorkloadRunning
+	runner.startedAt, runner.timeoutAt = started, deadline
+	got, _, err := svc.Create(ctx, keys["measurement"], CreateBody{TemplateID: timesTemplate, Timeout: 300})
+	if err != nil {
+		t.Fatalf("create = %v, want the confirmed placement", err)
+	}
+	ref, err := svc.grants.Sandbox(ctx, "gr-01jb7m9k2x", "measurement", got.SandboxID)
+	if err != nil || ref.State != runtimev1alpha1.SandboxRunning || !ref.RunningAt.Time.Equal(started) || !ref.TimeoutAt.Time.Equal(deadline) {
+		t.Fatalf("record state=%s runningAt=%s timeoutAt=%s err=%v", ref.State, ref.RunningAt, ref.TimeoutAt, err)
+	}
+	if len(runner.deleted) != 0 {
+		t.Fatalf("deleted = %v, want the placement kept", runner.deleted)
+	}
+}
+
+// TestTimeoutReportsNotFoundWhenTheRefreshEndsTheSandbox checks /timeout
+// returns 404 sandbox_not_found when SetTimeout succeeds and the following
+// Workload refresh ends the sandbox.
+func TestTimeoutReportsNotFoundWhenTheRefreshEndsTheSandbox(t *testing.T) {
+	svc, runner, keys := testPlane(t, 3600, []int32{1}, 2)
+	ctx, key := context.Background(), keys["measurement"]
+	started := time.Now().UTC().Truncate(time.Second).Add(-100 * time.Second)
+	deadline := started.Add(60 * time.Second)
+	id := runningSandbox(t, svc, runner, key, started, deadline)
+	runner.onTimeout = func(time.Duration) {
+		runner.observed = WorkloadFinished
+		runner.failure = "workload " + id + " phase Stopped: the workload has timed out"
+		runner.endedAt = deadline.Add(time.Second)
+	}
+	if err := svc.Timeout(ctx, key, id, 304); !grant.IsReason(err, "sandbox_not_found") {
+		t.Fatalf("set timeout = %v, want sandbox_not_found", err)
+	}
+	ref, err := svc.grants.Sandbox(ctx, "gr-01jb7m9k2x", "measurement", id)
+	if err != nil || ref.State != runtimev1alpha1.SandboxEnded || ref.EndReason != grant.ExpiredReason {
+		t.Fatalf("record state=%s reason=%q err=%v", ref.State, ref.EndReason, err)
+	}
+}
+
 // TestCreateFailsWhenItsWorkloadEndedAfterThePlacement checks a create whose
 // Workload is finished, not found or past its deadline once it is placed
 // fails, ends its sandbox as a create failure and deletes the Workload.

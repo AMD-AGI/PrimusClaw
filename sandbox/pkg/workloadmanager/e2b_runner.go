@@ -250,6 +250,43 @@ func (s *Server) Observe(ctx context.Context, sandboxID string) (e2b.CreateResul
 	}, e2b.WorkloadRunning, nil
 }
 
+// ConfirmPlaced confirms a sandbox that place just returned when Observe
+// reported it missing. On the direct backend it reads the Sandbox by the
+// placement namespace and name, so a warm-pool session annotation that is not
+// in the cache yet does not fail the create. With the SaFE Workload client it
+// re-reads the Workload by name; a missing Workload stays missing.
+func (s *Server) ConfirmPlaced(ctx context.Context, placed e2b.CreateResult) (e2b.CreateResult, string, error) {
+	if s == nil {
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	}
+	name := placed.SandboxName
+	if name == "" {
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	}
+	if s.workloads != nil {
+		return s.workloads.Observe(ctx, name)
+	}
+	if s.k8s == nil || placed.Namespace == "" {
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	}
+	sb, err := s.k8s.GetSandbox(ctx, placed.Namespace, name)
+	if err != nil || sb.GetDeletionTimestamp() != nil {
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	}
+	port := placed.PodPort
+	if port == 0 {
+		port = 8080
+	}
+	return e2b.CreateResult{
+		SandboxName: name,
+		Namespace:   placed.Namespace,
+		PodIP:       placed.PodIP,
+		PodPort:     port,
+		NodeName:    placed.NodeName,
+		Cluster:     placed.Cluster,
+	}, e2b.WorkloadRunning, nil
+}
+
 // Cluster reads the role pods of a running cluster sandbox.
 func (s *Server) Cluster(ctx context.Context, sandboxID string) (*e2b.ClusterInfo, error) {
 	if s == nil || s.workloads == nil {

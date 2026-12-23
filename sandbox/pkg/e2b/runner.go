@@ -239,6 +239,14 @@ type WorkloadObserver interface {
 	Observe(ctx context.Context, sandboxID string) (CreateResult, string, error)
 }
 
+// PlacementConfirmer confirms a sandbox that place just returned when Observe
+// reported it missing. The direct backend can miss a warm-pool Sandbox whose
+// session annotation is not in the cache yet; a SaFE Workload is already
+// authoritative from Observe.
+type PlacementConfirmer interface {
+	ConfirmPlaced(ctx context.Context, placed CreateResult) (CreateResult, string, error)
+}
+
 // Adopter finishes a running sandbox whose create call no longer runs.
 // It stores the timeout, counted from the start time of the Workload, and the
 // running session record.

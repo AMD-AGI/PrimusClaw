@@ -731,6 +731,9 @@ func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending 
 	}
 	running.Metadata = placementMetadata(result, avoidRaw)
 	seen := s.observeWorkload(ctx, sandboxID)
+	if seen.phase == WorkloadMissing {
+		seen = s.confirmPlaced(ctx, result, seen)
+	}
 	if seen.ended() || seen.pastDeadline(time.Now()) {
 		failed := grant.Op(http.StatusInternalServerError, "sandbox_create_failed", endedText(seen))
 		_ = s.grants.FailSandboxPod(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error(), EndedPodOf(seen.result.Pods))
@@ -1115,6 +1118,24 @@ func (s *Service) observeWorkload(ctx context.Context, sandboxID string) observa
 	var seen observation
 	seen.result, seen.phase, seen.err = observer.Observe(ctx, sandboxID)
 	return seen
+}
+
+// confirmPlaced re-reads a placed sandbox when Observe reported it missing.
+// A PlacementConfirmer that finds it replaces the missing observation; a SaFE
+// Workload that is still missing stays missing.
+func (s *Service) confirmPlaced(ctx context.Context, placed CreateResult, seen observation) observation {
+	confirmer, ok := s.runner.(PlacementConfirmer)
+	if !ok {
+		return seen
+	}
+	ctx, cancel := context.WithTimeout(ctx, workloadTimesWait)
+	defer cancel()
+	var next observation
+	next.result, next.phase, next.err = confirmer.ConfirmPlaced(ctx, placed)
+	if next.err != nil || next.phase == WorkloadMissing || next.phase == "" {
+		return seen
+	}
+	return next
 }
 
 // observePage reads the Workloads of the running sandboxes of a list page,
@@ -1601,11 +1622,15 @@ func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeout
 	if setter, ok := s.runner.(TimeoutRunner); ok {
 		setErr := setter.SetTimeout(ctx, sandboxID, time.Duration(timeoutSec)*time.Second)
 		// The deadline the Workload reports now is stored on the sandbox record.
+		ended := false
 		if grantID, ref, err := s.target(ctx, who, sandboxID); err == nil {
-			_, _, _ = s.finishRunning(ctx, grantID, ref)
+			_, ended, _ = s.finishRunning(ctx, grantID, ref)
 		}
 		if setErr != nil {
 			return grant.Op(http.StatusInternalServerError, "sandbox_timeout_failed", setErr.Error())
+		}
+		if ended {
+			return grant.Op(http.StatusNotFound, "sandbox_not_found", sandboxID)
 		}
 	}
 	return nil
