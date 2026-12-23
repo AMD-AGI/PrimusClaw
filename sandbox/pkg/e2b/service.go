@@ -27,6 +27,7 @@ import (
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
+	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 )
 
 // sandboxDiskDefaultMB is the workload's 50Gi ephemeral storage, in MiB.
@@ -848,8 +849,8 @@ func (s *Service) sshKey(ref runtimev1alpha1.GrantSandboxRef) (string, error) {
 }
 
 // start places a charged sandbox and marks it running, with the start time and
-// the deadline its Workload reports. avoidRaw is the avoid-nodes metadata of
-// the create. A failure ends the sandbox with its cause, and so does a
+// the deadline its Workload reports (see endWithKey). avoidRaw is the
+// avoid-nodes metadata of the create. A failure ends the sandbox with its cause, and so does a
 // Workload that is finished, not found or past its deadline once it is placed.
 // Cancelling ctx cancels the placement.
 func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest, avoidRaw string) (CreateResult, error) {
@@ -878,6 +879,9 @@ func (s *Service) start(ctx context.Context, grantID, sandboxID string, pending 
 		return CreateResult{}, failed
 	}
 	running.RunningAt, running.TimeoutAt = seen.result.StartedAt, seen.result.TimeoutAt
+	if req.SandboxKey {
+		running.TimeoutAt = s.endWithKey(ctx, grantID, sandboxID, running.TimeoutAt)
+	}
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, sandboxID, running); err != nil {
 		_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
@@ -1378,6 +1382,30 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 	return s.finishAdoption(ctx, grantID, ref, up)
 }
 
+// endWithKey returns the deadline of a sandbox that runs: deadline, which its
+// Workload reports, or the one the Workload has once it is held to the expiry of
+// its sandbox key when deadline is later than that. The sandbox is ended when
+// its key expires in any case, so a timeout that cannot be set is logged and the
+// Workload keeps its deadline. A sandbox of another grant keeps deadline.
+func (s *Service) endWithKey(ctx context.Context, grantID, sandboxID string, deadline time.Time) time.Time {
+	capper, ok := s.runner.(DeadlineCapper)
+	if !ok || deadline.IsZero() {
+		return deadline
+	}
+	ctx, cancel := context.WithTimeout(ctx, workloadTimesWait)
+	defer cancel()
+	snap, err := s.grants.Snapshot(ctx, grantID)
+	if err != nil || snap.SandboxKey == nil || snap.ExpiresAt.IsZero() || !deadline.After(snap.ExpiresAt) {
+		return deadline
+	}
+	held, err := capper.CapDeadline(ctx, sandboxID, snap.ExpiresAt)
+	if err != nil {
+		log.Warn("sandbox timeout not shortened to the expiry of its key", "sandboxId", sandboxID, "grantId", grantID, "error", err)
+		return deadline
+	}
+	return held
+}
+
 // finishAdoption marks an adopted sandbox running with the times its Workload
 // reports, or ended when the Workload has finished.
 func (s *Service) finishAdoption(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef, up grant.RunningUpdate) (runtimev1alpha1.GrantSandboxRef, bool, error) {
@@ -1389,7 +1417,8 @@ func (s *Service) finishAdoption(ctx context.Context, grantID string, ref runtim
 		}
 		return s.failAdopted(ctx, grantID, ref, seen.result)
 	}
-	up.RunningAt, up.TimeoutAt = seen.result.StartedAt, seen.result.TimeoutAt
+	up.RunningAt = seen.result.StartedAt
+	up.TimeoutAt = s.endWithKey(ctx, grantID, ref.ID, seen.result.TimeoutAt)
 	if err := s.grants.MarkRunning(context.WithoutCancel(ctx), grantID, ref.ID, up); err != nil {
 		return ref, false, err
 	}
