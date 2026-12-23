@@ -28,9 +28,10 @@ release with this entry (an older one records `no_chat`, and leaves a held notic
 - `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent-teams`: a notification from Claw for a person who has
   blocked the bot (Teams answers `ConversationBlockedByUser`) is answered `410` with `{"status": "blocked"}` instead of
   `503`, so Claw drops it rather than sending it again for up to 24 hours. A copy of the same event is answered the same
-  without another send; a new event is tried as usual.
-- `@primusclaw/personal-agent`: notices held for a person who then blocked the bot are tried once when they are due and not
-  held again; Claw is told `blocked` for each service notice among them.
+  without another send; a new event is tried as usual. This is for `OUTBOUND_MODE=direct`, where the send's own answer is
+  Teams': through the outbound queue a notification counts as sent once it is queued, as before.
+- `@primusclaw/personal-agent`: with `OUTBOUND_MODE=direct`, notices held for a person who then blocked the bot are tried once
+  when they are due and not held again; Claw is told `blocked` for each service notice among them.
 
 ## 0.16.2
 
