@@ -127,7 +127,7 @@ export class Prompts {
     if (this.state.chats.queuedMessage(p.chatKey, p.messageId)) return; // (redelivered: it is queued, and was said so)
     // (the person's message is in the chat below the running turn's stream now: that turn's answer must come below it, whole)
     this.state.chats.movedOn(p.chatKey);
-    if (waiting >= QUEUED_PROMPTS_MAX) return this.say(p.to, text.queueFull({ n: QUEUED_PROMPTS_MAX }));
+    if (waiting >= QUEUED_PROMPTS_MAX) return this.say(p.to, this.queueFullLine(p.chatKey, state));
     const sid = state.sessionId;
     let cmdSeq: number | undefined = undefined; // (Claw's number of it, once the send has answered)
     let reader: RemoteTurn | undefined;
@@ -139,7 +139,7 @@ export class Prompts {
       start: () => {
         const now = this.state.attached(p.chatKey);
         if (now?.sessionId !== sid) return false; // (the chat left that session meanwhile)
-        this.started(p, now, source, () => cmdSeq);
+        this.started(p, now, source, () => cmdSeq, this.state.typesIntoTerminal(p.chatKey, now));
         reader = this.state.chats.turns.get(p.chatKey);
         return true;
       },
@@ -167,7 +167,19 @@ export class Prompts {
     if (reader) return; // (the turn in front ended while it was sent: its own turn is read already)
     if (!this.state.chats.isQueued(p.chatKey, queued)) return; // (a /stop or a detach meanwhile gave it up, and said so)
     if (source === "card") this.state.view(p.chatKey, state).draft = ""; // (taken: the card's box is empty again)
-    await this.say(p.to, text.queuedBehind({ n: waiting + 1 }));
+    await this.say(p.to, this.queuedLine(p.chatKey, state, waiting + 1));
+  }
+
+  /** What a message past the limit is told: it was not sent. */
+  private queueFullLine(chatKey: string, state: RemoteState): string {
+    const typed = this.state.typesIntoTerminal(chatKey, state);
+    return remoteAgentText.in(this.state.lang(chatKey)).queueFull({ n: QUEUED_PROMPTS_MAX, typed });
+  }
+
+  /** What a message sent behind the running turn is told. In a terminal `/stop` interrupts the work there: it is not offered. */
+  private queuedLine(chatKey: string, state: RemoteState, n: number): string {
+    const text = remoteAgentText.in(this.state.lang(chatKey));
+    return (this.state.typesIntoTerminal(chatKey, state) ? text.queuedTyped : text.queuedBehind)({ n });
   }
 
   /** The terminal is using the session: what is typed here is answered, never sent. */
@@ -254,7 +266,13 @@ export class Prompts {
     return failureText(error, this.ctx.errors, this.ctx.clock.epochMs() / 1000, this.state.lang(chatKey));
   }
 
-  private started(p: Prompt, state: RemoteState, source: SentFrom, cmdSeq?: () => number | undefined): void {
+  private started(
+    p: Prompt,
+    state: RemoteState,
+    source: SentFrom,
+    cmdSeq?: () => number | undefined,
+    behind = false,
+  ): void {
     this.ctx.remoteState.setRemoteTurn(p.chatKey, state.sessionId ?? "", true);
     const view = this.state.view(p.chatKey, state); // (every message that went to the session is what the card says was sent)
     view.sent = p.text;
@@ -269,6 +287,7 @@ export class Prompts {
       state,
       replyTo: p.messageId || undefined,
       cmdSeq,
+      behind,
     });
     this.board.touchStatus(p.chatKey, p.to, "working", undefined, true);
   }
@@ -317,17 +336,24 @@ export class Prompts {
       return true;
     }
     if (turn?.stopRequested === true) {
-      // asked before and the agent has not ended the turn: stop waiting for it (and for what waits behind it)
-      const dropped = this.state.chats.dropQueued(chatKey);
-      this.runner.cancel(chatKey);
-      this.closeTurn(chatKey, state);
-      await this.say(to, saidIn(lang, "stoppedWatching") + this.droppedLine(chatKey, dropped));
+      await this.stopWaiting(chatKey, state, to);
       return true;
     }
     if (turn) turn.stopRequested = true;
     else this.closeTurn(chatKey, state); // (nothing reads this turn: nothing would ever end it)
     await this.cancel(chatKey, key, state, to);
     return true;
+  }
+
+  /** Asked before and the agent has not ended the turn: stop waiting for it (and for what waits behind it). */
+  private async stopWaiting(chatKey: string, state: RemoteState, to: Conversation): Promise<void> {
+    // (in a terminal what was sent behind still runs: only this turn is let go of, and the next one's is read)
+    const typed = this.state.typesIntoTerminal(chatKey, state);
+    const line = typed ? this.keptLine(chatKey) : this.droppedLine(chatKey, this.state.chats.dropQueued(chatKey));
+    if (typed) this.runner.stopReading(chatKey);
+    else this.runner.cancel(chatKey);
+    this.closeTurn(chatKey, state);
+    await this.say(to, saidIn(this.state.lang(chatKey), "stoppedWatching") + line);
   }
 
   /** The Stop card's turn is still the one running for the chat, and the chat is still attached. */
@@ -340,6 +366,12 @@ export class Prompts {
     return dropped > 0 ? remoteAgentText.in(this.state.lang(chatKey)).queueDropped({ n: dropped }) : "";
   }
 
+  /** What a stop says of the messages sent behind the turn of a terminal, which it does not give up ("" none). */
+  private keptLine(chatKey: string): string {
+    const n = this.state.chats.queuedCount(chatKey);
+    return n > 0 ? remoteAgentText.in(this.state.lang(chatKey)).queuedKept({ n }) : "";
+  }
+
   private async cancel(chatKey: string, key: string, state: RemoteState, to: Conversation): Promise<void> {
     const lang = this.state.lang(chatKey);
     let out;
@@ -350,14 +382,17 @@ export class Prompts {
       if (isTransport(error)) return this.say(to, saidIn(lang, "unreachable"));
       throw error;
     }
-    // (the machine drops what waits behind the turn it stops: those messages are given up here too, and the person is told)
-    const dropped = this.state.chats.dropQueued(chatKey);
+    // (the machine drops what waits behind the turn it stops: those messages are given up here too, and the person is told. One that
+    // types into a terminal does not drop what the terminal has, and refuses by name what it does drop: those are read on. A
+    // connector that is offline says nothing, so there they are given up.)
+    const kept = out["connector_online"] !== false && this.state.typesIntoTerminal(chatKey, state);
+    const dropped = kept ? 0 : this.state.chats.dropQueued(chatKey);
     if (out["connector_online"] === false) {
       this.runner.cancel(chatKey);
       this.closeTurn(chatKey, state);
       return this.say(to, saidIn(lang, "stopQueuedOffline") + this.droppedLine(chatKey, dropped));
     }
-    await this.say(to, saidIn(lang, "stopping") + this.droppedLine(chatKey, dropped));
+    await this.say(to, saidIn(lang, "stopping") + (kept ? this.keptLine(chatKey) : this.droppedLine(chatKey, dropped)));
   }
 
   /** A turn nobody reads any more is not open: what the agent says from here on is the follower's. */

@@ -1009,6 +1009,41 @@ release version, and its `appVersion` stays `latest`.
   effect (`terminal_prompt` with `result: "not_applied"`), instead of the card showing it as allowed with nothing more. This
   needs a Claude Code that records who refused the call (`toolDenialKind` in its transcript; measured on 2.1.351, 2.1.354
   and 2.1.355); with another, the card shows the answer as before.
+- Connector: a second and later message to a conversation open in a tmux pane is typed into the terminal as soon as the one
+  before it is recorded there (submitted, or in Claude Code's queue), no longer only once that one's turn has ended. Each still
+  gets its own `turn_end`, in the order sent: one that is refused is refused at once (`command_rejected`), and its end waits for
+  those before it. When the person at the terminal queued the same words first, the first of the two to come out of the queue is
+  theirs (see the known limits for what was queued before the chat attached). A `cancel` that stops a turn of the phone's own no longer drops the messages
+  already in Claude Code's queue: they run next and are followed to their ends; only a message not submitted yet is refused
+  (`cancelled`).
+- Personal agent: in a chat attached to a conversation that is typed into a terminal, `/stop` no longer says the messages sent
+  behind the running turn were withdrawn, and goes on reading them: the connector refuses by name any it does not run.
+  A message sent there while the agent works is no longer answered with an offer to send `/stop`, which would interrupt the
+  work in the terminal: it says that the message goes to the terminal.
+- Connector and personal agent, for a conversation typed into a tmux pane:
+  - a message that went into the turn of an earlier one ends with `folded: true`, and the chat says nothing for it instead of
+    "no text output"; the turn that took it in ends with `whole_reply: true`, and the chat shows all of its text, so an
+    answer written before a later tool call is not lost (text too long for the chat is cut at its start, and says so);
+  - `/stop` during an answer sends the part already written before the turn's end, so it no longer shows at the top of the
+    next reply;
+  - a `/stop` while the person at the terminal is using it interrupts nothing and no longer reports the submitted messages
+    `cancelled`: they are followed to their ends, and the chat says nothing was interrupted
+    (`terminal_not_interrupted`);
+  - a second `/stop` before the stopped turn's end was read no longer drops the queued messages the chat said it keeps;
+  - after a connector restart the chat says once that the terminal may still be running what was sent: look there before
+    sending it again. It no longer says the turn was cut short, or to send "continue".
+- Connector: a message typed into a busy terminal that took the Enter more than about 3 seconds late was reported
+  `terminal_input_failed` although it ran, so sending it again ran it twice. The Enter now has as long as the pasted text has to
+  show (20 seconds) before the message is said to have failed.
+- The entries above need connector 0.3.20 and personal agent 0.16.3; Claw needs nothing. Upgrade the
+  personal agent first: with an older one, connector 0.3.20 leaves the chat saying "no text output" for a message that went
+  into an earlier turn, and that `/stop` withdrew queued messages which still run. With an older connector the newer
+  personal agent tells each message's end as before, except for its new line about a restart, said once per message.
+- Known limits of the above: of what the person at the terminal had queued before the chat attached, only what is in the last 20
+  updates read then is known; when the chat queues the same words as an older one that still waits, its message ends with the
+  person's turn, and its own run is shown as the terminal's. A Claw assistant task item does not report the instructions the terminal keeps after a `/stop`,
+  and its end of a `folded` message carries no answer text of its own. With the connector offline, `/stop`, and leaving the
+  session, still say the queued messages were dropped, although those the terminal already has run.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next

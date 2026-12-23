@@ -31,12 +31,17 @@ export function splitAtParagraphs(text: string, limit: number): string[] {
 }
 
 /** The messages that carry a remote agent's final text: split at paragraph boundaries, at most ANSWER_MESSAGES_MAX, and what is
- * beyond that cut with a line saying so (the rest is in the session on the machine). Credentials are masked. */
-export function answerParts(text: string, lang: Lang = "en"): string[] {
+ * beyond that cut with a line saying so (the rest is in the session on the machine). `whole`: the text is all a turn wrote, the
+ * agent's last words at its end, so its start is what is cut. Credentials are masked. */
+export function answerParts(text: string, lang: Lang = "en", whole = false): string[] {
   // (the agent's links become words: what it writes is not ours to make clickable)
   const body = inertAnswer(redactText(pyStrip(text))) || remoteText.in(lang).noTextOutput;
   const chunks = splitAtParagraphs(body, ANSWER_CHARS_MAX);
   if (chunks.length <= ANSWER_MESSAGES_MAX) return chunks;
+  if (whole) {
+    const [first = "", ...later] = chunks.slice(-ANSWER_MESSAGES_MAX);
+    return [`${remoteText.in(lang).answerStartCut}${first}`, ...later];
+  }
   const kept = chunks.slice(0, ANSWER_MESSAGES_MAX - 1);
   kept.push(`${chunks[ANSWER_MESSAGES_MAX - 1] ?? ""}${remoteText.in(lang).answerShortened}`);
   return kept;

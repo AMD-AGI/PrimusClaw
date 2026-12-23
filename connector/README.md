@@ -535,9 +535,12 @@ watch. Nothing else writes to the conversation, so its history never forks, and 
 conversation. `session_started` then says `live_terminal: true` and `input: "terminal"` instead of `read_only`, and a prompt is
 accepted and typed at once, whatever Claude Code is doing there: one submitted while a turn runs is queued by Claude Code
 itself and taken in at that turn's next step or once it ends, as one typed by the person at the terminal is (no registry status, no
-transcript reading and no footer decides when it may be typed). When the busy terminal draws the paste late, and once Claude Code
-has queued it (its `queue-operation` enqueue in the transcript), the phone is told, each at most once (`terminal_input_queued`,
-`reason` `terminal_working`; `held: "terminal"` once it is in Claude Code's queue, where only the terminal can take it back, with ↑). It waits (one notice, `terminal_input_queued`, with `reason`
+transcript reading and no footer decides when it may be typed). That holds for the turns the phone's own messages start too:
+each message is typed as soon as the one before it is recorded (submitted, or in Claude Code's queue), not when its turn ends,
+and at most 5 wait behind the first. Each gets its own `turn_end`, in the order the messages were sent; several that one turn
+took in end together when it does, the reply going with the first of them. When the busy terminal draws the paste late, and once Claude Code has queued it (its `queue-operation` enqueue in the transcript), the phone is told, each at most once (`terminal_input_queued`,
+`reason` `terminal_working`; `held: "terminal"` once it is in Claude Code's queue, where only the terminal can take it back, with ↑;
+said of the first of them only, not of one sent behind another of the phone's). It waits (one notice, `terminal_input_queued`, with `reason`
 `terminal_typing`, `terminal_dialog`, `terminal_screen` or `terminal_scrolled`) only while it could not be typed safely: the input
 box holds someone's half-typed text, a question or a menu is on the screen (an Enter there would answer it: on a permission
 question it would approve a tool call), or the pane is scrolled back. A `terminal_dialog` notice also says what the question asks
@@ -563,14 +566,25 @@ that neither appears in the transcript nor is queued there (`queue-operation` en
 unwrapped, line breaks and every run of white space as one, one Unicode form); when none matches in those 20 seconds but the
 terminal recorded a prompt after the message's Enter (and did not queue the message), that prompt is taken as the message's and its
 turn ends as any other, with `input_unconfirmed: true` on its `turn_end`. One Claude Code queued whose queue went back into the box (`popAll`, to be edited there) as
-`terminal_input_withdrawn`. A
-`cancel` presses Esc in the terminal only for a turn the phone's message started itself (submitted straight at a prompt, not
-through Claude Code's queue), which stops it there; Claude Code puts a prompt whose turn Esc stopped before any answer back into its box, and the connector
+`terminal_input_withdrawn`. A message that went into the turn of an earlier message of the phone's says `folded: true` on its
+`turn_end`: the reply is the earlier one's, and a client shows nothing for it rather than "no output". The `turn_end` of
+the message whose turn took others in, or of a message taken into a turn already running, says `whole_reply: true`: an
+answer to a message put in midway may be text written before a later tool call, so a client shows all of that turn's text,
+not only its last piece. A
+`cancel` presses Esc in the terminal, once, only for a turn of the phone's own: one its message started (submitted straight at a
+prompt), or one that took in from Claude Code's queue a message sent while such a turn ran (with nothing the person at the
+terminal queued in between). That stops the turn and ends the messages it had taken in as `cancelled`; what the agent had written
+of its answer is sent first (the connector waits up to 2 seconds for the transcript's mark of the stop). A message still in Claude
+Code's queue is not dropped: Claude Code starts it at once after the Esc, it is followed to its own `turn_end`, and a second
+`cancel` stops it. A message not submitted yet is not sent: it is refused by name (`command_rejected`, `cancelled`), except the
+first, whose `turn_end` `cancelled` says so. With no turn of the phone's own running (the person at the terminal is using it), no
+key is sent: every submitted message is followed to its own end, as the terminal still handles it, and the connector says so
+(`command_rejected`, `type` `cancel`, reason `terminal_not_interrupted`). Claude Code puts a prompt whose turn Esc stopped before any answer back into its box, and the connector
 takes it out again before the next message goes in; a message whose Enters did not submit it is taken out when it is refused. Either
-only while the box holds exactly that text and no question shows; anything else in the box is waited for. While the message is still being put in, waiting on a question, or
-held in Claude Code's queue or taken into a turn the person started, no key is sent: the phone stops following it (the question
-stays the person's to answer; a message Claude Code already queued is still Claude Code's to run, and text already in the box stays
-there). A mode change is refused (`terminal_session`): the terminal keeps
+only while the box holds exactly that text and no question shows; anything else in the box is waited for. After a restart of
+the connector every message typed and not ended yet ends by name (`connector_restarted`), none typed again; the terminal may
+still be running those it has, so look at it before sending one again. Every end after the first says `folded: true`, so a chat
+says this once. A mode change is refused (`terminal_session`): the terminal keeps
 its own mode.
 
 **The terminal's own permission mode applies to what is typed.** The terminal's owner chose that mode, and a message from the phone

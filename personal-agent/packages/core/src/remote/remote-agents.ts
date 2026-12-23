@@ -140,6 +140,7 @@ export class RemoteAgents implements RemoteChat {
       this.ctx.views.liveView(label, lang),
       (text) => this.ctx.errors.splitErrorTail(text).kept,
       signer,
+      lang,
     );
     return new ChatTurn(request.to, policy, {
       clock: this.ctx.paceClock ?? this.ctx.clock,

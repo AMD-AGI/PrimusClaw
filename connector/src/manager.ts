@@ -165,7 +165,7 @@ export class SessionManager {
         s.enqueuePrompt(this.withFiles(cmd.text, cmd), cmdId, handled, cmdSeqOf(cmd), mayRun, cmd.answer_only === true, cmd.park_permissions === true);
         return true;
       case "cancel":
-        await s.cancel();
+        await s.cancel(cmdId);
         return false;
       case "withdraw":
         s.withdraw();
@@ -390,7 +390,9 @@ export class SessionManager {
         this.env.audit.record("turn_interrupted", { session_id: sid, cmd_id: t.cmd_id, cmd_seq: t.cmd_seq, waiting, down_ms: o.downForMs });
         // Before the turn_end: a phone reading the turn hears why it ended in the same place it hears that it ended.
         if (active) this.env.emit(sid, "session_recovered", { reason: "connector_restart", interrupted: true, continuing: false, cmd_id: t.cmd_id, cmd_seq: t.cmd_seq });
-        this.env.emit(sid, "turn_end", { stopReason: "error", error: "connector_restarted", cmd_id: t.cmd_id, cmd_seq: t.cmd_seq });
+        // (and each message typed behind it, in the order they were sent: none is typed again. `folded`: the first one's end
+        // says it for all of them)
+        [t, ...(t.also ?? [])].forEach((m, i) => this.env.emit(sid, "turn_end", { stopReason: "error", error: "connector_restarted", ...(i ? { folded: true } : {}), cmd_id: m.cmd_id, cmd_seq: m.cmd_seq }));
         this.env.store.endTurn(sid);
       }
       told.add(sid);
