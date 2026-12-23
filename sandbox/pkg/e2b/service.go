@@ -669,8 +669,8 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 // place of the template's, and with the sidecars of the template where the
 // runner runs them. Ephemeral storage is the limit the pod is given. The plan
 // is marked as sized when the template size was read, and takes the UID and
-// generation of that template, unless it was admitted with those of a user
-// template.
+// generation of that template. A create admitted with another version of a
+// user template than the one that was read is 422 sandbox_refused.
 func (s *Service) checkSize(ctx context.Context, plan *createPlan, quota grant.OwnerQuota) error {
 	if !quota.LimitsSize() {
 		return nil
@@ -687,10 +687,12 @@ func (s *Service) checkSize(ctx context.Context, plan *createPlan, quota grant.O
 	if err != nil {
 		return err
 	}
-	plan.sized = true
-	if !plan.tpl.User {
-		plan.tpl.UID, plan.tpl.Generation = size.UID, size.Generation
+	if plan.tpl.User && (plan.tpl.UID != size.UID || plan.tpl.Generation != size.Generation) {
+		return grant.Op(http.StatusUnprocessableEntity, "sandbox_refused",
+			"template "+plan.tpl.ID+" changed while the create was admitted; repeat the request")
 	}
+	plan.sized = true
+	plan.tpl.UID, plan.tpl.Generation = size.UID, size.Generation
 	if _, ok := size.Sandbox[corev1.ResourceEphemeralStorage]; !ok {
 		size.Sandbox[corev1.ResourceEphemeralStorage] = *resource.NewQuantity(sandboxDiskDefaultMB<<20, resource.BinarySI)
 	}

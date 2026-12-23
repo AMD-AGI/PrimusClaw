@@ -370,6 +370,79 @@ func TestSizedTemplateIsCarriedToTheRunner(t *testing.T) {
 	}
 }
 
+// TestSizeOfAnotherVersionOfAUserTemplateIsRefused checks that a create is refused with
+// 422 sandbox_refused when the template whose size is read is not the version the create was
+// admitted with, and is sized when it is.
+func TestSizeOfAnotherVersionOfAUserTemplateIsRefused(t *testing.T) {
+	ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2"}}}
+	plane, _, cl := ownerPlane(t, ids, samplePolicy())
+	ci := &runtimev1alpha1.CodeInterpreter{
+		ObjectMeta: metav1.ObjectMeta{Name: "shrunk", Namespace: "agent-sandbox-system", UID: "uid-1", Generation: 4},
+		Spec: runtimev1alpha1.CodeInterpreterSpec{Template: &runtimev1alpha1.CodeInterpreterSandboxTemplate{
+			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
+		}},
+	}
+	if err := cl.Create(context.Background(), ci); err != nil {
+		t.Fatal(err)
+	}
+	four := resource.MustParse("4")
+	for name, tc := range map[string]struct {
+		uid        types.UID
+		generation int64
+		refused    bool
+	}{
+		"the admitted version": {uid: "uid-1", generation: 4},
+		"another generation":   {uid: "uid-1", generation: 3, refused: true},
+		"another UID":          {uid: "uid-0", generation: 4, refused: true},
+	} {
+		plan := createPlan{tpl: resolvedTemplate{ID: "shrunk", User: true, UID: tc.uid, Generation: tc.generation}}
+		err := plane.checkSize(context.Background(), &plan, grant.OwnerQuota{MaxCPU: &four})
+		if !tc.refused {
+			if err != nil || !plan.sized {
+				t.Fatalf("%s: err = %v, sized %t", name, err, plan.sized)
+			}
+			continue
+		}
+		wantOp(t, err, http.StatusUnprocessableEntity, "sandbox_refused")
+	}
+}
+
+// TestTemplateWithoutASizeIsRefusedUnderACeiling checks that a create on a template that sets no
+// cpu or no memory is refused when the account has a max for it, that a create that sets it is
+// not, and that an account without that max runs the template.
+func TestTemplateWithoutASizeIsRefusedUnderACeiling(t *testing.T) {
+	cases := []struct {
+		name, quota, refused string
+		resources            *CreateResources
+	}{
+		{"no cpu", `{"maxCpu": "4"}`, "cpu", nil},
+		{"no memory", `{"maxMemory": "8Gi"}`, "memory", nil},
+		{"cpu set by the create", `{"maxCpu": "4"}`, "", &CreateResources{CPU: "2"}},
+		{"no max for either", `{"maxEphemeralStorage": "60Gi"}`, "", nil},
+	}
+	for _, tc := range cases {
+		ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2"}}}
+		policy := samplePolicy()
+		policy.Owners = nil
+		if err := json.Unmarshal([]byte(tc.quota), policy.Default); err != nil {
+			t.Fatal(err)
+		}
+		plane, _, cl := ownerPlane(t, ids, policy)
+		putBoundedTemplate(t, cl, "unsized", "lab", "u-2")
+		_, _, err := plane.Create(context.Background(), "ak-bob", CreateBody{TemplateID: "unsized", Resources: tc.resources})
+		if tc.refused == "" {
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		wantOp(t, err, http.StatusForbidden, "resources_not_allowed")
+		if !strings.Contains(err.Error(), tc.refused+" is not set") {
+			t.Fatalf("%s: detail = %v, want %s is not set", tc.name, err, tc.refused)
+		}
+	}
+}
+
 // TestAccountCeilingsOnAUserTemplate checks that a create on a user template, with the SaFE
 // API key of the account and with one of its sandbox keys, is held to the max size and the max
 // priority of the account.

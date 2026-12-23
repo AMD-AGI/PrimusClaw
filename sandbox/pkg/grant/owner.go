@@ -121,7 +121,8 @@ func (q OwnerQuota) LimitsSize() bool {
 }
 
 // CheckSize refuses with 403 resources_not_allowed a pod whose cpu, memory or
-// ephemeral-storage in size is above the max q sets for it.
+// ephemeral-storage in size is above the max q sets for it, and one that sets
+// no cpu or no memory where q has a max for it, as it may use any amount.
 func (q OwnerQuota) CheckSize(size corev1.ResourceList) error {
 	for _, item := range []struct {
 		name corev1.ResourceName
@@ -132,6 +133,10 @@ func (q OwnerQuota) CheckSize(size corev1.ResourceList) error {
 		{corev1.ResourceEphemeralStorage, q.MaxEphemeralStorage},
 	} {
 		asked, ok := size[item.name]
+		if item.max != nil && !ok && item.name != corev1.ResourceEphemeralStorage {
+			return opErr(http.StatusForbidden, "resources_not_allowed",
+				string(item.name)+" is not set and the account max is "+item.max.String())
+		}
 		if item.max == nil || !ok || asked.Cmp(*item.max) <= 0 {
 			continue
 		}
