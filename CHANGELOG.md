@@ -138,6 +138,12 @@ release version, and its `appVersion` stays `latest`.
   A create that sets no GPU count is charged the count of the user template. A create on a user template returns
   `422 sandbox_refused` when the template was replaced or its spec changed by the time its Workload is created.
   The `CodeInterpreter` CRD gains `spec.overrides`: apply `sandbox/deploy/crds/runtime/` before the new control plane.
+- Agent Sandbox: `POST /ext/v1/keys` takes an optional `egressPolicy: "llm-only"`. A sandbox key with it reads the egress policy
+  of its sandboxes and sets `llm-only`; setting `default` returns `403 egress_policy_not_allowed`. It does not set the policy a
+  sandbox starts with, and a key without it sets either policy as before. The `SandboxGrant` CRD gains
+  `spec.sandboxKey.egressPolicy`: apply `sandbox/deploy/crds/runtime/` and roll out every control-plane replica before issuing
+  such a key. A key whose record does not store the field is not issued (`500 grant_status_failed`), and a replica of an earlier
+  version does not enforce it. See `sandbox/docs/E2B.md`, "Sandbox keys".
 - Agent Sandbox: a SaFE API key limited to scopes is accepted when its scopes include `sandbox.api` and refused otherwise, as
   is every credential whose introspection carries scopes, except a user access token. The
   control plane sends `scoped_keys=true` at introspection and at the Workload assertion exchange, which needs

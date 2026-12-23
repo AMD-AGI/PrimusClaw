@@ -161,6 +161,7 @@ curl -s -X POST "$E2B_API_URL/ext/v1/keys" -H "X-API-Key: $SAFE_API_KEY" -H 'Con
 | `ttlSeconds`   | Lifetime of the key in seconds, from 1 to 2592000 (30 days); absent is one day                       |
 | `mounts`       | The only directories the key may mount, under the path rules of [Mounts](#mounts); `mode` is the most a create may ask for |
 | `maxSandboxes`, `maxGpus` | Sandboxes and GPUs the key holds at a time; each is at most the caller's quota, and absent is the caller's quota |
+| `egressPolicy` | Optional; the only value is `llm-only`. A key with it cannot set the egress policy of a sandbox to `default` (`403 egress_policy_not_allowed`); a key without it sets either policy. It limits that switch only and does not restrict the egress of a sandbox by itself: a new sandbox starts with `default`, on a template with or without `egressControl` (see [Egress control](#egress-control)) |
 | `state`        | `active`, `revoked` or `expired`                                                                     |
 | `sandboxes`    | Sandboxes the key holds at the time of the answer                                                    |
 
@@ -583,6 +584,7 @@ A template with `egressControl: true` creates sandboxes whose outbound traffic c
 | PUT    | `/ext/v1/sandboxes/{id}/network`     | `{"policy": "llm-only"}` or `{"policy": "default"}` | `200` with the applied state |
 
 - The role that owns the sandbox and a `system-admin` identity key may call them; another key gets `404 sandbox_not_found`.
+- A [sandbox key](#sandbox-keys) issued with `egressPolicy: "llm-only"` reads the policy and sets `llm-only`; `default` returns `403 egress_policy_not_allowed` and changes nothing. The policy of its sandbox is `llm-only` only after a `PUT` set it. A `system-admin` sets either policy on that sandbox.
 - `llm-only` allows TCP only to the hosts `SANDBOX_EGRESS_LLM_HOSTS` lists on the control plane, through the transparent proxy, and DNS to the sandbox nameservers. Other outbound traffic is rejected, and open connections are cut. `default` removes the restriction.
 - `400 invalid_policy`: a policy other than the two. `409 egress_unsupported`: the sandbox has no egress control. `503 sandbox_unavailable`: the sandbox did not confirm the change; the policy is kept and applied with the next request to the sandbox. `501 egress_unavailable`: the control plane has no egress control configured.
 - Workload sessions take the same switch with `PATCH /v1/sandbox/sessions/{id}/policy` and `{"runtimePolicy": "llm-only"}` (see [API.md](API.md#egress-control)). For a sandbox of a [sandbox key](#sandbox-keys) that route and its `GET` answer `404` to every caller but a `system-admin`.
@@ -983,6 +985,7 @@ from e2b import Sandbox
 | 403    | `mounts_not_allowed`    | The create sets mounts with a grant key, with a sandbox key that does not list them, or on a template that is not a user template with `workspaceStorage: "off"` and without hostPath volumes |
 | 403    | `keys_not_allowed`      | A grant key or a sandbox key called `/ext/v1/keys` |
 | 403    | `docker_in_pod_not_allowed` | A create with a sandbox key requests Docker in Pod |
+| 403    | `egress_policy_not_allowed` | A sandbox key issued with `egressPolicy: "llm-only"` sets the egress policy to `default` |
 | 400    | `invalid_key_request`   | A sandbox key request is malformed, or asks for more than the quota of the account |
 | 413    | `invalid_key_request`   | The body of a sandbox key request is larger than 1 MiB |
 | 404    | `key_not_found`         | No sandbox key of the caller has this id, or its record is deleted |
