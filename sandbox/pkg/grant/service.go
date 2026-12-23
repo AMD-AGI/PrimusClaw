@@ -666,7 +666,7 @@ func (s *Service) dropMissing(ctx context.Context, g *runtimev1alpha1.SandboxGra
 		if err != nil || ok || ref.State == runtimev1alpha1.SandboxEnded {
 			continue
 		}
-		if err := s.EndSandbox(ctx, g.Name, ref.ID, "missing"); err != nil && !IsReason(err, "sandbox_not_found") {
+		if err := s.EndMissing(ctx, g.Name, ref.ID); err != nil && !IsReason(err, "sandbox_not_found") {
 			log.Warn("grant reconcile end failed", "grant", g.Name, "sandbox", ref.ID, "error", err)
 		}
 	}

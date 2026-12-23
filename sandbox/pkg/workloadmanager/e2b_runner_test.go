@@ -173,11 +173,8 @@ func TestAdoptStoresTimeoutAndRunningSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	timeout, _, _ := unstructured.NestedInt64(got.Object, "spec", "timeout")
-	low := workloadTimeoutSeconds(started, before, 300*time.Second)
-	high := workloadTimeoutSeconds(started, time.Now(), 300*time.Second)
-	if timeout < low || timeout > high {
-		t.Fatalf("timeout=%d want %d..%d", timeout, low, high)
+	if timeout, _, _ := unstructured.NestedInt64(got.Object, "spec", "timeout"); timeout != 300 {
+		t.Fatalf("timeout=%d want 300", timeout)
 	}
 	info, err := st.GetSandboxBySessionID(context.Background(), "sbx-1")
 	if err != nil {

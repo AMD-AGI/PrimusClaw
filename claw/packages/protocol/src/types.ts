@@ -63,10 +63,9 @@ export interface SandboxSpecCreate {
   /**
    * Max wall-clock RUNNING lifetime of the workload, in seconds, forwarded to
    * SaFE. This is the running budget ONLY: SaFE counts it from Status.StartTime,
-   * which it writes when the workload LEAVES the Pending queue and starts running
-   * (not at dispatch — the workload is still Pending when marked dispatched, and
-   * StartTime is set later, once it actually starts). So time spent Pending
-   * waiting for resources is never charged against it. The Pending/queue wait is
+   * which it writes the first time the workload is Running (not at dispatch). So
+   * time spent Pending waiting for resources, or starting its pods, is never
+   * charged against it. The Pending/queue wait is
    * bounded separately by SANDBOX_PENDING_TIMEOUT_SECONDS (Brain config), which
    * fails the message with reason `sandbox_pending_timeout` if it never starts.
    */
