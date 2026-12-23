@@ -154,6 +154,26 @@ test("the end of a message an earlier one's turn took in (`folded`) says nothing
     assert.equal(emptyEndings(w), 0, w.said().join("\n"));
   }));
 
+test("in a streaming chat nothing is opened for a `folded` message: no bubble, no bare 'Done'", () =>
+  remoteWorld(
+    async (w) => {
+      const { sid, prompts } = await twoSent(w);
+      await w.server.say(sid, "One reply for both.");
+      await end(w, sid, prompts[0] as FakeCommand);
+      await w.server.emit(sid, "turn_end", {
+        stopReason: "end_turn",
+        folded: true,
+        cmd_id: prompts[1]?.cmd_id ?? null,
+        cmd_seq: seqOf(w, prompts[1] as FakeCommand),
+      });
+      await w.idle();
+      const opened = w.surface.outbox.filter((r) => r.op === "stream.open");
+      assert.equal(opened.length, 1, JSON.stringify(w.surface.outbox.map((r) => r.op)));
+      assert.equal(emptyEndings(w), 0, w.said().join("\n"));
+    },
+    { streaming: true },
+  ));
+
 test("a folded end that was stopped says nothing either", () =>
   remoteWorld(async (w) => {
     const { sid, prompts } = await twoSent(w);

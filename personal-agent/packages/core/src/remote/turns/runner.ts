@@ -150,7 +150,7 @@ export class TurnRunner {
     // (a message sent behind another may be over already, taken in by that one's turn: nothing is opened for it until it shows)
     const display =
       request.behind === true && made.display instanceof ChatTurn
-        ? new LateTurn(made.display, (cut) => (this.ctx.paceClock ?? this.ctx.clock).sleep(LATE_BEGIN_MS, cut))
+        ? new LateTurn(made.display, (cut) => this.ctx.clock.sleep(LATE_BEGIN_MS, cut))
         : made.display;
     turn.display = display;
     display.begin();
