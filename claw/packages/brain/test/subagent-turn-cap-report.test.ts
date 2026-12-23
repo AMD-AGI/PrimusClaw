@@ -15,8 +15,9 @@ import assert from "node:assert/strict";
 import type { Message, ToolSchema } from "@claw/protocol";
 import type { LlmSession, LlmTurnResult } from "../src/llm/provider.js";
 import type { ToolRouter } from "../src/tools/router.js";
-import { agentLoop, type LoopOptions } from "../src/agent/agent-loop.js";
+import { agentLoop, type LoopOptions, ModelRefusedError } from "../src/agent/agent-loop.js";
 
+type Turn = { content: unknown[]; stopReason: string; refusedToolCalls?: boolean };
 const usage = { input_tokens: 10, output_tokens: 1, cache_create: 0, cache_read: 0 };
 const call = (id: string, text?: string) => ({
   content: [...(text ? [{ type: "text", text }] : []), { type: "tool_use", id, name: "bash", input: { command: "true" } }],
@@ -24,7 +25,7 @@ const call = (id: string, text?: string) => ({
 });
 const say = (text: string) => ({ content: [{ type: "text", text }], stopReason: "end_turn" });
 
-function scripted(turns: Array<{ content: unknown[]; stopReason: string }>) {
+function scripted(turns: Turn[]) {
   const sent: Message[][] = [];
   const session: LlmSession = {
     async streamTurn(messages) {
@@ -38,7 +39,7 @@ function scripted(turns: Array<{ content: unknown[]; stopReason: string }>) {
   return { session, sent };
 }
 
-function run(turns: Array<{ content: unknown[]; stopReason: string }>, depth: number, extra: Partial<LoopOptions> = {}) {
+function run(turns: Turn[], depth: number, extra: Partial<LoopOptions> = {}) {
   const { session, sent } = scripted(turns);
   const routed: string[] = [];
   const opts: LoopOptions = {
@@ -59,6 +60,15 @@ test("a sub-agent cut off by its turn cap is asked for its findings, and that is
   assert.ok(isCapNotice(sent[2].at(-1)!), "the last request tells it the turns are used up");
   assert.equal(routed.length, 2, "the tool call in that reply was not run");
   assert.equal(r.finalText, "Found: drain releases the lease and leaves the queue.");
+});
+
+test("a report that is refused while calling a tool is not an answer: the run fails as declined", async () => {
+  for (const [depth, extra] of [[1, {}], [0, { reportAtTurnCap: true }]] as const) {
+    for (const said of [[], [{ type: "text", text: "Let me check one more file." }]]) {
+      const { result } = run([call("t1"), call("t2"), { content: said, stopReason: "refusal", refusedToolCalls: true }], depth, extra);
+      await assert.rejects(result, (err: unknown) => err instanceof ModelRefusedError && err.duringToolCall);
+    }
+  }
 });
 
 test("a sub-agent that finished within its turns is not asked again", async () => {

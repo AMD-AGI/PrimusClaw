@@ -494,7 +494,8 @@ describe("an app run's sandbox state and outcome on the task and run routes", { 
 
   test("cause restarts_exhausted: the application exited without final and no restart was left", async () => {
     const r = await runToEnd(manifest({}, { returncode: 7, error: "worker died" }));
-    assert.equal(r.result.kind === "ended" && r.result.outcome.reason, "app run ended: restarts exhausted");
+    assert.match(r.result.kind === "ended" ? r.result.outcome.reason : "",
+      /^app run ended: restarts exhausted; the app's command exited with code 7 on its last attempt, see \S+\/app\.log$/);
     assert.deepEqual(r.app.outcome, { cause: "restarts_exhausted", returncode: 7, final: false, error: "worker died" });
   });
 

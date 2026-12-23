@@ -24,6 +24,8 @@ export const PID_FILE = "app.pid";
 export const MARKER_FILE = "app.sandbox";
 export const LOG_FILE = "app.log";
 export const EXIT_FILE = "exit.json";
+/** The exit status of the command, for one that ends without writing {@link EXIT_FILE}. */
+export const EXIT_CODE_FILE = "app.rc";
 
 /**
  * Names the sandbox and restart a pid file was written for. The pid file lives
@@ -203,6 +205,10 @@ export function readExitCommand(stateDir: string): string {
   return `if [ -f ${f} ]; then cat ${f}; else exit ${EXIT_ABSENT}; fi`;
 }
 
+export function readExitCodeCommand(stateDir: string): string {
+  return `cat ${shq(`${stateDir}/${EXIT_CODE_FILE}`)} 2>/dev/null`;
+}
+
 /** Seconds are not needed: a holder that is alive is told by its pid, not by the clock. */
 const START_LOCK = ".start.lock";
 /** Held only while a stale {@link START_LOCK} is being removed. */
@@ -283,9 +289,13 @@ export function startCommand(manifest: AppManifestV1, stateDir: string, tag: str
     `fi`,
     // The previous generation's exit record is not this one's: a generation that
     // dies without writing one must read as having none, not as the last one's.
-    `rm -f ${shq(EXIT_FILE)}`,
+    `rm -f ${shq(EXIT_FILE)} ${shq(EXIT_CODE_FILE)}`,
     `printf %s ${shq(tag)} >${MARKER_FILE}`,
-    `setsid ${argv} >>${LOG_FILE} 2>&1 </dev/null & echo $! >${PID_FILE}`,
+    // A shell stays as the group's leader to record how the command ended. It catches the signals sent to a group to stop or
+    // poke it, so none of them ends it before the command; the subshell gives the command the default handling back. bash
+    // where there is one: dash drops environment variables whose names are not shell identifiers.
+    `shell=$(command -v bash || echo sh)`,
+    `setsid "$shell" -c ${shq(`trap : TERM HUP USR1 USR2; (exec "$@"); echo $? >${EXIT_CODE_FILE}`)} sh ${argv} >>${LOG_FILE} 2>&1 </dev/null & echo $! >${PID_FILE}`,
     "echo started",
   ].join("\n");
 }

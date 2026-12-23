@@ -294,7 +294,10 @@ export class World {
         }
       }
       // The start command removes the previous generation's exit record before launching.
-      if (command.includes("rm -f 'exit.json'")) this.files.delete(`${dir}/exit.json`);
+      if (command.includes("rm -f 'exit.json'")) {
+        this.files.delete(`${dir}/exit.json`);
+        this.files.delete(`${dir}/app.rc`);
+      }
       this.files.set(`${dir}/app.sandbox`, tag);
       const pid = String(this.nextPid++);
       this.files.set(`${dir}/app.pid`, pid);
@@ -305,6 +308,10 @@ export class World {
     if (command.includes("exit.json") && command.includes("cat")) {
       const exit = this.files.get(`${dir}/exit.json`);
       return exit === undefined ? { exitCode: 3, stdout: "", stderr: "" } : ok(exit);
+    }
+    if (command.includes("app.rc")) {
+      const rc = this.files.get(`${dir}/app.rc`);
+      return rc === undefined ? { exitCode: 1, stdout: "", stderr: "" } : ok(rc);
     }
     throw new Error(`the fake does not know this command: ${command.slice(0, 80)}`);
   }

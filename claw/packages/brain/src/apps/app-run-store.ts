@@ -26,6 +26,10 @@ export interface AppLastExit {
   returncode?: number | null;
   stop_reason?: string;
   error?: string;
+  /** The command's exit status as the sandbox recorded it, when the application wrote no `exit.json`. */
+  process_exit_code?: number;
+  /** On `restarts_exhausted`: the last attempt ended because the command itself exited. */
+  last_cause?: "exit";
   /**
    * The restart budget is spent and the sandbox was lost: one more sandbox is
    * made only to read `exit.json`, because the application may have written

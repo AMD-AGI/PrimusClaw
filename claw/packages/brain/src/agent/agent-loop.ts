@@ -302,7 +302,9 @@ export class EmptyAgentTurnError extends Error {
 }
 
 /**
- * A top-level run whose model declined: the upstream ended a turn with stop_reason "refusal" and gave nothing to show or run.
+ * A run whose model declined: the upstream ended a turn with stop_reason "refusal" and either gave nothing to show or run in a
+ * top-level run that had said nothing, or was calling a tool (`LlmTurnResult.refusedToolCalls`), whatever had been said before:
+ * the work that call was for is not done, so the run is not a success. A sub-agent's run fails on the second only.
  *
  * That is the model's answer, not silence. The same conversation sent again gets the same refusal (measured: the nudge after an
  * empty refusal was refused again, in under 0.6 s), so it is not nudged and not redelivered, and the task is told to the user as
@@ -310,8 +312,9 @@ export class EmptyAgentTurnError extends Error {
  * the message avoids every phrase `isRetryable` reads.
  */
 export class ModelRefusedError extends Error {
-  constructor() {
-    super("The model declined this request: its turn ended with stop_reason=refusal and no output.");
+  constructor(readonly duringToolCall = false) {
+    super("The model declined this request: its turn ended with stop_reason=refusal "
+      + (duringToolCall ? "while it was calling a tool." : "and no output."));
     this.name = "ModelRefusedError";
   }
 }
@@ -1362,7 +1365,7 @@ class AgentLoopRunner {
    */
   private async reportAtTurnCap(turn: number): Promise<void> {
     this.workingMessages.push({ role: "user", content: TURN_CAP_NOTICE });
-    const { content, usage } = await this.streamTurnWithRetry(turn, Date.now());
+    const { content, usage, refusedToolCalls } = await this.streamTurnWithRetry(turn, Date.now());
     this.usage.input_tokens += usage.input_tokens;
     this.usage.output_tokens += usage.output_tokens;
     this.usage.cache_read += usage.cache_read;
@@ -1375,10 +1378,13 @@ class AgentLoopRunner {
       .trim();
     const ignoredToolCalls = content.filter((b: any) => b.type === "tool_use").length;
     logger.info({ turn, sessionId: this.sessionId, depth: this.depth, textLen: text.length, ignoredToolCalls }, "agent-loop.turn_cap_report");
-    if (!text) return;
-    this.textParts.push(text);
-    this.workingMessages.push({ role: "assistant", content: [{ type: "text", text }] });
-    await this.onEvent({ type: "AssistantMessage", data: { content: [{ type: "text", text }] } });
+    if (text) {
+      this.textParts.push(text);
+      this.workingMessages.push({ role: "assistant", content: [{ type: "text", text }] });
+      await this.onEvent({ type: "AssistantMessage", data: { content: [{ type: "text", text }] } });
+    }
+    // As for any other turn: what was said before a refused call is shown, and is not a report.
+    if (refusedToolCalls) throw new ModelRefusedError(true);
   }
 
   private buildEffectiveTools(): ToolSchema[] {
@@ -1838,6 +1844,8 @@ class AgentLoopRunner {
         stopReason: replay.stop_reason as Awaited<ReturnType<LlmSession["streamTurn"]>>["stopReason"],
         usage: { input_tokens: 0, output_tokens: 0, cache_read: 0, cache_create: 0 },
         firstByteMs: 0,
+        // Journaled by a brain that still ran the calls of a refused turn: the ones not made yet are not made here.
+        ...(replay.stop_reason === "refusal" || replay.stop_reason === "content_filter" ? { refusedToolCalls: true } : {}),
       } as Awaited<ReturnType<LlmSession["streamTurn"]>>
       : await this.streamTurnWithRetry(turn, turnStart);
     if (replay) {
@@ -2077,6 +2085,13 @@ class AgentLoopRunner {
     // chose this", so rather than gate it a third time it is gone: an extra
     // event shape reaching a client that has never seen one is not worth it
     // for information the next turn with text carries anyway.
+
+    // The refusal took a tool call with it. Thrown here, after the turn's text was published, and ahead of the endings below,
+    // which would read what is left as a finished answer.
+    if (streamResult.refusedToolCalls) {
+      logger.warn({ turn, sessionId: this.sessionId, stopReason, routedModel, depth: this.depth }, "agent-loop.model_refused");
+      throw new ModelRefusedError(true);
+    }
 
     const toolUses = content.filter((b: any) => b.type === "tool_use");
     // A short name for an offered MCP tool (`say` for `mcp__assistant__say`) is that tool: renamed in place, before anything
