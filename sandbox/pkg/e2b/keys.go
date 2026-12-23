@@ -22,6 +22,8 @@ type KeyBody struct {
 	Name string `json:"name,omitempty"`
 	// Workspace is the only workspace the key creates sandboxes in.
 	Workspace string `json:"workspace"`
+	// EgressPolicy limits network writes to llm-only when specified.
+	EgressPolicy string `json:"egressPolicy,omitempty"`
 	// TTLSeconds is the lifetime of the key; 0 is one day.
 	TTLSeconds int64 `json:"ttlSeconds,omitempty"`
 	// Mounts are the only directories the key may mount, each up to its mode.
@@ -60,6 +62,8 @@ func decodeKeyBody(r io.Reader) (KeyBody, error) {
 			field = &out.Name
 		case "workspace":
 			field = &out.Workspace
+		case "egressPolicy":
+			field = &out.EgressPolicy
 		case "ttlSeconds":
 			field = &out.TTLSeconds
 		case "mounts":
@@ -80,6 +84,9 @@ func decodeKeyBody(r io.Reader) (KeyBody, error) {
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return KeyBody{}, keyBodyError(err, "request body has data after the JSON object")
+	}
+	if seen["egressPolicy"] && out.EgressPolicy == "" {
+		return KeyBody{}, keyBodyError(nil, "egressPolicy must be llm-only when specified")
 	}
 	return out, nil
 }
@@ -105,6 +112,7 @@ type KeyResponse struct {
 	Key          string        `json:"key,omitempty"`
 	Name         string        `json:"name,omitempty"`
 	Workspace    string        `json:"workspace"`
+	EgressPolicy string        `json:"egressPolicy,omitempty"`
 	Mounts       []CreateMount `json:"mounts"`
 	MaxSandboxes int32         `json:"maxSandboxes"`
 	MaxGPUs      int32         `json:"maxGpus"`
@@ -148,6 +156,7 @@ func (s *Service) CreateKey(ctx context.Context, apiKey string, body KeyBody) (K
 		ParentKey:    apiKey,
 		Name:         body.Name,
 		Workspace:    body.Workspace,
+		EgressPolicy: body.EgressPolicy,
 		TTLSeconds:   body.TTLSeconds,
 		Mounts:       allowed,
 		MaxSandboxes: body.MaxSandboxes,
@@ -297,6 +306,7 @@ func keyResponse(view grant.SandboxKeyView) KeyResponse {
 		ID:           view.ID,
 		Name:         view.Name,
 		Workspace:    view.Workspace,
+		EgressPolicy: view.EgressPolicy,
 		Mounts:       make([]CreateMount, 0, len(view.Mounts)),
 		MaxSandboxes: view.MaxSandboxes,
 		MaxGPUs:      view.MaxGPUs,

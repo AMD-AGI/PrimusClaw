@@ -1119,7 +1119,7 @@ func TestSandboxKeyAccountQuotaRecheck(t *testing.T) {
 	plane, _, cl, _, _ := keyPlane(t, nil)
 	ctx := context.Background()
 	first, second := issueKey(t, plane, KeyBody{}), issueKey(t, plane, KeyBody{})
-	before, err := plane.grants.AccountUsage(ctx, "u-2", false, second.ID)
+	before, err := plane.grants.AccountUsage(ctx, "u-2", false, "lab", second.ID)
 	if err != nil || before == nil || before.Sandboxes != 0 {
 		t.Fatalf("usage of the account before any create = %+v, %v", before, err)
 	}
@@ -1242,18 +1242,31 @@ func TestSandboxKeyLifetimeCap(t *testing.T) {
 		}
 	}
 	key := issueKey(t, plane, KeyBody{})
-	_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3601})
-	wantOp(t, err, http.StatusForbidden, "timeout_not_allowed")
+	first, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3601})
+	if err != nil || runner.created[0].Timeout != time.Hour {
+		t.Fatalf("create above the cap of the key: %v, requests = %+v", err, runner.created)
+	}
+	if err := plane.Kill(ctx, key.Key, first.SandboxID); err != nil {
+		t.Fatal(err)
+	}
 
 	setCap(120)
-	_, _, err = plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3000})
-	wantOp(t, err, http.StatusForbidden, "timeout_not_allowed")
+	second, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3000})
+	if err != nil || runner.created[1].Timeout != 120*time.Second {
+		t.Fatalf("create above the cap of the account: %v, requests = %+v", err, runner.created)
+	}
+	if err := plane.Kill(ctx, key.Key, second.SandboxID); err != nil {
+		t.Fatal(err)
+	}
 	resp, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
-	if err != nil || len(runner.created) != 1 || runner.created[0].Timeout != 120*time.Second {
+	if err != nil || len(runner.created) != 3 || runner.created[2].Timeout != 120*time.Second {
 		t.Fatalf("create without a timeout: %v, requests = %+v", err, runner.created)
 	}
 	for _, apiKey := range []string{key.Key, "ak-admin"} {
-		wantOp(t, plane.Timeout(ctx, apiKey, resp.SandboxID, 3000), http.StatusForbidden, "timeout_not_allowed")
+		if err := plane.Timeout(ctx, apiKey, resp.SandboxID, 3000); err != nil {
+			t.Fatalf("extension above the cap of the account with %s: %v", apiKey, err)
+		}
+		wantTimeoutNear(t, runner, 120*time.Second)
 	}
 	for _, apiKey := range []string{key.Key, "ak-admin"} {
 		if err := plane.Timeout(ctx, apiKey, resp.SandboxID, 100); err != nil {
@@ -1262,7 +1275,10 @@ func TestSandboxKeyLifetimeCap(t *testing.T) {
 	}
 
 	setCap(7200)
-	wantOp(t, plane.Timeout(ctx, key.Key, resp.SandboxID, 3601), http.StatusForbidden, "timeout_not_allowed")
+	if err := plane.Timeout(ctx, key.Key, resp.SandboxID, 3601); err != nil {
+		t.Fatalf("extension above the cap of the key: %v", err)
+	}
+	wantTimeoutNear(t, runner, time.Hour)
 	if err := plane.Timeout(ctx, key.Key, resp.SandboxID, 3000); err != nil {
 		t.Fatalf("extension within the cap of the key: %v", err)
 	}
@@ -1489,6 +1505,11 @@ func TestSandboxKeyRequestBody(t *testing.T) {
 		`{"workspace":"lab","mounts":"/shared/models"}`:                                    "field mounts has a malformed value",
 		`{"workspace":"lab","ttlSeconds":"60"}`:                                            "field ttlSeconds has a malformed value",
 		`{"workspace":"lab","maxGpus":1.5}`:                                                "field maxGpus has a malformed value",
+		`{"workspace":"lab","egressPolicy":null}`:                                          "egressPolicy must be llm-only when specified",
+		`{"workspace":"lab","egressPolicy":""}`:                                            "egressPolicy must be llm-only when specified",
+		`{"workspace":"lab","egressPolicy":"default"}`:                                     "egressPolicy must be llm-only when specified",
+		`{"workspace":"lab","egressPolicy":true}`:                                          "field egressPolicy has a malformed value",
+		`{"workspace":"lab","egressPolicy":"llm-only","egressPolicy":"llm-only"}`:          `field \"egressPolicy\" is set more than once`,
 		`{"workspace":"lab"} {"workspace":"lab"}`:                                          "request body has data after the JSON object",
 		`{"workspace":"lab"}]`:                                                             "request body has data after the JSON object",
 		`{"workspace":"lab"`:                                                               "request body is not valid JSON",

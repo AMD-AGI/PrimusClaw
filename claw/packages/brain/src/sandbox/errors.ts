@@ -339,7 +339,7 @@ export function sandboxUnavailableOf(err: unknown): SandboxProvisionTerminalErro
  * "the workload has timed out"); everything else is a generic terminal failure.
  */
 export function classifyWorkloadTerminalReason(info: Record<string, unknown>): string {
-  if (typeof info.endReason === "string" && info.endReason) return e2bEndReasonCode(info.endReason);
+  if (typeof info.endReason === "string" && info.endReason) return e2bEndReasonCode(info.endReason, info);
   const conds = Array.isArray(info.conditions)
     ? (info.conditions as Record<string, unknown>[])
     : [];
@@ -366,23 +366,50 @@ export function classifyWorkloadTerminalReason(info: Record<string, unknown>): s
 /** End reason of a running sandbox whose Workload finished. */
 export const E2B_WORKLOAD_FINISHED = "workload_finished";
 
+/** End reason of a running sandbox that ran until its deadline. */
+export const E2B_EXPIRED = "expired";
+
+/** The message SaFE stops a Workload with at its timeout, in lower case. */
+const WORKLOAD_TIMED_OUT = "the workload has timed out";
+
+/**
+ * The provisioning code the `endPod` of an ended sandbox detail gives: a
+ * failed pod or a non-zero container exit is sandbox_container_failed, a
+ * succeeded pod or a zero exit is sandbox_envd_exited, and a pod that reports
+ * neither is sandbox_workload_terminal. Null when the detail carries no pod.
+ */
+function e2bEndPodCode(detail: Record<string, unknown>): string | null {
+  const pod = detail.endPod;
+  if (!pod || typeof pod !== "object") return null;
+  const { phase, exitCode } = pod as Record<string, unknown>;
+  const podPhase = String(phase ?? "").toLowerCase();
+  const code = typeof exitCode === "number" ? exitCode : null;
+  if (podPhase === "failed" || (code !== null && code !== 0)) return "sandbox_container_failed";
+  if (podPhase === "succeeded" || code === 0) return "sandbox_envd_exited";
+  return "sandbox_workload_terminal";
+}
+
 /**
  * The provisioning code of an ended async sandbox, from the end reason the
- * sandbox control plane wrote (`<reason>` or `<reason>: <detail>`):
+ * sandbox control plane wrote (`<reason>` or `<reason>: <detail>`) and the
+ * `endPod` of the sandbox detail it came in:
  *
  *   - `pending_timeout`                       -> sandbox_pending_timeout
  *   - `sandbox_refused`                       -> sandbox_rejected
  *   - `killed`, `reclaimed`, `missing`        -> sandbox_gone
- *   - `sandbox_create_failed`, `create_failed` -> sandbox_container_failed or
- *     sandbox_envd_exited when the detail names the pod's exit, else
- *     sandbox_workload_terminal
+ *   - `expired` (a running sandbox that ran until its deadline) ->
+ *     sandbox_timed_out
+ *   - `sandbox_create_failed`, `create_failed` -> the code of the `endPod`
  *   - `workload_finished` (a running sandbox whose Workload finished) ->
- *     sandbox_timed_out when the detail says the Workload timed out, else as
- *     a failed create
+ *     sandbox_timed_out when the detail carries SaFE's timeout message, as a
+ *     control plane that does not write `expired` reports a deadline, else the
+ *     code of the `endPod`
  *
- * Any other reason is sandbox_workload_terminal.
+ * Any other reason is read as a failed create. A detail without an `endPod`
+ * is read from the text of the end reason instead, where any mention of a
+ * timeout in a `workload_finished` reason is a deadline.
  */
-export function e2bEndReasonCode(endReason: string): string {
+export function e2bEndReasonCode(endReason: string, detail: Record<string, unknown> = {}): string {
   const reason = endReason.split(":", 1)[0]!.trim();
   switch (reason) {
     case "pending_timeout":
@@ -393,9 +420,14 @@ export function e2bEndReasonCode(endReason: string): string {
     case "reclaimed":
     case "missing":
       return "sandbox_gone";
+    case E2B_EXPIRED:
+      return "sandbox_timed_out";
   }
   const text = endReason.toLowerCase();
-  if (reason === E2B_WORKLOAD_FINISHED && /timed out|timeout/.test(text)) return "sandbox_timed_out";
+  const podCode = e2bEndPodCode(detail);
+  const timedOut = podCode ? text.includes(WORKLOAD_TIMED_OUT) : /timed out|timeout/.test(text);
+  if (reason === E2B_WORKLOAD_FINISHED && timedOut) return "sandbox_timed_out";
+  if (podCode) return podCode;
   if (/oomkilled|container .*terminated|pod phase is failed|exitcode=/.test(text)) return "sandbox_container_failed";
   if (/pod phase is succeeded|envd exited 0/.test(text)) return "sandbox_envd_exited";
   return "sandbox_workload_terminal";

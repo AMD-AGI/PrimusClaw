@@ -100,8 +100,8 @@ func TestWorkloadObjectUsesTemplateResources(t *testing.T) {
 	if len(images) != 1 || images[0] != "example@sha256:aa" {
 		t.Fatalf("images=%v", images)
 	}
-	if _, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "timeout"); found {
-		t.Fatal("timeout must wait until the workload is running")
+	if timeout, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout"); timeout != 60 {
+		t.Fatalf("timeout=%d, want the sandbox timeout", timeout)
 	}
 	labels, _, _ := unstructured.NestedMap(obj.Object, "spec", "customerLabels")
 	if labels["excluded-nodes"] != "node-a node-b" {
@@ -140,6 +140,8 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 	dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
 		workloadGVR: "WorkloadList",
 	})
+	// The Workload started before it was running.
+	started := time.Now().UTC().Add(-90 * time.Second)
 	dc.PrependReactor("get", "workloads", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		get := action.(k8stesting.GetAction)
 		stored, err := dc.Tracker().Get(workloadGVR, get.GetNamespace(), get.GetName())
@@ -148,6 +150,7 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 		}
 		obj := stored.(*unstructured.Unstructured).DeepCopy()
 		_ = unstructured.SetNestedField(obj.Object, "Running", "status", "phase")
+		_ = unstructured.SetNestedField(obj.Object, started.Format(time.RFC3339), "status", "startTime")
 		return true, obj, nil
 	})
 	creator := NewSafeWorkloadCreator(dc, cl)
@@ -183,6 +186,11 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 	timeout, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout")
 	if timeout != 60 {
 		t.Fatalf("timeout=%d", timeout)
+	}
+	for _, action := range dc.Actions() {
+		if verb := action.GetVerb(); verb == "update" || verb == "patch" {
+			t.Fatalf("the create sends a %s, want the timeout on the created Workload", verb)
+		}
 	}
 	if obj.GetAnnotations()[identityAttestationAnnotation] != "eyJ.identity" || obj.GetAnnotations()[grantAttestationAnnotation] != "eyJ.test" {
 		t.Fatalf("annotations=%v", obj.GetAnnotations())

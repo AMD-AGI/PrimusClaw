@@ -2709,8 +2709,8 @@ async function provisionHands(
   const ttlSeconds = action.params.ttl_sec ?? DEFAULT_SANDBOX_TTL_SEC;
   // Business timeout = the sandbox's max RUNNING lifetime (seconds). It is
   // forwarded to SaFE, whose timeout is counted from Status.StartTime (written
-  // when the workload leaves Pending and starts running, not at dispatch), so it
-  // does NOT include the Pending/queue wait — that is bounded separately by
+  // the first time the workload is Running, not at dispatch), so it does NOT
+  // include the Pending/queue wait — that is bounded separately by
   // SANDBOX_PENDING_TIMEOUT_SECONDS in the poll loop. E2bSandboxProvider adds
   // the +3600s graceful-shutdown buffer on top. When undefined, the configured
   // default is the total lifetime and already includes any shutdown allowance.

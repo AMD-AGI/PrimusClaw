@@ -28,8 +28,7 @@ import (
 )
 
 const (
-	defaultTimeoutSec  int64 = 300
-	defaultPendingWait       = 15 * time.Minute
+	defaultPendingWait = 15 * time.Minute
 	// maxPendingTimeoutSec is the largest caller pending wait, one day.
 	maxPendingTimeoutSec int64 = 24 * 60 * 60
 	defaultListLimit           = 100
@@ -70,7 +69,7 @@ const avoidNodesMetadata = metadataPrefix + "avoid-nodes"
 const pendingTimeoutMetadata = metadataPrefix + "pending-timeout"
 
 // workspaceMetadata selects the SaFE workspace of an identity-key sandbox.
-const workspaceMetadata = metadataPrefix + "workspace"
+const workspaceMetadata = grant.WorkspaceMetadataKey
 
 // privilegedMetadata "true" requests a privileged sandbox for an identity-key create.
 const privilegedMetadata = metadataPrefix + "privileged"
@@ -109,8 +108,8 @@ const asyncMetadata = grant.AsyncMetadataKey
 
 // Workload priority range SaFE admits, and the priority of a template that sets none.
 const (
-	minWorkloadPriority     int64 = 0
-	maxWorkloadPriority     int64 = 2
+	minWorkloadPriority           = grant.MinWorkloadPriority
+	maxWorkloadPriority           = grant.MaxWorkloadPriority
 	defaultWorkloadPriority int64 = 1
 )
 
@@ -606,7 +605,8 @@ type resolvedTemplate struct {
 	Workspace string
 	// User marks a user template from the template API rather than the grant list.
 	User bool
-	// UID and Generation are those of the user template that was read.
+	// UID and Generation are those of the user template that was read, and of
+	// any other template whose size checkSize read.
 	UID        types.UID
 	Generation int64
 	// StorageOff marks a user template that sets workspaceStorage off.

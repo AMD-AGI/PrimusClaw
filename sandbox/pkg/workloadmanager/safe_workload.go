@@ -217,8 +217,8 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
 	}
-	if req.TemplateUID != "" && (ci.UID != req.TemplateUID || ci.Generation != req.TemplateGeneration) {
-		return nil, fmt.Errorf("%w: template %s changed after the create was admitted", e2b.ErrCreateRefused, req.TemplateID)
+	if err := checkTemplateVersion(ci, req); err != nil {
+		return nil, err
 	}
 	if req.DockerInPod && ci.Spec.Template != nil && ci.Spec.Template.EgressControl {
 		return nil, fmt.Errorf("%w: template %s has egress control, which Docker in Pod is not available with", e2b.ErrCreateRefused, req.TemplateID)
@@ -284,14 +284,6 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	if waitErr != nil {
 		return nil, waitErr
 	}
-	// The Workload timeout is measured from dispatch. Set it only after Running
-	// so the E2B lifetime starts once the sandbox is up.
-	if req.Timeout > 0 {
-		waitErr = c.AlignTimeout(ctx, name, req.Timeout, time.Now())
-		if waitErr != nil {
-			return nil, waitErr
-		}
-	}
 	result := &SandboxResult{
 		SandboxName:          name,
 		Namespace:            req.Workspace,
@@ -312,10 +304,17 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	return result, nil
 }
 
-// AlignTimeout stores the sandbox timeout on the Workload.
-// The sandbox timeout is a duration from now. The Workload timeout is a
-// duration from status.startTime, so the stored value is the time already
-// running plus the sandbox timeout.
+// StartTimeout stores the timeout of a create on the Workload of an adopted
+// sandbox. The Workload timeout is a duration from status.startTime, and so is
+// the timeout of a create: the stored value is the sandbox timeout.
+func (c *SafeWorkloadCreator) StartTimeout(ctx context.Context, name string, timeout time.Duration) error {
+	return c.AlignTimeout(ctx, name, timeout, time.Time{})
+}
+
+// AlignTimeout stores a sandbox timeout that counts from now on the Workload.
+// The Workload timeout is a duration from status.startTime, so the stored
+// value is the time already running plus the sandbox timeout. A zero now
+// stores the sandbox timeout.
 func (c *SafeWorkloadCreator) AlignTimeout(ctx context.Context, name string, timeout time.Duration, now time.Time) error {
 	if c == nil || c.dynamic == nil || name == "" {
 		return fmt.Errorf("safe workload client is not configured")
@@ -357,7 +356,12 @@ func workloadTimeoutSeconds(started, now time.Time, timeout time.Duration) int64
 }
 
 func workloadStartTime(obj *unstructured.Unstructured) time.Time {
-	raw, _, _ := unstructured.NestedString(obj.Object, "status", "startTime")
+	return workloadStatusTime(obj, "startTime")
+}
+
+// workloadStatusTime reads the time in status field of a Workload, zero when it has none.
+func workloadStatusTime(obj *unstructured.Unstructured, field string) time.Time {
+	raw, _, _ := unstructured.NestedString(obj.Object, "status", field)
 	if raw == "" {
 		return time.Time{}
 	}
@@ -394,6 +398,7 @@ func (c *SafeWorkloadCreator) Present(ctx context.Context, name string) (bool, e
 
 // Observe reports whether a sandbox Workload is running, still pending, finished, or gone.
 // A pending result carries status.queuePosition and the Workload status text.
+// Every result of a Workload that exists carries its times (see withWorkloadTimes).
 func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2b.CreateResult, string, error) {
 	if c == nil || c.dynamic == nil || !strings.HasPrefix(sandboxID, e2bSandboxPrefix) {
 		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
@@ -405,21 +410,27 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 	if err != nil {
 		return e2b.CreateResult{}, "", err
 	}
+	result, observed := c.observe(ctx, obj, sandboxID)
+	return withWorkloadTimes(result, obj), observed, nil
+}
+
+// observe is Observe for a Workload that exists, without its times.
+func (c *SafeWorkloadCreator) observe(ctx context.Context, obj *unstructured.Unstructured, sandboxID string) (e2b.CreateResult, string) {
 	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
 	if obj.GetDeletionTimestamp() != nil {
 		failure := pendingWorkloadError(fmt.Sprintf("workload %s is being deleted", sandboxID), phase, workloadFailureText(obj))
 		deleting := phase != "Failed" && phase != "Succeeded" && phase != "Stopped"
-		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj), Deleting: deleting}, e2b.WorkloadFinished, nil
+		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj), Deleting: deleting}, e2b.WorkloadFinished
 	}
 	switch phase {
 	case "Failed", "Succeeded", "Stopped":
-		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished, nil
+		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished
 	case "Running":
 		workspace, _, _ := unstructured.NestedString(obj.Object, "spec", "workspace")
 		cluster := obj.GetLabels()[safeClusterIDLabel]
 		if _, remote := c.remoteClusters[cluster]; remote && cluster != "" {
 			if !clusterPodsReady(obj) {
-				return pendingResult(obj, phase), e2b.WorkloadPending, nil
+				return pendingResult(obj, phase), e2b.WorkloadPending
 			}
 			return e2b.CreateResult{
 				SandboxName:    sandboxID,
@@ -430,11 +441,11 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 				PreferredNodes: workloadPreferredNodes(obj),
 				WorkloadPhase:  phase,
 				Pods:           workloadPods(obj),
-			}, e2b.WorkloadRunning, nil
+			}, e2b.WorkloadRunning
 		}
 		ip, node, ok := c.address(ctx, obj, workspace, sandboxID)
 		if !ok {
-			return pendingResult(obj, phase), e2b.WorkloadPending, nil
+			return pendingResult(obj, phase), e2b.WorkloadPending
 		}
 		return e2b.CreateResult{
 			SandboxName:    sandboxID,
@@ -446,10 +457,22 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 			PreferredNodes: workloadPreferredNodes(obj),
 			WorkloadPhase:  phase,
 			Pods:           workloadPods(obj),
-		}, e2b.WorkloadRunning, nil
+		}, e2b.WorkloadRunning
 	default:
-		return pendingResult(obj, phase), e2b.WorkloadPending, nil
+		return pendingResult(obj, phase), e2b.WorkloadPending
 	}
+}
+
+// withWorkloadTimes is result with the times of the Workload:
+// status.startTime, the deadline (the start time plus spec.timeout, when the
+// Workload has both) and status.endTime.
+func withWorkloadTimes(result e2b.CreateResult, obj *unstructured.Unstructured) e2b.CreateResult {
+	result.StartedAt = workloadStartTime(obj)
+	result.EndedAt = workloadStatusTime(obj, "endTime")
+	if seconds, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout"); seconds > 0 && !result.StartedAt.IsZero() {
+		result.TimeoutAt = result.StartedAt.Add(time.Duration(seconds) * time.Second)
+	}
+	return result
 }
 
 // pendingStatusLimit bounds the pending status text. It is larger than
@@ -1411,6 +1434,11 @@ func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha
 	}
 	if len(paths) > 0 {
 		spec["hostpath"] = paths
+	}
+	// SaFE counts the Workload timeout from status.startTime, the first time
+	// the Workload is Running, and so does the timeout of a create.
+	if req.Timeout > 0 {
+		spec["timeout"] = workloadTimeoutSeconds(time.Time{}, time.Time{}, req.Timeout)
 	}
 	// A grant template's hostPath volumes are read-only views of the
 	// workspace's storage, which the grant service accepts only with the

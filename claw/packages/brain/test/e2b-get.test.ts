@@ -18,6 +18,8 @@ const CASES: Array<[string, number, Record<string, unknown>, Record<string, unkn
   ["killed", 200, { state: "ended", endReason: "killed" }, { running: false, healthy: false, state: "absent" }],
   ["missing", 200, { state: "ended", endReason: "missing" }, { running: false, healthy: false, state: "absent" }],
   ["reclaimed", 200, { state: "ended", endReason: "reclaimed" }, { running: false, healthy: false, state: "absent" }],
+  ["expired", 200, { state: "ended", endReason: "expired" },
+    { running: false, healthy: false, state: "terminal", reason: "sandbox_timed_out" }],
   ["not found", 404, {}, { running: false, healthy: false, state: "absent" }],
   ["server error", 500, {}, { running: false, healthy: false, state: "unknown" }],
   ["finished", 200, { state: "ended", endReason: "workload_finished: workload sbx-1 phase Stopped: the workload has timed out" },

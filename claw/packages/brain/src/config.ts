@@ -1017,10 +1017,10 @@ export const SANDBOX_POLL_TIMEOUT_MS = envInt("SANDBOX_POLL_TIMEOUT_MS", 60 * 60
 // terminally with reason `sandbox_pending_timeout` (never retried) and the SaFE
 // workload is reaped. Measured ONLY while phase=Pending and the clock RESETS
 // whenever the workload leaves Pending, so a workload that is dispatched and
-// then re-queued starts a fresh window. Once dispatched, SaFE's own workload
-// timeout governs the rest of provisioning (image pull, container start) and the
-// run, so a sandbox that is already scheduled and pulling a large image is never
-// killed as "pending". Governs BOTH
+// then re-queued starts a fresh window. Once dispatched, SANDBOX_START_TIMEOUT_SECONDS
+// below bounds the rest of provisioning (image pull, container start) and SaFE's own
+// workload timeout the run, so a sandbox that is already scheduled and pulling a large
+// image is never killed as "pending". Governs BOTH
 // single-node (E2bSandboxProvider) and multi-node clusters. Independent of the
 // unreadable backstop above (which only fires when SaFE stops answering). Set to
 // 0 to queue forever. Stored in ms; configured in seconds like the sibling above.
@@ -1046,12 +1046,10 @@ export const SANDBOX_PENDING_TIMEOUT_MS = envInt("SANDBOX_PENDING_TIMEOUT_SECOND
 // SANDBOX_PENDING_TIMEOUT_SECONDS above; a timeout shorter than twice this keeps
 // half of it for the run. A request with no timeout waits on the ceiling above alone.
 //
-// Why the request bounds it: the queue is not free time for the run. SaFE starts a
-// sandbox's lifetime (the request's timeout plus an hour to stop in) when it
-// admits the workload, so a wait after admission comes out of the run's own time,
-// and a caller that gave the run a timeout gives up on it once that timeout has
-// passed, whether or not the sandbox ever started. Waiting longer than that buys a
-// sandbox nobody will use. Stored in seconds.
+// Why the request bounds it: the queue is not free time for the run. A caller that
+// gave the run a timeout gives up on it once that timeout has passed, whether or
+// not the sandbox ever started. Waiting longer than that buys a sandbox nobody
+// will use. Stored in seconds.
 export const SANDBOX_MIN_RUN_SECONDS = envInt("SANDBOX_MIN_RUN_SECONDS", 60 * 60, { min: 0 });
 
 // Maximum duration of a SINGLE continuous "dispatched but not ready" wait: the
