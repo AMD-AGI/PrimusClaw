@@ -1319,6 +1319,13 @@ describe("R10 which subagent's request is released", () => {
     }
   });
 
+  test("a workflow agent's is not released though its pane could show the dialog", async () => {
+    const r = rig();
+    await r.ask(req("npm test", SHOWN));
+    assert.deepEqual(r.replies, []);
+    assert.equal(r.audited.some((a) => a.event === "approval_released"), false);
+  });
+
   test("the same command of a second one is held: it has no dialog, so it stands in the way of nothing and no key answers it", async () => {
     const r = rig({ term: terminal(RM) });
     await r.ask(req(RM, AGENT));
@@ -1429,6 +1436,14 @@ describe("R11 a call's result in the agent's transcript ends the request", () =>
     assert.deepEqual(c.ends(), [[null, "terminal"]]);
   });
 
+  test("a call written long after this one asked is not this one's, also when its own is not in the record", async () => {
+    const c = conversation();
+    await c.ask(RM);
+    c.add(c.files.agent, use("t3", RM, Date.now() + 60_000), over("t3"));
+    await look(c);
+    assert.deepEqual(c.ends(), []);
+  });
+
   test("the same command asked twice: each result ends the request of its own call, in the order asked", async () => {
     const c = conversation();
     c.add(c.files.agent, use("t1", RM), use("t2", RM));
@@ -1448,11 +1463,12 @@ describe("R11 a call's result in the agent's transcript ends the request", () =>
     c.add(c.files.agent, use("t1", RM), use("t2", RM));
     await c.ask(RM);
     await c.ask(RM);
-    c.broker.settled({ ...result(RM, SHOWN), tool_use_id: "t1" });
-    c.add(c.files.agent, over("t1"));
+    // (the second call ran first: the event ends the request asked first, and the other is then the first call's)
+    c.broker.settled({ ...result(RM, SHOWN), tool_use_id: "t2" });
+    c.add(c.files.agent, over("t2"));
     await look(c);
     assert.equal(c.broker.size, 1);
-    c.add(c.files.agent, over("t2"));
+    c.add(c.files.agent, over("t1"));
     await look(c);
     assert.equal(c.broker.size, 0);
   });
