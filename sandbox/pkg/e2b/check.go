@@ -570,6 +570,7 @@ var reservedMetadataKeys = map[string]struct{}{
 	"owner-user-id":      {},
 	"cluster-kind":       {},
 	"ssh-key-sealed":     {},
+	"egress-policy":      {},
 }
 
 // checkCallerMetadata refuses md with 403 metadata_reserved when it sets a
@@ -613,6 +614,8 @@ type resolvedTemplate struct {
 	StorageOff bool
 	// HostPaths marks a user template with a hostPath volume.
 	HostPaths bool
+	// EgressControl marks a user template that sets egressControl.
+	EgressControl bool
 	// MountPaths are the paths a user template mounts into the sandbox.
 	MountPaths []string
 	// Overrides is what a create may replace; nil allows nothing.

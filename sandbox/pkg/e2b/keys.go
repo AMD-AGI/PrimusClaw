@@ -22,7 +22,8 @@ type KeyBody struct {
 	Name string `json:"name,omitempty"`
 	// Workspace is the only workspace the key creates sandboxes in.
 	Workspace string `json:"workspace"`
-	// EgressPolicy limits network writes to llm-only when specified.
+	// EgressPolicy, when specified, is llm-only: every sandbox of the key is switched to it
+	// before it runs, and the key sets no other policy.
 	EgressPolicy string `json:"egressPolicy,omitempty"`
 	// TTLSeconds is the lifetime of the key; 0 is one day, or the max sandbox lifetime of the
 	// account plus one hour when that is longer.
@@ -327,7 +328,8 @@ func keyResponse(view grant.SandboxKeyView) KeyResponse {
 
 // keyTarget resolves the template and workspace of a create with a sandbox key:
 // a user template the issuing account may use, with workspaceStorage off and
-// without hostPath volumes, in the workspace of the key.
+// without hostPath volumes, in the workspace of the key. A key with an egress
+// policy needs a template with egressControl.
 func (s *Service) keyTarget(ctx context.Context, who caller, snap grant.Snapshot, body CreateBody) (resolvedTemplate, string, error) {
 	if body.TemplateID == "" {
 		return resolvedTemplate{}, "", grant.Op(http.StatusBadRequest, "invalid_sandbox", "templateID is required")
@@ -339,6 +341,15 @@ func (s *Service) keyTarget(ctx context.Context, who caller, snap grant.Snapshot
 	if !tpl.StorageOff || tpl.HostPaths {
 		return resolvedTemplate{}, "", grant.Op(http.StatusForbidden, "template_not_allowed",
 			"a sandbox key runs a user template with workspaceStorage off and without hostPath volumes; "+tpl.ID+" is not one")
+	}
+	if who.key.EgressPolicy != "" {
+		if s.egress == nil || !s.egress.SwitchesTo(who.key.EgressPolicy) {
+			return resolvedTemplate{}, "", grant.Op(http.StatusNotImplemented, "egress_unavailable", "egress control is not configured for "+who.key.EgressPolicy)
+		}
+		if !tpl.EgressControl {
+			return resolvedTemplate{}, "", grant.Op(http.StatusForbidden, "template_not_allowed",
+				"a sandbox key issued with egressPolicy runs a user template with egressControl; "+tpl.ID+" is not one")
+		}
 	}
 	if err := checkEnv(tpl.AcceptedEnvs, body.EnvVars); err != nil {
 		return resolvedTemplate{}, "", err

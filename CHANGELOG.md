@@ -160,9 +160,12 @@ release version, and its `appVersion` stays `latest`.
   A create that sets no GPU count is charged the count of the user template. A create on a user template returns
   `422 sandbox_refused` when the template was replaced or its spec changed by the time its Workload is created.
   The `CodeInterpreter` CRD gains `spec.overrides`: apply `sandbox/deploy/crds/runtime/` before the new control plane.
-- Agent Sandbox: `POST /ext/v1/keys` takes an optional `egressPolicy: "llm-only"`. A sandbox key with it reads the egress policy
-  of its sandboxes and sets `llm-only`; setting `default` returns `403 egress_policy_not_allowed`. It does not set the policy a
-  sandbox starts with, and a key without it sets either policy as before. The `SandboxGrant` CRD gains
+- Agent Sandbox: `POST /ext/v1/keys` takes an optional `egressPolicy: "llm-only"`. Every sandbox of a sandbox key
+  with it is switched to `llm-only` before it can be reached, and the key cannot set `default`
+  (`403 egress_policy_not_allowed`). A create with such a key needs a template with `egressControl: true`
+  (`403 template_not_allowed`) and fails when the sandbox cannot restrict its egress (`409 egress_unsupported`) or does not
+  confirm the policy (`503 sandbox_unavailable`), and is refused where no LLM hosts are configured (`501 egress_unavailable`). The create metadata key `agent-sandbox.io/egress-policy` is reserved. A key
+  without `egressPolicy` sets either policy as before. The `SandboxGrant` CRD gains
   `spec.sandboxKey.egressPolicy`: apply `sandbox/deploy/crds/runtime/` and roll out every control-plane replica before issuing
   such a key. A key whose record does not store the field is not issued (`500 grant_status_failed`, with
   `egress_policy_not_stored` in the message), and a replica of an earlier version does not enforce it. The record repeats the

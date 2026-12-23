@@ -42,6 +42,8 @@ type UserTemplate struct {
 	StorageOff bool
 	// HostPaths reports a template with a hostPath volume.
 	HostPaths bool
+	// EgressControl reports a template whose sandboxes can restrict their egress.
+	EgressControl bool
 	// MountPaths are the paths the template mounts into the sandbox: its
 	// volume mounts and its layers.
 	MountPaths []string
@@ -156,6 +158,7 @@ func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, 
 		Overrides:  ci.Spec.Overrides.DeepCopy(),
 	}
 	if ci.Spec.Template != nil {
+		out.EgressControl = ci.Spec.Template.EgressControl
 		for _, vol := range ci.Spec.Template.Volumes {
 			out.HostPaths = out.HostPaths || vol.HostPath != nil
 		}
