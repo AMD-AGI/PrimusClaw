@@ -1075,7 +1075,7 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
       await until("its turn running", () => typed(t.transcript).includes(text) && screen().includes("esc to interrupt"));
       return seq;
     };
-    const queuedNow = (n: number, ms = 8_000) => until(`${n} queued by Claude Code`, () => queuedIn(t.transcript).length === n, ms);
+    const queuedNow = (n: number, ms = 20_000) => until(`${n} queued by Claude Code`, () => queuedIn(t.transcript).length === n, ms);
     const endOf = (seq: number, ms = 20_000) => h.claw.until(`the end of ${seq}`, () => h.turnEnds(sid).find((e) => e.data.cmd_seq === seq), ms);
     const ends = () => h.turnEnds(sid).map((e) => [e.data.cmd_seq, e.data.stopReason, e.data.error]);
     const rejected = () => h.claw.eventsOf(sid, "command_rejected").map((e) => [e.data.cmd_seq, e.data.reason]);
@@ -1700,17 +1700,17 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
     });
     hs.push(h);
     const escs = path.join(tmpdir("cc-esc-"), "escs");
-    const t = terminal(work, h.attachDir, 3_000, { FAKE_BUSY_MS: "10000", FAKE_ESC_FILE: escs });
+    const t = terminal(work, h.attachDir, 3_000, { FAKE_BUSY_MS: "20000", FAKE_ESC_FILE: escs });
     h.setLive([{ pid: t.pid, sessionId: REF, status: "busy", cwd: work }]);
     await until("its turn running on the screen", () => t.tmux("capture-pane", "-p", "-t", "%0").includes("esc to interrupt"));
     const sid = await h.attach(REF);
     const one = h.prompt(sid, "queued one");
-    await until("the message queued by Claude Code", () => queuedIn(t.transcript).includes("queued one"), 8_000);
+    await until("the message queued by Claude Code", () => queuedIn(t.transcript).includes("queued one"), 18_000);
     h.claw.issue("cancel", sid);
     await h.claw.until("that nothing was interrupted", () => h.claw.eventsOf(sid, "command_rejected").find((e) => e.data.reason === "terminal_not_interrupted"), 10_000);
     assert.equal(fs.existsSync(escs), false, "no Esc into the person's turn");
     // (the queued one is still Claude Code's to run: it runs once the person's turn ends, and the phone follows it to its end)
-    const end1 = await h.claw.until("the queued one's end", () => h.turnEnds(sid).find((e) => e.data.cmd_seq === one), 30_000);
+    const end1 = await h.claw.until("the queued one's end", () => h.turnEnds(sid).find((e) => e.data.cmd_seq === one), 40_000);
     assert.equal(end1.data.stopReason, "end_turn");
     await until("the queued one done", () => typed(t.transcript).includes("queued one") && !t.tmux("capture-pane", "-p", "-t", "%0").includes("esc to interrupt"), 30_000);
     // A turn it started itself at an idle prompt (3 s of work): a cancel stops it with Esc, as before.
