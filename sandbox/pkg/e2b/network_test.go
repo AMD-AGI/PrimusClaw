@@ -6,14 +6,17 @@ package e2b
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
@@ -23,15 +26,59 @@ import (
 type fakeSwitcher struct {
 	sets []string
 	err  error
+	// failures is how many switches answer err before they succeed; 0 with err set fails every one.
+	failures int
+	// applied is the mode of each sandbox that was switched.
+	applied map[string]string
+	// onSet runs at the start of every switch.
+	onSet func(id string)
 }
 
 func (f *fakeSwitcher) QueryEgress(_ context.Context, id string) (EgressState, error) {
+	if mode := f.applied[id]; mode != "" {
+		return EgressState{Policy: mode, Version: 2, Supported: true}, f.err
+	}
 	return EgressState{Policy: EgressDefault, Version: 1, Supported: true}, f.err
 }
 
 func (f *fakeSwitcher) SetEgress(_ context.Context, id, mode string) (EgressState, error) {
+	if f.onSet != nil {
+		f.onSet(id)
+	}
 	f.sets = append(f.sets, id+"="+mode)
-	return EgressState{Policy: mode, Version: 2, Supported: true}, f.err
+	if f.err != nil {
+		err := f.err
+		if f.failures > 0 {
+			if f.failures--; f.failures == 0 {
+				f.err = nil
+			}
+		}
+		return EgressState{}, err
+	}
+	if f.applied == nil {
+		f.applied = map[string]string{}
+	}
+	f.applied[id] = mode
+	return EgressState{Policy: mode, Version: 2, Supported: true}, nil
+}
+
+// egressPlane is keyPlane with sw as its egress switcher and the template
+// llm-tpl of u-2 for lab, which has storage off and egressControl.
+func egressPlane(t *testing.T, sw EgressSwitcher) (*Service, *fakeRunner, client.Client) {
+	t.Helper()
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	plane.egress = sw
+	plane.egressWait, plane.egressPoll = 100*time.Millisecond, time.Millisecond
+	putStorageTemplate(t, cl, "llm-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+	var tpl runtimev1alpha1.CodeInterpreter
+	if err := cl.Get(context.Background(), types.NamespacedName{Name: "llm-tpl", Namespace: "agent-sandbox-system"}, &tpl); err != nil {
+		t.Fatal(err)
+	}
+	tpl.Spec.Template.EgressControl = true
+	if err := cl.Update(context.Background(), &tpl); err != nil {
+		t.Fatal(err)
+	}
+	return plane, runner, cl
 }
 
 // networkRig serves the E2B routes with one running sandbox owned by the
@@ -97,13 +144,12 @@ func TestSandboxKeyEgressPolicyRefusesDefault(t *testing.T) {
 		body, policy string
 		sets         []string
 	}{
-		"llm-only":    {body: `{"workspace":"lab","egressPolicy":"llm-only"}`, policy: EgressLLMOnly, sets: []string{EgressLLMOnly}},
+		"llm-only":    {body: `{"workspace":"lab","egressPolicy":"llm-only"}`, policy: EgressLLMOnly, sets: []string{EgressLLMOnly, EgressLLMOnly}},
 		"not limited": {body: `{"workspace":"lab"}`, sets: []string{EgressLLMOnly, EgressDefault}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sw := &fakeSwitcher{}
-			plane, _, _, _, _ := keyPlane(t, nil)
-			plane.egress = sw
+			plane, _, _ := egressPlane(t, sw)
 			r := gin.New()
 			NewHandler(plane).Mount(r)
 			do := func(method, path, key, body string) *httptest.ResponseRecorder {
@@ -124,7 +170,7 @@ func TestSandboxKeyEgressPolicyRefusesDefault(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil || len(listed) != 1 || listed[0].EgressPolicy != tc.policy {
 				t.Fatalf("list=%d %s (%v), want egressPolicy %q", w.Code, w.Body.String(), err, tc.policy)
 			}
-			sandbox, _, err := plane.Create(context.Background(), key.Key, CreateBody{TemplateID: "off-tpl"})
+			sandbox, _, err := plane.Create(context.Background(), key.Key, CreateBody{TemplateID: "llm-tpl"})
 			if err != nil {
 				t.Fatalf("create: %v", err)
 			}
@@ -159,10 +205,9 @@ func TestSandboxKeyEgressPolicyRefusesDefault(t *testing.T) {
 func TestSandboxKeyEgressPolicyOutlivesItsField(t *testing.T) {
 	ctx := context.Background()
 	sw := &fakeSwitcher{}
-	plane, _, cl, _, _ := keyPlane(t, nil)
-	plane.egress = sw
+	plane, _, cl := egressPlane(t, sw)
 	key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
-	sandbox, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	sandbox, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -186,8 +231,8 @@ func TestSandboxKeyEgressPolicyOutlivesItsField(t *testing.T) {
 	prune(func(spec *runtimev1alpha1.SandboxGrantSpec) { spec.SandboxKey = nil })
 	_, err = plane.SetNetwork(ctx, key.Key, sandbox.SandboxID, EgressDefault)
 	wantOp(t, err, http.StatusForbidden, "egress_policy_not_allowed")
-	if len(sw.sets) != 0 {
-		t.Fatalf("sets=%v, want none", sw.sets)
+	if want := []string{sandbox.SandboxID + "=" + EgressLLMOnly}; !slices.Equal(sw.sets, want) {
+		t.Fatalf("sets=%v, want %v, the one of the create", sw.sets, want)
 	}
 	if _, err := plane.SetNetwork(ctx, key.Key, sandbox.SandboxID, EgressLLMOnly); err != nil {
 		t.Fatalf("set llm-only: %v", err)
@@ -199,17 +244,17 @@ func TestSandboxKeyEgressPolicyOutlivesItsField(t *testing.T) {
 // creates no sandbox on a public template with storage off.
 func TestSandboxKeyCreateAfterItsLimitsAreDropped(t *testing.T) {
 	ctx := context.Background()
-	plane, runner, cl, _, _ := keyPlane(t, nil)
+	plane, runner, cl := egressPlane(t, &fakeSwitcher{})
 	key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
 	var tpl runtimev1alpha1.CodeInterpreter
-	if err := cl.Get(ctx, types.NamespacedName{Name: "off-tpl", Namespace: "agent-sandbox-system"}, &tpl); err != nil {
+	if err := cl.Get(ctx, types.NamespacedName{Name: "llm-tpl", Namespace: "agent-sandbox-system"}, &tpl); err != nil {
 		t.Fatal(err)
 	}
 	tpl.Labels[grant.TemplatePublicLabel] = "true"
 	if err := cl.Update(ctx, &tpl); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"}); err != nil {
+	if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl"}); err != nil {
 		t.Fatalf("create with the limits of the key: %v", err)
 	}
 	var g runtimev1alpha1.SandboxGrant
@@ -220,7 +265,7 @@ func TestSandboxKeyCreateAfterItsLimitsAreDropped(t *testing.T) {
 	if err := cl.Update(ctx, &g); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl"})
 	wantOp(t, err, http.StatusForbidden, "template_not_allowed")
 	if len(runner.created) != 1 {
 		t.Fatalf("sandboxes created = %d, want 1", len(runner.created))
@@ -242,5 +287,174 @@ func TestNetworkSwitchErrors(t *testing.T) {
 		if w := do(http.MethodPut, keys["measurement"], `{"policy":"llm-only"}`); w.Code != tc.want {
 			t.Errorf("switcher %T: status=%d want %d %s", tc.sw, w.Code, tc.want, w.Body.String())
 		}
+	}
+}
+
+// TestSandboxKeyEgressPolicyAppliesBeforeTheSandboxRuns checks that a sandbox
+// of a key issued with egressPolicy llm-only is switched while it is pending,
+// that its access token, which an async create answers at once, reaches it only
+// once it is switched, and that a sandbox of a key without it is not switched.
+func TestSandboxKeyEgressPolicyAppliesBeforeTheSandboxRuns(t *testing.T) {
+	ctx := context.Background()
+	switching, release := make(chan struct{}), make(chan struct{})
+	sw := &fakeSwitcher{onSet: func(string) { close(switching); <-release }}
+	plane, _, cl := egressPlane(t, sw)
+	key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
+	created, status, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl", Metadata: map[string]string{grant.AsyncMetadataKey: "true"}})
+	if err != nil || status != http.StatusAccepted {
+		t.Fatalf("create = %d, %v", status, err)
+	}
+	select {
+	case <-switching:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sandbox was not switched")
+	}
+	if ref := keySandbox(t, cl); ref.State != runtimev1alpha1.SandboxPending {
+		t.Fatalf("state while the policy is applied = %q, want pending", ref.State)
+	}
+	_, err = plane.grants.LookupAccess(ctx, created.SandboxID, created.EnvdAccessToken)
+	wantOp(t, err, http.StatusBadGateway, "sandbox_unavailable")
+	placed, _ := plane.placements.Load(created.SandboxID)
+	close(release)
+	<-placed.(placement).done
+	if ref := keySandbox(t, cl); ref.State != runtimev1alpha1.SandboxRunning || sw.applied[created.SandboxID] != EgressLLMOnly {
+		t.Fatalf("state = %q, applied = %v, want running with llm-only", ref.State, sw.applied)
+	}
+	if _, err := plane.grants.LookupAccess(ctx, created.SandboxID, created.EnvdAccessToken); err != nil {
+		t.Fatalf("access once the policy is applied: %v", err)
+	}
+
+	open := issueKey(t, plane, KeyBody{})
+	other, _, err := plane.Create(ctx, open.Key, CreateBody{TemplateID: "llm-tpl"})
+	if err != nil || len(sw.sets) != 1 {
+		t.Fatalf("create with a key without egressPolicy: %v, sets = %v", err, sw.sets)
+	}
+	if got := other.Metadata[grant.EgressMetadataKey]; got != "" {
+		t.Fatalf("a sandbox of a key without egressPolicy carries %q", got)
+	}
+}
+
+// TestSandboxKeyEgressPolicyThatIsNotApplied checks a create whose sandbox does
+// not take the egress policy of its key: one that cannot restrict its egress is
+// 409 at once, one that does not answer is asked again and is 503 when it never
+// does, and a refused sandbox is ended with its Workload deleted.
+func TestSandboxKeyEgressPolicyThatIsNotApplied(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sw     *fakeSwitcher
+		status int
+		reason string
+		sets   func(int) bool
+	}{
+		"unsupported":       {&fakeSwitcher{err: ErrEgressUnsupported}, http.StatusConflict, "egress_unsupported", func(n int) bool { return n == 1 }},
+		"never answers":     {&fakeSwitcher{err: ErrEgressUnavailable}, http.StatusServiceUnavailable, "sandbox_unavailable", func(n int) bool { return n > 1 }},
+		"another error":     {&fakeSwitcher{err: errors.New("update refused")}, http.StatusInternalServerError, "sandbox_create_failed", func(n int) bool { return n == 1 }},
+		"answers the third": {&fakeSwitcher{err: ErrEgressUnavailable, failures: 2}, 0, "", func(n int) bool { return n == 3 }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plane, runner, cl := egressPlane(t, tc.sw)
+			key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
+			_, _, err := plane.Create(context.Background(), key.Key, CreateBody{TemplateID: "llm-tpl"})
+			if !tc.sets(len(tc.sw.sets)) {
+				t.Fatalf("switches = %v", tc.sw.sets)
+			}
+			ref := keySandbox(t, cl)
+			if tc.status == 0 {
+				if err != nil || ref.State != runtimev1alpha1.SandboxRunning || len(runner.deleted) != 0 {
+					t.Fatalf("create = %v, state %q, deleted %v, want a running sandbox", err, ref.State, runner.deleted)
+				}
+				return
+			}
+			wantOp(t, err, tc.status, tc.reason)
+			if ref.State != runtimev1alpha1.SandboxEnded || !strings.Contains(ref.EndReason, tc.reason) || !slices.Contains(runner.deleted, ref.ID) {
+				t.Fatalf("state %q, reason %q, deleted %v, want an ended and deleted sandbox", ref.State, ref.EndReason, runner.deleted)
+			}
+		})
+	}
+}
+
+// TestSandboxKeyEgressPolicyNeedsEgressControl checks that a key issued with
+// egressPolicy places nothing on a template without egressControl, nor on a
+// control plane without egress control, and that a caller cannot set the
+// metadata key of the policy.
+func TestSandboxKeyEgressPolicyNeedsEgressControl(t *testing.T) {
+	ctx := context.Background()
+	plane, runner, _ := egressPlane(t, &fakeSwitcher{})
+	key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
+	_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl"})
+	wantOp(t, err, http.StatusForbidden, "template_not_allowed")
+	_, _, err = plane.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl", Metadata: map[string]string{grant.EgressMetadataKey: EgressDefault}})
+	wantOp(t, err, http.StatusForbidden, "metadata_reserved")
+	plane.egress = nil
+	_, _, err = plane.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl"})
+	wantOp(t, err, http.StatusNotImplemented, "egress_unavailable")
+	if len(runner.created) != 0 {
+		t.Fatalf("refused creates placed %d sandboxes", len(runner.created))
+	}
+}
+
+// TestSandboxKeyEgressPolicyAppliesWithoutItsField checks that a sandbox is
+// switched when only the annotation of the key record holds the egress policy.
+func TestSandboxKeyEgressPolicyAppliesWithoutItsField(t *testing.T) {
+	ctx := context.Background()
+	sw := &fakeSwitcher{}
+	plane, _, cl := egressPlane(t, sw)
+	key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
+	var g runtimev1alpha1.SandboxGrant
+	if err := cl.Get(ctx, types.NamespacedName{Name: key.ID, Namespace: "agent-sandbox-system"}, &g); err != nil {
+		t.Fatal(err)
+	}
+	g.Spec.SandboxKey.EgressPolicy = ""
+	if err := cl.Update(ctx, &g); err != nil {
+		t.Fatal(err)
+	}
+	created, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl"})
+	if err != nil || sw.applied[created.SandboxID] != EgressLLMOnly {
+		t.Fatalf("create = %v, applied = %v, want llm-only", err, sw.applied)
+	}
+}
+
+// TestAdoptedSandboxTakesItsEgressPolicy checks that a pending sandbox adopted
+// after a control-plane restart is marked running only once it took the egress
+// policy of its key, that it stays pending while it does not answer, and that
+// one that cannot restrict its egress is ended.
+func TestAdoptedSandboxTakesItsEgressPolicy(t *testing.T) {
+	ctx := context.Background()
+	for name, last := range map[string]error{"applied": nil, "unsupported": ErrEgressUnsupported} {
+		t.Run(name, func(t *testing.T) {
+			sw := &fakeSwitcher{err: ErrEgressUnavailable}
+			plane, runner, cl := egressPlane(t, sw)
+			runner.started, runner.hold = make(chan struct{}), make(chan struct{})
+			key := issueKey(t, plane, KeyBody{EgressPolicy: EgressLLMOnly})
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "llm-tpl"})
+				done <- err
+			}()
+			awaitStarted(t, runner.started, done)
+			defer func() { close(runner.hold); <-done }()
+			runner.observed = WorkloadRunning
+
+			if err := plane.PromotePending(ctx, key.ID, keySandbox(t, cl)); err != nil {
+				t.Fatal(err)
+			}
+			ref := keySandbox(t, cl)
+			if ref.State != runtimev1alpha1.SandboxPending || len(sw.sets) != 1 {
+				t.Fatalf("state = %q after %d switches, want pending after one", ref.State, len(sw.sets))
+			}
+			sw.err = last
+			if err := plane.PromotePending(ctx, key.ID, ref); err != nil {
+				t.Fatal(err)
+			}
+			ref = keySandbox(t, cl)
+			if last == nil {
+				if ref.State != runtimev1alpha1.SandboxRunning || sw.applied[ref.ID] != EgressLLMOnly {
+					t.Fatalf("state = %q, applied = %v, want running with llm-only", ref.State, sw.applied)
+				}
+				return
+			}
+			if ref.State != runtimev1alpha1.SandboxEnded || !slices.Contains(runner.deleted, ref.ID) {
+				t.Fatalf("state = %q, deleted = %v, want an ended and deleted sandbox", ref.State, runner.deleted)
+			}
+		})
 	}
 }

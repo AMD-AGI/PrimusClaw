@@ -27,6 +27,7 @@ import (
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
+	log "sigs.k8s.io/agent-sandbox/pkg/logx"
 )
 
 // sandboxDiskDefaultMB is the workload's 50Gi ephemeral storage, in MiB.
@@ -78,6 +79,9 @@ type Service struct {
 	placementRenew, placementLease time.Duration
 	// egress switches the egress policy of a running sandbox; nil disables it.
 	egress EgressSwitcher
+	// egressWait is how long a create waits for its sandbox to confirm its egress policy and
+	// egressPoll how often it asks; zero is defaultEgressWait and defaultEgressPoll.
+	egressWait, egressPoll time.Duration
 	// metrics reads the resource samples of a running sandbox; nil answers an empty series.
 	metrics MetricsReader
 }
@@ -320,18 +324,19 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 		return resolvedTemplate{}, grant.TemplateNotFound(id)
 	}
 	return resolvedTemplate{
-		ID:         ut.Name,
-		Alias:      ut.Name,
-		GPUs:       ut.GPUs,
-		Pending:    defaultPendingWait,
-		Workspace:  ut.Workspace,
-		User:       true,
-		UID:        ut.UID,
-		Generation: ut.Generation,
-		StorageOff: ut.StorageOff,
-		HostPaths:  ut.HostPaths,
-		MountPaths: ut.MountPaths,
-		Overrides:  ut.Overrides,
+		ID:            ut.Name,
+		Alias:         ut.Name,
+		GPUs:          ut.GPUs,
+		Pending:       defaultPendingWait,
+		Workspace:     ut.Workspace,
+		User:          true,
+		UID:           ut.UID,
+		Generation:    ut.Generation,
+		StorageOff:    ut.StorageOff,
+		HostPaths:     ut.HostPaths,
+		MountPaths:    ut.MountPaths,
+		Overrides:     ut.Overrides,
+		EgressControl: ut.EgressControl,
 	}, nil
 }
 
@@ -394,9 +399,14 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		return SandboxResponse{}, 0, err
 	}
 	// A create takes the limits of the spec only: a record without them is no sandbox key here.
+	// The egress policy is the one lookup read, which the record also keeps outside the spec.
+	limits := who.key
 	who.key = snap.SandboxKey
 	if who.key != nil {
 		who.userID = snap.UserID
+		if limits != nil {
+			who.key.EgressPolicy = limits.EgressPolicy
+		}
 	}
 	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)
 	if err != nil {
@@ -484,6 +494,8 @@ type createPlan struct {
 	// when the caller holds the privileged verb the Docker daemon takes.
 	docker     bool
 	dockerAuth bool
+	// egress is the egress policy applied before the sandbox runs; empty applies none.
+	egress     string
 	cluster    *ClusterPlan
 	overrides  overrideValues
 	extras     workloadExtras
@@ -559,6 +571,9 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 	var err error
 	if plan.tpl, plan.workspace, err = s.createTarget(ctx, who, snap, body); err != nil {
 		return deny(err)
+	}
+	if who.key != nil {
+		plan.egress = who.key.EgressPolicy
 	}
 	plan.extras = sealedExtras(plan.tpl, parseWorkloadExtras(body.Metadata, s.labelKeyPrefixes, who.owner))
 	plan.privileged = body.wantsPrivileged()
@@ -737,8 +752,8 @@ func sizeOf(base corev1.ResourceList, cpu, memory, storage string) corev1.Resour
 	return base
 }
 
-// createKeys copies the caller metadata and adds the mounts of the create, the
-// signing key of a sealed template and the cluster kind and sealed SSH key of a cluster.
+// createKeys copies the caller metadata and adds the mounts and the egress policy of the create,
+// the signing key of a sealed template and the cluster kind and sealed SSH key of a cluster.
 func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata map[string]string) (createKeys, error) {
 	out := createKeys{metadata: make(map[string]string, len(callerMetadata)+1)}
 	for key, value := range callerMetadata {
@@ -746,6 +761,9 @@ func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata m
 	}
 	if len(plan.mounts) > 0 {
 		out.metadata[mountsMetadata] = formatMounts(plan.mounts)
+	}
+	if plan.egress != "" {
+		out.metadata[grant.EgressMetadataKey] = plan.egress
 	}
 	if plan.tpl.Sealed {
 		publicKey, key, err := newSigningIdentity()
@@ -793,6 +811,7 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		Attestation:           snap.Attestation,
 		OwnerKey:              who.owner || who.key != nil,
 		SandboxKey:            who.key != nil,
+		EgressPolicy:          p.egress,
 		SubjectKey:            p.subjectKey,
 		Env:                   env,
 		SigningKeyPEM:         keys.signingKeyPEM,
@@ -983,7 +1002,8 @@ func (s *Service) startAsync(ctx context.Context, grantID, sandboxID string, pen
 // placement that fails releases the hold once the runner returned; one that
 // keepPlacement cancelled deletes its Workload first and, unless it is past
 // its deadline, fails with the error of keepPlacement. A placement that
-// succeeds leaves the hold to MarkRunning.
+// succeeds leaves the hold to MarkRunning. A sandbox with an egress policy is
+// placed once it confirmed the policy; one that does not is deleted and ended.
 func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending time.Duration, req CreateRequest) (result CreateResult, err error) {
 	if s.runner == nil {
 		_ = s.grants.EndSandbox(context.WithoutCancel(ctx), grantID, sandboxID, "create_failed")
@@ -1058,6 +1078,12 @@ func (s *Service) place(ctx context.Context, grantID, sandboxID string, pending 
 	if timedOut {
 		_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
 		failed := pendingTimeoutError(pending, "")
+		_ = s.grants.FailSandbox(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error())
+		return CreateResult{}, failed
+	}
+	if err := s.confirmEgress(runCtx, sandboxID, req.EgressPolicy); err != nil {
+		_ = s.runner.Delete(context.WithoutCancel(ctx), sandboxID)
+		failed := egressCreateError(err)
 		_ = s.grants.FailSandbox(context.WithoutCancel(ctx), grantID, sandboxID, failed.Error())
 		return CreateResult{}, failed
 	}
@@ -1310,6 +1336,8 @@ func (s *Service) followWorkload(ctx context.Context, grantID string, ref runtim
 }
 
 // adoptPending marks a pending sandbox running, or ended when its Workload has finished.
+// A sandbox with an egress policy is marked running once it confirmed the policy: it is asked
+// once and stays pending without an answer, and one that cannot restrict its egress is ended.
 // The second result is true when the grant record was updated.
 func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev1alpha1.GrantSandboxRef) (runtimev1alpha1.GrantSandboxRef, bool, error) {
 	observer, ok := s.runner.(WorkloadObserver)
@@ -1333,6 +1361,15 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 		if err := adopter.Adopt(context.WithoutCancel(ctx), ref.ID, result, timeout); err != nil {
 			return ref, false, err
 		}
+	}
+	if err := s.switchEgress(ctx, ref.ID, ref.Metadata[grant.EgressMetadataKey]); errors.Is(err, ErrEgressUnsupported) {
+		result.Failure = egressCreateError(err).Detail
+		next, done, failErr := s.failAdopted(ctx, grantID, ref, result)
+		_ = s.runner.Delete(context.WithoutCancel(ctx), ref.ID)
+		return next, done, failErr
+	} else if err != nil {
+		log.Warn("pending sandbox egress policy not applied", "sandboxId", ref.ID, "grantId", grantID, "error", err)
+		return ref, false, nil
 	}
 	// The times are read after the adoption, which sets the timeout of the Workload.
 	seen := s.observeWorkload(ctx, ref.ID)

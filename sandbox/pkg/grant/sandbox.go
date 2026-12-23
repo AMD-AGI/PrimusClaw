@@ -663,7 +663,9 @@ func (s *Service) ListRoleSandboxes(ctx context.Context, grantID, role string) (
 
 // LookupAccess matches a sandbox id and access token.
 // An unknown id is 404. An ended sandbox is 502 so the E2B SDK can see
-// "was not found". A live sandbox with a different token is 401.
+// "was not found". A live sandbox with a different token is 401. A pending
+// sandbox with an egress policy (EgressMetadataKey) is 502 sandbox_unavailable:
+// it is reached only once the policy is applied.
 func (s *Service) LookupAccess(ctx context.Context, sandboxID, token string) (runtimev1alpha1.GrantSandboxRef, error) {
 	if sandboxID == "" || token == "" {
 		return runtimev1alpha1.GrantSandboxRef{}, opErr(http.StatusUnauthorized, "invalid_token", "access token is required")
@@ -688,6 +690,9 @@ func (s *Service) LookupAccess(ctx context.Context, sandboxID, token string) (ru
 			}
 			if err := usable(&list[i], s.now()); err != nil {
 				return runtimev1alpha1.GrantSandboxRef{}, err
+			}
+			if ref.State == runtimev1alpha1.SandboxPending && ref.Metadata[EgressMetadataKey] != "" {
+				return runtimev1alpha1.GrantSandboxRef{}, opErr(http.StatusBadGateway, "sandbox_unavailable", "the sandbox is not running yet")
 			}
 			return ref, nil
 		}
@@ -845,6 +850,10 @@ func endOne(g *runtimev1alpha1.SandboxGrant, sandboxID, reason string, now time.
 // AsyncMetadataKey is the sandbox metadata key whose value "true" marks a
 // create that returned before the sandbox was running.
 const AsyncMetadataKey = "agent-sandbox.io/async"
+
+// EgressMetadataKey is the sandbox metadata key that holds the egress policy
+// the control plane applies before it marks the sandbox running.
+const EgressMetadataKey = "agent-sandbox.io/egress-policy"
 
 // endedMetadata is the metadata an ended ref keeps: only AsyncMetadataKey
 // when it is "true", else nil.

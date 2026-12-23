@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -51,6 +52,66 @@ func (s *Service) SetNetwork(ctx context.Context, apiKey, sandboxID, policy stri
 	log.Info("sandbox egress policy changed", "sandboxId", sandboxID, "policy", state.Policy,
 		"version", state.Version, "grantId", who.grantID, "userId", who.userID, "admin", who.owner && who.admin)
 	return state, nil
+}
+
+const (
+	// defaultEgressWait is how long a create waits for its sandbox to confirm its egress policy.
+	defaultEgressWait = 30 * time.Second
+	// defaultEgressPoll is how often a create asks a sandbox that does not answer.
+	defaultEgressPoll = time.Second
+)
+
+// switchEgress switches a sandbox that is not marked running yet to policy, unless the sandbox
+// reports it applied already. An empty policy switches nothing.
+func (s *Service) switchEgress(ctx context.Context, sandboxID, policy string) error {
+	if policy == "" {
+		return nil
+	}
+	if s.egress == nil {
+		return ErrEgressUnsupported
+	}
+	if state, err := s.egress.QueryEgress(ctx, sandboxID); err == nil && state.Policy == policy {
+		return nil
+	}
+	_, err := s.egress.SetEgress(ctx, sandboxID, policy)
+	return err
+}
+
+// confirmEgress runs switchEgress until the sandbox confirms policy, for at most egressWait.
+// Only a sandbox that does not answer (ErrEgressUnavailable) is asked again.
+func (s *Service) confirmEgress(ctx context.Context, sandboxID, policy string) error {
+	wait, poll := s.egressWait, s.egressPoll
+	if wait <= 0 {
+		wait = defaultEgressWait
+	}
+	if poll <= 0 {
+		poll = defaultEgressPoll
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	for {
+		err := s.switchEgress(ctx, sandboxID, policy)
+		if !errors.Is(err, ErrEgressUnavailable) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(poll):
+		}
+	}
+}
+
+// egressCreateError is the answer of a create whose sandbox did not take its egress policy.
+func egressCreateError(err error) *grant.OpError {
+	detail := "the egress policy of the sandbox was not applied: " + err.Error()
+	switch {
+	case errors.Is(err, ErrEgressUnsupported):
+		return grant.Op(http.StatusConflict, "egress_unsupported", detail)
+	case errors.Is(err, ErrEgressUnavailable):
+		return grant.Op(http.StatusServiceUnavailable, "sandbox_unavailable", detail)
+	}
+	return grant.Op(http.StatusInternalServerError, "sandbox_create_failed", detail)
 }
 
 // networkTarget authorizes the key for a running sandbox and returns the caller.
