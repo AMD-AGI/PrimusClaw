@@ -865,4 +865,21 @@ grep -q 'BSEC' <<<"$shared" && bad "a per-workload NATS password reached the sha
 grep -q "$key" <<<"$shared" && bad "the checkpoint seal key reached the shared Secret"
 ok "per-workload credentials stay out of the envFrom Secret"
 
+# The NATS pods must not go back to BestEffort, and must not be CPU-throttled.
+# A probe chart makes helm parse the values file, with no chart download.
+mkdir -p "$tmp/nats-probe/templates"
+printf 'apiVersion: v2\nname: nats-probe\nversion: 0.1.0\n' >"$tmp/nats-probe/Chart.yaml"
+cat >"$tmp/nats-probe/templates/probe.yaml" <<'EOF'
+{{- $r := (.Values.container.merge | default dict).resources | default dict }}
+cpu-request: {{ if ($r.requests | default dict).cpu }}set{{ else }}missing{{ end }}
+memory-request: {{ if ($r.requests | default dict).memory }}set{{ else }}missing{{ end }}
+cpu-limit: {{ if hasKey ($r.limits | default dict) "cpu" }}set{{ else }}missing{{ end }}
+EOF
+probe="$(helm template probe "$tmp/nats-probe" -f "$deploy_dir/nats-values.yaml")" \
+  || bad "helm could not read nats-values.yaml"
+grep -qx 'cpu-request: set' <<<"$probe" || bad "the NATS container has no CPU request"
+grep -qx 'memory-request: set' <<<"$probe" || bad "the NATS container has no memory request"
+grep -qx 'cpu-limit: missing' <<<"$probe" || bad "the NATS container has a CPU limit"
+ok "the NATS container requests CPU and memory and has no CPU limit"
+
 echo "claw deploy security: $pass checks passed"
