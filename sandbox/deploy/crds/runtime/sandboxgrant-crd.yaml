@@ -122,6 +122,9 @@ spec:
                   properties:
                     name:
                       type: string
+                    egressPolicy:
+                      type: string
+                      enum: ["llm-only"]
                     mounts:
                       type: array
                       items:
@@ -185,11 +188,16 @@ spec:
                       endedAt:
                         type: string
                         format: date-time
+                      timeoutAt:
+                        type: string
+                        format: date-time
                       alias:
                         type: string
                       templateID:
                         type: string
                       namespace:
+                        type: string
+                      workspace:
                         type: string
                       sandboxName:
                         type: string

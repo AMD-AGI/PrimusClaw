@@ -268,12 +268,23 @@ func (c *K8sSandboxCreator) CreateSandbox(
 	user *UserIdentity,
 	overrides *SandboxOverrides,
 ) (*SandboxResult, error) {
-	return c.CreateSandboxIn(ctx, ciName, namespace, namespace, sessionID, user, overrides)
+	return c.CreateSandboxIn(ctx, ciName, namespace, namespace, sessionID, user, overrides, templateUse{})
+}
+
+// templateUse limits how CreateSandboxIn uses the CodeInterpreter it reads.
+type templateUse struct {
+	// accept, when not nil, is called with the CodeInterpreter; its error is
+	// returned and no Sandbox is created.
+	accept func(*runtimev1alpha1.CodeInterpreter) error
+	// skipWarmPool builds the Pod from the CodeInterpreter that was read. A Pod
+	// of a WarmPool may be of an earlier generation.
+	skipWarmPool bool
 }
 
 // CreateSandboxIn creates a Sandbox in sandboxNamespace from the CodeInterpreter
 // ciName in templateNamespace and waits for its Pod, as CreateSandbox does.
-// A WarmPool is used only when both namespaces are the same.
+// A WarmPool is used only when both namespaces are the same and use does not
+// skip it.
 func (c *K8sSandboxCreator) CreateSandboxIn(
 	ctx context.Context,
 	ciName string,
@@ -282,6 +293,7 @@ func (c *K8sSandboxCreator) CreateSandboxIn(
 	sessionID string,
 	user *UserIdentity,
 	overrides *SandboxOverrides,
+	use templateUse,
 ) (*SandboxResult, error) {
 	namespace := sandboxNamespace
 	ci := &runtimev1alpha1.CodeInterpreter{}
@@ -291,6 +303,11 @@ func (c *K8sSandboxCreator) CreateSandboxIn(
 			return nil, fmt.Errorf("%w: CodeInterpreter %q not found in namespace %q", ErrTemplateNotFound, ciName, templateNamespace)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
+	}
+	if use.accept != nil {
+		if err := use.accept(ci); err != nil {
+			return nil, err
+		}
 	}
 
 	// sandbox name = "<ciName>-<8 random lowercase alphanumeric chars>"
@@ -303,7 +320,7 @@ func (c *K8sSandboxCreator) CreateSandboxIn(
 
 	var result *SandboxResult
 	var err error
-	if ci.Spec.WarmPoolSize != nil && *ci.Spec.WarmPoolSize > 0 && templateNamespace == sandboxNamespace {
+	if ci.Spec.WarmPoolSize != nil && *ci.Spec.WarmPoolSize > 0 && templateNamespace == sandboxNamespace && !use.skipWarmPool {
 		result, err = c.createViaClaim(ctx, ci, sandboxName, sessionID, user, overrides)
 	} else {
 		result, err = c.createDirect(ctx, ci, sandboxName, namespace, sessionID, user, overrides)
@@ -1104,6 +1121,19 @@ func (c *K8sSandboxCreator) SetShutdownTime(ctx context.Context, namespace, name
 	}
 	claim.Spec.Lifecycle.ShutdownTime = &shutdown
 	return c.client.Patch(ctx, claim, claimPatch)
+}
+
+// MoveShutdownTime is SetShutdownTime for a Sandbox that has a shutdown time.
+// A Sandbox without one, or that is not found, is left as it is.
+func (c *K8sSandboxCreator) MoveShutdownTime(ctx context.Context, namespace, name string, at time.Time) error {
+	sb, err := c.getSandboxLive(ctx, namespace, name)
+	if err != nil {
+		return ctrlclient.IgnoreNotFound(err)
+	}
+	if sb.Spec.ShutdownTime.IsZero() {
+		return nil
+	}
+	return c.SetShutdownTime(ctx, namespace, name, at)
 }
 
 // DeleteSandbox deletes a Sandbox object (Pod is cascade-deleted by controller).

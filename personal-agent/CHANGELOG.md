@@ -15,6 +15,19 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.16.2
+
+A patch release over [0.16.1](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.1). It carries one change: the card of a permission request or question that a Claude Code subagent raised in a terminal names the subagent, and says so when the terminal asks only after the card (#1104). No plugin port (core's `src/plugins/`) changed and the store is unchanged.
+
+**Connector:** `connector-v0.3.15` or newer for the change. **Claw:** `claw-v0.7.12` or newer for the change. With an older one of either, the card reads as before, and nothing else in this release needs them.
+
+**Incompatible:** none. The exports only grow: `TerminalAsks`, what `remoteView.terminalAsksOf` returns, gains `"after_answer"`, so code of your own that switches over it exhaustively needs a case for the new value.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: the card of a terminal's request that a Claude Code subagent raised says so and names the subagent's type ("subagent X of Claude Code in a terminal on ..."). It needs `claw-v0.7.12` and `connector-v0.3.15`, the first releases that carry `asked_by`; with an older one the card reads as before. (#1104)
+- `@primusclaw/personal-agent`: a subagent's request that the connector could not put to both (`terminal_asks: "after_answer"`) says that the terminal does not ask while the card waits, instead of that the first answer counts. It needs the same releases. (#1104)
+
 ## 0.16.1
 
 A patch release over [0.16.0](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.0). The `personal-agent-teams` image is now built on `node:26-bookworm-slim` at Node.js 26.15.1 (it was 26.13.1), which fixes CVE-2026-143945, a memory corruption in `JSON.parse` of a malformed, deeply nested document in Node.js 26 up to 26.15.0 (#1099). The Node.js advisory (<https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability>) rates it critical; its impact section reads "Denial of service: the process crashes" and "Remote code execution: a working exploit against an official Node.js 26.15.0 binary running a minimal HTTP application was reported to the project and reproduced by the Node.js security team", and it names no workaround (a `try`/`catch` around `JSON.parse`, or a framework's body parser, does not help). Nothing in the four npm packages or the Function package changes but their version.

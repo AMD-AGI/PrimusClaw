@@ -179,6 +179,9 @@ func TestSetEgressAppliesAndConfirms(t *testing.T) {
 	if p := s.egressPolicy(ctx, egressSession); p.Version != 0 {
 		t.Fatalf("before switch=%+v", p)
 	}
+	if q, err := s.QueryEgress(ctx, egressSession); err != nil || q.Applied {
+		t.Fatalf("query without a recorded policy=%+v err=%v", q, err)
+	}
 	got, err := s.SetEgress(ctx, egressSession, e2b.EgressLLMOnly)
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +198,7 @@ func TestSetEgressAppliesAndConfirms(t *testing.T) {
 	if got, err := s.SetEgress(ctx, egressSession, e2b.EgressDefault); err != nil || got.Policy != e2b.EgressDefault || got.Version != 2 {
 		t.Fatalf("restore=%+v err=%v", got, err)
 	}
-	if q, err := s.QueryEgress(ctx, egressSession); err != nil || q.Policy != e2b.EgressDefault || q.Version != 2 {
+	if q, err := s.QueryEgress(ctx, egressSession); err != nil || q.Policy != e2b.EgressDefault || q.Version != 2 || !q.Applied {
 		t.Fatalf("query=%+v err=%v", q, err)
 	}
 }
@@ -284,4 +287,44 @@ func decodeClaims(raw string) map[string]any {
 		_ = json.Unmarshal(payload, &out)
 	}
 	return out
+}
+
+// TestQueryEgressReportsOnlyTheRecordedPolicyAsApplied checks that a policy an
+// envd reports without a record, and an older version of a recorded one, are not
+// reported as applied.
+func TestQueryEgressReportsOnlyTheRecordedPolicyAsApplied(t *testing.T) {
+	for name, tc := range map[string]struct {
+		st      *fakeEgressStore
+		applied bool
+	}{
+		"no record":        {&fakeEgressStore{}, false},
+		"another mode":     {&fakeEgressStore{mode: e2b.EgressDefault, version: 5}, false},
+		"a later version":  {&fakeEgressStore{mode: e2b.EgressLLMOnly, version: 6}, false},
+		"the same version": {&fakeEgressStore{mode: e2b.EgressLLMOnly, version: 5}, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"supported": true, "mode": e2b.EgressLLMOnly, "version": 5})
+		}))
+		q, err := egressRouter(t, srv, tc.st).QueryEgress(context.Background(), egressSession)
+		srv.Close()
+		if err != nil || q.Policy != e2b.EgressLLMOnly || q.Applied != tc.applied {
+			t.Errorf("%s: state=%+v err=%v, want applied %v", name, q, err, tc.applied)
+		}
+	}
+}
+
+// TestSwitchesToNeedsHosts checks llm-only needs LLM hosts and default does not.
+func TestSwitchesToNeedsHosts(t *testing.T) {
+	s := &Server{}
+	if s.SwitchesTo(e2b.EgressDefault) {
+		t.Fatal("a Router without an egress store switches")
+	}
+	s.WithEgress(&fakeEgressStore{}, nil)
+	if s.SwitchesTo(e2b.EgressLLMOnly) || !s.SwitchesTo(e2b.EgressDefault) {
+		t.Fatal("a Router without LLM hosts must switch to default only")
+	}
+	s.WithEgress(&fakeEgressStore{}, []string{"llm.example.com"})
+	if !s.SwitchesTo(e2b.EgressLLMOnly) {
+		t.Fatal("a Router with LLM hosts does not switch to llm-only")
+	}
 }

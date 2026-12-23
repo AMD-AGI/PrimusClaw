@@ -641,7 +641,8 @@ hooks above (marked `--managed-by claw-connector`, nothing else in the file is t
 installation, which talks to the running connector over a socket in its state directory (`approvals.sock`, 0600, in a
 directory only you can enter).
 
-- **The terminal keeps asking.** Claude Code shows its own dialog while the hook waits (measured on 2.1.322). The first answer,
+- **The terminal keeps asking.** For the main conversation's request Claude Code shows its own dialog while the hook waits
+  (measured on 2.1.322 and 2.1.354; a subagent's request differs, see **Subagents**). The first answer,
   in the terminal or in the chat, decides; the other is withdrawn. The card says it was answered in the terminal only when
   the connector saw the call run (its own result). When the call failed (it may have been allowed and then failed, or never asked about:
   the event does not say), the hook went away (Claude Code stops it when the person interrupts the turn and when its time is up, Codex's
@@ -653,10 +654,17 @@ directory only you can enter).
   connector that is not running, not connected, paused, or a question no card can carry (a multi-select question, more than
   four answers) leaves the question to the terminal at once.
 - **Subagents.** A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
-  subagent in its hooks (`agent_id`), and a subagent running in the background keeps its dialog on screen across the main
-  conversation's turns. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
+  subagent in its hooks (`agent_id`), the card's notice names its type, and a subagent running in the background keeps its dialog
+  on screen across the main conversation's turns. Claude Code draws that dialog only once the approval hook has exited (measured on
+  2.1.354 and 2.1.355). So a subagent's `Bash` request from a terminal that is a tmux pane, with `terminal_answer` on, whose dialog
+  that pane can show whole (tall enough for the command, wide enough for the title on one row), is
+  *released*: the card goes out with *Yes* and *No* only (a key cannot give a session rule or "No, and stop"), and the hook is
+  let go at once, so the question is in both places. The first answer counts; an answer on the card is one key pressed on the
+  dialog (below). Elsewhere (no tmux pane, `terminal_answer = false`, another tool, a pane too small for that dialog) the hook waits, the card keeps all its
+  options, and the card says the terminal asks only once it is answered or its time is up. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
   or the end of the main conversation's turn withdraws only the main conversation's own cards, never a subagent's. A
-  subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, by the end of the conversation, or
+  subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, when the conversation stops the subagent
+  (`TaskStop`, after which Claude Code runs no `SubagentStop`), by the end of the conversation, or
   after the hour. A connector that installed the approval hooks earlier adds the `SubagentStop` hook itself on its next start.
 - **What a card offers.** A command, an edit or another tool: *Yes*, *No*, *No, and stop*, and, when Claude Code suggests an
   allow rule for it, *Always allow this session: <rule>* (never written to a settings file; a rule too long to name is not offered).
@@ -670,26 +678,52 @@ directory only you can enter).
   session nobody watches that stopped at one is not left waiting for a terminal nobody looks at. Claude Code blocks a safety-check
   dialog itself after about two minutes ("to avoid holding up an unattended session"), so that card is worth answering at once;
   it is withdrawn when the turn ends. Codex's bypass mode (approval policy `never`) is still left alone.
+- **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
+  seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
+  been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
+  waiting, without waiting for the call to finish. So it is when its dialog was one of a queue and the next place of that queue
+  shows another request's (`1 of 2`, then another at `2 of 2`); when Claude Code shows no such count, or the count was not read
+  while its dialog was up, the card stays until the call's own events. A released request whose dialog was never seen, only
+  another's while it waited (its subagent was stopped by a key before its turn came), is withdrawn once the empty input box has shown
+  for 8 seconds.
+  A screen that cannot be read, another view or any other
+  dialog changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits,
+  nor a `!` command that runs in the foreground, since Claude Code keeps its dialogs back until it is done.
+  A dialog too tall for its pane is not recognised, so its card ends only with the call's own events.
 - **The prompt still on the terminal's screen.** Claude Code takes the hook's decision and closes its own dialog. When a card is answered
-  on the phone and the dialog is still on the screen a moment later (a subagent's prompt, a hard prompt bypass mode keeps), and the
+  on the phone and the dialog is still on the screen a moment later (a hard prompt bypass mode keeps, for one), and the
   terminal is a tmux pane, the connector presses the one key of the option you chose, then reads the screen again to see that the prompt
   went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure). It
   does so only for a `Bash` command, only for *Yes* (once, also when you chose *Always allow this session*) or *No*, only in a pane that
   tmux proves runs the process that asked (found through the hook's own process, not the session registry), and only when the screen
-  shows the permission prompt for exactly that request: its title (a subagent's names its agent), the whole command and nothing else of
-  its own, the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number.
+  shows the permission prompt for exactly that request: its title (a subagent's names its agent, by its type or by the name it was given), its description, the whole command and
+  nothing else of its own (what stands under the command, between it and the question, is Claude Code's reason for asking), the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number
+  (an option a narrow pane wraps onto a second row is read whole).
+  A released request (a subagent's, above) has no hook to take the answer, so the key is the only way it is applied, and it waits
+  for its turn: while its dialog is queued behind another's or another view is open, while the input box holds unsent text,
+  a `!` command or a draft too long to show whole (Claude Code then draws the dialog above the box, where a digit goes into the
+  box), while words are being added to an answer on the dialog (Tab to amend), while the highlight is on *don't ask again for: ...*
+  (its rule is a text field that would take the digit), while the pane is in tmux copy mode (the mouse
+  wheel is enough; it takes the key, so tmux checks the mode again in the command that sends it), or while the screen cannot be matched (a window made small), the pane is looked at again,
+  about every 2 seconds and every 5 after half a minute, until the dialog can be answered, the request ends or the hour is up.
+  Only a dialog that cannot be told from another request's ends the wait before that. The chat says
+  once, after 10 seconds, that the answer waits and why, and says so if it was never pressed: the hour ran out, or, after it said
+  that the answer waits, the request ended or its dialog went (Esc, or an answer in the terminal) while the session stayed open. A newer request in the pane
+  does not hold it back when the two dialogs can be told apart by command and agent. A connector that restarts meanwhile loses the
+  waiting answer (it says so when stopped in order); a released card still unanswered then is withdrawn by the next run.
   Competing requests are counted by the pane the key would go to, not by conversation (after `/clear` or `/resume` a different session
   shows its prompts in the same pane): a newer ask that may run in that pane, another conversation being the last to have asked there,
   or an identical command pending, opening, just answered, or dropped (timed out, hook gone, session closed, or answered here with its
   prompt left on the screen) with no sign yet that its prompt is gone (its call's result, its agent's stop or next prompt, the session's end, or a read of the pane with no dialog on it) for
   any conversation that may be in it, presses nothing. Known limit: what the connector remembers of dropped requests lives in its memory, so
   a connector restart forgets it, and a prompt left on a screen across a restart is not counted as a competitor afterwards.
-  Any doubt presses nothing and says so (answer it at the terminal); a prompt that went by itself is not mentioned. Every key pressed is
+  Any doubt presses nothing and says so (answer it at the terminal; for a released request, once it is clear it cannot be
+  pressed, as above); a prompt that went by itself is not mentioned. Every key pressed is
   in the audit log (`terminal_answer_send` before it, `terminal_answer` after, with the request, the answer and the result, never the
-  command). It types nothing else, ever. On by default; `terminal_answer = false` at the top of `agents.toml` turns it off, and so does
+  command; `terminal_answer_not_sent` when tmux held the key back). It types nothing else, ever. On by default; `terminal_answer = false` at the top of `agents.toml` turns it off, and so does
   `terminal_input = false` on the agent that reads that Claude config directory.
 - **A question left on the screen.** When a card ends and Claude Code's own dialog is still on the terminal's screen (the hour is up, the
-  agent's turn went on, the hook was stopped), nothing in the chat says that the terminal still waits for you, and Claude Code does
+  agent's turn went on, the hook was stopped, also a dialog drawn above an input box that holds text), nothing in the chat says that the terminal still waits for you, and Claude Code does
   not say it either for a subagent's dialog or for a process whose registry row cannot be read. For a conversation open in a tmux pane
   (the same condition as typing into it, so `terminal_input = false` turns this off too) the connector reads the pane every few seconds
   (`tmux capture-pane`, read only, never a key; at most eight panes in one pass, the ones read longest ago first) and, once a question

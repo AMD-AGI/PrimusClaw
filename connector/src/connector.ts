@@ -479,10 +479,11 @@ export class Connector {
     const screenAnswerer = new ScreenAnswerer({ audit: (event, detail) => d.audit.record(event, detail) });
     this.approvals = new ApprovalBroker({
       openSession: (p) => this.openTerminalSession(p),
-      emit: (sid, type, data) => this.emit(sid, type, data),
+      emit: (sid, type, data, after) => this.emit(sid, type, data, after),
       audit: (event, detail) => d.audit.record(event, detail),
       ttlMs: this.timing.approvalTtlMs,
       held: (sid, type) => this.outbox.holdsType(sid, type),
+      remember: { add: (sid, id) => { this.store.addPending(sid, id); return this.store.written(); }, remove: (sid, id) => this.store.removePending(sid, id) },
       attached: (ref) => this.manager.followsRef(ref),
       awayMs: this.timing.turnEndAwayMs,
       // A turn or a conversation ended in a terminal: what the phone is shown of its conversation may have changed.

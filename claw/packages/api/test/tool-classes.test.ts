@@ -90,21 +90,20 @@ describe("MCP tool classes", () => {
     // each server's tools/list as the live servers answered it: written out here, not computed from the catalog,
     // so a tool the catalog dropped would show.
     const before: Record<string, string[]> = {
-      autopilot: ["get_allocation_marker", "get_audit", "get_events", "get_gpupools", "get_host_exclusions", "get_metrics", "get_pods", "get_status",
+      autopilot: ["get_allocation_marker", "get_audit", "get_events", "get_gpupools", "get_host_exclusions", "get_metrics", "get_nodeclasses", "get_pods", "get_status",
         "get_submit_account_exclusions", "get_whoami"],
       // And a failure's diagnosis, which the router reads itself (logs bounded and masked by Brain, `ROUTER_LOG_READS`):
       // cluster_logs, flavor_avail, node_pod_logs, node_reboot_logs and the workload_events/logs/pod_containers/pod_logs reads.
       safe: ["cluster_get", "cluster_list", "cluster_logs", "flavor_avail", "flavor_get", "flavor_list", "node_get", "node_list", "node_pod_logs",
-        "node_reboot_logs", "node_status", "opsjob_get", "opsjob_list", "user_self", "workload_events", "workload_get", "workload_list",
-        "workload_logs", "workload_pod_containers", "workload_pod_logs", "workspace_get", "workspace_list"],
+        "node_reboot_logs", "node_status", "opsjob_get", "opsjob_list", "user_self", "workload_arc_logs", "workload_events", "workload_get", "workload_list",
+        "workload_log_context", "workload_logs", "workload_pending_reason", "workload_pod_containers", "workload_pod_logs", "workload_service", "workspace_get", "workspace_list"],
       dispatron: ["get_alerts", "get_changes", "get_configs", "get_configs_config_id", "get_events", "get_facade_defaults", "get_findings", "get_follow_history",
         "get_follow_policy_plan_id", "get_follow_status", "get_ka_runs_run_artifacts_name", "get_me", "get_people", "get_plans", "get_plans_plan_id",
         "get_plans_plan_id_commits", "get_plans_plan_id_day0", "get_plans_plan_id_latest", "get_plans_plan_id_stats", "get_plans_plan_id_trend",
         "get_problems_problem_id", "get_releases", "get_runs", "get_runs_task_id", "get_runs_task_id_health", "get_runs_task_id_issue",
         "get_source_commits_sha", "get_source_versions", "get_sources"],
-      // And Pulse's daily views, listed 2026-12-22.
       pulse: ["cost_overview", "leaderboard_history", "leaderboard_list", "leaderboard_show", "leaderboard_summary", "leaderboard_top",
-        "running_sessions", "today_summary", "token_usage", "top_model_ci", "upstream_issue", "upstream_issues", "upstream_pr", "upstream_prs"],
+        "token_usage", "top_model_ci", "upstream_issue", "upstream_issues", "upstream_pr", "upstream_prs"],
       // And the board's notifications and milestones.
       "agent-board": ["get_me", "get_repository_tree", "get_user_orgs", "issue_read", "label_read", "list_issues", "list_my_repos", "list_org_repos",
         "milestone_read", "notification_read"],
@@ -114,6 +113,11 @@ describe("MCP tool classes", () => {
     for (const t of ["apikey_current", "apikey_list", "secret_list", "node_export"]) {
       assert.ok(!allows(readToolPatterns("safe"), `mcp__safe__${t}`), t);
       assert.ok(TOOL_CATALOG.safe!.notForRouter?.[t], t);
+    }
+    for (const t of ["today_summary", "running_sessions"]) {
+      assert.equal(classOf("pulse", t), "read", t);
+      assert.ok(!allows(readToolPatterns("pulse"), `mcp__pulse__${t}`), t);
+      assert.ok(TOOL_CATALOG.pulse!.notForRouter?.[t], t);
     }
   });
 

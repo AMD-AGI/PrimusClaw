@@ -122,15 +122,14 @@ release version, and its `appVersion` stays `latest`.
   either the server is left out of the turn and said to be unavailable. The fields are dropped from a request's, a
   marketplace tool's and a plugin's server, and a defaults entry that also carries a token or an `Authorization` header is
   refused, which leaves the defaults file unloaded.
-- The tool catalog lists Pulse's `today_summary`, `running_sessions`, `token_usage` and `top_model_ci` as reads, so an
-  assistant router turn may call them.
 - Agent Sandbox: an account issues sandbox keys with `POST /ext/v1/keys` (list with `GET`, revoke with `DELETE /ext/v1/keys/{id}`),
   lists the sandboxes of a key with `GET /ext/v1/keys/{id}/sandboxes` and ends one with
   `DELETE /ext/v1/keys/{id}/sandboxes/{sandboxID}` or `DELETE /sandboxes/{sandboxID}`.
   A sandbox key (`e2b_...`) creates sandboxes as the account in one workspace, on a user template the account may use with
   `workspaceStorage: "off"` and without hostPath volumes,
   and mounts only the paths it was issued with, each exactly as listed; it has its own sandbox and GPU caps and an expiry of up
-  to 30 days, and the sandboxes of an account and of its keys stay within the quota of the account together, also when creates
+  to 30 days (without `ttlSeconds`, the larger of one day and the max sandbox lifetime of the account plus one hour),
+  and the sandboxes of an account and of its keys stay within the quota of the account together, also when creates
   run at the same moment. Every create with the key checks the SaFE API key that issued it and the account's access to the
   workspace again, and stays within the max lifetime of the key and of the account; it needs the SaFE Workload backend and
   cannot request Docker in Pod (`403 docker_in_pod_not_allowed`). The policy routes
@@ -140,6 +139,27 @@ release version, and its `appVersion` stays `latest`.
   key is deleted once it holds no sandbox and the Workloads of its sandboxes are gone. The `SandboxGrant` CRD gains `spec.sandboxKey` and `placingUntil` on a sandbox of
   `status.sandboxes`: apply `sandbox/deploy/crds/runtime/` before the new control plane, and add `/ext/v1/keys` to the paths
   of the public Ingress.
+- Agent Sandbox: the owner policy holds the quota of an account for every sandbox of the account, whichever key created it:
+  its SaFE API key, its sandbox keys and the keys of the Claw grants it owns. The sandboxes and GPUs of those grants count in
+  the account total, and a Claw grant carries the label `agent-sandbox.io/sandbox-key-account` and, in the annotation
+  `agent-sandbox.io/owner-admin`, whether its account is a `system-admin`. A quota gains `maxPriority`,
+  `maxCpu`, `maxMemory` and `maxEphemeralStorage`, and the policy gains `workspaces`: a section per SaFE workspace with its own
+  `default`, `admin` and `owners`, read over the top-level quotas field by field. A workspace with a section counts the
+  sandboxes and GPUs of the account in that workspace against the quota of the section; the workspaces without a section count
+  together against the top-level quota. Every create and every extension, with any of the keys, stays within the max lifetime
+  the account has in the workspace of the sandbox; a create whose priority, asked for or set by its template, is above
+  `maxPriority` returns `403 priority_not_allowed`, and one that states no priority runs at `1`, or at `maxPriority` when that
+  is lower; a create whose pod is above the max cpu, memory or pod storage returns `403 resources_not_allowed`. The caps of a sandbox key and of a Claw grant,
+  and the GPU-hour budget of a grant, apply as before, within the quota of the account. The owner record of an account
+  (`owner-...`) carries no caps: the quota is read from the policy at each request. The `SandboxGrant` CRD gains `workspace`
+  on a sandbox of `status.sandboxes`: apply `sandbox/deploy/crds/runtime/` before the new control plane. A sandbox recorded
+  without it counts in the workspace its `agent-sandbox.io/workspace` metadata names when a SaFE API key created it, in the
+  workspace of its sandbox key, and otherwise with the workspaces without a section. A Claw grant issued by an earlier control
+  plane has neither the label nor the annotation: the new control plane adds the label within 30 seconds and takes the
+  annotation from the SaFE API key stored with the grant. When that key is no longer active, an extension stays within the max
+  lifetime of a user, and a create returns `403 platform_key_rejected` until the annotation is set on the `SandboxGrant` or a
+  new grant is issued. While replicas of both versions run, a grant the earlier one issues counts in the account total once it
+  has the label. See `sandbox/docs/E2B.md`, "Quotas".
 - Agent Sandbox: a user template sets `spec.overrides` (`image.allowed`, `image.registries`, `resources.max`,
   `resources.gpuCounts`), and a create on it with a SaFE API key or a sandbox key replaces the image and resources within
   them, with `image` and `resources` in the REST body or metadata `agent-sandbox.io/image` and `agent-sandbox.io/resources`
@@ -147,6 +167,17 @@ release version, and its `appVersion` stays `latest`.
   A create that sets no GPU count is charged the count of the user template. A create on a user template returns
   `422 sandbox_refused` when the template was replaced or its spec changed by the time its Workload is created.
   The `CodeInterpreter` CRD gains `spec.overrides`: apply `sandbox/deploy/crds/runtime/` before the new control plane.
+- Agent Sandbox: `POST /ext/v1/keys` takes an optional `egressPolicy: "llm-only"`. Every sandbox of a sandbox key
+  with it is switched to `llm-only` before it can be reached, and the key cannot set `default`
+  (`403 egress_policy_not_allowed`). A create with such a key needs a template with `egressControl: true`
+  (`403 template_not_allowed`) and fails when the sandbox cannot restrict its egress (`409 egress_unsupported`) or does not
+  confirm the policy (`503 sandbox_unavailable`), and is refused where no LLM hosts are configured (`501 egress_unavailable`). The create metadata key `agent-sandbox.io/egress-policy` is reserved. A key
+  without `egressPolicy` sets either policy as before. The `SandboxGrant` CRD gains
+  `spec.sandboxKey.egressPolicy`: apply `sandbox/deploy/crds/runtime/` and roll out every control-plane replica before issuing
+  such a key. A key whose record does not store the field is not issued (`500 grant_status_failed`, with
+  `egress_policy_not_stored` in the message), and a replica of an earlier version does not enforce it. The record repeats the
+  policy in the annotation `agent-sandbox.io/sandbox-key-egress-policy`, so a key stays limited when the CRD of an earlier
+  release is applied again. See `sandbox/docs/E2B.md`, "Sandbox keys".
 - Agent Sandbox: a SaFE API key limited to scopes is accepted when its scopes include `sandbox.api` and refused otherwise, as
   is every credential whose introspection carries scopes, except a user access token. The
   control plane sends `scoped_keys=true` at introspection and at the Workload assertion exchange, which needs
@@ -592,6 +623,55 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: the tool catalog classifies the reads SaFE (`workload_arc_logs`, `workload_log_context`,
+  `workload_pending_reason`, `workload_service`), Pulse (`today_summary`, `running_sessions`, `token_usage`,
+  `top_model_ci`) and Autopilot (`get_nodeclasses`) added. They are no longer held for approval as unknown tools:
+  whether a session holds one now follows its spec. The assistant may call them itself (the log ones bounded and masked
+  like its other log reads), except Pulse's `today_summary` and `running_sessions`: who may see those is not decided,
+  so a router turn is not offered them and leaves them to a work item. `node_cordon`, `node_drain` and `node_uncordon`,
+  which SaFE no longer serves, left the catalog; a server that still lists them has them held.
+- Agent Sandbox: the times of a sandbox are those of its SaFE Workload. `startedAt` is the Workload's start time; `endAt` of
+  a running sandbox is the deadline SaFE stops the Workload at and follows `POST /sandboxes/{id}/timeout`; `endAt` of a
+  sandbox ended by its Workload finishing is the Workload's end time. The sandbox detail and the lists gain `timeoutAt`,
+  the deadline of a running or ended sandbox. A list reads the Workload of each running sandbox on its page, and ends and
+  leaves out a sandbox whose Workload finished. A running sandbox whose Workload is not found after its deadline is ended
+  on the next read instead of the next grant reconcile. GPU time counts from the Workload's start time to the end time of
+  the sandbox. The timeout of a create and the max lifetime of a sandbox count from the Workload's start time too, which
+  SaFE writes the first time the Workload is `Running`: the time queued and the start of the pods are part of neither, and
+  the pending timeout bounds them. The Workload is created with the timeout of the create (it was set once the Workload
+  was running), so the deadline of a create is `startedAt` plus its timeout (it was the time the sandbox was ready plus its
+  timeout), and a timeout SaFE does not admit is refused at the create with `422 sandbox_refused`. A create whose Workload
+  is finished, not found or past that deadline once the sandbox is placed returns `500 sandbox_create_failed`. The timeout
+  of `POST /sandboxes/{id}/timeout` counts from the call, as before. The Sandbox of a SaFE Workload gets no default
+  shutdown time of 24 hours: SaFE stops it at the Workload timeout. The `SandboxGrant` CRD gains
+  `status.sandboxes[].timeoutAt`: apply `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before the new control plane.
+  Needs a SaFE with AMD-AGI/Primus-SaFE#1146: upgrade the control plane first and SaFE after it, so that no Sandbox gets
+  the 24-hour default; until then the start of the pods counts in the timeout. See `sandbox/docs/E2B.md`.
+
+- Agent Sandbox: a create without `timeout` gets the max lifetime of its caller as its timeout (it was 300 seconds): by
+  default 12 hours for a user and 3 days for a `system-admin`, the quota of the user in the owner policy when it has one,
+  and the cap of the grant or the sandbox key for those. A caller whose max lifetime is unlimited gets the same 12 hours
+  or 3 days. A `timeout` above the max lifetime is lowered to it, and `POST /sandboxes/{id}/timeout` to the time the
+  sandbox has left within it (both were `403 timeout_not_allowed`); a `timeout` within it is used as given. The E2B Python
+  SDK sends no timeout when the caller names none. No peer version is needed. See `sandbox/docs/E2B.md`.
+
+- Agent Sandbox: `POST /sandboxes/{id}/timeout` sets the timeout of the SaFE Workload of a sandbox in the cluster of the
+  control plane. It set only the shutdown time of the Sandbox, so SaFE still stopped the sandbox at the timeout of its
+  create. No peer version is needed.
+
+- Agent Sandbox: a running sandbox that ran until its deadline ends as `expired`. Its Workload ended at or after the
+  deadline (the end reason was `workload_finished: ...`), or is not found after the deadline (it was `missing`), where
+  `endAt` is the deadline. The `reason` label of `sandbox_idle_candidates_ended_total` gains `expired`. Claw reads `expired` as a deadline
+  from this release on: upgrade Claw before or with the control plane, as an earlier Claw reads it as
+  `sandbox_workload_terminal`. See `sandbox/docs/E2B.md`.
+
+- Claw: Brain reads how a sandbox ended from the fields of its detail (`GET /ext/v1/sandboxes/{id}`). A sandbox ended as
+  `expired` is `sandbox_timed_out`. The `endPod` of a failed create or a finished Workload gives the code: a failed pod or
+  a non-zero container exit is `sandbox_container_failed`, a succeeded pod or a zero exit is `sandbox_envd_exited`, and a
+  pod that reports neither is `sandbox_workload_terminal`. A detail without `endPod` is read from the text of the end
+  reason, and `workload_finished` with SaFE's timeout message (`the workload has timed out`) stays `sandbox_timed_out`. No peer version is
+  needed. See `claw/docs/sandbox-session-lifecycle.md`.
+
 - Sandbox: an E2B create whose SaFE Workload an admission webhook of the cluster denies with 400, 403 or 422 returns
   `422 sandbox_refused` with the webhook's reason, and the sandbox of an asynchronous create ends with
   `sandbox_refused: ...`; it was `500 sandbox_create_failed`. Any other failure to create the Workload, a webhook's
@@ -904,6 +984,31 @@ release version, and its `appVersion` stays `latest`.
   checks high priority on sandbox Workloads admits priority 2 only for an owner who may set high priority in the
   workspace. No peer version is needed.
 ### Fixed
+
+- Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
+  CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
+  keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
+  `make-dev-account.sh` run, restarts the three NATS pods one at a time.
+- Connector: a card no longer outlives the request it is for. A subagent that the conversation stops (`TaskStop`) takes its cards
+  with it at once, as does one stopped by a key while its dialog waits behind another's, within about 8 seconds. An answer given
+  on such a card before that is told as not applied and presses nothing.
+- Connector: a dialog whose reason Claude Code draws as plain text (2.1.355: `This shell -c script runs rm and could not be
+  checked`), or whose title has the name a subagent was given, is matched to its request. Until now an answer on the card was
+  not applied there, and the card stayed after the question was answered at the terminal.
+- Connector: a card is no longer withdrawn while a `!` command runs in the foreground of the terminal. Claude Code keeps its
+  dialogs back until that command is done, and the empty input box was read as a dialog that had been answered.
+- Connector: a permission request that a Claude Code subagent raises shows in the terminal again while its card is out. Claude
+  Code (measured on 2.1.354 and 2.1.355) draws that dialog only once the approval hook has exited, so the terminal showed nothing
+  for as long as the card waited. A subagent's `Bash` request from a tmux pane (`terminal_answer` on) whose dialog the pane
+  can show whole is now released: the card offers *Yes* and *No*, the hook exits at once, and an answer on the card is applied by pressing that one key on the dialog, waiting
+  until it is that request's turn and the input box is empty (`terminal_prompt` results `waiting`, and `not_applied` when the key was never pressed). Elsewhere the
+  hook waits as before and the card says the terminal asks only after it (`terminal_asks: "after_answer"`). The card's notice
+  names the subagent (`asked_by`). Claw words the new values; an older Claw reads `after_answer` as asking alongside, says nothing
+  of the new results and names no one.
+- Connector: a card is withdrawn a few seconds after its `Bash` request was answered at a tmux terminal, without waiting for the
+  command to finish (not while the input box holds text, or
+  for a dialog too tall for its pane). The prompt of Claude Code 2.1.354 (its `esc to cancel` footer in lower case) and one drawn above an input box
+  that holds text are read again, so a card's answer is no longer left unpressed there.
 
 - Claw, personal agent: the `claw` and `personal-agent-teams` images run on `node:26-bookworm-slim` at Node.js 26.15.1 (base
   digest `sha256:91800df0...`, it was 26.13.1), which fixes CVE-2026-143945, a memory corruption in `JSON.parse` of a malformed,
@@ -1719,6 +1824,12 @@ release version, and its `appVersion` stays `latest`.
   in that notice also keep their parentheses as they are (stored as `Claude Code (dev pod, /home/u)`, not `Claude Code \(dev pod, /home/u\)`):
   `inertMd` takes a `plainParens` option that escapes only the `(` right after a `]`, which is what opens a link's address, so
   `[Confirm](https://…)` in a title is still not a link. Needs no other release.
+- Claw: changing a tool (`PATCH` or `PUT /v1/tools/{id}`, or an upsert or import that updates it in place) also updates the
+  copy of it in `plugins.tools` of every plugin that is not deleted, in the same statement: the `name`, `type`, `description`
+  and `config` an entry already holds. Until now the copy kept the old values, which DAG admission, the dispatch of a script
+  task (the scope of a step that names none) and the Anthropic-compatible agent view (`/anthropic/v1/agents`) read.
+  A session turn's dispatch and `GET /v1/plugins/{id}` read the tool row and are unchanged. A copy that is stale already is
+  brought up to date by the next change of its tool.
 
 ## [0.5.8] - 2026-11-18
 
