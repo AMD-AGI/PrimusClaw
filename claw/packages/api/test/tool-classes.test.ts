@@ -102,8 +102,9 @@ describe("MCP tool classes", () => {
         "get_plans_plan_id_commits", "get_plans_plan_id_day0", "get_plans_plan_id_latest", "get_plans_plan_id_stats", "get_plans_plan_id_trend",
         "get_problems_problem_id", "get_releases", "get_runs", "get_runs_task_id", "get_runs_task_id_health", "get_runs_task_id_issue",
         "get_source_commits_sha", "get_source_versions", "get_sources"],
+      // `today_summary` and `running_sessions` too: Pulse answers the spend in them to its administrators only.
       pulse: ["cost_overview", "leaderboard_history", "leaderboard_list", "leaderboard_show", "leaderboard_summary", "leaderboard_top",
-        "token_usage", "top_model_ci", "upstream_issue", "upstream_issues", "upstream_pr", "upstream_prs"],
+        "running_sessions", "today_summary", "token_usage", "top_model_ci", "upstream_issue", "upstream_issues", "upstream_pr", "upstream_prs"],
       // And the board's notifications and milestones.
       "agent-board": ["get_me", "get_repository_tree", "get_user_orgs", "issue_read", "label_read", "list_issues", "list_my_repos", "list_org_repos",
         "milestone_read", "notification_read"],
@@ -113,11 +114,6 @@ describe("MCP tool classes", () => {
     for (const t of ["apikey_current", "apikey_list", "secret_list", "node_export"]) {
       assert.ok(!allows(readToolPatterns("safe"), `mcp__safe__${t}`), t);
       assert.ok(TOOL_CATALOG.safe!.notForRouter?.[t], t);
-    }
-    for (const t of ["today_summary", "running_sessions"]) {
-      assert.equal(classOf("pulse", t), "read", t);
-      assert.ok(!allows(readToolPatterns("pulse"), `mcp__pulse__${t}`), t);
-      assert.ok(TOOL_CATALOG.pulse!.notForRouter?.[t], t);
     }
   });
 
