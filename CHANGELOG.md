@@ -1813,6 +1813,12 @@ release version, and its `appVersion` stays `latest`.
   in that notice also keep their parentheses as they are (stored as `Claude Code (dev pod, /home/u)`, not `Claude Code \(dev pod, /home/u\)`):
   `inertMd` takes a `plainParens` option that escapes only the `(` right after a `]`, which is what opens a link's address, so
   `[Confirm](https://…)` in a title is still not a link. Needs no other release.
+- Claw: changing a tool (`PATCH` or `PUT /v1/tools/{id}`, or an upsert or import that updates it in place) also updates the
+  copy of it in `plugins.tools` of every plugin that is not deleted, in the same statement: the `name`, `type`, `description`
+  and `config` an entry already holds. Until now the copy kept the old values, which DAG admission, the dispatch of a script
+  task (the scope of a step that names none) and the Anthropic-compatible agent view (`/anthropic/v1/agents`) read.
+  A session turn's dispatch and `GET /v1/plugins/{id}` read the tool row and are unchanged. A copy that is stale already is
+  brought up to date by the next change of its tool.
 
 ## [0.5.8] - 2026-11-18
 
