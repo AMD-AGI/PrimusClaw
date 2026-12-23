@@ -671,7 +671,9 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 // checkSize holds every pod of the create to the max size quota sets: each role
 // of a cluster, else the template size with the resources of the create in
 // place of the template's, and with the sidecars of the template where the
-// runner runs them. Ephemeral storage is the limit the pod is given. The plan
+// runner runs them. Each container is also compared on its own, so that one
+// without a cpu or a memory the quota has a max for is refused whatever the
+// others set. Ephemeral storage is the limit the pod is given. The plan
 // is marked as sized when the template size was read, and takes the UID and
 // generation of that template. A create admitted with another version of a
 // user template than the one that was read is 422 sandbox_refused.
@@ -705,8 +707,18 @@ func (s *Service) checkSize(ctx context.Context, plan *createPlan, quota grant.O
 		storage = plan.overrides.ephemeralStorage
 	}
 	pod := sizeOf(size.Sandbox, plan.overrides.cpu, plan.overrides.memory, storage)
-	if runner, ok := s.runner.(SidecarRunner); ok && runner.RunsSidecars() {
-		grant.AddResources(pod, size.Sidecars)
+	if err := quota.CheckSize(pod); err != nil {
+		return err
+	}
+	if runner, ok := s.runner.(SidecarRunner); !ok || !runner.RunsSidecars() {
+		return nil
+	}
+	for _, sidecar := range size.Sidecars {
+		var refused *grant.OpError
+		if errors.As(quota.CheckSize(sidecar.Size), &refused) {
+			return grant.Op(refused.Status, refused.Reason, "sidecar "+sidecar.Name+": "+refused.Detail)
+		}
+		grant.AddResources(pod, sidecar.Size)
 	}
 	return quota.CheckSize(pod)
 }

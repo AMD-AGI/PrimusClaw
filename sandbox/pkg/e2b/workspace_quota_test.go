@@ -291,7 +291,7 @@ func TestAccountSizeCeilingCountsSidecars(t *testing.T) {
 	}
 	cpu, memory, storage := corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage
 	requested := corev1.Container{Name: "requested", Resources: corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{cpu: resource.MustParse("2")}}}
+		Requests: corev1.ResourceList{cpu: resource.MustParse("2"), memory: resource.MustParse("1Gi")}}}
 	cases := []struct {
 		name, quota, refused string
 		sidecars             []corev1.Container
@@ -300,7 +300,8 @@ func TestAccountSizeCeilingCountsSidecars(t *testing.T) {
 		{"memory", `{"maxMemory": "4Gi"}`, "memory", []corev1.Container{sized(corev1.ResourceList{memory: resource.MustParse("3Gi")})}},
 		{"pod storage over the default", `{"maxEphemeralStorage": "55Gi"}`, "ephemeral-storage",
 			[]corev1.Container{sized(corev1.ResourceList{storage: resource.MustParse("10Gi")})}},
-		{"within the max", `{"maxCpu": "5", "maxMemory": "4Gi"}`, "", []corev1.Container{sized(corev1.ResourceList{cpu: resource.MustParse("2")}), requested}},
+		{"within the max", `{"maxCpu": "5", "maxMemory": "4Gi"}`, "",
+			[]corev1.Container{sized(corev1.ResourceList{cpu: resource.MustParse("2"), memory: resource.MustParse("1Gi")}), requested}},
 	}
 	for _, tc := range cases {
 		for _, runs := range []bool{true, false} {
@@ -335,6 +336,66 @@ func TestAccountSizeCeilingCountsSidecars(t *testing.T) {
 			wantOp(t, err, http.StatusForbidden, "resources_not_allowed")
 			if !strings.Contains(err.Error(), tc.refused+" ") {
 				t.Fatalf("%s: detail = %v, want %s", tc.name, err, tc.refused)
+			}
+		}
+	}
+}
+
+// TestAccountSizeCeilingRefusesAContainerWithoutASize checks that a create is refused when its
+// sandbox container, or a sidecar the backend runs, sets no cpu or no memory the account has a
+// max for, whatever the other containers of the pod set. A quantity of zero sets no limit.
+func TestAccountSizeCeilingRefusesAContainerWithoutASize(t *testing.T) {
+	cpu, memory := corev1.ResourceCPU, corev1.ResourceMemory
+	one, gib, zero := resource.MustParse("1"), resource.MustParse("1Gi"), resource.MustParse("0")
+	both := corev1.ResourceList{cpu: one, memory: gib}
+	cases := []struct {
+		name, quota      string
+		sandbox, sidecar corev1.ResourceList
+		create           *CreateResources
+		// refused is the detail where the sidecar runs, and alone where it does not.
+		refused, alone string
+	}{
+		{"cpu of the sandbox", `{"maxCpu": "4"}`, corev1.ResourceList{memory: gib}, both, nil, "cpu is not set", "cpu is not set"},
+		{"memory of the sandbox", `{"maxMemory": "4Gi"}`, corev1.ResourceList{cpu: one}, both, nil, "memory is not set", "memory is not set"},
+		{"zero cpu of the sandbox", `{"maxCpu": "4"}`, corev1.ResourceList{cpu: zero}, both, nil, "cpu is not set", "cpu is not set"},
+		{"cpu the create sets", `{"maxCpu": "4"}`, corev1.ResourceList{memory: gib}, both, &CreateResources{CPU: "2"}, "", ""},
+		{"cpu of the sidecar", `{"maxCpu": "4"}`, both, corev1.ResourceList{memory: gib}, nil, "sidecar aide: cpu is not set", ""},
+		{"memory of the sidecar", `{"maxMemory": "4Gi"}`, both, corev1.ResourceList{cpu: one}, nil, "sidecar aide: memory is not set", ""},
+		{"zero memory of the sidecar", `{"maxMemory": "4Gi"}`, both, corev1.ResourceList{memory: zero}, nil, "sidecar aide: memory is not set", ""},
+		{"memory without a max", `{"maxCpu": "4"}`, corev1.ResourceList{cpu: one}, corev1.ResourceList{cpu: one}, nil, "", ""},
+	}
+	for _, tc := range cases {
+		for _, runs := range []bool{true, false} {
+			ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2"}}}
+			policy := samplePolicy()
+			policy.Owners = nil
+			if err := json.Unmarshal([]byte(tc.quota), policy.Default); err != nil {
+				t.Fatal(err)
+			}
+			plane, _, cl := ownerPlane(t, ids, policy)
+			want := tc.alone
+			if runs {
+				plane.runner, want = &sidecarRunner{}, tc.refused
+			}
+			putBoundedTemplate(t, cl, "aided", "lab", "u-2")
+			var ci runtimev1alpha1.CodeInterpreter
+			if err := cl.Get(context.Background(), types.NamespacedName{Name: "aided", Namespace: "agent-sandbox-system"}, &ci); err != nil {
+				t.Fatal(err)
+			}
+			ci.Spec.Template.Resources = corev1.ResourceRequirements{Limits: tc.sandbox}
+			ci.Spec.Template.Sidecars = []corev1.Container{{Name: "aide", Resources: corev1.ResourceRequirements{Limits: tc.sidecar}}}
+			if err := cl.Update(context.Background(), &ci); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := plane.Create(context.Background(), "ak-bob", CreateBody{TemplateID: "aided", Resources: tc.create})
+			if want == "" {
+				if err != nil {
+					t.Fatalf("%s, sidecars run %t: %v", tc.name, runs, err)
+				}
+				continue
+			}
+			if !grant.IsReason(err, "resources_not_allowed") || !strings.Contains(err.Error(), ": "+want) {
+				t.Errorf("%s, sidecars run %t: err = %v, want %s", tc.name, runs, err, want)
 			}
 		}
 	}
