@@ -28,6 +28,8 @@ import (
 )
 
 const (
+	// defaultTimeoutSec is the timeout of a create that names none, for a
+	// caller whose max lifetime is unlimited.
 	defaultTimeoutSec  int64 = 300
 	defaultPendingWait       = 15 * time.Minute
 	// maxPendingTimeoutSec is the largest caller pending wait, one day.

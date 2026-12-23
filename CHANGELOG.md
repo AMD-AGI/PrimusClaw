@@ -598,7 +598,19 @@ release version, and its `appVersion` stays `latest`.
   of `POST /sandboxes/{id}/timeout` counts from the call, as before. The Sandbox of a SaFE Workload gets no default
   shutdown time of 24 hours: SaFE stops it at the Workload timeout. The `SandboxGrant` CRD gains
   `status.sandboxes[].timeoutAt`: apply `sandbox/deploy/crds/runtime/sandboxgrant-crd.yaml` before the new control plane.
-  Needs a SaFE with AMD-AGI/Primus-SaFE#1146. See `sandbox/docs/E2B.md`.
+  Needs a SaFE with AMD-AGI/Primus-SaFE#1146: upgrade the control plane first and SaFE after it, so that no Sandbox gets
+  the 24-hour default; until then the start of the pods counts in the timeout. See `sandbox/docs/E2B.md`.
+
+- Agent Sandbox: a create without `timeout` gets the max lifetime of its caller as its timeout (it was 300 seconds): by
+  default 12 hours for a user and 3 days for a `system-admin`, the quota of the user in the owner policy when it has one,
+  and the cap of the grant or the sandbox key for those. It stays 300 seconds for a caller whose max lifetime is
+  unlimited. A `timeout` above the max lifetime is lowered to it, and `POST /sandboxes/{id}/timeout` to the time the
+  sandbox has left within it (both were `403 timeout_not_allowed`); a `timeout` within it is used as given. The E2B Python
+  SDK sends no timeout when the caller names none. No peer version is needed. See `sandbox/docs/E2B.md`.
+
+- Agent Sandbox: `POST /sandboxes/{id}/timeout` sets the timeout of the SaFE Workload of a sandbox in the cluster of the
+  control plane. It set only the shutdown time of the Sandbox, so SaFE still stopped the sandbox at the timeout of its
+  create. No peer version is needed.
 
 - Agent Sandbox: a running sandbox that ran until its deadline ends as `expired`. Its Workload ended at or after the
   deadline (the end reason was `workload_finished: ...`), or is not found after the deadline (it was `missing`), where

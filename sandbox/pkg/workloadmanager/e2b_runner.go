@@ -379,7 +379,9 @@ func (s *Server) MarkStopped(ctx context.Context, sandboxID, reason string) erro
 // The caller only reaches this after the grant accepts the new duration.
 // A SaFE Workload stores that same lifetime as a duration from its start time.
 // A Workload without a session record, such as one on a remote cluster, is
-// updated by its sandbox id.
+// updated by its sandbox id. A session that resolves to the Sandbox of a SaFE
+// Workload updates the Workload, and the shutdown time of the Sandbox when it
+// has one.
 func (s *Server) SetTimeout(ctx context.Context, sandboxID string, timeout time.Duration) error {
 	if timeout <= 0 {
 		return fmt.Errorf("timeout must be > 0")
@@ -407,6 +409,14 @@ func (s *Server) SetTimeout(ctx context.Context, sandboxID string, timeout time.
 			return err
 		}
 	case s.k8s != nil && (info.Kind == store.SandboxKind || info.Kind == store.SandboxClaimKind):
+		if s.workloads != nil {
+			switch err := s.workloads.AlignTimeout(ctx, sandboxID, timeout, now); {
+			case err == nil:
+				return s.k8s.MoveShutdownTime(ctx, info.Namespace, info.SandboxName, now.Add(timeout))
+			case !apierrors.IsNotFound(err):
+				return err
+			}
+		}
 		if err := s.k8s.SetShutdownTime(ctx, info.Namespace, info.SandboxName, now.Add(timeout)); err != nil {
 			return err
 		}

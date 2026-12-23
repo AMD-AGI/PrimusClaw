@@ -88,8 +88,8 @@ func TestSandboxDeadlineFollowsTheTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock = now.Add(239 * time.Second)
-	if err := svc.SetSandboxTimeout(ctx, grantID, "measurement", "sbx-1", 304); err != nil {
-		t.Fatal(err)
+	if set, err := svc.SetSandboxTimeout(ctx, grantID, "measurement", "sbx-1", 304); err != nil || set != 304 {
+		t.Fatalf("set timeout = %d, %v", set, err)
 	}
 	if ref := sandboxOne(t, svc, grantID); ref.TimeoutSec != 304 || !ref.TimeoutAt.Time.Equal(now.Add(543*time.Second)) {
 		t.Fatalf("timeoutSec=%d timeoutAt=%s", ref.TimeoutSec, ref.TimeoutAt)

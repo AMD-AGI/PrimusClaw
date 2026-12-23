@@ -1049,8 +1049,8 @@ func TestListFiltersHyperloomMetadata(t *testing.T) {
 	}
 }
 
-func TestCreateKeepsFreeFormMetadataAndRefusesEnvAndTimeout(t *testing.T) {
-	svc, _, keys := testPlane(t, 600, []int32{1, 8}, 4)
+func TestCreateKeepsFreeFormMetadataRefusesEnvAndLowersTimeout(t *testing.T) {
+	svc, runner, keys := testPlane(t, 600, []int32{1, 8}, 4)
 	key := keys["measurement"]
 	md := map[string]string{"node-name": "n1", "idempotency-key": "once", "other": "x"}
 	for _, k := range []string{nodeNameMetadata, signingPublicKeyMetadata, ownerUserMetadata} {
@@ -1085,8 +1085,8 @@ func TestCreateKeepsFreeFormMetadataAndRefusesEnvAndTimeout(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 	_, _, err = svc.Create(context.Background(), key, CreateBody{TemplateID: "ar-01ja-runner-g1", Timeout: 1000})
-	if !grant.IsReason(err, "timeout_not_allowed") {
-		t.Fatalf("err=%v", err)
+	if err != nil || runner.created[len(runner.created)-1].Timeout != 600*time.Second {
+		t.Fatalf("create above the grant cap: %v, requests = %+v", err, runner.created)
 	}
 }
 

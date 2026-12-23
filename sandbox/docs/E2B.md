@@ -174,7 +174,7 @@ A create with a sandbox key:
 - may set its own image and resources, in the body or in metadata, within the `overrides` of the template (see [Image and resources](#image-and-resources)); the GPU count it sets counts against `maxGpus` of the key and the quota of the account.
 - cannot be privileged (`403 privileged_not_allowed`), cannot request Docker in Pod (`403 docker_in_pod_not_allowed`) and sets no env vars the template does not accept.
 - is checked against the account again: the SaFE API key that issued the sandbox key must still be active for the same account (`403 platform_key_rejected`) and the account must still be able to use the workspace (`403 user_not_in_workspace`). Deleting that API key, or removing the account from the workspace, stops every sandbox key issued with it from creating. The check of the API key is answered from the introspection cache and the check of the workspace from the authorization cache, each for up to 30 seconds after an answer that allowed it: within that time a create with the sandbox key still passes.
-- stays within the max lifetime recorded on the key when it was issued and within the max lifetime the account has at the time of the create, whichever is smaller (`403 timeout_not_allowed`); a create without `timeout` gets the default timeout, lowered to that limit. An extension is held to the same two limits at the time of the extension, with the sandbox key and with a `system-admin` key, and is checked against the account as a create is; without an applied owner policy it is refused (`503 owner_policy_not_applied`, `500 owner_policy_invalid`).
+- stays within the max lifetime recorded on the key when it was issued and within the max lifetime the account has at the time of the create, whichever is smaller; a create with a longer `timeout`, or without one, gets that limit as its timeout. An extension is held to the same two limits at the time of the extension, with the sandbox key and with a `system-admin` key, and is checked against the account as a create is; without an applied owner policy it is refused (`503 owner_policy_not_applied`, `500 owner_policy_invalid`).
 - needs the SaFE Workload backend: `direct` returns `400 safe_backend_required`.
 - creates the Workload as the issuing account, with that account's identity assertion.
 
@@ -596,7 +596,7 @@ Quotas apply per person, across all templates. The built-in defaults are below; 
 | User           | 8                    | 8               | 12 hours                 |
 | `system-admin` | unlimited            | unlimited       | 3 days                   |
 
-- The create timeout and every extension stay within the max lifetime.
+- The create timeout and every extension stay within the max lifetime. A `timeout` within it is used as given. A create with a longer one, or without `timeout`, gets the max lifetime of its caller as its timeout; without `timeout` and with an unlimited max lifetime it gets 300 seconds. A longer extension is lowered to the time the sandbox has left within its max lifetime. The deadline that applies is the `endAt` the API reports.
 - The timeout of a create and the max lifetime count from the time the sandbox is running: the start time of its Workload (`startedAt`), which SaFE writes the first time the Workload is `Running`. The Workload is created with the timeout of the create as its `spec.timeout`, so the deadline of a create is `startedAt` plus its timeout. The time before that, queued or starting its pods (an image pull included), is part of neither; the pending timeout bounds it. The timeout of an extension counts from the time of the call.
 - A create whose Workload is finished, not found or past that deadline once the sandbox is placed returns `500 sandbox_create_failed`; the sandbox ends with that reason and its Workload is deleted.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. It counts from the create until the sandbox is running, so the time queued and the time its pods take to start are both part of it. A sandbox not running by then is removed. A synchronous create can ask for at most the Router's maximum wait less 60 seconds (see [Synchronous create](#synchronous-create)). The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.
@@ -978,7 +978,7 @@ from e2b import Sandbox
 | Status | Code                    | Meaning                                           |
 | ------ | ----------------------- | ------------------------------------------------- |
 | 401    | `invalid_key`           | Key is unknown, inactive, or expired              |
-| 403    | `timeout_not_allowed`   | Timeout exceeds the max lifetime                  |
+| 403    | `timeout_not_allowed`   | The sandbox has no time left in its max lifetime  |
 | 400    | `workspace_mismatch`    | Workspace metadata differs from the template's    |
 | 400    | `workspace_required`    | The caller must set metadata `agent-sandbox.io/workspace` |
 | 400    | `template_name_reserved` | A user template name starts with `e2b-`          |

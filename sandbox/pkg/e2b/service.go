@@ -600,19 +600,20 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 	if who.key != nil {
 		maxSec = tighterCap(maxSec, s.grants.AccountLifetimeCap(who.userID, accountAdmin))
 	}
+	// A create without a timeout, or with one above the max lifetime of its
+	// caller, runs for that max lifetime.
 	plan.timeoutSec = body.Timeout
 	if plan.timeoutSec == 0 {
 		plan.timeoutSec = defaultTimeoutSec
-		if maxSec > 0 && plan.timeoutSec > maxSec {
+		if maxSec > 0 {
 			plan.timeoutSec = maxSec
 		}
 	}
 	if plan.timeoutSec < 0 {
 		return createPlan{}, grant.Op(http.StatusBadRequest, "invalid_sandbox", "timeout must be >= 0")
 	}
-	if maxSec > 0 && plan.timeoutSec > maxSec {
-		return deny(grant.Op(http.StatusForbidden, "timeout_not_allowed",
-			"timeout "+strconv.FormatInt(plan.timeoutSec, 10)+" exceeds the grant cap "+strconv.FormatInt(maxSec, 10)))
+	if maxSec > 0 {
+		plan.timeoutSec = min(plan.timeoutSec, maxSec)
 	}
 	// Docker in Pod needs no permission where the workspace has external capacity.
 	// Elsewhere SaFE runs a Docker daemon for it, which takes the privileged verb:
@@ -1599,10 +1600,11 @@ func pageBounds(offset, limit, n int) (int, int) {
 }
 
 // Timeout sets a new lifetime from now. Only the role that created the sandbox
-// can change it. A value over the grant cap is refused. A system-admin identity
-// key may change any sandbox, bounded by its own owner cap and the cap of the
-// grant that holds the sandbox. A sandbox of a sandbox key is also bounded by
-// keyLifetimeCap, for the key and for a system-admin.
+// can change it. A value over the grant cap is lowered to the lifetime the
+// sandbox has left within it. A system-admin identity key may change any
+// sandbox, bounded by its own owner cap and the cap of the grant that holds the
+// sandbox. A sandbox of a sandbox key is also bounded by keyLifetimeCap, for
+// the key and for a system-admin.
 func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeoutSec int64) error {
 	who, err := s.lookup(ctx, apiKey, true)
 	if err != nil {
@@ -1610,11 +1612,11 @@ func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeout
 	}
 	switch {
 	case who.owner && who.admin:
-		err = s.adminTimeout(ctx, who, sandboxID, timeoutSec)
+		timeoutSec, err = s.adminTimeout(ctx, who, sandboxID, timeoutSec)
 	case who.owner:
-		err = s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
+		timeoutSec, err = s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
 	default:
-		err = s.grantTimeout(ctx, who, sandboxID, timeoutSec)
+		timeoutSec, err = s.grantTimeout(ctx, who, sandboxID, timeoutSec)
 	}
 	if err != nil {
 		return err
@@ -1637,21 +1639,21 @@ func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeout
 }
 
 // adminTimeout sets the lifetime of a sandbox on any grant, capped by the admin's
-// owner record and by the grant that holds the sandbox.
-func (s *Service) adminTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) error {
+// owner record and by the grant that holds the sandbox, and returns the timeout it set.
+func (s *Service) adminTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) (int64, error) {
 	own, err := s.grants.Snapshot(ctx, who.grantID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	sb, err := s.grants.FindSandbox(ctx, sandboxID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	maxSec := tighterCap(own.MaxSandboxSeconds, sb.MaxSandboxSeconds)
 	if sb.SandboxKey {
 		held, _, err := s.keyLifetimeCap(ctx, sb.GrantID)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		maxSec = tighterCap(maxSec, held)
 	}
@@ -1659,17 +1661,17 @@ func (s *Service) adminTimeout(ctx context.Context, who caller, sandboxID string
 }
 
 // grantTimeout sets the lifetime of a sandbox of the grant key who, in the role
-// of the key. A sandbox key is held to keyLifetimeCap.
-func (s *Service) grantTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) error {
+// of the key, and returns the timeout it set. A sandbox key is held to keyLifetimeCap.
+func (s *Service) grantTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) (int64, error) {
 	maxSec, key, err := s.keyLifetimeCap(ctx, who.grantID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !key {
 		return s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
 	}
 	if _, err := s.grants.Sandbox(ctx, who.grantID, who.role, sandboxID); err != nil {
-		return err
+		return 0, err
 	}
 	return s.grants.SetSandboxTimeoutAs(ctx, who.grantID, sandboxID, timeoutSec, maxSec)
 }

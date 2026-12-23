@@ -382,31 +382,34 @@ func (s *Service) EndSandbox(ctx context.Context, grantID, sandboxID, reason str
 	})
 }
 
-// SetSandboxTimeout replaces the lifetime requested for a live sandbox.
-// The caller must be the role that created it. The new duration is measured
-// from now, and the sandbox still cannot run longer than MaxSandboxSeconds
-// from the time it started.
-func (s *Service) SetSandboxTimeout(ctx context.Context, grantID, role, sandboxID string, timeoutSec int64) error {
+// SetSandboxTimeout replaces the lifetime requested for a live sandbox and
+// returns the timeout it set. The caller must be the role that created it. The
+// new duration is measured from now and lowered so that the sandbox runs no
+// longer than MaxSandboxSeconds from the time it started.
+func (s *Service) SetSandboxTimeout(ctx context.Context, grantID, role, sandboxID string, timeoutSec int64) (int64, error) {
 	return s.setSandboxTimeout(ctx, grantID, sandboxID, timeoutSec, func(ref runtimev1alpha1.GrantSandboxRef) bool {
 		return ref.Role == role
 	}, func(g *runtimev1alpha1.SandboxGrant) int64 { return g.Spec.MaxSandboxSeconds })
 }
 
-// SetSandboxTimeoutAs replaces the lifetime of a sandbox in any role.
+// SetSandboxTimeoutAs is SetSandboxTimeout for a sandbox in any role.
 // maxSec bounds the lifetime from the sandbox start instead of the grant cap.
-func (s *Service) SetSandboxTimeoutAs(ctx context.Context, grantID, sandboxID string, timeoutSec, maxSec int64) error {
+func (s *Service) SetSandboxTimeoutAs(ctx context.Context, grantID, sandboxID string, timeoutSec, maxSec int64) (int64, error) {
 	return s.setSandboxTimeout(ctx, grantID, sandboxID, timeoutSec, func(runtimev1alpha1.GrantSandboxRef) bool {
 		return true
 	}, func(*runtimev1alpha1.SandboxGrant) int64 { return maxSec })
 }
 
-// setSandboxTimeout updates the first running sandbox that match accepts.
+// setSandboxTimeout updates the first running sandbox that match accepts and
+// returns the timeout it set. A sandbox at the end of its max lifetime is 403
+// timeout_not_allowed.
 func (s *Service) setSandboxTimeout(ctx context.Context, grantID, sandboxID string, timeoutSec int64,
-	match func(runtimev1alpha1.GrantSandboxRef) bool, capOf func(*runtimev1alpha1.SandboxGrant) int64) error {
+	match func(runtimev1alpha1.GrantSandboxRef) bool, capOf func(*runtimev1alpha1.SandboxGrant) int64) (int64, error) {
 	if timeoutSec <= 0 {
-		return opErr(http.StatusBadRequest, "invalid_sandbox", "timeout must be > 0")
+		return 0, opErr(http.StatusBadRequest, "invalid_sandbox", "timeout must be > 0")
 	}
-	return s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
+	set := int64(0)
+	err := s.setStatus(ctx, grantID, func(g *runtimev1alpha1.SandboxGrant) error {
 		if err := usable(g, s.now()); err != nil {
 			return err
 		}
@@ -418,17 +421,23 @@ func (s *Service) setSandboxTimeout(ctx context.Context, grantID, sandboxID stri
 			if ref.State != runtimev1alpha1.SandboxRunning {
 				return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 			}
-			if maxSec > 0 && !timeoutWithinLifetime(lifetimeStart(ref), s.now(), timeoutSec, maxSec) {
+			now := s.now()
+			set = timeoutWithinLifetime(lifetimeStart(ref), now, timeoutSec, maxSec)
+			if set < 1 {
 				return opErr(http.StatusForbidden, "timeout_not_allowed",
 					fmtDetail("%d > %d", timeoutSec, maxSec))
 			}
-			ref.TimeoutSec = timeoutSec
-			ref.TimeoutAt = metav1.NewTime(s.now().Add(time.Duration(timeoutSec) * time.Second))
+			ref.TimeoutSec = set
+			ref.TimeoutAt = metav1.NewTime(now.Add(time.Duration(set) * time.Second))
 			g.Status.Sandboxes[i] = ref
 			return nil
 		}
 		return opErr(http.StatusNotFound, "sandbox_not_found", sandboxID)
 	})
+	if err != nil {
+		return 0, err
+	}
+	return set, nil
 }
 
 // lifetimeStart is the time a sandbox lifetime counts from: first running,
@@ -440,20 +449,18 @@ func lifetimeStart(ref runtimev1alpha1.GrantSandboxRef) time.Time {
 	return ref.StartedAt.Time
 }
 
-// timeoutWithinLifetime reports whether now plus timeoutSec is still within
-// maxSec after started. A zero start time compares timeoutSec with maxSec.
-func timeoutWithinLifetime(started, now time.Time, timeoutSec, maxSec int64) bool {
+// timeoutWithinLifetime is timeoutSec lowered so that now plus it is within
+// maxSec after started, below 1 when that time has passed. A zero start time
+// lowers it to maxSec, and a maxSec of zero is unlimited.
+func timeoutWithinLifetime(started, now time.Time, timeoutSec, maxSec int64) int64 {
 	if maxSec <= 0 {
-		return true
+		return timeoutSec
 	}
-	if timeoutSec > maxSec {
-		return false
+	left := maxSec
+	if !started.IsZero() {
+		left = int64(started.Add(time.Duration(maxSec)*time.Second).Sub(now) / time.Second)
 	}
-	if started.IsZero() {
-		return true
-	}
-	deadline := started.Add(time.Duration(maxSec) * time.Second)
-	return !now.Add(time.Duration(timeoutSec) * time.Second).After(deadline)
+	return min(timeoutSec, maxSec, left)
 }
 
 // SandboxByID returns the sandbox recorded on any grant, with that grant.
