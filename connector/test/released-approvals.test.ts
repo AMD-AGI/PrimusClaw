@@ -1141,6 +1141,69 @@ describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself 
     assert.deepEqual(r.prompts(), ["not_applied auto_denied"]);
   });
 
+  test("a request whose hook was held, allowed after Claude Code had denied it: the denial that comes with the end of the batch says so", async () => {
+    // (the main conversation's; and one of an agent whose terminal is not known)
+    for (const [who, pane] of [[{}, undefined], [{}, "none"], [WF, "none"]] as const) {
+      const r = rig(pane ? { pane } : {});
+      const told = async (answer: string, ...events: Array<Record<string, unknown>>) => {
+        const i = r.cards().length;
+        const before = r.prompts().length;
+        await r.ask(req(RM, who));
+        assert.equal(r.answer(answer, i), true);
+        for (const e of events) r.broker.settled(e);
+        await sleep(10);
+        return r.emitted.filter((e) => e.type === "terminal_prompt").slice(before).map((e) => {
+          assert.equal(e.data.actionId, r.cards()[i]!.data.actionId);
+          return `${e.data.answer} ${e.data.result} ${e.data.why}`;
+        });
+      };
+      const denied = batch(RM, DENIED, who);
+      assert.deepEqual(await told("allow", denied), ["allow not_applied auto_denied"]);
+      assert.deepEqual(await told("allow", denied, denied), ["allow not_applied auto_denied"], "said once");
+      assert.deepEqual(await told("allow", batch(RM2, DENIED, who), batch(RM, DENIED, AGENT_B)), [], "another call's, another agent's");
+      r.broker.settled(denied);
+      assert.deepEqual(await told("deny", denied), [], "denied either way");
+      assert.deepEqual(await told("allow", result(RM, who), denied), [], "it ran");
+      assert.deepEqual(await told("allow", { ...result(RM, who), hook_event_name: "PostToolUseFailure" }, denied), [], "it ran and failed");
+      const over = "agent_id" in who ? stopOf(who) : { session_id: REF, hook_event_name: "Stop" };
+      assert.deepEqual(await told("allow", over, denied), [], "its agent's turn is over");
+      assert.deepEqual(await told("allow", { session_id: REF, hook_event_name: "SessionEnd" }, denied), [], "the conversation is over");
+    }
+  });
+
+  test("allowed on a card whose dialog had gone with nothing said: the denial that comes later says that the answer did nothing", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = wfDialog(RM);
+    await r.ask(req(RM, WF));
+    await sleep(5);
+    await r.broker.lookAtPanes();
+    r.term.state.view = BOX;
+    r.answer("allow");
+    await until(() => r.audited.some((a) => a.event === "terminal_answer"));
+    await sleep(20);
+    assert.deepEqual([r.prompts(), r.term.state.pressed], [[], []]);
+    r.broker.settled(batch(RM));
+    assert.deepEqual(r.prompts(), ["not_applied auto_denied"]);
+  });
+
+  test("one denial ends one request: the same command asked twice by the same agent keeps its other card", async () => {
+    const r = rig();
+    await r.ask(req(RM, WF));
+    await r.ask(req(RM, WF));
+    r.broker.settled(batch(RM));
+    assert.equal(r.broker.size, 1);
+    assert.deepEqual(r.emitted.filter((e) => e.type === "permission_resolved").map((e) => e.data.actionId), [r.cards()[0]!.data.actionId]);
+    r.broker.settled(batch(RM));
+    assert.equal(r.broker.size, 0);
+    // Both in one batch: both end.
+    await r.ask(req(RM, WF));
+    await r.ask(req(RM, WF));
+    const both = batch(RM);
+    both.tool_calls.push({ ...both.tool_calls[0]!, tool_use_id: "toolu_02DEF" });
+    r.broker.settled(both);
+    assert.equal(r.broker.size, 0);
+  });
+
   test("through the real hook program: a batch with such a denial ends the card, one without sends nothing", async () => {
     const state = tmpdir("cc-batch-");
     const r = rig();

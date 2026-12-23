@@ -1002,6 +1002,8 @@ release version, and its `appVersion` stays `latest`.
 - Connector, Claw: an answer given on a card just before Claude Code denies the request by itself is said not to have taken effect.
   Until now the card kept showing the answer, and nothing told that the command had not run. The connector sends `terminal_prompt`
   with `result: "not_applied", why: "auto_denied"`; a Claw without this change says that the answer was not pressed on the terminal.
+  This holds for a main conversation's request too, and when the denied call was made together with a longer one: the connector
+  remembers what was allowed on a card until the call has a result.
 - Connector: a card no longer outlives the request it is for. A subagent that the conversation stops (`TaskStop`) takes its cards
   with it at once, as does one stopped by a key while its dialog waits behind another's, within about 8 seconds. An answer given
   on such a card before that is told as not applied and presses nothing.

@@ -564,6 +564,10 @@ interface Waiting {
   told: boolean;
 }
 
+/** A request allowed on its card, whose call has no result yet. */
+interface Given { ref: string; sessionId: string; actionId: string; agentId: string | null; tool: string; input: string }
+const GIVEN_MAX = 256;
+
 /** A released request's card: *Yes* and *No* only, as a key can give them (no rule for the session, no stop). */
 const releasedCards = (m: Mapping): Mapping => ({
   cards: m.cards.map((c) => ({ ...c, options: c.options.filter((o) => o.optionId === "allow" || o.optionId === "deny") })),
@@ -620,6 +624,12 @@ export class ApprovalBroker {
   private readonly byAction = new Map<string, Pending>();
   /** Released requests whose card was answered and whose key waits for its prompt (terminal-answer.ts). */
   private readonly waiting = new Set<Waiting>();
+  /**
+   * Requests allowed on their card, until something says what became of the call. An *allow* that comes after Claude Code denied the call by
+   * itself does nothing, and the card is still out until that is known (`PostToolBatch` comes when the whole batch is over): the
+   * denial is then said, for a hook that was held as well as for a released one.
+   */
+  private readonly given = new Set<Given>();
   private watcher: NodeJS.Timeout | null = null;
   private looking = false;
   /** Until when (the connector's clock) a prompt not yet seen is looked for often. */
@@ -931,6 +941,10 @@ export class ApprovalBroker {
     if (p.cards.some((c) => c.chosen === null)) return true;
     const decision = p.mapping.decide(p.cards.map((c) => c.chosen!));
     this.settle(p, decision, "phone");
+    if (p.cards.length === 1 && (optionId === "allow" || optionId === "allow-session")) {
+      this.given.add({ ref: p.ref, sessionId: p.sessionId, actionId, agentId: p.agentId, tool: p.tool, input: p.input });
+      if (this.given.size > GIVEN_MAX) this.given.delete(this.given.values().next().value!);
+    }
     this.answerScreen(p, optionId);
     return true;
   }
@@ -1046,6 +1060,7 @@ export class ApprovalBroker {
     const stopped = (agentId: string | null) => agentId !== null && ids.includes(agentId);
     for (const p of mine) if (stopped(p.agentId)) this.settle(p, null, SETTLED_MOVED_ON, false, "agent_stopped");
     this.endWaiting((w) => w.ref === ref && stopped(w.agentId));
+    this.forgetGiven((g) => g.ref === ref && stopped(g.agentId));
     this.forgetLingering((l) => l.ref === ref && stopped(l.agentId));
   }
 
@@ -1080,28 +1095,35 @@ export class ApprovalBroker {
       else if (answered) answered.ended = true;
       // (a call's result, when no pending request is its: that of one dropped earlier, whose prompt is gone with it)
       else this.forgetLingering((l) => l.ref === ref && l.agentId === who && l.tool === tool && l.input === input, true);
+      if (!hit) this.forgetGiven((g) => g.ref === ref && g.agentId === who && g.tool === tool && (g.input === input || MATCH_BY_NAME.has(tool)), true);
     } else if (event === "PostToolBatch") {
       // Claude Code denied the call itself because nobody answered its dialog: the request's time was up, and no answer was given
-      // anywhere. (A batch is over as a whole, so none of these calls still asks.)
+      // anywhere, or it came too late. The event names the call by its id and the request does not have it, so each denial ends one
+      // request for that call: the first that is still pending, else one that was answered.
       for (const c of autoDeniedCalls(raw.tool_calls)) {
         const input = canon(c.tool_input);
-        const same = (x: { tool: string; input: string }) => x.tool === c.tool_name && x.input === input;
-        for (const p of own.filter(same)) this.settle(p, null, "timeout", false, "auto_denied");
-        this.endWaiting((w) => w.ref === ref && w.agentId === who && same(w), true);
-        this.forgetLingering((l) => l.ref === ref && l.agentId === who && same(l));
+        const same = (x: { ref: string; agentId: string | null; tool: string; input: string }) =>
+          x.ref === ref && x.agentId === who && x.tool === c.tool_name && x.input === input;
+        const p = own.find((x) => this.pending.has(x.id) && same(x));
+        if (p) this.settle(p, null, "timeout", false, "auto_denied");
+        else this.deniedAfterAnswer(same);
+        this.forgetLingering(same, true);
       }
     } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure") {
       for (const p of own) this.settle(p, null, SETTLED_MOVED_ON);
       this.endWaiting((w) => w.ref === ref && w.agentId === who);
+      this.forgetGiven((g) => g.ref === ref && g.agentId === who);
       this.forgetLingering((l) => l.ref === ref && l.agentId === who);
     } else if (event === "SubagentStop") {
       // Only a subagent's own request: the event of a stop that names none settles nothing.
       if (who !== null) for (const p of own) this.settle(p, null, SETTLED_MOVED_ON);
       if (who !== null) this.endWaiting((w) => w.ref === ref && w.agentId === who);
+      if (who !== null) this.forgetGiven((g) => g.ref === ref && g.agentId === who);
       if (who !== null) this.forgetLingering((l) => l.ref === ref && l.agentId === who);
     } else if (event === "SessionEnd") {
       for (const p of mine) this.settle(p, null, "session_end");
       this.endWaiting((w) => w.ref === ref);
+      this.forgetGiven((g) => g.ref === ref);
       this.forgetLingering((l) => l.ref === ref);
     }
     if (event === "Stop" || event === "StopFailure" || event === "SessionEnd") {
@@ -1298,14 +1320,31 @@ export class ApprovalBroker {
     this.d.emit(sid, "session_closed", { reason: "terminal_ended" });
   }
 
-  private endWaiting(which: (w: Waiting) => boolean, denied = false): void {
-    for (const w of this.waiting) if (which(w)) { w.ended = true; if (denied) w.denied = true; }
+  private endWaiting(which: (w: Waiting) => boolean): void {
+    for (const w of this.waiting) if (which(w)) w.ended = true;
+  }
+
+  /** Claude Code denied a call by itself whose card was answered: that answer (one, the first) did not decide it. */
+  private deniedAfterAnswer(same: (x: Waiting | Given) => boolean): void {
+    const w = [...this.waiting].find((x) => !x.denied && same(x));
+    // (its screen is still being answered: answerScreen says it, once the key is in or given up)
+    if (w) { w.ended = true; w.denied = true; this.forgetGiven((g) => g.actionId === w.actionId); return; }
+    const g = [...this.given].find(same);
+    if (!g) return;
+    this.given.delete(g);
+    if (this.owned.has(g.sessionId)) this.d.emit(g.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: g.actionId, answer: "allow", result: "not_applied", why: "auto_denied" });
+  }
+
+  /** Forget requests allowed on their card: the call has a result, or its agent went on (one match only when `once`). */
+  private forgetGiven(over: (g: Given) => boolean, once = false): void {
+    for (const g of [...this.given]) if (over(g)) { this.given.delete(g); if (once) return; }
   }
 
   /** A close from Claw: its waiting requests go back to the terminal, and the next request opens a session again. */
   close(sessionId: string): void {
     for (const p of [...this.pending.values()]) if (p.sessionId === sessionId) this.settle(p, null, "session_end", true);
     this.endWaiting((w) => w.sessionId === sessionId);
+    this.forgetGiven((g) => g.sessionId === sessionId);
     for (const [ref, sid] of this.sessions) if (sid === sessionId) this.sessions.delete(ref);
     this.owned.delete(sessionId);
     this.d.emit(sessionId, "session_closed", { reason: "closed" });
@@ -1323,6 +1362,7 @@ export class ApprovalBroker {
       w.ended = true;
     }
     this.waiting.clear();
+    this.given.clear();
     this.unwatch();
     for (const e of this.endings.values()) { clearTimeout(e.timer); e.gone = { stopped: true }; }
     for (const e of this.opening) e.gone = { stopped: true };
