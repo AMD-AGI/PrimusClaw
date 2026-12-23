@@ -1220,10 +1220,13 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
   test("at most five wait behind the first", async () => {
     const s = await several(20_000);
     await s.first("m0");
-    const seqs = [1, 2, 3, 4, 5, 6].map((n) => s.h.prompt(s.sid, `m${n}`));
-    await s.h.claw.until("the refusal", () => s.rejected().length > 0);
-    assert.deepEqual(s.rejected(), [[seqs[5], "too_many_queued_prompts"]]);
+    for (const n of [1, 2, 3, 4, 5]) s.h.prompt(s.sid, `m${n}`);
     await s.queuedNow(5);
+    assert.deepEqual(s.rejected(), []);
+    // (all typed by now: the five wait in Claude Code's queue, not here, and still count)
+    const sixth = s.h.prompt(s.sid, "m6");
+    await s.h.claw.until("the refusal", () => s.rejected().length > 0);
+    assert.deepEqual(s.rejected(), [[sixth, "too_many_queued_prompts"]]);
   });
 
   test("a restart with three messages in flight ends each by name, in order, and types none again", async () => {
