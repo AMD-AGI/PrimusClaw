@@ -224,12 +224,12 @@ test("a message the busy terminal queues is said so in the chat at once, once, w
     const notice = zh.terminalBusyHeld;
     assert.equal(
       notice,
-      "已送进终端。agent 正忙，做完手头这一步就会处理。要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
+      "已送进终端。agent 正忙，会在下一步或当前回合结束后处理。要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
     );
     await w.until(() => w.said().includes(notice));
     assert.ok(
       !w.said().some((line) => line.includes(zh.terminalBusy)),
-      "a message already in the terminal is not said to wait for the turn's end",
+      "a message already in the terminal is not said to go in only when the turn ends",
     );
     await queued(true);
     await step(w.server, sid, "toolu_9", "Bash", { command: "npm run lint" });

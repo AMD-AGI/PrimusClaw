@@ -24,8 +24,8 @@ A patch release over [0.16.3](https://github.com/AMD-AGI/PrimusClaw/releases/tag
 ### Fixed
 
 - `@primusclaw/personal-agent`: a message sent from the chat while the terminal is busy with a turn of its own is said to be in the
-  terminal, and that the agent takes it in at its next step, once Claude Code's queue there has it. Until now the line said that it
-  was queued and would go in when the current turn ended, although it was already there.
+  terminal once Claude Code's queue there has it, and that the agent takes it in at its next step or once the current turn ends.
+  Until now the line said that it was queued and would go in when the current turn ended, although it was already there.
 
 ## 0.16.3
 
