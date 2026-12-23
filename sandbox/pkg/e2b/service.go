@@ -1383,12 +1383,12 @@ func (s *Service) adoptPending(ctx context.Context, grantID string, ref runtimev
 }
 
 // endWithKey returns the deadline of a sandbox that runs: deadline, which its
-// Workload reports, or the expiry of its sandbox key when that is earlier. The
-// timeout of the Workload is then shortened to that expiry. The sandbox is ended
-// when its key expires in any case, so a timeout that cannot be set is logged
-// and the Workload keeps its deadline. A sandbox of another grant keeps deadline.
+// Workload reports, or the one the Workload has once it is held to the expiry of
+// its sandbox key when deadline is later than that. The sandbox is ended when
+// its key expires in any case, so a timeout that cannot be set is logged and the
+// Workload keeps its deadline. A sandbox of another grant keeps deadline.
 func (s *Service) endWithKey(ctx context.Context, grantID, sandboxID string, deadline time.Time) time.Time {
-	setter, ok := s.runner.(TimeoutRunner)
+	capper, ok := s.runner.(DeadlineCapper)
 	if !ok || deadline.IsZero() {
 		return deadline
 	}
@@ -1398,15 +1398,12 @@ func (s *Service) endWithKey(ctx context.Context, grantID, sandboxID string, dea
 	if err != nil || snap.SandboxKey == nil || snap.ExpiresAt.IsZero() || !deadline.After(snap.ExpiresAt) {
 		return deadline
 	}
-	left := time.Until(snap.ExpiresAt).Truncate(time.Second)
-	if left <= 0 {
-		return deadline
-	}
-	if err := setter.SetTimeout(ctx, sandboxID, left); err != nil {
+	held, err := capper.CapDeadline(ctx, sandboxID, snap.ExpiresAt)
+	if err != nil {
 		log.Warn("sandbox timeout not shortened to the expiry of its key", "sandboxId", sandboxID, "grantId", grantID, "error", err)
 		return deadline
 	}
-	return snap.ExpiresAt
+	return held
 }
 
 // finishAdoption marks an adopted sandbox running with the times its Workload

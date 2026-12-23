@@ -395,6 +395,15 @@ func (s *Server) MarkStopped(ctx context.Context, sandboxID, reason string) erro
 	return nil
 }
 
+// CapDeadline shortens the timeout of the SaFE Workload of a sandbox so that it
+// ends at until at the latest, and returns the deadline the Workload then has.
+func (s *Server) CapDeadline(ctx context.Context, sandboxID string, until time.Time) (time.Time, error) {
+	if s.workloads == nil {
+		return time.Time{}, fmt.Errorf("safe workload client is not configured")
+	}
+	return s.workloads.CapDeadline(ctx, sandboxID, until)
+}
+
 // SetTimeout moves the session expiry to now plus timeout.
 // The caller only reaches this after the grant accepts the new duration.
 // A SaFE Workload stores that same lifetime as a duration from its start time.

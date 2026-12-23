@@ -2211,11 +2211,6 @@ func TestSandboxKeyEndsItsSandboxesOnTime(t *testing.T) {
 			runner.observed, runner.timeoutFail = WorkloadRunning, tc.fail
 			runner.startedAt = time.Now().UTC().Truncate(time.Second)
 			runner.timeoutAt = runner.startedAt.Add(asked)
-			runner.onTimeout = func(timeout time.Duration) {
-				if tc.fail == nil {
-					runner.timeoutAt = time.Now().UTC().Add(timeout)
-				}
-			}
 			want := runner.timeoutAt
 			body := CreateBody{TemplateID: "off-tpl", Timeout: tc.timeout, Metadata: map[string]string{idempotencyMetadataKey: "k1"}}
 			created, _, err := plane.Create(ctx, key.Key, body)
@@ -2224,9 +2219,9 @@ func TestSandboxKeyEndsItsSandboxesOnTime(t *testing.T) {
 			}
 			if tc.shorten {
 				want = expires
-				wantTimeoutNear(t, runner, 20*time.Minute)
-			} else if len(runner.timeouts) != 0 {
-				t.Fatalf("timeouts = %v, want none", runner.timeouts)
+			}
+			if tc.shorten != (len(runner.capped) == 1 && runner.capped[0].Equal(expires)) || len(runner.timeouts) != 0 {
+				t.Fatalf("capped = %v, timeouts = %v, want shortened %v", runner.capped, runner.timeouts, tc.shorten)
 			}
 			detail, err := plane.Detail(ctx, key.Key, created.SandboxID)
 			if err != nil {
@@ -2240,6 +2235,26 @@ func TestSandboxKeyEndsItsSandboxesOnTime(t *testing.T) {
 				t.Fatalf("replay = %s, %v, want %s", again.SandboxID, err, created.SandboxID)
 			}
 		})
+	}
+}
+
+// TestSandboxKeyKeepsATimeoutShortenedMeanwhile checks that a timeout a caller
+// shortens after the deadline of the Workload was read, and before it is held to
+// the expiry of the key, is kept on the Workload and on the sandbox.
+func TestSandboxKeyKeepsATimeoutShortenedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	key := issueKey(t, plane, KeyBody{TTLSeconds: 1200})
+	runner.observed, runner.startedAt = WorkloadRunning, time.Now().UTC().Truncate(time.Second)
+	runner.timeoutAt = runner.startedAt.Add(time.Hour)
+	short := runner.startedAt.Add(time.Minute)
+	runner.onCap = func() { runner.timeoutAt = short }
+	runner.onTimeout = func(timeout time.Duration) { runner.timeoutAt = time.Now().UTC().Add(timeout) }
+	if _, _, err := plane.Create(ctx, key.Key, CreateBody{TemplateID: "off-tpl", Timeout: 3600}); err != nil {
+		t.Fatal(err)
+	}
+	if got := keySandbox(t, cl).TimeoutAt; !runner.timeoutAt.Equal(short) || !got.Time.Equal(short) {
+		t.Fatalf("Workload ends at %s, sandbox at %s, want %s", runner.timeoutAt, got, short)
 	}
 }
 
@@ -2290,7 +2305,6 @@ func TestAdoptedSandboxEndsWithItsKey(t *testing.T) {
 	if err := other.PromotePending(ctx, key.ID, keySandbox(t, cl)); err != nil {
 		t.Fatal(err)
 	}
-	wantTimeoutNear(t, observed, 20*time.Minute)
 	ref := keySandbox(t, cl)
 	if got := ref.TimeoutAt.UTC().Format(time.RFC3339); ref.State != runtimev1alpha1.SandboxRunning || got != key.ExpiresAt {
 		t.Fatalf("state = %q, timeoutAt = %s, want running until %s", ref.State, got, key.ExpiresAt)
