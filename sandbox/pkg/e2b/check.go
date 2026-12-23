@@ -606,7 +606,8 @@ type resolvedTemplate struct {
 	Workspace string
 	// User marks a user template from the template API rather than the grant list.
 	User bool
-	// UID and Generation are those of the user template that was read.
+	// UID and Generation are those of the user template that was read, and of
+	// any other template whose size checkSize read.
 	UID        types.UID
 	Generation int64
 	// StorageOff marks a user template that sets workspaceStorage off.

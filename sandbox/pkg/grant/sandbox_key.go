@@ -553,6 +553,25 @@ func (s *Service) GrantAccount(ctx context.Context, grantID string) (userID stri
 	return g.Spec.Owner.UserID, admin, true, nil
 }
 
+// GrantLifetimeCap returns the longest lifetime the owner policy gives a sandbox of the account
+// that owns the grant grantID in workspace, in seconds; zero is unlimited. A grant that does
+// not state the role of its account, and whose platform key is no longer active, is held to the
+// quota of a user, and no role is recorded. ok is that of GrantAccount.
+func (s *Service) GrantLifetimeCap(ctx context.Context, grantID, workspace string) (maxSec int64, ok bool, err error) {
+	userID, admin, ok, err := s.GrantAccount(ctx, grantID)
+	if IsReason(err, "platform_key_rejected") {
+		g, err := s.get(ctx, grantID)
+		if err != nil {
+			return 0, false, err
+		}
+		return s.AccountLifetimeCap(g.Spec.Owner.UserID, false, workspace), true, nil
+	}
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	return s.AccountLifetimeCap(userID, admin, workspace), true, nil
+}
+
 // AccountQuota returns the quota the owner policy gives userID in workspace. ok is false
 // while no owner policy is applied.
 func (s *Service) AccountQuota(userID string, admin bool, workspace string) (quota OwnerQuota, ok bool) {

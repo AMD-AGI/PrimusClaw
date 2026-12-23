@@ -65,30 +65,59 @@ func TemplateNotFound(name string) error {
 	return opErr(http.StatusNotFound, "template_not_found", "template "+strconv.Quote(name)+" not found")
 }
 
-// TemplateSize returns the cpu, memory and ephemeral-storage a sandbox of the
-// template name is given: the limit of each, else the request. A resource the
-// template does not set is left out. A missing template is 404.
-func (s *Service) TemplateSize(ctx context.Context, name string) (corev1.ResourceList, error) {
+// TemplateSize is the cpu, memory and ephemeral-storage of a template: the limit
+// of each, else the request. A resource the template does not set is left out.
+type TemplateSize struct {
+	// UID and Generation are those of the CodeInterpreter that was read.
+	UID        types.UID
+	Generation int64
+	// Sandbox is the size of the sandbox container.
+	Sandbox corev1.ResourceList
+	// Sidecars is the size of the sidecars together.
+	Sidecars corev1.ResourceList
+}
+
+// TemplateSize returns the size of the template name. A missing template is 404.
+func (s *Service) TemplateSize(ctx context.Context, name string) (TemplateSize, error) {
 	ci := &runtimev1alpha1.CodeInterpreter{}
 	err := s.reader.Get(ctx, types.NamespacedName{Namespace: s.namespace, Name: name}, ci)
 	if apierrors.IsNotFound(err) {
-		return nil, TemplateNotFound(name)
+		return TemplateSize{}, TemplateNotFound(name)
 	}
 	if err != nil {
-		return nil, opWrap(http.StatusServiceUnavailable, "template_unavailable", "template is temporarily unreadable", err)
+		return TemplateSize{}, opWrap(http.StatusServiceUnavailable, "template_unavailable", "template is temporarily unreadable", err)
 	}
-	size := corev1.ResourceList{}
+	out := TemplateSize{UID: ci.UID, Generation: ci.Generation, Sandbox: corev1.ResourceList{}, Sidecars: corev1.ResourceList{}}
 	if ci.Spec.Template == nil {
-		return size, nil
+		return out, nil
 	}
-	for _, list := range []corev1.ResourceList{ci.Spec.Template.Resources.Requests, ci.Spec.Template.Resources.Limits} {
+	AddResources(out.Sandbox, containerSize(ci.Spec.Template.Resources))
+	for _, sidecar := range ci.Spec.Template.Sidecars {
+		AddResources(out.Sidecars, containerSize(sidecar.Resources))
+	}
+	return out, nil
+}
+
+// containerSize returns the limit, else the request, of each of sizedResources res sets.
+func containerSize(res corev1.ResourceRequirements) corev1.ResourceList {
+	size := corev1.ResourceList{}
+	for _, list := range []corev1.ResourceList{res.Requests, res.Limits} {
 		for _, name := range sizedResources {
 			if q, ok := list[name]; ok {
 				size[name] = q.DeepCopy()
 			}
 		}
 	}
-	return size, nil
+	return size
+}
+
+// AddResources adds each quantity of more to total.
+func AddResources(total, more corev1.ResourceList) {
+	for name, q := range more {
+		sum := total[name].DeepCopy()
+		sum.Add(q)
+		total[name] = sum
+	}
 }
 
 // UserTemplate reads the user template name from the grant namespace. A missing

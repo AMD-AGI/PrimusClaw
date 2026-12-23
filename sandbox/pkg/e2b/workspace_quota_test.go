@@ -274,6 +274,101 @@ func TestGrantKeyIsHeldToTheSizeCeilingOfTheAccount(t *testing.T) {
 	wantOp(t, err, http.StatusForbidden, "resources_not_allowed")
 }
 
+// sidecarRunner is a Runner whose pods run the sidecars of their template.
+type sidecarRunner struct{ lockedRunner }
+
+func (*sidecarRunner) RunsSidecars() bool { return true }
+
+// TestAccountSizeCeilingCountsSidecars checks that the max size of an account is compared with
+// the sandbox container and the sidecars of the template together where the backend runs the
+// sidecars, and with the sandbox container alone where it does not.
+func TestAccountSizeCeilingCountsSidecars(t *testing.T) {
+	sized := func(list corev1.ResourceList) corev1.Container {
+		return corev1.Container{Name: "sidecar", Resources: corev1.ResourceRequirements{Limits: list}}
+	}
+	cpu, memory, storage := corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage
+	requested := corev1.Container{Name: "requested", Resources: corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{cpu: resource.MustParse("2")}}}
+	cases := []struct {
+		name, quota, refused string
+		sidecars             []corev1.Container
+	}{
+		{"cpu limits and requests", `{"maxCpu": "4"}`, "cpu", []corev1.Container{sized(corev1.ResourceList{cpu: resource.MustParse("2")}), requested}},
+		{"memory", `{"maxMemory": "4Gi"}`, "memory", []corev1.Container{sized(corev1.ResourceList{memory: resource.MustParse("3Gi")})}},
+		{"pod storage over the default", `{"maxEphemeralStorage": "55Gi"}`, "ephemeral-storage",
+			[]corev1.Container{sized(corev1.ResourceList{storage: resource.MustParse("10Gi")})}},
+		{"within the max", `{"maxCpu": "5", "maxMemory": "4Gi"}`, "", []corev1.Container{sized(corev1.ResourceList{cpu: resource.MustParse("2")}), requested}},
+	}
+	for _, tc := range cases {
+		for _, runs := range []bool{true, false} {
+			ids := &fakeIntrospector{tokens: map[string]identity.Token{"ak-bob": {Subject: "u-2"}}}
+			policy := samplePolicy()
+			policy.Owners = nil
+			if err := json.Unmarshal([]byte(tc.quota), policy.Default); err != nil {
+				t.Fatal(err)
+			}
+			plane, _, cl := ownerPlane(t, ids, policy)
+			if runs {
+				plane.runner = &sidecarRunner{}
+			}
+			ci := &runtimev1alpha1.CodeInterpreter{
+				ObjectMeta: metav1.ObjectMeta{Name: "aided", Namespace: "agent-sandbox-system",
+					Labels: map[string]string{grant.TemplateWorkspaceLabel: "lab", grant.TemplateUserLabel: "u-2"}},
+				Spec: runtimev1alpha1.CodeInterpreterSpec{Template: &runtimev1alpha1.CodeInterpreterSandboxTemplate{
+					Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{cpu: resource.MustParse("1"), memory: resource.MustParse("2Gi")}},
+					Sidecars:  tc.sidecars,
+				}},
+			}
+			if err := cl.Create(context.Background(), ci); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := plane.Create(context.Background(), "ak-bob", CreateBody{TemplateID: "aided"})
+			if tc.refused == "" || !runs {
+				if err != nil {
+					t.Fatalf("%s, sidecars run %t: %v", tc.name, runs, err)
+				}
+				continue
+			}
+			wantOp(t, err, http.StatusForbidden, "resources_not_allowed")
+			if !strings.Contains(err.Error(), tc.refused+" ") {
+				t.Fatalf("%s: detail = %v, want %s", tc.name, err, tc.refused)
+			}
+		}
+	}
+}
+
+// TestSizedTemplateIsCarriedToTheRunner checks that a create whose template size is compared
+// with a max size carries the UID and generation of the template that was read, on a template
+// of a grant too, and that a create under a quota without a max size carries none.
+func TestSizedTemplateIsCarriedToTheRunner(t *testing.T) {
+	two := resource.MustParse("2")
+	for _, limited := range []bool{true, false} {
+		quota := grant.OwnerQuota{MaxSandboxes: 8, MaxGPUs: 8, MaxSandboxSeconds: 3600}
+		wantUID, wantGeneration := types.UID(""), int64(0)
+		if limited {
+			quota.MaxCPU, wantUID, wantGeneration = &two, "uid-1", 4
+		}
+		plane, key, cl := accountGrantPlane(t, quota, "u-1", "ak-alice", true, nil, nil)
+		ci := &runtimev1alpha1.CodeInterpreter{
+			ObjectMeta: metav1.ObjectMeta{Name: "ar-01ja-runner-g1", Namespace: "agent-sandbox-system", UID: "uid-1", Generation: 4},
+			Spec: runtimev1alpha1.CodeInterpreterSpec{Template: &runtimev1alpha1.CodeInterpreterSandboxTemplate{
+				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
+			}},
+		}
+		if err := cl.Create(context.Background(), ci); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := plane.Create(context.Background(), key, CreateBody{TemplateID: "runner"}); err != nil {
+			t.Fatalf("limited %t: create: %v", limited, err)
+		}
+		req := plane.runner.(*lockedRunner).created[0]
+		if req.TemplateUID != wantUID || req.TemplateGeneration != wantGeneration {
+			t.Fatalf("limited %t: the runner got template %q generation %d, want %q and %d",
+				limited, req.TemplateUID, req.TemplateGeneration, wantUID, wantGeneration)
+		}
+	}
+}
+
 // TestAccountCeilingsOnAUserTemplate checks that a create on a user template, with the SaFE
 // API key of the account and with one of its sandbox keys, is held to the max size and the max
 // priority of the account.

@@ -481,15 +481,17 @@ func (s *Service) SandboxByID(ctx context.Context, sandboxID string) (OwnedSandb
 
 // ownedSandbox is the sandbox ref of the grant g with what g says about it.
 func ownedSandbox(g *runtimev1alpha1.SandboxGrant, ref runtimev1alpha1.GrantSandboxRef) OwnedSandbox {
+	mark, stated := g.Annotations[OwnerAdminAnnotation]
 	return OwnedSandbox{GrantID: g.Name, UserID: g.Spec.Owner.UserID, MaxSandboxSeconds: g.Spec.MaxSandboxSeconds,
 		SandboxKey: g.Spec.SandboxKey != nil, Owner: g.Labels[OwnerKeyLabel] == "true",
-		OwnerAdmin: g.Annotations[OwnerAdminAnnotation] == "true", Workspace: SandboxWorkspace(g, ref), Ref: ref}
+		OwnerAdmin: mark == "true", RoleStated: stated, Workspace: SandboxWorkspace(g, ref), Ref: ref}
 }
 
 // OwnedSandbox is a sandbox ref with the grant and owner it is charged to.
 // MaxSandboxSeconds is the lifetime cap of that grant; zero is unlimited.
 // SandboxKey is true when that grant is the record of a sandbox key. Owner is true when it is
 // an owner record, and OwnerAdmin when that grant records its account as a system-admin.
+// RoleStated is false when that grant does not state the role of its account.
 // Workspace is the workspace the sandbox runs in, as SandboxWorkspace reads it.
 type OwnedSandbox struct {
 	GrantID           string
@@ -498,6 +500,7 @@ type OwnedSandbox struct {
 	SandboxKey        bool
 	Owner             bool
 	OwnerAdmin        bool
+	RoleStated        bool
 	Workspace         string
 	Ref               runtimev1alpha1.GrantSandboxRef
 }

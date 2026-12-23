@@ -630,7 +630,7 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		if err := plan.checkPriority(); err != nil {
 			return deny(err)
 		}
-		if err := s.checkSize(ctx, plan, quota); err != nil {
+		if err := s.checkSize(ctx, &plan, quota); err != nil {
 			return deny(err)
 		}
 	}
@@ -664,8 +664,11 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 
 // checkSize holds every pod of the create to the max size quota sets: each role
 // of a cluster, else the template size with the resources of the create in
-// place of the template's. Ephemeral storage is the limit the pod is given.
-func (s *Service) checkSize(ctx context.Context, plan createPlan, quota grant.OwnerQuota) error {
+// place of the template's, and with the sidecars of the template where the
+// runner runs them. Ephemeral storage is the limit the pod is given. The plan
+// takes the UID and generation of the template that was read, unless it was
+// admitted with those of a user template.
+func (s *Service) checkSize(ctx context.Context, plan *createPlan, quota grant.OwnerQuota) error {
 	if !quota.LimitsSize() {
 		return nil
 	}
@@ -681,14 +684,21 @@ func (s *Service) checkSize(ctx context.Context, plan createPlan, quota grant.Ow
 	if err != nil {
 		return err
 	}
-	if _, ok := size[corev1.ResourceEphemeralStorage]; !ok {
-		size[corev1.ResourceEphemeralStorage] = *resource.NewQuantity(sandboxDiskDefaultMB<<20, resource.BinarySI)
+	if !plan.tpl.User {
+		plan.tpl.UID, plan.tpl.Generation = size.UID, size.Generation
+	}
+	if _, ok := size.Sandbox[corev1.ResourceEphemeralStorage]; !ok {
+		size.Sandbox[corev1.ResourceEphemeralStorage] = *resource.NewQuantity(sandboxDiskDefaultMB<<20, resource.BinarySI)
 	}
 	storage := plan.overrides.ephemeralStorageLimit
 	if storage == "" {
 		storage = plan.overrides.ephemeralStorage
 	}
-	return quota.CheckSize(sizeOf(size, plan.overrides.cpu, plan.overrides.memory, storage))
+	pod := sizeOf(size.Sandbox, plan.overrides.cpu, plan.overrides.memory, storage)
+	if runner, ok := s.runner.(SidecarRunner); ok && runner.RunsSidecars() {
+		grant.AddResources(pod, size.Sidecars)
+	}
+	return quota.CheckSize(pod)
 }
 
 // sizeOf returns base with each of cpu, memory and storage that is a quantity set in it.
@@ -742,7 +752,8 @@ func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata m
 }
 
 // request is the runner request of an admitted create. A create on a user
-// template carries the UID and generation of the template it was admitted with.
+// template, and one whose template size was checked, carries the UID and
+// generation of the template it was admitted with.
 func (p createPlan) request(namespace, sandboxID, role string, who caller, snap grant.Snapshot, env map[string]string, keys createKeys) CreateRequest {
 	return CreateRequest{
 		SandboxID:             sandboxID,
@@ -1533,16 +1544,25 @@ func (s *Service) ownerTimeout(ctx context.Context, who caller, sandboxID string
 
 // adminTimeout sets the lifetime of a sandbox on any grant, capped by the max lifetime
 // the admin has in the workspace of the sandbox, by the grant that holds the sandbox and
-// by the max lifetime the account of that grant has in that workspace.
+// by the max lifetime the account of that grant has in that workspace. An owner record
+// has no cap of its own; one that does not state the role of its account is held to the
+// longer max lifetime of the two roles.
 func (s *Service) adminTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) error {
 	sb, err := s.grants.FindSandbox(ctx, sandboxID)
 	if err != nil {
 		return err
 	}
-	maxSec := tighterCap(s.grants.AccountLifetimeCap(who.userID, who.admin, sb.Workspace), sb.MaxSandboxSeconds)
+	maxSec := s.grants.AccountLifetimeCap(who.userID, who.admin, sb.Workspace)
+	if !sb.Owner {
+		maxSec = tighterCap(maxSec, sb.MaxSandboxSeconds)
+	}
 	switch {
 	case sb.Owner:
-		maxSec = tighterCap(maxSec, s.grants.AccountLifetimeCap(sb.UserID, sb.OwnerAdmin, sb.Workspace))
+		held := s.grants.AccountLifetimeCap(sb.UserID, sb.OwnerAdmin, sb.Workspace)
+		if !sb.RoleStated {
+			held = looserCap(held, s.grants.AccountLifetimeCap(sb.UserID, true, sb.Workspace))
+		}
+		maxSec = tighterCap(maxSec, held)
 	case sb.SandboxKey:
 		held, _, err := s.keyLifetimeCap(ctx, sb.GrantID)
 		if err != nil {
@@ -1550,12 +1570,12 @@ func (s *Service) adminTimeout(ctx context.Context, who caller, sandboxID string
 		}
 		maxSec = tighterCap(maxSec, held)
 	default:
-		accountID, admin, held, err := s.grants.GrantAccount(ctx, sb.GrantID)
+		held, ok, err := s.grants.GrantLifetimeCap(ctx, sb.GrantID, sb.Workspace)
 		if err != nil {
 			return err
 		}
-		if held {
-			maxSec = tighterCap(maxSec, s.grants.AccountLifetimeCap(accountID, admin, sb.Workspace))
+		if ok {
+			maxSec = tighterCap(maxSec, held)
 		}
 	}
 	return s.grants.SetSandboxTimeoutAs(ctx, sb.GrantID, sandboxID, timeoutSec, maxSec)
@@ -1575,14 +1595,14 @@ func (s *Service) grantTimeout(ctx context.Context, who caller, sandboxID string
 		return err
 	}
 	if !key {
-		accountID, admin, held, err := s.grants.GrantAccount(ctx, who.grantID)
+		held, ok, err := s.grants.GrantLifetimeCap(ctx, who.grantID, sb.Workspace)
 		if err != nil {
 			return err
 		}
-		if !held {
+		if !ok {
 			return s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
 		}
-		maxSec = tighterCap(sb.MaxSandboxSeconds, s.grants.AccountLifetimeCap(accountID, admin, sb.Workspace))
+		maxSec = tighterCap(sb.MaxSandboxSeconds, held)
 	}
 	return s.grants.SetSandboxTimeoutAs(ctx, who.grantID, sandboxID, timeoutSec, maxSec)
 }
@@ -1613,6 +1633,14 @@ func (s *Service) keyLifetimeCap(ctx context.Context, grantID string) (maxSec in
 		return 0, false, err
 	}
 	return tighterCap(snap.MaxSandboxSeconds, s.grants.AccountLifetimeCap(snap.UserID, admin, workspace)), true, nil
+}
+
+// looserCap returns the larger of two lifetime caps. Zero is unlimited.
+func looserCap(a, b int64) int64 {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	return max(a, b)
 }
 
 // tighterCap returns the smaller of two lifetime caps. Zero is unlimited.

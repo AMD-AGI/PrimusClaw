@@ -75,8 +75,9 @@ type CreateRequest struct {
 	// GPUs replaces the template GPU count when not nil.
 	GPUs *int
 	// TemplateUID and TemplateGeneration are the UID and generation of the user
-	// template the create was admitted with; the UID is empty for any other
-	// template. The Workload is created only while the template has both.
+	// template the create was admitted with, or of the template whose size was
+	// compared with the max size of the account; the UID is empty for any other
+	// template. The sandbox is created only while the template has both.
 	TemplateUID        types.UID
 	TemplateGeneration int64
 	// Labels are added to the Workload labels. Platform labels win.
@@ -236,6 +237,12 @@ type WorkloadObserver interface {
 // It stores the timeout, measured from now, and the running session record.
 type Adopter interface {
 	Adopt(ctx context.Context, sandboxID string, result CreateResult, timeout time.Duration) error
+}
+
+// SidecarRunner is implemented by a Runner that tells whether the pod of a
+// sandbox runs the sidecars of its template.
+type SidecarRunner interface {
+	RunsSidecars() bool
 }
 
 // TimeoutRunner updates the stored lifetime of a sandbox.

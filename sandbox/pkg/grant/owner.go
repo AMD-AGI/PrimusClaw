@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,7 +34,8 @@ const (
 	// OwnerKeyLabel marks a SandboxGrant that holds the sandboxes one owner creates with identity keys.
 	OwnerKeyLabel = "agent-sandbox.io/owner-key"
 	// OwnerAdminAnnotation is "true" on the owner record and on the grants of an account that
-	// is a system-admin, and "false" on the grants of any other account.
+	// is a system-admin, and "false" on those of any other account. A record without it does
+	// not state the role of its account.
 	OwnerAdminAnnotation = "agent-sandbox.io/owner-admin"
 	// ownerAppRunID prefixes the shared template names used by identity keys.
 	ownerAppRunID = "e2b"
@@ -480,7 +482,7 @@ func (s *Service) EnsureOwner(ctx context.Context, userID, userName string, admi
 	if err := usable(g, s.now()); err != nil {
 		return "", err
 	}
-	if !ownerSpecMatches(g.Spec, want) || (g.Annotations[OwnerAdminAnnotation] == "true") != admin {
+	if !ownerSpecMatches(g.Spec, want) || g.Annotations[OwnerAdminAnnotation] != strconv.FormatBool(admin) {
 		if err := s.updateOwner(ctx, name, want, admin); err != nil {
 			return "", err
 		}
@@ -538,14 +540,12 @@ func (c *ownerConfig) spec(userID, userName string, now time.Time) runtimev1alph
 func (s *Service) createOwner(ctx context.Context, name string, spec runtimev1alpha1.SandboxGrantSpec, admin bool) (*runtimev1alpha1.SandboxGrant, error) {
 	obj := &runtimev1alpha1.SandboxGrant{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: s.namespace,
-			Labels:    map[string]string{OwnerKeyLabel: "true"},
+			Name:        name,
+			Namespace:   s.namespace,
+			Labels:      map[string]string{OwnerKeyLabel: "true"},
+			Annotations: map[string]string{OwnerAdminAnnotation: strconv.FormatBool(admin)},
 		},
 		Spec: spec,
-	}
-	if admin {
-		obj.Annotations = map[string]string{OwnerAdminAnnotation: "true"}
 	}
 	if err := s.client.Create(ctx, obj); err != nil {
 		if apierrors.IsAlreadyExists(err) {
@@ -576,13 +576,10 @@ func (s *Service) updateOwner(ctx context.Context, name string, want runtimev1al
 		current.Spec.Roles = want.Roles
 		current.Spec.Templates = want.Templates
 		current.Spec.MaxSandboxSeconds = want.MaxSandboxSeconds
-		delete(current.Annotations, OwnerAdminAnnotation)
-		if admin {
-			if current.Annotations == nil {
-				current.Annotations = map[string]string{}
-			}
-			current.Annotations[OwnerAdminAnnotation] = "true"
+		if current.Annotations == nil {
+			current.Annotations = map[string]string{}
 		}
+		current.Annotations[OwnerAdminAnnotation] = strconv.FormatBool(admin)
 		return s.client.Update(ctx, current)
 	})
 	if _, ok := err.(*OpError); ok {

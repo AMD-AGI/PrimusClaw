@@ -146,7 +146,12 @@ release version, and its `appVersion` stays `latest`.
   (`owner-...`) carries no caps: the quota is read from the policy at each request. The `SandboxGrant` CRD gains `workspace`
   on a sandbox of `status.sandboxes`: apply `sandbox/deploy/crds/runtime/` before the new control plane. A sandbox recorded
   without it counts in the workspace its `agent-sandbox.io/workspace` metadata names when a SaFE API key created it, in the
-  workspace of its sandbox key, and otherwise with the workspaces without a section. See `sandbox/docs/E2B.md`, "Quotas".
+  workspace of its sandbox key, and otherwise with the workspaces without a section. A Claw grant issued by an earlier control
+  plane has neither the label nor the annotation: the new control plane adds the label within 30 seconds and takes the
+  annotation from the SaFE API key stored with the grant. When that key is no longer active, an extension stays within the max
+  lifetime of a user, and a create returns `403 platform_key_rejected` until the annotation is set on the `SandboxGrant` or a
+  new grant is issued. While replicas of both versions run, a grant the earlier one issues counts in the account total once it
+  has the label. See `sandbox/docs/E2B.md`, "Quotas".
 - Agent Sandbox: a user template sets `spec.overrides` (`image.allowed`, `image.registries`, `resources.max`,
   `resources.gpuCounts`), and a create on it with a SaFE API key or a sandbox key replaces the image and resources within
   them, with `image` and `resources` in the REST body or metadata `agent-sandbox.io/image` and `agent-sandbox.io/resources`

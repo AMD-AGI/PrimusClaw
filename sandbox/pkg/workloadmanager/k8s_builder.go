@@ -268,12 +268,14 @@ func (c *K8sSandboxCreator) CreateSandbox(
 	user *UserIdentity,
 	overrides *SandboxOverrides,
 ) (*SandboxResult, error) {
-	return c.CreateSandboxIn(ctx, ciName, namespace, namespace, sessionID, user, overrides)
+	return c.CreateSandboxIn(ctx, ciName, namespace, namespace, sessionID, user, overrides, nil)
 }
 
 // CreateSandboxIn creates a Sandbox in sandboxNamespace from the CodeInterpreter
 // ciName in templateNamespace and waits for its Pod, as CreateSandbox does.
-// A WarmPool is used only when both namespaces are the same.
+// A WarmPool is used only when both namespaces are the same. accept, when not
+// nil, is called with the CodeInterpreter the Sandbox is built from; its error
+// is returned and no Sandbox is created.
 func (c *K8sSandboxCreator) CreateSandboxIn(
 	ctx context.Context,
 	ciName string,
@@ -282,6 +284,7 @@ func (c *K8sSandboxCreator) CreateSandboxIn(
 	sessionID string,
 	user *UserIdentity,
 	overrides *SandboxOverrides,
+	accept func(*runtimev1alpha1.CodeInterpreter) error,
 ) (*SandboxResult, error) {
 	namespace := sandboxNamespace
 	ci := &runtimev1alpha1.CodeInterpreter{}
@@ -291,6 +294,11 @@ func (c *K8sSandboxCreator) CreateSandboxIn(
 			return nil, fmt.Errorf("%w: CodeInterpreter %q not found in namespace %q", ErrTemplateNotFound, ciName, templateNamespace)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
+	}
+	if accept != nil {
+		if err := accept(ci); err != nil {
+			return nil, err
+		}
 	}
 
 	// sandbox name = "<ciName>-<8 random lowercase alphanumeric chars>"
