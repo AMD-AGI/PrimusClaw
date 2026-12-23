@@ -49,7 +49,7 @@ flowchart TB
 
 ## Request planes
 
-- **Control plane** — templates and the E2B sandbox lifecycle (`/sandboxes`, `/ext/v1/sandboxes`), served by the Workload Manager.
+- **Control plane** — templates, the E2B sandbox lifecycle (`/sandboxes`, `/ext/v1/sandboxes`) and sandbox keys (`/ext/v1/keys`), served by the Workload Manager.
 - **Data plane** — code execution, files, sessions, terminal and GPU, served by EnvD and fronted by the Router.
 - **Port forward** — direct access to a sandbox port via the Router's port proxy.
 
