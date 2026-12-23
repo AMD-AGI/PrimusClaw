@@ -15,6 +15,19 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.16.4
+
+A patch release over [0.16.3](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.3). It carries one change, to a line said in a chat attached to a conversation in a terminal. No plugin port (core's `src/plugins/`) changed, the store is unchanged, and no newer Claw or connector is needed.
+
+**Incompatible:** none.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: a message sent from the chat while the terminal is busy with a turn of its own is said to be in the
+  terminal once Claude Code's queue there has it, and that the agent takes it in at its next step or once the current turn ends.
+  Until now the line said that it was queued and would go in when the current turn ended, although it was already there. The line
+  for a message the queue takes only later says the same.
+
 ## 0.16.3
 
 A patch release over [0.16.2](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.2). It carries two changes: a chat attached to a conversation in a terminal follows messages that are typed there at once, without waiting for the running turn (#1125), and a notification for a person who has blocked the bot is dropped after one try (#1120). No plugin port (core's `src/plugins/`) changed and the store is unchanged.
