@@ -1091,12 +1091,12 @@ export class ApprovalBroker {
       // The call ran: someone allowed it at the terminal. A call's failure or refusal does not show that anyone answered (it may have been allowed
       // there and failed after, or failed or been refused by a rule or the auto mode classifier without anyone being asked, and the event does not
       // tell which), so only its success is told as an answer: the card says no more than that it no longer waits.
-      const answered = hit ? undefined : [...this.waiting].find((w) => !w.ended && w.ref === ref && w.agentId === who && w.tool === tool && w.input === input);
-      if (hit) this.settle(hit, null, event === "PostToolUse" ? "terminal" : SETTLED_MOVED_ON);
-      else if (answered) answered.ended = true;
+      // (of the same call asked twice, the one asked first has its result first, whether its card still waits or was answered)
+      const answered = this.firstAnswered((x) => x.ref === ref && x.agentId === who && x.tool === tool && (x.input === input || MATCH_BY_NAME.has(tool)));
+      if (hit && !(answered && answered.askedAt <= hit.askedAt)) this.settle(hit, null, event === "PostToolUse" ? "terminal" : SETTLED_MOVED_ON);
+      else if (answered) this.answeredOver(answered);
       // (a call's result, when no pending request is its: that of one dropped earlier, whose prompt is gone with it)
       else this.forgetLingering((l) => l.ref === ref && l.agentId === who && l.tool === tool && l.input === input, true);
-      if (!hit) this.forgetGiven((g) => g.ref === ref && g.agentId === who && g.tool === tool && (g.input === input || MATCH_BY_NAME.has(tool)), true);
     } else if (event === "PostToolBatch") {
       // Claude Code denied the call itself because nobody answered its dialog: the request's time was up, and no answer was given
       // anywhere, or it came too late. The event names the call by its id and the request does not have it, so each denial ends one
@@ -1329,14 +1329,20 @@ export class ApprovalBroker {
   /** The request asked first of those whose card was answered and whose call has no result yet: its key is still to be pressed, or it was allowed. */
   private firstAnswered(same: (x: Waiting | Given) => boolean): Waiting | Given | undefined {
     // (a waiting one that was allowed is in both: the waiting record is taken, as its screen is still being answered)
-    return [...[...this.waiting].filter((w) => !w.denied), ...this.given].filter(same).reduce<Waiting | Given | undefined>((a, x) => (a && a.askedAt <= x.askedAt ? a : x), undefined);
+    return [...[...this.waiting].filter((w) => !w.ended), ...this.given].filter(same).reduce<Waiting | Given | undefined>((a, x) => (a && a.askedAt <= x.askedAt ? a : x), undefined);
+  }
+
+  /** The call of a request whose card was answered has its result: nothing waits for it any more. */
+  private answeredOver(x: Waiting | Given): void {
+    this.forgetGiven((g) => g.actionId === x.actionId);
+    if ("ended" in x) x.ended = true;
   }
 
   /** Claude Code denied a call by itself whose card was answered: that answer did not decide it. */
   private deniedAfterAnswer(x: Waiting | Given): void {
-    this.forgetGiven((g) => g.actionId === x.actionId);
+    this.answeredOver(x);
     // (its screen is still being answered: answerScreen says it, once the key is in or given up)
-    if ("ended" in x) { x.ended = true; x.denied = true; return; }
+    if ("ended" in x) { x.denied = true; return; }
     if (this.owned.has(x.sessionId)) this.d.emit(x.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: x.actionId, answer: "allow", result: "not_applied", why: "auto_denied" });
   }
 

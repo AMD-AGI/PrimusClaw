@@ -1227,6 +1227,24 @@ describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself 
     }
   });
 
+  test("the same command asked twice, the first allowed on its card and run: its result is the first one's, and the denial after it the second one's", async () => {
+    let t = 0;
+    for (const who of [WF, {}]) {
+      const r = rig({ now: () => ++t });
+      await r.ask(req(RM, who));
+      r.answer("allow", 0);
+      await r.ask(req(RM, who));
+      await sleep(10);
+      r.broker.settled(result(RM, who));
+      assert.equal(r.broker.size, 1, "the second card stays");
+      const before = r.prompts().length;
+      r.broker.settled(batch(RM, DENIED, who));
+      await sleep(10);
+      assert.deepEqual([r.broker.size, r.ends().at(-1)], [0, [null, "timeout"]]);
+      assert.equal(r.prompts().slice(before).filter((p) => p.includes("auto_denied")).length, 0, "the first ran");
+    }
+  });
+
   test("through the real hook program: a batch with such a denial ends the card, one without sends nothing", async () => {
     const state = tmpdir("cc-batch-");
     const r = rig();
