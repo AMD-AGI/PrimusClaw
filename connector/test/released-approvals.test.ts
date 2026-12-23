@@ -1082,10 +1082,63 @@ describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself 
     r.answer("allow");
     await until(() => r.prompts().some((p) => p.startsWith("waiting")));
     r.broker.settled(batch(RM));
-    await until(() => r.prompts().includes("not_applied"));
+    await until(() => r.prompts().includes("not_applied auto_denied"));
     r.term.state.view = null;
     await sleep(20);
     assert.deepEqual(r.term.state.pressed, []);
+  });
+
+  test("allowed on the card just before Claude Code denied it: the answer is said not to have taken effect, though no wait was told", async () => {
+    for (const [answer, told] of [["allow", ["not_applied auto_denied"]], ["deny", []]] as const) {
+      const r = rig({ term: terminal(RM) });
+      r.term.state.view = wfDialog(RM);
+      await r.ask(req(RM, WF));
+      r.answer(answer);
+      r.term.state.view = BOX;
+      r.broker.settled(batch(RM));
+      await until(() => r.audited.some((a) => a.event === "terminal_answer"));
+      await sleep(20);
+      assert.deepEqual([r.prompts(), r.term.state.pressed], [told, []], answer);
+    }
+  });
+
+  test("a denial ends no other answer that waits, and its own dialog no longer stands in the way of the same command asked again", async () => {
+    const other = rig({ term: terminal(RM) });
+    other.term.state.view = TRANSCRIPT;
+    await other.ask(req(RM, WF));
+    other.answer("allow");
+    await until(() => other.prompts().some((p) => p.startsWith("waiting")));
+    other.broker.settled(batch(RM2));
+    await sleep(20);
+    assert.equal(other.prompts().length, 1);
+    other.term.state.view = wfDialog(RM);
+    await until(() => other.term.state.pressed.length === 1);
+
+    // An answer that could not be told from another's leaves its dialog on the screen, until the denial says that it went.
+    const again = rig({ term: terminal(RM) });
+    again.term.state.view = wfDialog(RM);
+    await again.ask(req(RM, WF));
+    await again.ask(req(RM, AGENT_B));
+    again.answer("allow", 0);
+    await until(() => again.prompts().includes("unsure ambiguous"));
+    again.broker.settled(result(RM, AGENT_B));
+    again.broker.settled(batch(RM));
+    await again.ask(req(RM, { ...WF, agent_id: "a4a76dd0b35d50000" }));
+    again.answer("allow", 2);
+    await until(() => again.term.state.pressed.length === 1);
+  });
+
+  test("the key went in as Claude Code denied it: the dialog is gone, but the answer is not said to have been pressed for it", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = wfDialog(RM);
+    await r.ask(req(RM, WF));
+    // (the denial comes as the key is sent)
+    const { pressed } = r.term.state;
+    pressed.push = (key) => { r.term.state.view = BOX; r.broker.settled(batch(RM)); return Array.prototype.push.call(pressed, key); };
+    r.answer("allow");
+    await until(() => r.prompts().length > 0);
+    assert.equal(pressed.length, 1);
+    assert.deepEqual(r.prompts(), ["not_applied auto_denied"]);
   });
 
   test("through the real hook program: a batch with such a denial ends the card, one without sends nothing", async () => {

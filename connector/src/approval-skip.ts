@@ -56,7 +56,7 @@ export function optedOut(env: Record<string, string | undefined>): boolean {
 
 /**
  * How Claude Code begins the result of a call it denied by itself because nobody answered its safety-check dialog (measured on 2.1.354
- * and 2.1.355: two minutes after the request, for a workflow's agent). It runs no `PermissionDenied` and no `PostToolUseFailure` for
+ * and 2.1.355: two minutes after the request, for a workflow's agent; seen for a main conversation too). It runs no `PermissionDenied` and no `PostToolUseFailure` for
  * it, only `PostToolBatch`, whose `tool_calls` carry this text.
  */
 const SAFETY_DENIAL_RE = /^Permission for this [a-z ]+ was denied by a built-in Claude Code safety check\b/;

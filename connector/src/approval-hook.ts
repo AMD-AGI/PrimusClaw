@@ -49,16 +49,18 @@ import { codexTuiTranscript, lastInputMs, terminalOf } from "./codex-terminal.js
 const CONNECT_MS = 300;
 const STDIN_MS = 2000;
 const MAX_STDIN = 2 * 1024 * 1024;
+/** A finished batch carries the whole output of every call in it, of which only a denial is sent on. */
+const MAX_BATCH_STDIN = 64 * 1024 * 1024;
 const DEFAULT_IDLE_S = 30;
 const WATCH_MS = 1000;
 
-function readStdin(): Promise<string> {
+function readStdin(max: number): Promise<string> {
   return new Promise((resolve) => {
     let buf = "";
     const done = () => { clearTimeout(timer); resolve(buf); };
     const timer = setTimeout(done, STDIN_MS);
     process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (c: string) => { if (buf.length < MAX_STDIN) buf += c; });
+    process.stdin.on("data", (c: string) => { if (buf.length < max) buf += c; });
     process.stdin.on("end", done);
     process.stdin.on("error", done);
   });
@@ -83,8 +85,9 @@ async function main(): Promise<void> {
   if (agent !== "cursor" && skipReason(process.env, null, mode, agent) !== null) return;
   if (agent === "cursor" && (optedOut(process.env) || !process.env.CURSOR_INVOKED_AS || process.env.CLAW_CONNECTOR_AGENT)) return;
   const holdS = Number(arg("--hold"));
-  const text = await readStdin();
-  if (text.length >= MAX_STDIN) return;
+  const max = mode === "settled" && agent === "claude" ? MAX_BATCH_STDIN : MAX_STDIN;
+  const text = await readStdin(max);
+  if (text.length >= max) return;
   let event: unknown;
   try { event = JSON.parse(text); } catch { return; }
   if (typeof event !== "object" || event === null || Array.isArray(event)) return;
@@ -95,7 +98,7 @@ async function main(): Promise<void> {
     const denied = autoDeniedCalls((event as { tool_calls?: unknown }).tool_calls);
     if (!denied.length) return;
     event = { ...event, tool_calls: denied };
-  }
+  } else if (text.length >= MAX_STDIN) return;
 
   // Codex: only the TUI, only a terminal nobody is typing in, and only until someone does.
   let tty: string | null = null;

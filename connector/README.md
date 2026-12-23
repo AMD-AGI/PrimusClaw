@@ -678,7 +678,7 @@ directory only you can enter).
   `PermissionRequest` for both, with `permission_mode: "bypassPermissions"`, and honours the hook's yes, no or chosen answer), so a
   session nobody watches that stopped at one is not left waiting for a terminal nobody looks at. Claude Code blocks a safety-check
   dialog itself after about two minutes ("to avoid holding up an unattended session"; measured on 2.1.354 and 2.1.355 for the
-  agents of a workflow, not for a background agent), so that card is worth answering at once; when Claude Code does so, the card
+  agents of a workflow, seen for a main conversation, not for a background agent), so that card is worth answering at once; when Claude Code does so, the card
   is withdrawn as no longer waiting (the `PostToolBatch` hook carries the denial). Codex's bypass mode (approval policy `never`) is still left alone.
 - **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
   seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
@@ -695,7 +695,8 @@ directory only you can enter).
 - **The prompt still on the terminal's screen.** Claude Code takes the hook's decision and closes its own dialog. When a card is answered
   on the phone and the dialog is still on the screen a moment later (a hard prompt bypass mode keeps, for one), and the
   terminal is a tmux pane, the connector presses the one key of the option you chose, then reads the screen again to see that the prompt
-  went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure). It
+  went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure; or that
+  the answer did not take effect, when Claude Code denied the request by itself before the key was in). It
   does so only for a `Bash` command, only for *Yes* (once, also when you chose *Always allow this session*) or *No*, only in a pane that
   tmux proves runs the process that asked (found through the hook's own process, not the session registry), and only when the screen
   shows the permission prompt for exactly that request: its title (a subagent's names its agent, by its type or by the name it was given), its description, the whole command and

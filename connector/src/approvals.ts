@@ -29,8 +29,8 @@
  * and its card withdrawn, without waiting for the call to finish. A screen that cannot be read, another view or any other dialog
  * settles nothing.
  *
- * Claude Code also ends a request by itself: a safety-check dialog of a workflow's agent that nobody answers is denied after two
- * minutes (measured on 2.1.354 and 2.1.355), with no `PermissionDenied` and no `PostToolUseFailure`. The `PostToolBatch` that
+ * Claude Code also ends a request by itself: a safety-check dialog that nobody answers is denied after two minutes (measured on
+ * 2.1.354 and 2.1.355 for a workflow's agent, seen for a main conversation), with no `PermissionDenied` and no `PostToolUseFailure`. The `PostToolBatch` that
  * follows carries the denial as the call's result, and the request is over as `timeout`.
  *
  * Claude Code does not tell a waiting hook that the terminal answered first (it lets it run on, and ignores what it prints
@@ -558,6 +558,8 @@ interface Waiting {
   tool: string;
   input: string;
   ended: boolean;
+  /** Whether Claude Code denied the call by itself meanwhile: whatever became of the key, the answer did not decide it. */
+  denied: boolean;
   /** Whether the person was told that the answer waits. */
   told: boolean;
 }
@@ -946,7 +948,7 @@ export class ApprovalBroker {
     const { promptReq: req, pane } = p;
     const actionId = p.cards[0]!.actionId;
     const held: Waiting | null = p.released
-      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, ended: false, told: false }
+      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, ended: false, denied: false, told: false }
       : null;
     if (held) this.waiting.add(held);
     const wait: AnswerJob["wait"] = held ? {
@@ -985,10 +987,14 @@ export class ApprovalBroker {
       if (held && !this.waiting.has(held)) return;
       // A wait that was said ends here with no key pressed: the request ended (its call ran, its turn went on) or its prompt went
       // (Esc, or answered in the terminal). That is said too; on a session that is closed by now, nothing is.
-      const dropped = !!held?.told && (r.result === "ended" || r.result === "cleared") && this.owned.has(p.sessionId);
+      // One that Claude Code denied by itself before the key was in is said even when no wait was: the card shows the answer that was
+      // given, and an *allow* on it would be read as the call having run. (A *deny* came to the same.)
+      const denied = !!held?.denied && (answer === "allow" || held.told);
+      const dropped = (denied || (!!held?.told && (r.result === "ended" || r.result === "cleared"))) && this.owned.has(p.sessionId);
       if (!dropped && r.result !== "answered" && r.result !== "still_showing" && r.result !== "unsure" && r.result !== "send_failed" && r.result !== "not_applied") return;
       this.d.emit(p.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, {
-        actionId, answer, result: dropped ? "not_applied" : r.result, ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}),
+        actionId, answer, result: dropped ? "not_applied" : r.result,
+        ...(denied ? { why: "auto_denied" } : { ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}) }),
       });
     }, (err: unknown) => {
       this.d.audit("terminal_answer_error", { request: p.id, action_id: actionId, error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
@@ -1081,7 +1087,7 @@ export class ApprovalBroker {
         const input = canon(c.tool_input);
         const same = (x: { tool: string; input: string }) => x.tool === c.tool_name && x.input === input;
         for (const p of own.filter(same)) this.settle(p, null, "timeout", false, "auto_denied");
-        this.endWaiting((w) => w.ref === ref && w.agentId === who && same(w));
+        this.endWaiting((w) => w.ref === ref && w.agentId === who && same(w), true);
         this.forgetLingering((l) => l.ref === ref && l.agentId === who && same(l));
       }
     } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure") {
@@ -1292,8 +1298,8 @@ export class ApprovalBroker {
     this.d.emit(sid, "session_closed", { reason: "terminal_ended" });
   }
 
-  private endWaiting(which: (w: Waiting) => boolean): void {
-    for (const w of this.waiting) if (which(w)) w.ended = true;
+  private endWaiting(which: (w: Waiting) => boolean, denied = false): void {
+    for (const w of this.waiting) if (which(w)) { w.ended = true; if (denied) w.denied = true; }
   }
 
   /** A close from Claw: its waiting requests go back to the terminal, and the next request opens a session again. */
