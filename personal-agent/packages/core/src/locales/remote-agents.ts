@@ -27,6 +27,17 @@ export const remoteAgentText = defineCatalog({
         ? " The message queued behind it was dropped too."
         : ` The ${String(p.n)} messages queued behind it were dropped too.`,
     queuedRefused: (p: { reason: string }) => `A message you queued was not run on the machine: ${p.reason}`,
+    /** `/stop` in a chat whose messages are typed into a terminal: what waits behind is not given up here (the connector says which it drops). */
+    queuedKept: (p: { n: number }) =>
+      p.n === 1
+        ? " The message queued behind it is not withdrawn: if the terminal already has it, it still runs, so do not send it again. You will be told if it was not sent."
+        : ` The ${String(p.n)} messages queued behind it are not withdrawn: those the terminal already has still run, so do not send them again. You will be told of any that was not sent.`,
+    /** `queuedBehind` for a chat whose messages are typed into a terminal. */
+    queuedTyped: (p: { n: number }) =>
+      (p.n === 1
+        ? "Got it. The agent is still on your previous message; this one goes to the terminal behind it."
+        : `Got it. This one is queued as number ${String(p.n)} for the terminal.`) +
+      " /stop stops the running turn; what the terminal already has still runs, what it does not have yet is withdrawn and you are told.",
     /** The message waits for the turn the terminal is running (`terminal_input_queued`, `terminal_working`), said once per message. */
     terminalBusy: "The session is busy: your message is queued and goes in when the current turn ends.",
     /** ... and it is in Claude Code's own queue there (`held: "terminal"`): only the terminal can take it back. */
@@ -205,6 +216,15 @@ export const remoteAgentText = defineCatalog({
     queueDropped: (p) =>
       p.n === 1 ? "排在后面的那条消息也一起撤回了。" : `排在后面的 ${String(p.n)} 条消息也一起撤回了。`,
     queuedRefused: (p) => `你排队的一条消息没有在机器上运行：${p.reason}`,
+    queuedKept: (p) =>
+      p.n === 1
+        ? "排在后面的那条消息没有撤回：已经打进终端的话还会接着处理，不用重发；没打进去的话会另外告诉你。"
+        : `排在后面的 ${String(p.n)} 条消息没有撤回：已经打进终端的会接着处理，不用重发；没打进去的会另外告诉你。`,
+    queuedTyped: (p) =>
+      (p.n === 1
+        ? "收到。agent 还在处理你上一条消息，这条会接着送进终端。"
+        : `收到。这条已排队（第 ${String(p.n)} 条），会按顺序送进终端。`) +
+      "发 /stop 停下当前这一轮；已经打进终端的消息仍会处理，还没打进去的会撤回并告诉你。",
     terminalBusy: "会话正忙，已排队，当前回合结束后发送。",
     terminalBusyHeld: "要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
     terminalBusyWaiting: "要撤回：发 /stop。",

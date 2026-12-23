@@ -1009,6 +1009,13 @@ release version, and its `appVersion` stays `latest`.
   effect (`terminal_prompt` with `result: "not_applied"`), instead of the card showing it as allowed with nothing more. This
   needs a Claude Code that records who refused the call (`toolDenialKind` in its transcript; measured on 2.1.351, 2.1.354
   and 2.1.355); with another, the card shows the answer as before.
+- Connector: a second and later message to a conversation open in a tmux pane is typed into the terminal as soon as the one
+  before it is recorded there (submitted, or in Claude Code's queue), no longer only once that one's turn has ended. Each still
+  gets its own `turn_end`, in the order sent. A `cancel` that stops a turn of the phone's own no longer drops the messages
+  already in Claude Code's queue: they run next and are followed to their ends; only a message not submitted yet is refused
+  (`cancelled`).
+- Personal agent: in a chat attached to a conversation that is typed into a terminal, `/stop` no longer says the messages sent
+  behind the running turn were withdrawn, and goes on reading them: the connector refuses by name any it does not run.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next

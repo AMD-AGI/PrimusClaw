@@ -351,7 +351,7 @@ const until = async <T>(what: string, f: () => T | undefined | false, ms = 15_00
 const queuedIn = (file: string) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
   .filter((d) => d.type === "queue-operation" && d.operation === "enqueue").map((d) => d.content);
 const typed = (file: string) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
-  .filter((d) => d.type === "user" && d.promptSource === "typed").map((d) => d.message.content);
+  .filter((d) => d.type === "user" && (d.promptSource === "typed" || d.promptSource === "queued")).map((d) => d.message.content);
 
 describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !needTmux ? "tmux is not installed" : false }, () => {
   test("the pane is found and proven from the process, and typing waits for an empty box", async () => {
@@ -1053,6 +1053,206 @@ describe("typing into a terminal, through a real tmux", { skip: !hasTmux && !nee
       assert.ok(!h.claw.eventsOf(sid, "user_message_chunk").some((e) => e.data.update.content.text === "from the phone"), "its own echo is not news");
     });
   }
+
+  // Messages sent while the turn of an earlier message of the phone's runs: each is typed at once, not when that turn ends.
+  /** A connected typed session whose turns take `workMs`; `escs` records every Esc the terminal gets. */
+  const several = async (workMs: number, extraEnv: Record<string, string> = {}) => {
+    const work = tmpdir("cc-work-");
+    const h = await Harness.create({
+      work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
+      attach: { tmux: "tmux", sessions: [{ sessionId: REF, cwd: work, title: "In the terminal", updatedAt: "2026-11-07T10:00:00.000Z" }] },
+    });
+    hs.push(h);
+    const escs = path.join(tmpdir("cc-esc-"), "escs");
+    const t = terminal(work, h.attachDir, workMs, { FAKE_ESC_FILE: escs, FAKE_ESC_STOPS: "1", ...extraEnv });
+    h.setLive([{ pid: t.pid, sessionId: REF, status: "idle", cwd: work }]);
+    await until("an empty box", () => inputBox(t.tmux("capture-pane", "-p", "-e", "-t", "%0")) === "empty");
+    const sid = await h.attach(REF);
+    const screen = () => t.tmux("capture-pane", "-p", "-t", "%0");
+    /** The first message, its turn under way. */
+    const first = async (text: string) => {
+      const seq = h.prompt(sid, text);
+      await until("its turn running", () => typed(t.transcript).includes(text) && screen().includes("esc to interrupt"));
+      return seq;
+    };
+    const queuedNow = (n: number) => until(`${n} queued by Claude Code`, () => queuedIn(t.transcript).length === n, 8_000);
+    const endOf = (seq: number, ms = 20_000) => h.claw.until(`the end of ${seq}`, () => h.turnEnds(sid).find((e) => e.data.cmd_seq === seq), ms);
+    const ends = () => h.turnEnds(sid).map((e) => [e.data.cmd_seq, e.data.stopReason, e.data.error]);
+    const rejected = () => h.claw.eventsOf(sid, "command_rejected").map((e) => [e.data.cmd_seq, e.data.reason]);
+    const says = (text: string) => h.claw.eventsOf(sid, "agent_message_chunk").find((e) => e.data.update.content.text === text);
+    const escCount = () => (fs.existsSync(escs) ? fs.readFileSync(escs, "utf8").split("\n").filter(Boolean).length : 0);
+    return { h, t, sid, screen, first, queuedNow, endOf, ends, rejected, says, escCount };
+  };
+
+  test("two more messages sent during a message's turn are typed at once; each gets its own turn and its end, in the order sent, the reply before it", async () => {
+    const s = await several(6_000);
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "two");
+    const three = s.h.prompt(s.sid, "three");
+    await s.queuedNow(2);
+    assert.equal(s.ends().length, 0, "typed while the first message's turn still ran");
+    const e1 = await s.endOf(one);
+    const e2 = await s.endOf(two);
+    const e3 = await s.endOf(three);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "end_turn", undefined], [three, "end_turn", undefined]]);
+    assert.ok(s.says("echo: one")!.seq < e1.seq);
+    assert.ok(e1.seq < s.says("echo: two")!.seq && s.says("echo: two")!.seq < e2.seq);
+    assert.ok(e2.seq < s.says("echo: three")!.seq && s.says("echo: three")!.seq < e3.seq);
+    assert.equal(s.h.claw.eventsOf(s.sid, "user_message_chunk").filter((e) => !e.data.replay && ["one", "two", "three"].includes(e.data.update.content.text)).length, 0, "no echo of the phone's own is news");
+    assert.deepEqual(s.h.claw.eventsOf(s.sid, "terminal_input_queued").map((e) => e.data.cmd_seq), [], "none behind the first is said to wait");
+  });
+
+  test("messages Claude Code takes into the running turn end with it, in order; the same words twice are two messages", async () => {
+    const s = await several(6_000, { FAKE_QUEUE: "absorb" });
+    const one = await s.first("again");
+    const two = s.h.prompt(s.sid, "again");
+    const three = s.h.prompt(s.sid, "again");
+    await s.queuedNow(2);
+    await s.endOf(three);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "end_turn", undefined], [three, "end_turn", undefined]]);
+    assert.deepEqual(queuedIn(s.t.transcript), ["again", "again"]);
+  });
+
+  test("a message behind that fails while the first still runs ends after it: a chat reading the first would pass over it", async () => {
+    const s = await several(5_000);
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "two");
+    await s.queuedNow(1);
+    // (the connector reads the enqueue on its own tick)
+    await new Promise((r) => setTimeout(r, 500));
+    // (the person takes the queue back into the box at the terminal)
+    fs.appendFileSync(s.t.transcript, `${JSON.stringify({ type: "queue-operation", operation: "popAll", sessionId: REF, content: "two" })}\n`);
+    await new Promise((r) => setTimeout(r, 1_000));
+    assert.deepEqual(s.ends(), [], "held until the first one's end");
+    await s.endOf(two);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "error", "terminal_input_withdrawn"]]);
+  });
+
+  test("a message sent while the first one's turn has a question up waits for it, is typed once it is answered, and both end in order", async () => {
+    const question = path.join(tmpdir("cc-q-"), "up");
+    const s = await several(6_000, { FAKE_QUESTION_FILE: question });
+    const one = await s.first("one");
+    // (its Enter is checked for a moment after it: the question comes once that is over)
+    await new Promise((r) => setTimeout(r, 1_000));
+    fs.writeFileSync(question, "");
+    await until("the question", () => dialogOnScreen(s.t.tmux("capture-pane", "-p", "-e", "-t", "%0")));
+    const two = s.h.prompt(s.sid, "two");
+    await s.h.claw.until("the notice", () => s.h.claw.eventsOf(s.sid, "terminal_input_queued").find((e) => e.data.cmd_seq === two && e.data.reason === "terminal_dialog"));
+    assert.deepEqual(queuedIn(s.t.transcript), [], "nothing typed while the question is up");
+    fs.unlinkSync(question);
+    await s.queuedNow(1);
+    await s.endOf(two);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "end_turn", undefined]]);
+  });
+
+  test("/stop with two messages queued behind the phone's turn: one Esc, the first ends cancelled, the others run and keep their ends; a second /stop stops them", async () => {
+    const s = await several(6_000);
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "two");
+    const three = s.h.prompt(s.sid, "three");
+    await s.queuedNow(2);
+    s.h.claw.issue("cancel", s.sid);
+    await s.endOf(one);
+    await until("the queued ones run", () => typed(s.t.transcript).includes("three"));
+    await new Promise((r) => setTimeout(r, 1_000));
+    assert.deepEqual(s.ends(), [[one, "cancelled", undefined]], "the two still run");
+    assert.deepEqual(s.rejected(), [], "none dropped");
+    assert.equal(s.escCount(), 1);
+    // They are the phone's own turn now: stopped as one.
+    s.h.claw.issue("cancel", s.sid);
+    await s.endOf(three);
+    assert.deepEqual(s.ends(), [[one, "cancelled", undefined], [two, "cancelled", undefined], [three, "cancelled", undefined]]);
+    assert.equal(s.escCount(), 2);
+    assert.ok(!s.says("echo: two\nthree"), "stopped before it answered");
+  });
+
+  test("/stop before a message behind was submitted: it is refused by name and never sent", async () => {
+    const s = await several(8_000);
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "not yet submitted");
+    await until("its text in the box", () => s.screen().includes("not yet submitted"), 10_000);
+    s.h.claw.issue("cancel", s.sid);
+    await s.endOf(two);
+    await s.endOf(one);
+    assert.deepEqual(s.ends(), [[two, "cancelled", undefined], [one, "cancelled", undefined]]);
+    assert.deepEqual(s.rejected(), [[two, "cancelled"]]);
+    await new Promise((r) => setTimeout(r, 1_500));
+    assert.deepEqual(typed(s.t.transcript), ["one"]);
+    assert.deepEqual(queuedIn(s.t.transcript), []);
+    assert.equal(inputBox(s.t.tmux("capture-pane", "-p", "-e", "-t", "%0")), "empty");
+  });
+
+  test("a message queued behind a prompt the person at the terminal queued is not taken for the phone's turn: /stop sends no Esc for it", async () => {
+    const s = await several(4_000);
+    const one = await s.first("one");
+    s.t.tmux("send-keys", "-t", "%0", "-l", "the person's own");
+    s.t.tmux("send-keys", "-t", "%0", "Enter");
+    await s.queuedNow(1);
+    await new Promise((r) => setTimeout(r, 500));
+    const two = s.h.prompt(s.sid, "two");
+    await s.queuedNow(2);
+    await s.endOf(one);
+    // (the person's prompt runs first, then the phone's: one turn each)
+    await until("the phone's second runs", () => typed(s.t.transcript).includes("two"), 20_000);
+    await new Promise((r) => setTimeout(r, 1_000));
+    s.h.claw.issue("cancel", s.sid);
+    await s.endOf(two);
+    assert.equal(s.escCount(), 0);
+  });
+
+  test("/stop with two messages queued behind the person's turn: no Esc, the first stops being followed, the second keeps its own end", async () => {
+    const s = await several(2_000, { FAKE_BUSY_MS: "8000" });
+    await until("the person's turn running", () => s.screen().includes("esc to interrupt"));
+    const one = s.h.prompt(s.sid, "one");
+    const two = s.h.prompt(s.sid, "two");
+    await s.queuedNow(2);
+    await new Promise((r) => setTimeout(r, 500));
+    s.h.claw.issue("cancel", s.sid);
+    await s.endOf(one);
+    assert.deepEqual(s.ends(), [[one, "cancelled", undefined]]);
+    await s.endOf(two, 30_000);
+    assert.deepEqual(s.ends(), [[one, "cancelled", undefined], [two, "end_turn", undefined]]);
+    assert.ok(s.says("echo: two"));
+    assert.equal(s.escCount(), 0);
+  });
+
+  test("at most five wait behind the first", async () => {
+    const s = await several(20_000);
+    await s.first("m0");
+    const seqs = [1, 2, 3, 4, 5, 6].map((n) => s.h.prompt(s.sid, `m${n}`));
+    await s.h.claw.until("the refusal", () => s.rejected().length > 0);
+    assert.deepEqual(s.rejected(), [[seqs[5], "too_many_queued_prompts"]]);
+    await s.queuedNow(5);
+  });
+
+  test("a restart with three messages in flight ends each by name, in order, and types none again", async () => {
+    const s = await several(8_000);
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "two");
+    const three = s.h.prompt(s.sid, "three");
+    await s.queuedNow(2);
+    await new Promise((r) => setTimeout(r, 1_000));
+    await s.h.stop();
+    s.h.connect({ timing: { spectateMs: 20, spectateCheckMs: 60_000 } as never });
+    s.h.start();
+    await s.endOf(three);
+    assert.deepEqual(s.ends(), [one, two, three].map((q) => [q, "error", "connector_restarted"]));
+    await new Promise((r) => setTimeout(r, 1_500));
+    assert.deepEqual(queuedIn(s.t.transcript), ["two", "three"], "not typed again");
+  });
+
+  test("the terminal moving to another conversation ends every message in flight, in order", async () => {
+    const s = await several(20_000);
+    const one = await s.first("one");
+    const two = s.h.prompt(s.sid, "two");
+    await s.queuedNow(1);
+    await new Promise((r) => setTimeout(r, 500));
+    const row = JSON.parse(fs.readFileSync(s.t.row, "utf8"));
+    fs.writeFileSync(s.t.row, JSON.stringify({ ...row, sessionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" }));
+    await s.endOf(two);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "error", "terminal_switched"]]);
+  });
 
   test("every former busy signal at once (row busy, main turn not ended, a message still queued, a large transcript, esc to interrupt, an unmeasured version): typed at once", async () => {
     const work = tmpdir("cc-work-");

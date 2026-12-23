@@ -390,7 +390,8 @@ export class SessionManager {
         this.env.audit.record("turn_interrupted", { session_id: sid, cmd_id: t.cmd_id, cmd_seq: t.cmd_seq, waiting, down_ms: o.downForMs });
         // Before the turn_end: a phone reading the turn hears why it ended in the same place it hears that it ended.
         if (active) this.env.emit(sid, "session_recovered", { reason: "connector_restart", interrupted: true, continuing: false, cmd_id: t.cmd_id, cmd_seq: t.cmd_seq });
-        this.env.emit(sid, "turn_end", { stopReason: "error", error: "connector_restarted", cmd_id: t.cmd_id, cmd_seq: t.cmd_seq });
+        // (and each message typed behind it, in the order they were sent: none is typed again)
+        for (const m of [t, ...(t.also ?? [])]) this.env.emit(sid, "turn_end", { stopReason: "error", error: "connector_restarted", cmd_id: m.cmd_id, cmd_seq: m.cmd_seq });
         this.env.store.endTurn(sid);
       }
       told.add(sid);

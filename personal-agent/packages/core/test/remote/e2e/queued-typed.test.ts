@@ -1,0 +1,107 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// Messages sent behind the running turn of a conversation that is typed into a terminal. The connector types each one at once,
+// so `/stop` does not give them up in the chat: each is read on until the connector ends it or refuses it by name.
+// The connector here is the test's: each prompt is only recorded, and the test says what the machine does and when.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { remoteAgentText } from "../../../src/locales/remote-agents.js";
+import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
+import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
+import { AAD, en } from "./helpers.js";
+import { ATTACH_AGENT, type Json, agentsCard, attachCaps, press } from "./menu.js";
+
+const CONNECT = { en: "Connect (the terminal keeps working)", zh: "连上（终端照常用）" };
+const nowOf = (w: RemoteWorld): number => w.test.clock.epochMs() / 1000;
+
+/** The caps of a connector that types into the terminal of the conversation it holds open (`r-live`). */
+function typingCaps(w: RemoteWorld): Record<string, Json> {
+  const caps = attachCaps(nowOf(w), { change: { terminal_input: true } });
+  const live = ((caps["claude-attach"]?.["resumable"] ?? []) as Json[])[1];
+  if (live) live["input"] = "terminal";
+  return caps;
+}
+
+/** A connector for a conversation a terminal has open: it says so when the chat attaches, and the test says the rest. */
+class Terminal extends Script {
+  protected override async handle(srv: FakeRemote, cmd: FakeCommand): Promise<void> {
+    if (cmd.type === "cancel") return; // (the test says how the turns end, by name)
+    if (cmd.type !== "session.new") return super.handle(srv, cmd);
+    await srv.emit(cmd.session_id, "session_started", {
+      acp_session_id: "acp-1",
+      attached: true,
+      live_terminal: true,
+      input: "terminal",
+      modes: [],
+      currentMode: null,
+    });
+  }
+}
+
+async function attached(
+  w: RemoteWorld,
+  lang: "en" | "zh" = "en",
+  script = new Terminal(),
+): Promise<string> {
+  w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: typingCaps(w) });
+  w.server.onCommand = script.hook;
+  await press(w, await agentsCard(w), CONNECT[lang]);
+  await w.idle();
+  const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
+  assert.ok(sid, w.said().join("\n"));
+  return sid;
+}
+
+/** Claw's number of a command, as the fake answers it. */
+const seqOf = (w: RemoteWorld, cmd: FakeCommand): number => w.server.commands.indexOf(cmd) + 1;
+
+function end(w: RemoteWorld, sid: string, cmd: FakeCommand, stopReason = "end_turn"): Promise<number> {
+  return w.server.emit(sid, "turn_end", { stopReason, cmd_id: cmd.cmd_id ?? null, cmd_seq: seqOf(w, cmd) });
+}
+
+/** Two messages sent: the first one's turn runs, the second waits behind it. */
+async function twoSent(w: RemoteWorld): Promise<{ sid: string; prompts: FakeCommand[] }> {
+  const prompts: FakeCommand[] = [];
+  const script = new Terminal();
+  script.onPrompt = (_srv: FakeRemote, _sid: string, cmd: FakeCommand) => {
+    prompts.push(cmd);
+    return Promise.resolve();
+  };
+  const sid = await attached(w, "en", script);
+  await w.send("write the report");
+  await w.until(() => prompts.length === 1);
+  await w.send("second");
+  await w.until(() => w.last() === en.queuedTyped({ n: 1 }));
+  return { sid, prompts };
+}
+
+test("/stop keeps reading the message the terminal already has: it is not said withdrawn, and its reply comes back", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await twoSent(w);
+    await w.send("/stop");
+    await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
+    assert.ok(!w.said().join("\n").includes(en.queueDropped({ n: 1 }).trim()));
+    await end(w, sid, prompts[0] as FakeCommand, "cancelled");
+    await w.server.say(sid, "Second answered.");
+    await end(w, sid, prompts[1] as FakeCommand);
+    await w.idle();
+    assert.equal(w.answer(), "Second answered.");
+  }));
+
+test("/stop whose connector does not have the queued message yet: it is refused by name and the person is told", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await twoSent(w);
+    await w.send("/stop");
+    await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
+    await w.server.emit(sid, "command_rejected", {
+      type: "prompt",
+      reason: "cancelled",
+      cmd_id: prompts[1]?.cmd_id ?? null,
+      cmd_seq: seqOf(w, prompts[1] as FakeCommand),
+    });
+    await w.until(() => w.said().some((t) => t.startsWith(remoteAgentText.in("en").queuedRefused({ reason: "" }))));
+    await end(w, sid, prompts[0] as FakeCommand, "cancelled");
+    await w.idle(); // (no turn is read for the refused message)
+  }));

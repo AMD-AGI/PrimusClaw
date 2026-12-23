@@ -17,8 +17,10 @@
  * a conversation's task folder the process keeps open, as Claude Code does once that conversation ran a background task.
  * A message submitted while a turn runs is queued, as Claude Code 2.1.285 queues it (measured): `queue-operation`
  * enqueue with its text at once; then, with FAKE_QUEUE=absorb, taken into the running turn (`remove` absorbed_mid_turn and a
- * `queued_command` attachment, answered in that turn), or else after that turn's end (`dequeue`, then a turn of its own as a typed
- * prompt).
+ * `queued_command` attachment, answered in that turn), or else after that turn's end (`dequeue`, then a turn of its own as a
+ * prompt with `promptSource: "queued"`), one turn per message.
+ * FAKE_ESC_STOPS=1: an Esc while a turn runs stops it, as Claude Code 2.1.355 does (measured): no `turn_duration`, only the
+ * `[Request interrupted by user]` note; what is queued starts at once as the next turn (all of it, one turn).
  * FAKE_BUSY_MS: a turn of its own runs from the start for this long (a prompt that is not the phone's; `esc to interrupt` below the
  * box, the row `busy`).
  * FAKE_DIALOG_FILE: an adversary. Once anything is typed or pasted (the first time only), a permission question is drawn under the box (the
@@ -158,11 +160,29 @@ function runTurn(text, ms) {
     const next = queue.shift();
     if (next !== undefined) {
       line({ type: "queue-operation", operation: "dequeue" });
-      buffer = next;
-      return submit();
+      return dequeued([next]);
     }
     draw();
   }, ms);
+}
+
+/** The queued messages `texts` come out of the queue and start one turn. */
+function dequeued(texts) {
+  for (const t of texts) line({ type: "user", message: { role: "user", content: expand(t) }, promptSource: "queued", origin: { kind: "human" } });
+  runTurn(texts.join("\n"), workMs);
+}
+
+function stop() {
+  if (process.env.FAKE_ESC_STOPS !== "1" || !working || turnTimer === null) return;
+  clearTimeout(turnTimer);
+  turnTimer = null;
+  turnText = null;
+  working = false;
+  const next = queue.splice(0);
+  for (const _ of next) line({ type: "queue-operation", operation: "dequeue" });
+  line({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } });
+  if (next.length) return dequeued(next);
+  status(idleStatus);
 }
 
 function submit() {
@@ -207,7 +227,7 @@ process.stdin.on("data", (chunk) => {
       pending = "";
       if (process.env.FAKE_ESC_FILE) fs.appendFileSync(process.env.FAKE_ESC_FILE, "esc\n");
       if (dialog) { dialog = false; fs.writeFileSync(`${process.env.FAKE_DIALOG_FILE}.denied`, "denied"); }
-      else rewind();
+      else { rewind(); stop(); }
       continue;
     }
     if (pending.startsWith("\x1b") && pending.length < 6 && "\x1b[200~".startsWith(pending)) break;   // the rest comes next
@@ -222,7 +242,7 @@ process.stdin.on("data", (chunk) => {
       pending = pending.slice(1);
       if (process.env.FAKE_ESC_FILE) fs.appendFileSync(process.env.FAKE_ESC_FILE, "esc\n");
       if (dialog) { dialog = false; fs.writeFileSync(`${process.env.FAKE_DIALOG_FILE}.denied`, "denied"); }
-      else rewind();
+      else { rewind(); stop(); }
       continue;
     }
     const ch = pending[0];
