@@ -421,6 +421,7 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		Alias:             tpl.Alias,
 		TemplateID:        tpl.ID,
 		Namespace:         s.namespace,
+		Workspace:         plan.workspace,
 		GPUs:              plan.gpus,
 		Resources:         plan.overrides.resources(),
 		TimeoutSec:        plan.timeoutSec,
@@ -489,23 +490,50 @@ type createPlan struct {
 	subjectKey string
 	timeoutSec int64
 	// account is the usage and quota the create is also charged against; nil
-	// for a grant key that is not a sandbox key and for an unlimited account.
+	// where no account has a quota and for an account without a count limit.
 	account *grant.AccountUsage
+	// maxPriority is the max priority the account has in the workspace; nil sets none.
+	maxPriority *int64
+	// sized is set when checkSize compared the template size with a max size.
+	sized bool
 }
 
-// workloadPriority is the create metadata priority when applied, lowered to the
+// statedPriority is the create metadata priority when applied, lowered to the
 // template priority (else defaultWorkloadPriority), or else the template
-// priority; nil keeps the Workload default.
+// priority; nil when neither states one.
+func (p createPlan) statedPriority() *int64 {
+	priority := p.tpl.Priority
+	if p.extras.priority != nil {
+		limit := defaultWorkloadPriority
+		if priority != nil {
+			limit = *priority
+		}
+		asked := min(*p.extras.priority, limit)
+		priority = &asked
+	}
+	return priority
+}
+
+// checkPriority refuses with 403 priority_not_allowed a stated priority above maxPriority.
+func (p createPlan) checkPriority() error {
+	stated := p.statedPriority()
+	if p.maxPriority == nil || stated == nil || *stated <= *p.maxPriority {
+		return nil
+	}
+	return grant.Op(http.StatusForbidden, "priority_not_allowed",
+		"priority "+strconv.FormatInt(*stated, 10)+" exceeds the account max "+strconv.FormatInt(*p.maxPriority, 10))
+}
+
+// workloadPriority is statedPriority; a create that states none takes
+// maxPriority when that is below defaultWorkloadPriority. nil keeps the
+// Workload default.
 func (p createPlan) workloadPriority() *int64 {
-	if p.extras.priority == nil {
-		return p.tpl.Priority
+	priority := p.statedPriority()
+	if priority != nil || p.maxPriority == nil || *p.maxPriority >= defaultWorkloadPriority {
+		return priority
 	}
-	limit := defaultWorkloadPriority
-	if p.tpl.Priority != nil {
-		limit = *p.tpl.Priority
-	}
-	priority := min(*p.extras.priority, limit)
-	return &priority
+	ceiling := *p.maxPriority
+	return &ceiling
 }
 
 // createKeys are the metadata a sandbox is recorded with and the keys made for it.
@@ -574,7 +602,9 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 	}
 	// A grant key is not an identity subject. It is replaced only when the owner is rechecked.
 	// A sandbox key always rechecks the account that issued it and creates as that account.
-	accountAdmin := who.admin
+	// Every create is held to the quota its account has in the workspace of the sandbox: a
+	// grant key to that of the grant owner.
+	accountID, accountAdmin, held := who.userID, who.admin, who.owner || who.key != nil
 	switch {
 	case who.owner:
 		plan.subjectKey = apiKey
@@ -583,22 +613,33 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 			return deny(err)
 		}
 	case s.grants.ChecksGrantOwner():
-		if plan.subjectKey, err = s.grants.CheckGrantOwner(ctx, grantID, plan.workspace); err != nil {
+		if plan.subjectKey, accountAdmin, err = s.grants.CheckGrantOwner(ctx, grantID, plan.workspace); err != nil {
+			return deny(err)
+		}
+		accountID, held = snap.UserID, s.grants.OwnerReady() == nil
+	default:
+		if accountID, accountAdmin, held, err = s.grants.GrantAccount(ctx, grantID); err != nil {
 			return deny(err)
 		}
 	}
-	if who.owner || who.key != nil {
-		if plan.account, err = s.grants.AccountUsage(ctx, who.userID, accountAdmin, grantID); err != nil {
+	// A key is held to the cap recorded on it and to the cap of its account.
+	maxSec := snap.MaxSandboxSeconds
+	if held {
+		if plan.account, err = s.grants.AccountUsage(ctx, accountID, accountAdmin, plan.workspace, grantID); err != nil {
+			return deny(err)
+		}
+		quota, _ := s.grants.AccountQuota(accountID, accountAdmin, plan.workspace)
+		maxSec = tighterCap(maxSec, quota.MaxSandboxSeconds)
+		plan.maxPriority = quota.MaxPriority
+		if err := plan.checkPriority(); err != nil {
+			return deny(err)
+		}
+		if err := s.checkSize(ctx, &plan, quota); err != nil {
 			return deny(err)
 		}
 	}
 	if snap.SessionID == "" {
 		return deny(grant.Op(http.StatusBadRequest, "invalid_grant", "session is required"))
-	}
-	// A sandbox key is held to the cap recorded on it and to the cap of its account.
-	maxSec := snap.MaxSandboxSeconds
-	if who.key != nil {
-		maxSec = tighterCap(maxSec, s.grants.AccountLifetimeCap(who.userID, accountAdmin))
 	}
 	// A create without a timeout, or with one above the max lifetime of its
 	// caller, runs for that max lifetime. Without a timeout and a limit it runs
@@ -625,6 +666,73 @@ func (s *Service) admitCreate(ctx context.Context, who caller, snap grant.Snapsh
 		}
 	}
 	return plan, nil
+}
+
+// checkSize holds every pod of the create to the max size quota sets: each role
+// of a cluster, else the template size with the resources of the create in
+// place of the template's, and with the sidecars of the template where the
+// runner runs them. Each container is also compared on its own, so that one
+// without a cpu or a memory the quota has a max for is refused whatever the
+// others set. Ephemeral storage is the limit the pod is given. The plan
+// is marked as sized when the template size was read, and takes the UID and
+// generation of that template. A create admitted with another version of a
+// user template than the one that was read is 422 sandbox_refused.
+func (s *Service) checkSize(ctx context.Context, plan *createPlan, quota grant.OwnerQuota) error {
+	if !quota.LimitsSize() {
+		return nil
+	}
+	if plan.cluster != nil {
+		for _, role := range plan.cluster.Roles {
+			if err := quota.CheckSize(sizeOf(corev1.ResourceList{}, role.CPU, role.Memory, role.EphemeralStorage)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	size, err := s.grants.TemplateSize(ctx, plan.tpl.ID)
+	if err != nil {
+		return err
+	}
+	if plan.tpl.User && (plan.tpl.UID != size.UID || plan.tpl.Generation != size.Generation) {
+		return grant.Op(http.StatusUnprocessableEntity, "sandbox_refused",
+			"template "+plan.tpl.ID+" changed while the create was admitted; repeat the request")
+	}
+	plan.sized = true
+	plan.tpl.UID, plan.tpl.Generation = size.UID, size.Generation
+	if _, ok := size.Sandbox[corev1.ResourceEphemeralStorage]; !ok {
+		size.Sandbox[corev1.ResourceEphemeralStorage] = *resource.NewQuantity(sandboxDiskDefaultMB<<20, resource.BinarySI)
+	}
+	storage := plan.overrides.ephemeralStorageLimit
+	if storage == "" {
+		storage = plan.overrides.ephemeralStorage
+	}
+	pod := sizeOf(size.Sandbox, plan.overrides.cpu, plan.overrides.memory, storage)
+	if err := quota.CheckSize(pod); err != nil {
+		return err
+	}
+	if runner, ok := s.runner.(SidecarRunner); !ok || !runner.RunsSidecars() {
+		return nil
+	}
+	for _, sidecar := range size.Sidecars {
+		var refused *grant.OpError
+		if errors.As(quota.CheckSize(sidecar.Size), &refused) {
+			return grant.Op(refused.Status, refused.Reason, "sidecar "+sidecar.Name+": "+refused.Detail)
+		}
+		grant.AddResources(pod, sidecar.Size)
+	}
+	return quota.CheckSize(pod)
+}
+
+// sizeOf returns base with each of cpu, memory and storage that is a quantity set in it.
+func sizeOf(base corev1.ResourceList, cpu, memory, storage string) corev1.ResourceList {
+	for name, raw := range map[corev1.ResourceName]string{
+		corev1.ResourceCPU: cpu, corev1.ResourceMemory: memory, corev1.ResourceEphemeralStorage: storage,
+	} {
+		if q, err := resource.ParseQuantity(raw); raw != "" && err == nil {
+			base[name] = q
+		}
+	}
+	return base
 }
 
 // createKeys copies the caller metadata and adds the mounts of the create, the
@@ -666,7 +774,8 @@ func (s *Service) createKeys(sandboxID string, plan createPlan, callerMetadata m
 }
 
 // request is the runner request of an admitted create. A create on a user
-// template carries the UID and generation of the template it was admitted with.
+// template, and one whose template size was checked, carries the UID and
+// generation of the template it was admitted with.
 func (p createPlan) request(namespace, sandboxID, role string, who caller, snap grant.Snapshot, env map[string]string, keys createKeys) CreateRequest {
 	return CreateRequest{
 		SandboxID:             sandboxID,
@@ -694,6 +803,7 @@ func (p createPlan) request(namespace, sandboxID, role string, who caller, snap 
 		GPUs:                  p.overrides.gpus,
 		TemplateUID:           p.tpl.UID,
 		TemplateGeneration:    p.tpl.Generation,
+		TemplateSized:         p.sized,
 		Labels:                p.extras.labels,
 		NodeLabels:            p.extras.nodeLabels,
 		Priority:              p.workloadPriority(),
@@ -1601,11 +1711,11 @@ func pageBounds(offset, limit, n int) (int, int) {
 }
 
 // Timeout sets a new lifetime from now. Only the role that created the sandbox
-// can change it. A value over the grant cap is lowered to the lifetime the
-// sandbox has left within it. A system-admin identity key may change any
-// sandbox, bounded by its own owner cap and the cap of the grant that holds the
-// sandbox. A sandbox of a sandbox key is also bounded by keyLifetimeCap, for
-// the key and for a system-admin.
+// can change it. A value over the grant cap, or over the max lifetime the account
+// of the sandbox has in its workspace, is lowered to the lifetime the sandbox has
+// left within it. A system-admin identity key may change any sandbox, bounded by
+// its own max lifetime and that of the sandbox. A sandbox of a sandbox key is also
+// bounded by keyLifetimeCap, for the key and for a system-admin.
 func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeoutSec int64) error {
 	who, err := s.lookup(ctx, apiKey, true)
 	if err != nil {
@@ -1615,7 +1725,7 @@ func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeout
 	case who.owner && who.admin:
 		timeoutSec, err = s.adminTimeout(ctx, who, sandboxID, timeoutSec)
 	case who.owner:
-		timeoutSec, err = s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
+		timeoutSec, err = s.ownerTimeout(ctx, who, sandboxID, timeoutSec)
 	default:
 		timeoutSec, err = s.grantTimeout(ctx, who, sandboxID, timeoutSec)
 	}
@@ -1639,40 +1749,79 @@ func (s *Service) Timeout(ctx context.Context, apiKey, sandboxID string, timeout
 	return nil
 }
 
-// adminTimeout sets the lifetime of a sandbox on any grant, capped by the admin's
-// owner record and by the grant that holds the sandbox, and returns the timeout it set.
-func (s *Service) adminTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) (int64, error) {
-	own, err := s.grants.Snapshot(ctx, who.grantID)
+// ownerTimeout sets the lifetime of a sandbox the account who created with its identity
+// key, within the max lifetime the account has in the workspace of the sandbox, and
+// returns the timeout it set.
+func (s *Service) ownerTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) (int64, error) {
+	sb, err := s.grants.RoleSandbox(ctx, who.grantID, who.role, sandboxID)
 	if err != nil {
 		return 0, err
 	}
+	maxSec := s.grants.AccountLifetimeCap(who.userID, who.admin, sb.Workspace)
+	return s.grants.SetSandboxTimeoutAs(ctx, who.grantID, sandboxID, timeoutSec, maxSec)
+}
+
+// adminTimeout sets the lifetime of a sandbox on any grant, capped by the max lifetime
+// the admin has in the workspace of the sandbox, by the grant that holds the sandbox and
+// by the max lifetime the account of that grant has in that workspace. An owner record
+// has no cap of its own; one that does not state the role of its account is held to the
+// longer max lifetime of the two roles. It returns the timeout it set.
+func (s *Service) adminTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) (int64, error) {
 	sb, err := s.grants.FindSandbox(ctx, sandboxID)
 	if err != nil {
 		return 0, err
 	}
-	maxSec := tighterCap(own.MaxSandboxSeconds, sb.MaxSandboxSeconds)
-	if sb.SandboxKey {
+	maxSec := s.grants.AccountLifetimeCap(who.userID, who.admin, sb.Workspace)
+	if !sb.Owner {
+		maxSec = tighterCap(maxSec, sb.MaxSandboxSeconds)
+	}
+	switch {
+	case sb.Owner:
+		held := s.grants.AccountLifetimeCap(sb.UserID, sb.OwnerAdmin, sb.Workspace)
+		if !sb.RoleStated {
+			held = looserCap(held, s.grants.AccountLifetimeCap(sb.UserID, true, sb.Workspace))
+		}
+		maxSec = tighterCap(maxSec, held)
+	case sb.SandboxKey:
 		held, _, err := s.keyLifetimeCap(ctx, sb.GrantID)
 		if err != nil {
 			return 0, err
 		}
 		maxSec = tighterCap(maxSec, held)
+	default:
+		held, ok, err := s.grants.GrantLifetimeCap(ctx, sb.GrantID, sb.Workspace)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			maxSec = tighterCap(maxSec, held)
+		}
 	}
 	return s.grants.SetSandboxTimeoutAs(ctx, sb.GrantID, sandboxID, timeoutSec, maxSec)
 }
 
 // grantTimeout sets the lifetime of a sandbox of the grant key who, in the role
-// of the key, and returns the timeout it set. A sandbox key is held to keyLifetimeCap.
+// of the key, and returns the timeout it set. A sandbox key is held to keyLifetimeCap,
+// and a key of a Claw grant to the cap of the grant and to the max lifetime the account
+// that owns the grant has in the workspace of the sandbox.
 func (s *Service) grantTimeout(ctx context.Context, who caller, sandboxID string, timeoutSec int64) (int64, error) {
 	maxSec, key, err := s.keyLifetimeCap(ctx, who.grantID)
 	if err != nil {
 		return 0, err
 	}
-	if !key {
-		return s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
-	}
-	if _, err := s.grants.Sandbox(ctx, who.grantID, who.role, sandboxID); err != nil {
+	sb, err := s.grants.RoleSandbox(ctx, who.grantID, who.role, sandboxID)
+	if err != nil {
 		return 0, err
+	}
+	if !key {
+		held, ok, err := s.grants.GrantLifetimeCap(ctx, who.grantID, sb.Workspace)
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			return s.grants.SetSandboxTimeout(ctx, who.grantID, who.role, sandboxID, timeoutSec)
+		}
+		maxSec = tighterCap(sb.MaxSandboxSeconds, held)
 	}
 	return s.grants.SetSandboxTimeoutAs(ctx, who.grantID, sandboxID, timeoutSec, maxSec)
 }
@@ -1702,7 +1851,15 @@ func (s *Service) keyLifetimeCap(ctx context.Context, grantID string) (maxSec in
 	if err != nil {
 		return 0, false, err
 	}
-	return tighterCap(snap.MaxSandboxSeconds, s.grants.AccountLifetimeCap(snap.UserID, admin)), true, nil
+	return tighterCap(snap.MaxSandboxSeconds, s.grants.AccountLifetimeCap(snap.UserID, admin, workspace)), true, nil
+}
+
+// looserCap returns the larger of two lifetime caps. Zero is unlimited.
+func looserCap(a, b int64) int64 {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	return max(a, b)
 }
 
 // tighterCap returns the smaller of two lifetime caps. Zero is unlimited.

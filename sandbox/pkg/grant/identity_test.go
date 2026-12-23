@@ -250,7 +250,7 @@ func TestCheckGrantOwner(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := ownerService(t, tc.dataKey, tc.idp, tc.az, grants...)
-			got, err := svc.CheckGrantOwner(context.Background(), tc.grant, tc.ws)
+			got, _, err := svc.CheckGrantOwner(context.Background(), tc.grant, tc.ws)
 			if got != "" || !IsReason(err, tc.reason) {
 				t.Fatalf("key=%q err=%v, want %s", got, err, tc.reason)
 			}
@@ -258,7 +258,7 @@ func TestCheckGrantOwner(t *testing.T) {
 	}
 
 	svc := ownerService(t, key, owner, member, grants...)
-	if got, err := svc.CheckGrantOwner(context.Background(), "gr-ok", "lab"); err != nil || got != "ak-owner" {
+	if got, _, err := svc.CheckGrantOwner(context.Background(), "gr-ok", "lab"); err != nil || got != "ak-owner" {
 		t.Fatalf("key=%q err=%v", got, err)
 	}
 }

@@ -178,6 +178,7 @@ type GrantSandboxRef struct {
 	Alias       string            `json:"alias,omitempty"`
 	TemplateID  string            `json:"templateID,omitempty"`
 	Namespace   string            `json:"namespace,omitempty"`
+	Workspace   string            `json:"workspace,omitempty"` // SaFE workspace the sandbox runs in
 	SandboxName string            `json:"sandboxName,omitempty"`
 	State       string            `json:"state,omitempty"`
 	EndReason   string            `json:"endReason,omitempty"`

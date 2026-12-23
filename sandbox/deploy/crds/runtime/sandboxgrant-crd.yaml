@@ -194,6 +194,8 @@ spec:
                         type: string
                       namespace:
                         type: string
+                      workspace:
+                        type: string
                       sandboxName:
                         type: string
                       state:

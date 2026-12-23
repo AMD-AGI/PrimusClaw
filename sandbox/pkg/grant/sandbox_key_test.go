@@ -203,7 +203,7 @@ func TestBeginSandboxChargesAgainAfterAccountRecheck(t *testing.T) {
 		if usage, refs := held(t, svc, second); usage.Sandboxes != 2 || refs != 2 {
 			t.Fatalf("the record holds %+v in %d refs, want two sandboxes", usage, refs)
 		}
-		if sandboxes, _, err := svc.accountHeld(ctx, "u-123", ""); err != nil || sandboxes != 2 {
+		if sandboxes, _, err := svc.accountHeld(ctx, "u-123", "", accountScope{}); err != nil || sandboxes != 2 {
 			t.Fatalf("the account holds %d sandboxes (%v), want 2", sandboxes, err)
 		}
 	})
@@ -424,7 +424,7 @@ func TestBeginSandboxLeavesASandboxEndedBeforeItsChargeIsRemoved(t *testing.T) {
 	if usage := g.Status.Usage[defaultOwnerRole]; usage.Sandboxes != 1 || !reflect.DeepEqual(states, want) {
 		t.Fatalf("the record holds %+v with sandboxes %v, want one in flight and %v", usage, states, want)
 	}
-	if sandboxes, _, err := svc.accountHeld(ctx, "u-123", ""); err != nil || sandboxes != 2 {
+	if sandboxes, _, err := svc.accountHeld(ctx, "u-123", "", accountScope{}); err != nil || sandboxes != 2 {
 		t.Fatalf("the account holds %d sandboxes (%v), want 2", sandboxes, err)
 	}
 }

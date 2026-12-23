@@ -1119,7 +1119,7 @@ func TestSandboxKeyAccountQuotaRecheck(t *testing.T) {
 	plane, _, cl, _, _ := keyPlane(t, nil)
 	ctx := context.Background()
 	first, second := issueKey(t, plane, KeyBody{}), issueKey(t, plane, KeyBody{})
-	before, err := plane.grants.AccountUsage(ctx, "u-2", false, second.ID)
+	before, err := plane.grants.AccountUsage(ctx, "u-2", false, "lab", second.ID)
 	if err != nil || before == nil || before.Sandboxes != 0 {
 		t.Fatalf("usage of the account before any create = %+v, %v", before, err)
 	}

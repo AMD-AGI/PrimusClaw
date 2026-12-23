@@ -75,7 +75,8 @@ type Service struct {
 	owner      atomic.Pointer[ownerConfig]
 	ownerFault atomic.Bool
 	writes     grantLocks
-	// keysLabelled is true once a reap has seen SandboxKeyAccountLabel on every sandbox key record.
+	// keysLabelled is true once a reap has seen SandboxKeyAccountLabel on every sandbox key
+	// record and on every grant.
 	keysLabelled atomic.Bool
 	// maxKeys is the number of usable sandbox keys one account holds; 0 is maxSandboxKeys.
 	maxKeys int
@@ -208,6 +209,15 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 	if err := s.checkWorkspaces(ctx, tok, req.Owner.Workspaces); err != nil {
 		return IssueResponse{}, 0, err
 	}
+	// The grant records whether its account is a system-admin where accounts have a quota.
+	annotations := map[string]string{}
+	if s.owner.Load() != nil {
+		admin, err := s.accountAdmin(ctx, tok)
+		if err != nil {
+			return IssueResponse{}, 0, err
+		}
+		annotations[OwnerAdminAnnotation] = strconv.FormatBool(admin)
+	}
 	roles, _, stored, err := expandTemplates(req.Issuer.AppRunID, req.Roles, req.Templates)
 	if err != nil {
 		return IssueResponse{}, 0, err
@@ -255,13 +265,13 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssueResponse, i
 		hashes[role] = HashKey(key)
 	}
 
+	annotations[runtimev1alpha1.AnnGrantKeyHashes] = FormatKeyHashes(hashes)
 	obj := &runtimev1alpha1.SandboxGrant{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      req.GrantID,
-			Namespace: s.namespace,
-			Annotations: map[string]string{
-				runtimev1alpha1.AnnGrantKeyHashes: FormatKeyHashes(hashes),
-			},
+			Name:        req.GrantID,
+			Namespace:   s.namespace,
+			Labels:      map[string]string{SandboxKeyAccountLabel: accountLabel(req.Owner.UserID)},
+			Annotations: annotations,
 		},
 		Spec: runtimev1alpha1.SandboxGrantSpec{
 			Owner: runtimev1alpha1.GrantOwner{
@@ -470,7 +480,8 @@ func (s *Service) LookupKey(ctx context.Context, rawKey string) (grantID, role s
 // ReapOnce expires due grants, reclaims their sandboxes, drops missing ones,
 // and deletes grant CRs kept past the retention window. The record of a
 // sandbox key is deleted once the key is revoked or expired and holds no
-// sandbox in flight, and is given SandboxKeyAccountLabel when it lacks it.
+// sandbox in flight. The record of a sandbox key and a grant are given
+// SandboxKeyAccountLabel when they lack it.
 func (s *Service) ReapOnce(ctx context.Context) {
 	list, err := s.list(ctx)
 	if err != nil {
@@ -482,9 +493,9 @@ func (s *Service) ReapOnce(ctx context.Context) {
 	defer func() { s.keysLabelled.Store(labelled) }()
 	for i := range list {
 		g := &list[i]
-		if g.Spec.SandboxKey != nil && g.Labels[SandboxKeyAccountLabel] == "" {
-			if err := s.labelSandboxKey(ctx, g.Name); err != nil && !IsReason(err, "grant_not_found") {
-				log.Warn("sandbox key label failed", "grant", g.Name, "error", err)
+		if needsAccountLabel(g) {
+			if err := s.labelAccount(ctx, g.Name); err != nil && !IsReason(err, "grant_not_found") {
+				log.Warn("grant account label failed", "grant", g.Name, "error", err)
 				labelled = false
 			}
 		}

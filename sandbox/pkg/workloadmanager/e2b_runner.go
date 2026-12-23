@@ -13,6 +13,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	log "sigs.k8s.io/agent-sandbox/pkg/logx"
@@ -163,6 +164,21 @@ func (s *Server) Create(ctx context.Context, req e2b.CreateRequest) (e2b.CreateR
 	}, nil
 }
 
+// RunsSidecars reports whether a sandbox pod runs the sidecars of its template:
+// the direct backend runs them, a SaFE Workload does not.
+func (s *Server) RunsSidecars() bool {
+	return s.workloads == nil && s.k8s != nil
+}
+
+// checkTemplateVersion refuses the create req when it carries the UID of its
+// template and ci has another UID or generation.
+func checkTemplateVersion(ci *runtimev1alpha1.CodeInterpreter, req e2b.CreateRequest) error {
+	if req.TemplateUID != "" && (ci.UID != req.TemplateUID || ci.Generation != req.TemplateGeneration) {
+		return fmt.Errorf("%w: template %s changed after the create was admitted", e2b.ErrCreateRefused, req.TemplateID)
+	}
+	return nil
+}
+
 // safeOnlyField names the first field of req only the SaFE Workload backend
 // serves, or returns "" when req has none.
 func safeOnlyField(req e2b.CreateRequest) string {
@@ -213,7 +229,11 @@ func (s *Server) createDirect(ctx context.Context, req e2b.CreateRequest, ttl ti
 		MaxSessionDuration: ttl.String(),
 	}
 	user := &UserIdentity{UserID: req.UserID, UserName: req.UserName}
-	result, err := s.k8s.CreateSandboxIn(ctx, req.TemplateID, req.Namespace, req.Workspace, req.SandboxID, user, overrides)
+	use := templateUse{
+		accept:       func(ci *runtimev1alpha1.CodeInterpreter) error { return checkTemplateVersion(ci, req) },
+		skipWarmPool: req.TemplateSized,
+	}
+	result, err := s.k8s.CreateSandboxIn(ctx, req.TemplateID, req.Namespace, req.Workspace, req.SandboxID, user, overrides, use)
 	status := "success"
 	if err != nil {
 		status = "failed"
