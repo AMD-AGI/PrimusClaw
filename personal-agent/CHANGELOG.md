@@ -17,6 +17,9 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 
 ## [Unreleased]
 
+**Connector:** the entry about a conversation typed into a terminal needs connector 0.3.20; upgrade the personal agent before the
+connector (with an older one, the chat says that `/stop` withdrew messages which still run).
+
 **Claw:** any release takes the new answer and stops retrying; reading `blocked` as a service notice's reason needs the Claw
 release with this entry (an older one records `no_chat`, and leaves a held notice `held`).
 
@@ -25,6 +28,15 @@ release with this entry (an older one records `no_chat`, and leaves a held notic
 
 ### Fixed
 
+- `@primusclaw/personal-agent`: in a chat attached to a conversation that is typed into a terminal (connector 0.3.20; an older
+  one sends none of the marks this reads):
+  - a message that went into the turn of an earlier one (`turn_end` with `folded: true`) has no "no text output" of its own, and
+    the turn that took it in (`whole_reply: true`) is told with all of its text, so an answer written before a later tool call
+    is not lost; text too long for the chat is cut at its start, and says so;
+  - a message sent while the agent works is no longer answered with an offer to send `/stop`, and `/stop` no longer says that
+    queued messages were withdrawn: it goes on reading those the terminal runs, and says so when nothing was interrupted
+    because the person at the terminal is using it;
+  - a connector restart is told once, as "the terminal may still be running it", not as a turn cut short.
 - `@primusclaw/personal-agent-runtime`, `@primusclaw/personal-agent-teams`: a notification from Claw for a person who has
   blocked the bot (Teams answers `ConversationBlockedByUser`) is answered `410` with `{"status": "blocked"}` instead of
   `503`, so Claw drops it rather than sending it again for up to 24 hours. A copy of the same event is answered the same

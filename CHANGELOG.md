@@ -1030,6 +1030,10 @@ release version, and its `appVersion` stays `latest`.
   - a second `/stop` before the stopped turn's end was read no longer drops the queued messages the chat said it keeps;
   - after a connector restart the chat says once that the terminal may still be running what was sent: look there before
     sending it again. It no longer says the turn was cut short, or to send "continue".
+- The entries above need connector 0.3.20 and the personal agent release with this entry; Claw needs nothing. Upgrade the
+  personal agent first: with an older one, connector 0.3.20 leaves the chat saying "no text output" for a message that went
+  into an earlier turn, and that `/stop` withdrew queued messages which still run. With an older connector the newer
+  personal agent tells each message's end as before, except for its new line about a restart, said once per message.
 - Known limits of the above: a Claw assistant task item does not report the instructions the terminal keeps after a `/stop`,
   and its end of a `folded` message carries no answer text of its own. With the connector offline, `/stop`, and leaving the
   session, still say the queued messages were dropped, although those the terminal already has run.
