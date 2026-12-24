@@ -76,6 +76,8 @@ export interface AssistantChat {
     onlyMessage?: string,
     lang?: Lang,
   ): Promise<boolean>;
+  /** The person wrote in their 1:1 chat; `ownThumbs`: from a client whose thumbs never reach the worker. */
+  heardFrom?(conversation: string, ownThumbs: boolean): void;
   /** Forget what is kept for the person (they unlinked). */
   forget(userId: string): void;
   /** True when the assistant took the message. */

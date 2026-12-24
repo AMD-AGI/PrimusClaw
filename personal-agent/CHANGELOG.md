@@ -15,6 +15,21 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.16.5
+
+A patch release over [0.16.4](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.4). It carries one change, to the rating of the assistant's answers in a chat on a phone. No plugin port (core's `src/plugins/`) changed, the store is unchanged, and no newer Claw or connector is needed.
+
+**Incompatible:** none. The exports only grow.
+
+### Fixed
+
+- `@primusclaw/personal-agent`: an answer of the assistant to a message sent from a phone or a tablet (iOS, iPadOS, Android) carries the
+  worker's own rating card instead of Teams' thumbs, which there never reach the worker and show the person an error. One card follows
+  each answer; none follows Claw's "on it" line or a message that carries a card asking the person for something. While the person's
+  latest message came from such a client, a notice nobody asked for carries neither. A desktop or web client is answered as before, and
+  `TEAMS_OWN_THUMBS_MOBILE=0` turns this off, as it does for the other answers. After a worker restart, an answer to a message sent
+  before it has Teams' thumbs.
+
 ## 0.16.4
 
 A patch release over [0.16.3](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.3). It carries one change, to a line said in a chat attached to a conversation in a terminal. No plugin port (core's `src/plugins/`) changed, the store is unchanged, and no newer Claw or connector is needed.

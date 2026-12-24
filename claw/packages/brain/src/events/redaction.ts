@@ -5,7 +5,7 @@
 // duplicated: both passes mask the same agent-loop events (here on the way into
 // NATS, there on the way out over SSE), and a sensitive name added to one copy
 // would have left the other leaking.
-import { isSensitiveKey, looksLikeVersionString, redactSecrets } from "@claw/utils";
+import { isSensitiveKey, looksLikeVersionString, maskToolInput, redactSecrets } from "@claw/utils";
 
 /**
  * Whether a credential value is distinctive enough to hunt by substring.
@@ -314,7 +314,7 @@ function redactValue(
   const out: Record<string, unknown> = {};
   for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
     out[childKey] = key === TOOL_ARGS_KEY && isToolInputObject(childValue)
-      ? redactToolArguments(childKey, childValue, seen, runtimeSecrets)
+      ? redactToolArguments(childKey, maskToolInput(childKey, childValue) as Record<string, unknown>, seen, runtimeSecrets)
       : redactValue(childValue, seen, runtimeSecrets, childKey);
   }
   seen.delete(value);

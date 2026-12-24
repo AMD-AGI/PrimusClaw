@@ -32,6 +32,8 @@ export interface ServerCatalog {
   reviewed: Readonly<Record<string, ToolClass>>;
   /** Reads a router turn is not offered, each with why. */
   notForRouter?: Readonly<Record<string, string>>;
+  /** Reads the derived approval policy does not release (`auto_approve`), each with why. A site's own list may. */
+  askFirst?: Readonly<Record<string, string>>;
   /** Writes an approval policy may release (`auto_approve`) without a decision, each with why. */
   releasable?: Readonly<Record<string, string>>;
 }
@@ -46,24 +48,35 @@ const U: ToolHints = {};
 export const TOOL_CATALOG: ToolCatalog = {
   // SaFE: annotates its reads only, so every write is decided below.
   safe: {
-    listedAt: "2026-12-22",
+    listedAt: "2026-12-24",
     tools: {
-      apikey_create: U, apikey_current: R, apikey_delete: U, apikey_list: R, cluster_create: U, cluster_delete: U, cluster_get: R,
-      cluster_list: R, cluster_logs: R, cluster_manage_nodes: U, cluster_update: U, flavor_avail: R, flavor_get: R, flavor_list: R,
-      node_create: U, node_delete: U, node_export: R, node_get: R, node_list: R, node_pod_logs: R,
-      node_reboot: U, node_reboot_logs: R, node_status: R, node_update: U, opsjob_create: U, opsjob_delete: U,
-      opsjob_get: R, opsjob_list: R, opsjob_stop: U, secret_list: R, user_self: R, workload_batch_delete: U, workload_batch_stop: U,
-      workload_arc_logs: R, workload_create: U, workload_delete: U, workload_events: R, workload_get: R, workload_list: R,
-      workload_log_context: R, workload_logs: R,
-      workload_logs_download: U, workload_pending_reason: R, workload_pod_containers: R, workload_pod_logs: R, workload_resume: U,
-      workload_service: R, workload_stop: U, workload_update: U, workspace_create: U, workspace_delete: U, workspace_get: R,
-      workspace_list: R, workspace_manage_nodes: U, workspace_scale: U, workspace_update: U,
+      addon_create: U, addon_delete: U, addon_get: R, addon_list: R, addon_update: U, apikey_create: U, apikey_current: R,
+      apikey_delete: U, apikey_list: R, cluster_create: U, cluster_delete: U, cluster_get: R, cluster_gpu_stats: R, cluster_list: R,
+      cluster_logs: R, cluster_manage_nodes: U, cluster_storage_nodes: R, cluster_update: U, fault_delete: U, fault_list: R,
+      fault_stop: U, flavor_avail: R, flavor_get: R, flavor_list: R, node_batch_delete: U, node_create: U, node_delete: U,
+      node_export: R, node_get: R, node_list: R, node_pod_logs: R, node_reboot: U, node_reboot_logs: R, node_retry: U,
+      node_status: R, node_update: U, opsjob_create: U, opsjob_delete: U, opsjob_get: R, opsjob_list: R, opsjob_stop: U,
+      secret_create: U, secret_delete: U, secret_get: R, secret_list: R, secret_update: U, service_logs: R, user_get: R,
+      user_list: R, user_self: R, user_settings_get: R, user_settings_update: U, user_update: U, user_workspaces: R,
+      workload_arc_logs: R, workload_batch_delete: U, workload_batch_stop: U, workload_create: U, workload_delete: U,
+      workload_events: R, workload_get: R, workload_list: R, workload_log_context: R, workload_logs: R, workload_logs_download: U,
+      workload_pending_reason: R, workload_pod_containers: R, workload_pod_logs: R, workload_resume: U, workload_service: R,
+      workload_stop: U, workload_update: U, workspace_batch_member_policies: U, workspace_catalog: R, workspace_create: U,
+      workspace_delete: U, workspace_effective_policy: R, workspace_get: R, workspace_list: R, workspace_manage_nodes: U,
+      workspace_member_policies: R, workspace_members: R, workspace_scale: U, workspace_set_important_user: U,
+      workspace_set_member_policy: U, workspace_set_tiers: U, workspace_update: U, workspace_update_teams: U,
     },
     reviewed: {
+      addon_create: "write", addon_delete: "write", addon_update: "write",
       apikey_create: "write", apikey_delete: "write",
       cluster_create: "write", cluster_delete: "write", cluster_manage_nodes: "write", cluster_update: "write",
       node_create: "write", node_delete: "write", node_reboot: "write", node_update: "write",
       opsjob_create: "write", opsjob_delete: "write", opsjob_stop: "write",
+      // Closing a fault removes the taint it put on its node; deleting it drops the record too.
+      fault_delete: "write", fault_stop: "write",
+      node_batch_delete: "write", node_retry: "write",
+      secret_create: "write", secret_delete: "write", secret_update: "write",
+      user_settings_update: "write", user_update: "write",
       workload_batch_delete: "write", workload_batch_stop: "write", workload_create: "write", workload_delete: "write",
       // Dispatches a stopped workload again: it starts work on the cluster as its owner.
       workload_resume: "write",
@@ -72,12 +85,25 @@ export const TOOL_CATALOG: ToolCatalog = {
       workload_logs_download: "write",
       workspace_create: "write", workspace_delete: "write", workspace_manage_nodes: "write", workspace_scale: "write",
       workspace_update: "write",
+      workspace_batch_member_policies: "write", workspace_set_important_user: "write", workspace_set_member_policy: "write",
+      workspace_set_tiers: "write", workspace_update_teams: "write",
     },
     notForRouter: {
       apikey_current: "the user's own API keys: a router has no use for them",
       apikey_list: "the user's own API keys: a router has no use for them",
       secret_list: "the user's secrets, by name: nothing a chat answer needs",
       node_export: "an export of the node list in bulk: node_list answers the questions a chat asks",
+      addon_get: "a system administrator is answered the Helm values, which may hold credentials: addon_list gives phase and health",
+      cluster_gpu_stats: "an hourly series of up to 10000 records a call: a worker reads and sums it up",
+      secret_get: "one of the user's secrets, with the names of its entries: nothing a chat answer needs",
+      service_logs: "the logs of the platform's own services, which carry other people's requests",
+      user_get: "another person's record (email, roles, workspaces): user_self answers for the user",
+      user_list: "a list of people with their email addresses and roles",
+      workspace_member_policies: "a list of a workspace's members with their limits: workspace_effective_policy answers for the user",
+      workspace_members: "a list of a workspace's members with their email addresses",
+    },
+    askFirst: {
+      addon_get: "a system administrator is answered the Helm values, which may hold credentials",
     },
   },
   // Autopilot's admin MCP: get_* read; preview_* answer what an apply would do; apply_* change the fleet.

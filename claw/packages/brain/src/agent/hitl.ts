@@ -11,6 +11,7 @@
  * runs without a decision and is recorded as `by: "policy"`.
  */
 
+import { maskToolInput, restoreArgumentNames } from "@claw/utils";
 import {
   HITL_ENABLED,
   HITL_AUTO_ALLOW,
@@ -223,6 +224,8 @@ export class HitlController {
     });
     pending.catch(() => { /* consumed below; this only keeps an early failure from being unhandled */ });
 
+    // What is shown and stored; the call keeps `req.input`.
+    const shown = maskToolInput(req.tool, req.input) as Record<string, unknown>;
     try {
       await this.onEvent({
         type: "permissionRequest",
@@ -231,8 +234,8 @@ export class HitlController {
         // The web client keys on tool_use_id (same value as actionId).
         tool_use_id: req.actionId,
         tool: req.tool,
-        input: req.input,
-        description: `${label ? `[${label}] ` : ""}${req.tool}: ${JSON.stringify(req.input).slice(0, 200)}`,
+        input: shown,
+        description: `${label ? `[${label}] ` : ""}${req.tool}: ${JSON.stringify(shown).slice(0, 200)}`,
         ...(label ? { approval_label: label } : {}),
         timeout_ms: waitMs,
         ts: Date.now(),
@@ -261,7 +264,7 @@ export class HitlController {
       throw err;
     }
 
-    const result = this.normalizeDecision(msg, req.input);
+    const result = this.normalizeDecision(msg, req.tool, req.input);
 
     // Handle "remember" for session-scoped always_allow
     if (msg.remember && result.action === "allow" && !must) {
@@ -275,6 +278,7 @@ export class HitlController {
 
   private normalizeDecision(
     msg: NatsDecisionMessage,
+    tool: string,
     originalInput: Record<string, unknown>,
   ): HitlResult {
     switch (msg.decision) {
@@ -283,7 +287,7 @@ export class HitlController {
       case "edit":
         return {
           action: "allow",
-          input: msg.edited_input ?? originalInput,
+          input: msg.edited_input ? restoreArgumentNames(tool, originalInput, msg.edited_input) : originalInput,
           by: "user",
         };
       case "deny":

@@ -147,7 +147,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
 
   const system = prompts.renderRouterPrompt({ servers: ["agent-board", "safe"], github: [] });
   // The reads the catalog keeps from the router are named, with the server, and handed to a worker.
-  assert.match(system, /- Reads only a worker does: agent-board \(attachment_read[^)]*\); safe \(apikey_current, apikey_list, node_export, secret_list\)\. When the user asks for one of them[^\n]*start a work item for it with work_create[^\n]*Never answer that you cannot read it or that you have no tool for it\./);
+  assert.match(system, /- Reads only a worker does: agent-board \(attachment_read[^)]*\); safe \(addon_get, apikey_current, apikey_list, cluster_gpu_stats, node_export, secret_get, secret_list, service_logs, user_get, user_list, workspace_member_policies, workspace_members\)\. When the user asks for one of them[^\n]*start a work item for it with work_create[^\n]*Never answer that you cannot read it or that you have no tool for it\./);
   for (const s of ["autopilot", "pulse"]) assert.doesNotMatch(prompts.renderRouterPrompt({ servers: [s], github: [] }), /Reads only a worker does/, s);
   // Secrets: no key made for the user through the chat, no value quoted.
   assert.match(system, /Secrets never go through this chat\. A key, token or password that a system shows only once, when it is created \(an API key\), is not created for the user: do not start a work item or a scheduled task for it, and do not call a tool that creates one \(apikey_create\)/);
