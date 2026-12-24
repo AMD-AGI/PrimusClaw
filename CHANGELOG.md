@@ -1010,13 +1010,13 @@ release version, and its `appVersion` stays `latest`.
 
 - Security: the values of a SaFE secret (`secret_create`, `secret_update`) and an addon's Helm values (`addon_create`,
   `addon_update`) are masked in approval cards and notifications, in the events that are stored and streamed, and in
-  Brain's `tool.call` log line. The secret's ID or name, type, workspaces and parameter names and the addon, template
-  and cluster stay readable, as does the registry server when an image secret is created; for Helm values the card lists
-  the top-level keys and no value. This covers the MCP server named `safe`, as the tool catalog does. The call is made
-  with the arguments unchanged, and Brain refuses one whose parameters or values hold a mask (copied from the history or
-  left in an approver's edit), so a mask is never written back. A card's `id` is always the secret the call changes; an
-  `id` the call carries besides its `secret_id` is shown as `other_id`. Their approval request carries no model summary
-  and none of what the agent said before the call.
+  Brain's `tool.call` log line. This covers the MCP server named `safe`. An approval card and its notification still
+  name the secret, its type, workspaces and parameter names, and the registry server when an image secret is created, or
+  the addon, template, cluster and the top-level keys of the Helm values; other events may hide more. A card's `id` is
+  always the secret the call changes; an `id` the call carries besides its `secret_id` is shown as `other_id`. The call
+  is made with the arguments unchanged. Brain refuses a call in which the value of a parameter, or the Helm values,
+  contain a mask (copied from the history or left in an approver's edit), so a mask is never written back. The approval
+  request of these four tools carries no model summary and none of what the agent said before the call.
 - Brain: an MCP spec key named `__proto__` no longer becomes the normalised spec's prototype, so a field read through it
   cannot pass a guard that looks at the spec's own keys. A failed MCP connect now closes its transport, so an SSE server
   that refused the connection is no longer asked again every few seconds for ever.
