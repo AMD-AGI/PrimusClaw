@@ -3,6 +3,7 @@
 
 import pino from "pino";
 import { HandsClient, withHandsTimeout, type ShellClassProbe, type ToolImage } from "../clients/hands.js";
+import { writesMaskedValue } from "@claw/utils";
 import { isSandboxTool, toolTimeoutCeilingSec } from "./hands.js";
 import { handleA2ACall } from "../clients/a2a.js";
 import { LEASE_LOST_ABORT_REASON, SIGTERM_ABORT_REASON } from "../tasks/abort-registry.js";
@@ -834,6 +835,10 @@ export class ToolRouter {
       const [, server, ...rest] = name.split("__");
       const client = this.platformMcp.get(server);
       if (!client) throw new Error(`Unknown MCP server: ${server}`);
+      // Checked here, after hooks and an approver's edit: a mask copied into a secret or into Helm values would replace them.
+      if (writesMaskedValue(name, input)) {
+        return refuse(outcome, "Error: this call was not made: the value is masked in the history; ask the user for it again or leave the field out.");
+      }
       // A log read (`log_reads`): asked for no more than its bound, and its answer masked before anything reads it.
       if (this.logReads?.has(name)) return this.logReads.filter(await client.callTool(rest.join("__"), this.logReads.bound(name, input), outcome, meta, signal));
       // SaFE's workload or node list without a workspace, refused (or answered empty) to a member: read across the workspaces they

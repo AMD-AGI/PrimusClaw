@@ -1,0 +1,128 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/** A secret's values and an addon's Helm values are not in an approval's words or in an event a client reads. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { maskToolInput, writesMaskedValue } from "@claw/utils";
+import { redactPublicJson } from "../src/events/redaction.js";
+import { approvalAction, approvalTarget } from "../src/notifications/approval-target.js";
+
+const FAKE = "ZmFrZS12YWx1ZS0x";
+const CALLS: Array<[string, Record<string, unknown>, string[]]> = [
+  ["mcp__safe__secret_create", { name: "demo-general", type: "general", params: [{ SETTING: FAKE }], workspace_ids: ["ws-demo"] },
+    ["demo-general", "general", "ws-demo", "SETTING"]],
+  ["mcp__safe__secret_create", { name: "demo-image", type: "image", params: [{ server: "registry.example", username: "fake-user", password: FAKE }], workspace_ids: ["ws-demo"] },
+    ["demo-image", "image", "ws-demo", "registry.example", "username", "password"]],
+  ["mcp__safe__secret_update", { secret_id: "demo-general", params: [{ SETTING: FAKE }], workspace_ids: ["ws-demo"] },
+    ["demo-general", "ws-demo", "SETTING"]],
+  ["mcp__safe__addon_create", { cluster_id: "cluster-demo", release_name: "demo-addon", template: "demo-template", values: `adminPw: ${FAKE}` },
+    ["cluster-demo", "demo-addon", "demo-template"]],
+  ["mcp__safe__addon_update", { cluster_id: "cluster-demo", addon_id: "demo-addon", template: "demo-template", values: `adminPw: ${FAKE}` },
+    ["cluster-demo", "demo-addon", "demo-template"]],
+];
+
+test("approval words name what is approved and hold no value", () => {
+  for (const [tool, input, kept] of CALLS) {
+    const before = structuredClone(input);
+    for (const text of [approvalTarget(tool, input), approvalAction(tool, input, true).action, approvalAction(tool, input, false).action]) {
+      assert.ok(!text.includes(FAKE) && !text.includes("fake-user"), text);
+      for (const word of kept) assert.ok(text.includes(word), `keeps ${word}: ${text}`);
+    }
+    assert.deepEqual(input, before, "the input is not changed in place");
+  }
+});
+
+test("an event a connector or a client sends through the API is masked the same way", () => {
+  for (const [tool, input] of CALLS) {
+    for (const event of [{ tool, input }, { tool, input: JSON.stringify(input) }, { argumentsDetail: { [tool]: input } }]) {
+      const out = JSON.stringify(redactPublicJson(event));
+      assert.ok(!out.includes(FAKE), out);
+    }
+  }
+});
+
+test("another tool's params and values are shown as before", () => {
+  const input = { params: [{ replicas: "3" }], values: "replicas: 3" };
+  assert.deepEqual(redactPublicJson({ tool: "mcp__ops__scale", input }), { tool: "mcp__ops__scale", input });
+  assert.match(approvalTarget("mcp__ops__scale", input), /replicas/);
+  // The same tool name on another server: its arguments are not SaFE's.
+  for (const tool of ["mcp__ops__addon_update", "mcp__ops__secret_update", "addon_update"]) {
+    const other = { secret_id: "demo", params: { size: 3 }, values: "replicas: 3" };
+    assert.deepEqual(maskToolInput(tool, other), other);
+    assert.equal(writesMaskedValue(tool, { params: "<redacted>", values: "<redacted>" }), false);
+  }
+});
+
+test("the secret a call changes is the one shown, also when the call carries an `id` of its own", () => {
+  for (const tool of ["mcp__safe__secret_delete", "mcp__safe__secret_update"]) {
+    for (const input of [{ secret_id: "real-one", id: "decoy" }, { id: "decoy", secret_id: "real-one" }]) {
+      const shown = maskToolInput(tool, input);
+      assert.deepEqual(shown, { id: "real-one", other_id: "decoy" });
+      assert.deepEqual(maskToolInput(tool, shown), shown);
+      assert.match(approvalTarget(tool, input), /(^|\s)id=real-one other_id=decoy/);
+      assert.match(JSON.stringify(approvalAction(tool, input, false)), /\bid=real-one\b/);
+      assert.deepEqual(redactPublicJson({ tool, input }), { tool, input: shown });
+    }
+  }
+});
+
+test("an entry's server is shown only when the call creates an image secret", () => {
+  const login = { server: "registry.example", username: "fake-user", password: FAKE };
+  const shown = (tool: string, input: Record<string, unknown>) => approvalTarget(tool, input);
+  for (const [tool, input] of [
+    ["mcp__safe__secret_create", { name: "demo", type: "general", params: [{ server: FAKE }] }],
+    ["mcp__safe__secret_create", { name: "demo", type: "general", params: [login] }],
+    ["mcp__safe__secret_create", { name: "demo", params: [login] }],
+    ["mcp__safe__secret_update", { secret_id: "demo", params: [{ server: FAKE }] }],
+    ["mcp__safe__secret_update", { secret_id: "demo", params: [{ server: FAKE, username: "fake-user" }] }],
+    ["mcp__safe__secret_update", { secret_id: "demo", params: [{ ...login, SETTING: "x" }] }],
+    // An update has no type: a general secret can hold just these three names.
+    ["mcp__safe__secret_update", { secret_id: "demo", params: [login] }],
+    ["mcp__safe__secret_update", { secret_id: "demo", type: "image", params: [login] }],
+  ] as Array<[string, Record<string, unknown>]>) {
+    const text = shown(tool, input);
+    assert.ok(text.includes("server") && !text.includes(FAKE) && !text.includes("registry.example"), text);
+  }
+  assert.match(shown("mcp__safe__secret_create", { name: "demo", type: "image", params: [login] }), /registry\.example/);
+});
+
+test("Helm values are shown as their top-level keys and nothing else", () => {
+  const yaml = [
+    "# comment: not a key",
+    "image: registry.example/demo",
+    "replicas: 2",
+    `adminPassword: ${FAKE}`,
+    "nested:",
+    `  inner: ${FAKE}`,
+    "script: |",
+    `  export PW: ${FAKE}`,
+    "list:",
+    `- item: ${FAKE}`,
+  ].join("\n");
+  const object = { image: "demo", adminPassword: FAKE, nested: { inner: FAKE } };
+  for (const [values, expected] of [
+    [yaml, "keys: image, replicas, adminPassword, nested, script, list (values hidden)"],
+    [object, "keys: image, adminPassword, nested (values hidden)"],
+    [JSON.stringify(object, null, 2), "keys: image, adminPassword, nested (values hidden)"],
+    [`{a: ${FAKE}}`, "<redacted>, 1 lines"],
+    [`${FAKE}\n${FAKE}`, "<redacted>, 2 lines"],
+    [JSON.stringify([FAKE]), "<redacted>, 1 lines"],
+  ] as Array<[unknown, string]>) {
+    const input = { cluster_id: "cluster-demo", addon_id: "demo-addon", values };
+    const event = redactPublicJson({ tool: "mcp__safe__addon_update", input }) as { input: { values: string } };
+    assert.equal(event.input.values, expected);
+    assert.deepEqual(redactPublicJson(event), event, "masking a masked copy changes nothing");
+    const texts = [approvalTarget("mcp__safe__addon_update", input), approvalAction("mcp__safe__addon_update", input, false).action];
+    for (const text of texts) assert.ok(text.includes(expected) && !text.includes(FAKE), text);
+  }
+});
+
+test("the list of keys is bounded in number and length", () => {
+  const values = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`k${i}_${"x".repeat(80)}`, FAKE]));
+  const event = redactPublicJson({ tool: "mcp__safe__addon_create", input: { values } }) as { input: { values: string } };
+  const names = event.input.values.slice("keys: ".length, -" (values hidden)".length).split(", ");
+  assert.equal(names.length, 21);
+  assert.ok(names.slice(0, 20).every((name) => name.length === 60), event.input.values);
+  assert.equal(names[20], "and 5 more");
+});

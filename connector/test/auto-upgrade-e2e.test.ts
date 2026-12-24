@@ -237,7 +237,8 @@ roots = [${JSON.stringify(workDir)}]
   await until("1.0.3 to be pinned as failed", () => { try { return JSON.parse(fs.readFileSync(state, "utf8")).failed?.version === "1.0.3"; } catch { return false; } }, 90_000, log);
   assert.match(fs.readFileSync(log, "utf8"), /supervisor 1\.0\.3 started/);
   assert.equal(fs.readFileSync(log, "utf8").match(/the connector ended \(exit 3\)/g)?.length ?? 0, 2, "two runs of 1.0.3 failed and were started again; the third was the last");
-  assert.match(fs.readFileSync(log, "utf8"), /failed \(exit 3\) once too often; the version before it is back/);
+  // (the version is pinned by the run that ended; its supervisor says so in the log a moment later)
+  await until("the supervisor to say the version before it is back", () => /failed \(exit 3\) once too often; the version before it is back/.test(fs.readFileSync(log, "utf8")), 30_000, log);
   assert.equal(version(pkgDir), "1.0.1", "1.0.1 is back in place");
   const told3 = await until("1.0.1 to say 1.0.3 failed", () => claw.heartbeats.slice(n3).find((b) => b.version === "1.0.1" && capsOf(b).auto_upgrade?.state === "failed" && capsOf(b).auto_upgrade?.failed_version === "1.0.3"), 60_000, log);
   assert.equal(capsOf(told3).auto_upgrade.last.outcome, "rolled_back");

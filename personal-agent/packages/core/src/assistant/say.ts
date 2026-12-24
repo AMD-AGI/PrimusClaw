@@ -54,6 +54,8 @@ export interface SayOptions {
   readonly shown?: string;
   /** The first line of what is said (direct chat: the bot's head). */
   readonly head?: string;
+  /** The client's thumbs never reach the worker: none of the channel's own under what is said. */
+  readonly ownThumbs?: boolean;
   /** Suggested replies of the worker's own, before Claw's. */
   readonly replies?: readonly SuggestedReply[];
   /** How many citations and suggested replies the channel shows (the conversation's `caps`). */
@@ -97,7 +99,7 @@ export class SayPlanner {
     if (!text) return files.cards;
     const lang = answerLang(this.deps.store.prefs.getPrefs(userId).lang, this.deps.clientLocale?.() ?? "", text);
     const parts = replyParts(text, options.shown ?? "");
-    const said = this.said(event, text, parts, options.limits?.citationsMax ?? CITATIONS_MAX);
+    const said = this.said(event, text, parts, options);
     const card = this.card(userId, event, item, {
       text,
       lang,
@@ -256,8 +258,9 @@ export class SayPlanner {
     return { message: view({ name: "choiceCard", model }, inCard), holdsWords };
   }
 
-  /** What was said, as AI answers with thumbs, each with the citations its own words cite (when the whole text cites at all). */
-  private said(event: Event, text: string, parts: readonly string[], citationsMax: number): OutMessage[] {
+  /** What was said, as AI answers with thumbs (unless the worker's own stand in for them), each with the citations its own words cite (when the whole text cites at all). */
+  private said(event: Event, text: string, parts: readonly string[], options: SayOptions): OutMessage[] {
+    const citationsMax = options.limits?.citationsMax ?? CITATIONS_MAX;
     const cites =
       this.deps.style().citations &&
       event["type"] === "assistant.say" &&
@@ -267,7 +270,7 @@ export class SayPlanner {
       return {
         body: { type: "rich", markdown: part, lead: false },
         aiGenerated: true,
-        feedback: true,
+        ...(options.ownThumbs ? {} : { feedback: true }),
         ...(citations.length ? { citations } : {}),
       };
     });
