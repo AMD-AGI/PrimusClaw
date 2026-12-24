@@ -108,4 +108,11 @@ test("an approver's edit keeps the secret's argument name, and a card sent back 
   assert.deepEqual(made, [{ secret_id: "demo", workspace_ids: ["ws-other"] }]);
 
   assert.deepEqual(await edited("mcp__safe__secret_delete", { secret_id: "demo" }, (shown) => shown), { secret_id: "demo" });
+
+  // An `id` the call carries of its own does not take the place of the secret, on the card or in the call.
+  const both = await edited("mcp__safe__secret_delete", { secret_id: "real-one", id: "decoy" }, (shown) => {
+    assert.deepEqual(shown, { id: "real-one", other_id: "decoy" });
+    return shown;
+  });
+  assert.deepEqual(both, { secret_id: "real-one", id: "decoy" });
 });

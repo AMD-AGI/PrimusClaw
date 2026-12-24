@@ -103,16 +103,18 @@ export function restoreArgumentNames(
   original: Record<string, unknown>,
   edited: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (!NAMES_SECRET.has(safeToolName(tool)) || original.secret_id === undefined || original.id !== undefined) return edited;
-  const { id, ...rest } = edited;
-  return id !== undefined && rest.secret_id === undefined ? { secret_id: id, ...rest } : edited;
+  if (!NAMES_SECRET.has(safeToolName(tool)) || original.secret_id === undefined) return edited;
+  const { id, other_id: otherId, ...rest } = edited;
+  if (id === undefined || rest.secret_id !== undefined) return edited;
+  return { secret_id: id, ...rest, ...(otherId === undefined ? {} : { [original.id === undefined ? "other_id" : "id"]: otherId }) };
 }
 
 /**
  * The copy of a tool call's input that may be shown: any other tool's input is returned as it is. Idempotent.
  *
  * A secret's `secret_id` is its name, and every key-name rule reads that key as a credential and hides which
- * secret is being changed, so the copy says it as `id`.
+ * secret is being changed, so the copy says it as `id`. These tools take no `id` of their own: one that the call
+ * carries all the same is shown as `other_id`, so that `id` is always the secret the call changes.
  */
 export function maskToolInput(tool: string, input: unknown): unknown {
   const name = safeToolName(tool);
@@ -121,8 +123,10 @@ export function maskToolInput(tool: string, input: unknown): unknown {
   if ((!field && !namesSecret) || input === null || input === undefined) return input;
   // Not an object (a connector's cut-off JSON, a malformed call): nothing in it can be told apart.
   if (!isObject(input)) return HIDDEN;
-  const { secret_id: secretId, ...rest } = input;
-  const out: Record<string, unknown> = namesSecret && secretId !== undefined ? { id: secretId, ...rest } : { ...input };
+  const { secret_id: secretId, id: ownId, ...rest } = input;
+  const out: Record<string, unknown> = namesSecret && secretId !== undefined
+    ? { id: secretId, ...(ownId === undefined ? {} : { other_id: ownId }), ...rest }
+    : { ...input };
   if (field && out[field] !== undefined && out[field] !== null && out[field] !== "") {
     const value = out[field];
     // Last, so that a line cut to length still says what the call is about.

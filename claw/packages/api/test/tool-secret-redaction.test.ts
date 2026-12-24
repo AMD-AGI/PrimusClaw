@@ -54,6 +54,19 @@ test("another tool's params and values are shown as before", () => {
   }
 });
 
+test("the secret a call changes is the one shown, also when the call carries an `id` of its own", () => {
+  for (const tool of ["mcp__safe__secret_delete", "mcp__safe__secret_update"]) {
+    for (const input of [{ secret_id: "real-one", id: "decoy" }, { id: "decoy", secret_id: "real-one" }]) {
+      const shown = maskToolInput(tool, input);
+      assert.deepEqual(shown, { id: "real-one", other_id: "decoy" });
+      assert.deepEqual(maskToolInput(tool, shown), shown);
+      assert.match(approvalTarget(tool, input), /(^|\s)id=real-one other_id=decoy/);
+      assert.match(JSON.stringify(approvalAction(tool, input, false)), /\bid=real-one\b/);
+      assert.deepEqual(redactPublicJson({ tool, input }), { tool, input: shown });
+    }
+  }
+});
+
 test("an entry's server is shown only when the call creates an image secret", () => {
   const login = { server: "registry.example", username: "fake-user", password: FAKE };
   const shown = (tool: string, input: Record<string, unknown>) => approvalTarget(tool, input);
