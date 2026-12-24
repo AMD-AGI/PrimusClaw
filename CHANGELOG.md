@@ -115,6 +115,14 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Assistant: the tool catalog knows the SaFE MCP server's tools for addons, faults, secrets, users, workspace members,
+  cluster GPU statistics and platform service logs. Its new reads need no approval on a site that holds writes only; the
+  assistant answers addon and fault status, storage nodes, the workspaces open to access requests and the user's own
+  limits, workspaces and notification setting itself, and leaves member and user lists, single records of other people,
+  secrets, addon details, GPU statistics and platform logs to a worker. Its new writes wait for approval. A site that
+  uses `requires_approval: true` with an `auto_approve` list adds the new reads to the list, but leaves `addon_get` out,
+  as the catalog's derived policy does: it gives system administrators an addon's Helm values, which may hold
+  credentials.
 - Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
   as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.
@@ -1000,6 +1008,11 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Security: the values of a SaFE secret (`secret_create`, `secret_update`) and an addon's Helm values (`addon_create`,
+  `addon_update`) are masked in approval cards and notifications, in stored and streamed events, and in Brain's
+  `tool.call` log line. The card still says which secret or addon is changed, with the names of the secret's parameters
+  or the top-level keys of the Helm values, and carries no model summary. The call is made with the original values, and
+  Brain refuses one that would write a mask back as a value.
 - Brain: an MCP spec key named `__proto__` no longer becomes the normalised spec's prototype, so a field read through it
   cannot pass a guard that looks at the spec's own keys. A failed MCP connect now closes its transport, so an SSE server
   that refused the connection is no longer asked again every few seconds for ever.
