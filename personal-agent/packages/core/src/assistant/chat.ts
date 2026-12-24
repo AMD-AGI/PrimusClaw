@@ -155,6 +155,11 @@ export class AssistantChat {
     );
   }
 
+  /** The person wrote in their 1:1 chat; `ownThumbs`: from a client whose thumbs never reach the worker. */
+  heardFrom(conversation: string, ownThumbs: boolean): void {
+    this.o.receipts.ratings.heard(conversation, ownThumbs);
+  }
+
   forget(userId: string): void {
     this.switched.delete(userId);
   }
@@ -381,6 +386,7 @@ export class AssistantChat {
     let follower: TurnFollower | undefined;
     let messageId: string | undefined;
     let front: TurnInFront | undefined;
+    const asked = this.o.receipts.ratings.asking(handing.conversation.ref.id); // (before it is sent: the answer may come first)
     try {
       const sessionId = knownSession ?? (await this.o.claw.assistant.session(handing.credential)).sessionId;
       const inFront = new TurnInFront(
@@ -398,9 +404,11 @@ export class AssistantChat {
       });
       receipt?.takenAs(sent);
       messageId = sent ?? undefined;
+      asked.taken(messageId);
       this.tellSent(handing.onSent, sessionId, sent);
       return { ok: true };
     } catch (error) {
+      asked.notTaken();
       if (!clawFailure(error)) throw error;
       const refused = refusal(error);
       this.o.logger.warn(

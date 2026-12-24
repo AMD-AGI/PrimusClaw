@@ -1059,6 +1059,8 @@ release version, and its `appVersion` stays `latest`.
   session, still say the queued messages were dropped, although those the terminal already has run.
 - Personal agent 0.16.4: a chat message that Claude Code's queue in a busy terminal has already taken is said to be in the terminal, and
   taken in at the agent's next step or once the current turn ends, no longer to go in only when that turn ends.
+- Personal agent 0.16.5: an assistant's answer to a message sent from a phone or a tablet carries the worker's own rating card
+  instead of Teams' thumbs, which there never reach the worker.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
