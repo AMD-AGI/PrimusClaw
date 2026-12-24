@@ -32,8 +32,8 @@ const AUDIENCE = /^[\x21-\x7e]{1,256}$/;
 const SCOPE = /^[\x21-\x7e]{1,256}( [\x21-\x7e]{1,256})*$/;
 /** Owners a run has when it has none (the API's unauthenticated callers, A2A callers without a user): never exchanged for. */
 const NO_OWNER = new Set(["default", "anonymous", "dev-user", "a2a"]);
-/** Refusals that say this deployment's client may not ask for the audience or scope, not that the user is unbound. */
-const CLIENT_NOT_ALLOWED = new Set(["invalid_target", "invalid_scope", "unauthorized_client"]);
+/** The one refusal about the user (no binding, or a revoked one); every other says the deployment is not set up for this. */
+const USER_REFUSAL = "invalid_grant";
 
 export const MCP_IDENTITY_FIELDS = ["audience", "scope"] as const;
 
@@ -111,6 +111,10 @@ async function exchangeForOwner(
     return token.accessToken;
   } catch (err) {
     if (err instanceof IdentityExchangeRefusedError) throw new McpIdentityRefusedError(server, id, err.code);
+    // primus-identity refusing this deployment's own credentials (401, 403): its configuration, which a retry will not fix.
+    if (err instanceof IdentityUnavailableError && err.reason === "client_rejected") {
+      throw new McpIdentityRefusedError(server, id, `client_rejected${err.status === undefined ? "" : ` ${err.status}`}`);
+    }
     if (err instanceof IdentityUnavailableError) {
       const failure = new Error(
         `primus-identity could not be asked for a token for MCP server ${server} (${err.reason}); try again later`,
@@ -131,27 +135,28 @@ async function exchangeForOwner(
  */
 export class McpIdentityRefusedError extends Error {
   readonly code: string;
-  /** Who the refusal is about: the user's own binding, or this deployment's client. */
+  /** Who has to act: the user (a binding with this deployment's client), or the deployment's operator (its client). */
   readonly refusedFor: "user" | "client";
 
   constructor(server: string, id: McpIdentity, code: string) {
-    const client = CLIENT_NOT_ALLOWED.has(code);
+    const user = code === USER_REFUSAL;
     // Short enough to reach the model whole (`connectFailureReason` keeps 200 characters).
-    super(client
-      ? `this deployment's client is not allowed audience ${id.audience}${id.scope ? ` scope ${id.scope}` : ""} `
-        + `(primus-identity: ${code}); the deployment's operator has to allow it`
-      : `the user has not allowed this deployment to act for them on ${server} (primus-identity: ${code}); `
-        + "an administrator of this deployment can set that up");
+    super(user
+      ? `the user has not allowed this deployment to act for them on ${server} (primus-identity: ${code}); `
+        + "an administrator of this deployment can set that up"
+      : `this deployment cannot get a token for audience ${id.audience}${id.scope ? ` scope ${id.scope}` : ""} `
+        + `(primus-identity: ${code}); its operator has to fix the client's registration`);
     this.name = "McpIdentityRefusedError";
     this.code = code;
-    this.refusedFor = client ? "client" : "user";
+    this.refusedFor = user ? "user" : "client";
   }
 }
 
 /**
  * `base` (or the global fetch), sending every request with the user's token for this server as its bearer, in place of
  * any Authorization the request had. A 401 is answered once with a freshly exchanged token: the one held may have been
- * revoked, or aged out between the exchange and the request.
+ * revoked, or aged out between the exchange and the request. `onExchangeFailure` is told why a token could not be had: an
+ * SSE transport keeps only the message of what its fetch threw.
  */
 export function identityFetch(
   server: string,
@@ -159,11 +164,18 @@ export function identityFetch(
   userId: string | undefined,
   base: FetchLike | undefined,
   identity: McpIdentityExchanger | null = identityClient(),
+  onExchangeFailure?: (err: unknown) => void,
 ): FetchLike {
   const send: FetchLike = base ?? ((url, init) => globalThis.fetch(url, init));
   return async (url, init) => {
     for (let attempt = 0; ; attempt++) {
-      const token = await exchangeForOwner(server, id, userId, identity, attempt > 0);
+      let token: string;
+      try {
+        token = await exchangeForOwner(server, id, userId, identity, attempt > 0);
+      } catch (err) {
+        onExchangeFailure?.(err);
+        throw err;
+      }
       const headers = new Headers(init?.headers);
       headers.set("authorization", `Bearer ${token}`);
       const res = await send(url, { ...init, headers });
