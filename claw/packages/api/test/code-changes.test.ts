@@ -11,7 +11,7 @@
  * server, answering in the shapes the real ones answer with, so what is
  * asserted is what the code-change routes send them and make of the answers.
  *
- *   A1 an ended attempt's artifacts are hashed into the manifest; the outcome follows the contract
+ *   A1 an ended attempt's artifacts are hashed into the manifest, verification files as they stream; the outcome follows the contract
  *   A2 the setup record decides a failed base or input, and an attempt never set up is the agent's failure
  *   A3 an artifact over its limit is left out of the manifest and named by the outcome
  *   A4 a platform kill other than the deadline is the sandbox failing
@@ -43,7 +43,8 @@ import { db } from "../src/infra/db.js";
 import type { UserInfo } from "../src/auth/models.js";
 import { CODE_CHANGE_SCHEMA_SQL } from "../src/code-changes/schema.js";
 import { registerCodeChangeRoutes, type CodeChangeDeps } from "../src/code-changes/routes.js";
-import { assessAttempt, attemptRunOf, type ArtifactStore } from "../src/code-changes/settle.js";
+import { assessAttempt, attemptRunOf } from "../src/code-changes/settle.js";
+import type { ArtifactStore } from "../src/task-artifacts/store.js";
 import { sessionHoldsArtifacts } from "../src/code-changes/store.js";
 import { retentionPredicate } from "../src/sessions/retention.js";
 import { settleUnreadAttempts, sweepExpiredHolds } from "../src/code-changes/expiry.js";
@@ -69,12 +70,20 @@ let runs: Map<string, unknown>;
 let messageAnswer: { status: number; body: Record<string, unknown> } | null;
 let deleteFails: boolean;
 let sessionDeleteStatus: number;
+/** The keys read whole, rather than hashed as they stream. */
+let readWhole: string[];
 
 const memoryStore: ArtifactStore = {
   async get(key, maxBytes) {
+    readWhole.push(key);
     const b = objects.get(key);
     if (!b) return null;
     return b.length > maxBytes ? "too_large" : b;
+  },
+  async digest(key, maxBytes) {
+    const b = objects.get(key);
+    if (!b) return null;
+    return b.length > maxBytes ? "too_large" : { size: b.length, sha256: sha(b) };
   },
   async list(prefix, maxKeys) {
     return [...objects.entries()].filter(([k]) => k.startsWith(prefix)).slice(0, maxKeys).map(([key, b]) => ({ key, size: b.length }));
@@ -117,6 +126,7 @@ beforeEach(async () => {
   messageAnswer = null;
   deleteFails = false;
   sessionDeleteStatus = 200;
+  readWhole = [];
   db.query = (async (sql: string, params: unknown[] = []) => {
     const r = await pg.query(sql, params);
     return { rows: r.rows, rowCount: r.rows.length || r.affectedRows || 0 };
@@ -219,6 +229,8 @@ test("A1 an ended attempt's artifacts are hashed into the manifest, and the outc
     ],
   });
   assert.match(a.manifest_digest, /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual(readWhole.map((k) => k.slice("users/u-owner/sessions/s-1/.code-changes/".length)),
+    ["setup.json", "out/patch.diff", "out/result.json"], "verification files are hashed as they stream, never read whole");
 
   const review = parsed({ allowed_paths: [] });
   const v = await assess(review.spec, review.digest);

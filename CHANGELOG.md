@@ -128,8 +128,9 @@ release version, and its `appVersion` stays `latest`.
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.
   It needs the identity client (`identity.enabled`), Claw's client allowed the audience and scope at the provider, and a
   binding of the user with that client. Without them the server is left out of the turn: a refusal is told to the user as
-  access not set up (by whom, from the refusal's code), not as the service being down, and a short outage of the provider
-  is retried as one of the server is. The fields are dropped from a request's, a marketplace tool's and a plugin's server,
+  access not set up, not as the service being down; `invalid_grant` as the user's binding, any other refusal, and the
+  provider rejecting the client's own credentials, as the deployment's operator's to fix. A short outage of the provider is
+  retried as one of the server is. Both hold for an SSE server too. The fields are dropped from a request's, a marketplace tool's and a plugin's server,
   and a defaults entry that also carries a token or an `Authorization` header is refused, which leaves the defaults file
   unloaded; a `scope` without an `audience` is ignored. Only turns that take the defaults use it: a router turn skips them,
   and a plugin server of the same name replaces the entry.
@@ -1008,6 +1009,17 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Brain: the transcript files of an attempt that is retried (`-attemptN.jsonl`) or stopped by a pod shutdown
+  (`-sigterm-*.jsonl`) carry `toolStats` in their header, as the other transcripts do: the run's tool calls as of its last
+  checkpoint. It is left out when nothing counted them (no checkpoint yet, or a script run). A user's stop of a script run
+  that had been resumed leaves it out too, where it reported zeroes.
+- Agent Sandbox: switching a sandbox to `llm-only` no longer returns `503 sandbox_unavailable` when the first
+  confirm hop is cut by the new restriction. The control plane asks envd once more on a new request; if the
+  policy is already applied it answers success. No peer version is needed.
+- Claw: a sandbox template of an app manifest that names no `fromImage` gets the run's image. Claw wrote the
+  inherited image as `image`, which Agent Sandbox does not read, so such a run was refused with `503 grant_issue_failed` or
+  could start no sandbox. A nested `template` without a `fromImage` gets it there; with `host_mounts`, `workspaceStorage`
+  then belongs in the nested `template` too. Templates that name a `fromImage` are sent unchanged.
 - Security: the values of a SaFE secret (`secret_create`, `secret_update`) and an addon's Helm values (`addon_create`,
   `addon_update`) are masked in approval cards and notifications, in stored and streamed events, and in Brain's
   `tool.call` log line. The card still says which secret or addon is changed, with the names of the secret's parameters

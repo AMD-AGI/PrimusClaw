@@ -1519,6 +1519,18 @@ class TaskRunner {
   }
 
   /**
+   * The run's tool calls as of its last checkpoint, for a report on a run that has not finished.
+   * Undefined with no checkpoint, or with a script's, whose zero is a filler (`onScriptProgress`):
+   * not known, which a zero would hide.
+   */
+  private get reportedToolStats(): ExecuteResult["toolStats"] | undefined {
+    const ckpt = this.reportedCkpt;
+    return ckpt && !ckpt.script
+      ? { total_calls: ckpt.total_tool_calls, error_calls: ckpt.error_count, by_tool: ckpt.tool_calls_by_name }
+      : undefined;
+  }
+
+  /**
    * How long the run has been going, in the terms every terminal path reports.
    *
    * Whatever it had already done before this attempt, plus this attempt's wall
@@ -4480,6 +4492,7 @@ class TaskRunner {
     await fx().flushTranscript(this.sessionId, this.userId, this.messageId, this.transcriptStartedAt, this.transcriptLog, {
       failed: false, sigterm: true,
       turnsCompleted: this.reportedCkpt?.turns_completed ?? 0,
+      toolStats: this.reportedToolStats,
     });
     metrics.onSigtermCheckpoint(
       (Date.now() - sigtermStartedAt) / 1000,
@@ -4556,13 +4569,7 @@ class TaskRunner {
     // `turns_completed` is the one that is always right, and it is what the
     // DAG row was already storing.
     const tokenUsage = ckptState ? { ...ckptState.usage, turns: turnsCompleted } : undefined;
-    const toolStats = ckptState
-      ? {
-        total_calls: ckptState.total_tool_calls,
-        error_calls: ckptState.error_count,
-        by_tool: ckptState.tool_calls_by_name,
-      }
-      : undefined;
+    const toolStats = this.reportedToolStats;
     // Redact BEFORE truncating, and redact at all: latestCheckpointState is
     // held verbatim now, and this string becomes the interrupted run's
     // final_text -- it reaches NATS, the event DB, SSE and any downstream node
@@ -4765,6 +4772,7 @@ class TaskRunner {
       lockKey: this.lockKey,
       retryPendingDeadlineMs,
       retryPendingGraceSec: RETRY_PENDING_KEEPALIVE_GRACE_SEC,
+      toolStats: this.reportedToolStats,
     });
     // Backed off by the attempt this was: a claimed run counts its claims, a
     // fat delivery its deliveries.

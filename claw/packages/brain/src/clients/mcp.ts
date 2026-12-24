@@ -328,8 +328,13 @@ async function connectMcpServer(
   );
 
   const pinned = pinnedFetch(spec.pinned_address);
-  const fetch = asUser ? identityFetch(name, asUser, userId, pinned, identity) : pinned;
+  // Why the last token could not be had, thrown in place of the transport's error, which (SSE) may keep only its message.
+  let exchangeFailure: unknown;
+  const fetch = asUser
+    ? identityFetch(name, asUser, userId, pinned, identity, (err) => { exchangeFailure = err; })
+    : pinned;
   const tryConnect = async (kind: "sse" | "streamable-http") => {
+    exchangeFailure = undefined;
     const c = makeClient();
     const f = kind === "streamable-http" ? withoutStandaloneSse(fetch) : fetch;
     const opts = { requestInit: { headers }, ...(f ? { fetch: f } : {}) };
@@ -341,7 +346,7 @@ async function connectMcpServer(
     } catch (err) {
       // An SSE transport left open keeps reconnecting (and, called as the user, asking for a token) for ever.
       await transport.close().catch(() => {});
-      throw err;
+      throw exchangeFailure ?? err;
     }
     return c;
   };
@@ -488,8 +493,11 @@ export function sortToolSchemasByName<T extends { name: string }>(tools: readonl
 export interface McpConnectFailure {
   name: string;
   reason: string;
-  /** Not down: primus-identity refused a token to call it as the user (`McpIdentityRefusedError`), until access is granted. */
-  refused?: true;
+  /**
+   * Not down: primus-identity refused a token to call it as the user (`McpIdentityRefusedError`), until the user ("user")
+   * or the deployment's operator ("client") sets it up.
+   */
+  refused?: "user" | "client";
 }
 
 /** The identity refusal behind a failed connect, through the SDK's wrapping, or null. */
@@ -522,16 +530,16 @@ function connectFailureReason(err: unknown): string {
  */
 export function mcpUnavailableNote(failed: readonly McpConnectFailure[], deferred: readonly McpDeferred[] = []): string {
   const lines: string[] = [];
+  const list = (of: readonly McpConnectFailure[]) => of.map((f) => `${f.name} (${f.reason})`).join("; ");
   const down = failed.filter((f) => !f.refused);
-  const refused = failed.filter((f) => f.refused);
   if (down.length) {
-    const list = down.map((f) => `${f.name} (${f.reason})`).join("; ");
-    lines.push(`[Unavailable this turn: MCP server(s) ${list}. Their tools are not offered. If the request needs one, tell the user that service is unreachable right now rather than that you lack the capability.]`);
+    lines.push(`[Unavailable this turn: MCP server(s) ${list(down)}. Their tools are not offered. If the request needs one, tell the user that service is unreachable right now rather than that you lack the capability.]`);
   }
-  if (refused.length) {
-    const list = refused.map((f) => `${f.name} (${f.reason})`).join("; ");
-    lines.push(`[Not permitted for this user: MCP server(s) ${list}. Their tools are not offered. They are not down: access for this user has not been granted. If the request needs one, tell the user that in one sentence, with who can set it up as given above; do not say the service is down or unreachable, and do not suggest trying again later.]`);
-  }
+  const notSetUp = (who: string) => `Their tools are not offered. They are not down: ${who}. If the request needs one, tell the user that in one sentence, with who can set it up as given above; do not say the service is down or unreachable, and do not suggest trying again later.`;
+  const byUser = failed.filter((f) => f.refused === "user");
+  if (byUser.length) lines.push(`[Not permitted for this user: MCP server(s) ${list(byUser)}. ${notSetUp("access for this user has not been granted")}]`);
+  const byClient = failed.filter((f) => f.refused === "client");
+  if (byClient.length) lines.push(`[Not set up on this deployment: MCP server(s) ${list(byClient)}. ${notSetUp("this deployment is not registered to call them for its users")}]`);
   if (deferred.length) {
     const list = deferred.map((d) => `${d.name} (${d.reason})`).join("; ");
     lines.push(`[Not ready this turn: MCP server(s) ${list}. Their tools are not offered in this turn. They are slow to connect, not known to be down: if the request needs one, tell the user it did not answer in time and that sending the message again will retry it; do not say the service is down or unreachable.]`);
@@ -666,7 +674,7 @@ export async function connectPlatformMcp(
       logger.warn({ err: outcome.err, name, url: spec.url, type: spec.type || "http" }, "mcp_client.connect_failed");
       const refusal = identityRefusal(outcome.err);
       failed.push(refusal
-        ? { name, reason: connectFailureReason(refusal), refused: true }
+        ? { name, reason: connectFailureReason(refusal), refused: refusal.refusedFor }
         : { name, reason: connectFailureReason(outcome.err) });
       return;
     }

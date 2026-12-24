@@ -20,20 +20,22 @@
  * make on the caller, the workspace and admission applies here unchanged.
  */
 import { createHash } from "node:crypto";
-import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { PutObjectCommand } from "@aws-sdk/client-s3";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import pino from "pino";
 import {
   CODE_CHANGE_MAX_VERIFICATION_FILES, codeChangeArtifactKey, codeChangeInputKey, decideCancel, decideRelease, decideRetry,
   parseCodeChangeSpec, retentionAt,
-  type CodeChangeInputFile, type CodeChangeRetention, type CodeChangeTurn,
+  type CodeChangeInputFile, type CodeChangeTurn,
 } from "@claw/protocol";
 import { getUser } from "../auth/middleware.js";
 import { S3_BUCKET } from "../config.js";
 import { db } from "../infra/db.js";
 import { getS3Client } from "../infra/s3-client.js";
+import { artifactsGone, deleteArtifactsUnder, retentionOf } from "../task-artifacts/retention.js";
+import { deleteStoredObjects, s3ArtifactStore, sendStoredArtifact, type ArtifactStore } from "../task-artifacts/store.js";
 import { sessionWorkspacePrefix } from "../workspace/prefix.js";
-import { assessAttempt, attemptRunOf, type ArtifactStore } from "./settle.js";
+import { assessAttempt, attemptRunOf } from "./settle.js";
 import {
   deleteUnstartedAttempt, getChange, insertAttempt, listAttempts, releaseAttempt, setAttemptRun, settleAttempt,
   upsertChange,
@@ -72,38 +74,6 @@ function callerFor(app: FastifyInstance, req: FastifyRequest): RouteCaller {
   };
 }
 
-/** The S3 store the settle step reads. */
-export const s3ArtifactStore: ArtifactStore = {
-  async get(key, maxBytes) {
-    try {
-      const res = await getS3Client().send(new GetObjectCommand({ Bucket: S3_BUCKET, Key: key }));
-      if (!res.Body) return null;
-      if ((res.ContentLength ?? 0) > maxBytes) {
-        (res.Body as { destroy?: () => void }).destroy?.();
-        return "too_large";
-      }
-      const bytes = Buffer.from(await res.Body.transformToByteArray());
-      return bytes.length > maxBytes ? "too_large" : bytes;
-    } catch (err) {
-      const name = (err as { name?: string }).name;
-      if (name === "NoSuchKey" || name === "NotFound") return null;
-      throw err;
-    }
-  },
-  async list(prefix, maxKeys) {
-    const out: Array<{ key: string; size: number }> = [];
-    let token: string | undefined;
-    do {
-      const res = await getS3Client().send(new ListObjectsV2Command({
-        Bucket: S3_BUCKET, Prefix: prefix, ContinuationToken: token, MaxKeys: Math.min(1000, maxKeys - out.length),
-      }));
-      for (const o of res.Contents ?? []) if (o.Key && o.Size !== undefined) out.push({ key: o.Key, size: o.Size });
-      token = res.IsTruncated ? res.NextContinuationToken : undefined;
-    } while (token && out.length < maxKeys);
-    return out;
-  },
-};
-
 /** What the routes depend on beyond the database, replaceable in tests. */
 export interface CodeChangeDeps {
   store: ArtifactStore;
@@ -122,23 +92,8 @@ export const defaultDeps: CodeChangeDeps = {
   async putInput(key, bytes) {
     await getS3Client().send(new PutObjectCommand({ Bucket: S3_BUCKET, Key: key, Body: bytes, ContentType: "application/octet-stream" }));
   },
-  async sendArtifact(reply, key, contentType) {
-    try {
-      const res = await getS3Client().send(new GetObjectCommand({ Bucket: S3_BUCKET, Key: key }));
-      if (!res.Body) return false;
-      reply.header("content-type", contentType);
-      if (res.ContentLength !== undefined) reply.header("content-length", String(res.ContentLength));
-      await reply.send(res.Body);
-      return true;
-    } catch (err) {
-      const name = (err as { name?: string }).name;
-      if (name === "NoSuchKey" || name === "NotFound") return false;
-      throw err;
-    }
-  },
-  async deleteObjects(keys) {
-    for (const Key of keys) await getS3Client().send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key }));
-  },
+  sendArtifact: sendStoredArtifact,
+  deleteObjects: deleteStoredObjects,
   now: () => new Date(),
 };
 
@@ -160,13 +115,6 @@ function parseRunOptions(body: Record<string, unknown>): { ok: true; options: Co
     options.resource = body.resource as Record<string, unknown>;
   }
   return { ok: true, options };
-}
-
-function retentionOf(row: AttemptRow): CodeChangeRetention | null {
-  if (row.retention_state === "released" && row.released_at) return { state: "released", released_at: row.released_at };
-  if (row.retention_state === "held" && row.hold_until) return { state: "held", hold_until: row.hold_until };
-  if (row.retention_state === "expired" && row.hold_until) return { state: "expired", hold_until: row.hold_until };
-  return null;
 }
 
 function attemptView(row: AttemptRow, now: Date) {
@@ -235,15 +183,7 @@ export async function deleteArtifacts(
   deps: Pick<CodeChangeDeps, "store" | "deleteObjects">,
 ): Promise<boolean> {
   const prefix = codeChangeArtifactKey(sessionWorkspacePrefix(row.owner_user_id, row.session_id), "");
-  try {
-    const keys = (await deps.store.list(prefix, RELEASE_MAX_KEYS)).map((o) => o.key);
-    await deps.deleteObjects(keys);
-    logger.info({ changeId: row.change_id, attempt: row.attempt, deleted: keys.length }, "code_change.artifacts_deleted");
-    return true;
-  } catch (err) {
-    logger.warn({ err, changeId: row.change_id, attempt: row.attempt }, "code_change.artifacts_not_deleted");
-    return false;
-  }
+  return deleteArtifactsUnder(prefix, RELEASE_MAX_KEYS, deps, { changeId: row.change_id, attempt: row.attempt });
 }
 
 /** How long a start may take; an attempt still without a run after this was left by a start that did not finish. */
@@ -430,11 +370,8 @@ export async function registerCodeChangeRoutes(app: FastifyInstance, deps: CodeC
       if (!row) return reply.status(404).send({ ok: false, error: "attempt_not_found" });
       const settled = await settleIfEnded(change, row, callerFor(app, req), deps);
       if (!settled.manifest) return reply.status(409).send({ ok: false, error: "attempt_not_ended" });
-      if (settled.retention_state === "released") return reply.status(410).send({ ok: false, error: "artifacts_released" });
-      const retention = retentionOf(settled);
-      if (retention && retentionAt(retention, deps.now()).state === "expired") {
-        return reply.status(410).send({ ok: false, error: "artifacts_expired" });
-      }
+      const gone = artifactsGone(settled, deps.now());
+      if (gone) return reply.status(410).send({ ok: false, error: gone });
       const artifact = settled.manifest.artifacts.find((a) => a.name === req.params["*"]);
       if (!artifact) return reply.status(404).send({ ok: false, error: "artifact_not_found" });
       const key = codeChangeArtifactKey(sessionWorkspacePrefix(settled.owner_user_id, settled.session_id), artifact.name);
