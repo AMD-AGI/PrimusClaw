@@ -928,7 +928,7 @@ async function main(): Promise<void> {
     if (handsSha256) logger.info({ sha256: handsSha256 }, "brain.hands_digest.ready");
     else logger.warn({ path: BRAIN_BUNDLED_HANDS_BINARY }, "brain.hands_digest.unavailable: the shared-storage Hands source is off");
   }
-  // Off unless IDENTITY_CLIENT_ENABLED is set; nothing in Brain uses it yet.
+  // Off unless IDENTITY_CLIENT_ENABLED is set; used by a2a_call and by MCP servers called as the user.
   startIdentityClient(logger);
   const jsm = await initializeInfrastructure();
   // After the lock bucket is bound and before the first claim: see

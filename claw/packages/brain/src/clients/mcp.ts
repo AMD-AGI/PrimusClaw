@@ -16,6 +16,7 @@ import { mcpToolFilter, type McpToolFilter } from "./mcp-tool-filter.js";
 import { BUILTIN_WEB_TOOLS } from "../config.js";
 import { isTransientFetchError, isTransientHttpStatus } from "../infra/transient-http.js";
 import { McpPoolEntry, type McpConnectionPool } from "./mcp-pool.js";
+import { identityFetch, mcpIdentityOf, McpIdentityRefusedError, type McpIdentityExchanger } from "./mcp-identity.js";
 
 const logger = pino({ name: "mcp-clients" });
 
@@ -298,18 +299,21 @@ async function retryIdempotentMcp<T>(
 /** Test seam: the repeatable tool's policy over a stand-in call. */
 export const __mcpIdempotentRetryForTest = retryIdempotentMcp;
 
-async function connectMcpServer(name: string, spec: Record<string, unknown>): Promise<McpClientWrapper> {
+async function connectMcpServer(
+  name: string, spec: Record<string, unknown>, userId: string | undefined, identity: McpIdentityExchanger | null | undefined,
+): Promise<McpClientWrapper> {
   const url = spec.url as string;
   const type = (spec.type as string) || "http";
+  const asUser = mcpIdentityOf(spec);
   const token = (spec.token as string) || (spec.api_key as string) || "";
-  if (!token) {
+  if (!token && !asUser) {
     logger.error({ name, url }, "auth_failed_missing_internal_token");
     throw new Error("auth_failed_missing_internal_token");
   }
 
   const requestTimeoutMs = 10 * 60 * 1000; // 10 min for long-running tools like benchmark
   const headers: Record<string, string> = {};
-  headers.Authorization = `Bearer ${token}`;
+  if (!asUser) headers.Authorization = `Bearer ${token}`;
   if (spec.headers && typeof spec.headers === "object") {
     Object.assign(headers, spec.headers);
   }
@@ -323,7 +327,8 @@ async function connectMcpServer(name: string, spec: Record<string, unknown>): Pr
     { capabilities: {}, requestTimeoutMs } as any,
   );
 
-  const fetch = pinnedFetch(spec.pinned_address);
+  const pinned = pinnedFetch(spec.pinned_address);
+  const fetch = asUser ? identityFetch(name, asUser, userId, pinned, identity) : pinned;
   const tryConnect = async (kind: "sse" | "streamable-http") => {
     const c = makeClient();
     const f = kind === "streamable-http" ? withoutStandaloneSse(fetch) : fetch;
@@ -331,7 +336,13 @@ async function connectMcpServer(name: string, spec: Record<string, unknown>): Pr
     const transport = kind === "sse"
       ? new SSEClientTransport(new URL(url), opts)
       : new StreamableHTTPClientTransport(new URL(url), opts);
-    await c.connect(transport);
+    try {
+      await c.connect(transport);
+    } catch (err) {
+      // An SSE transport left open keeps reconnecting (and, called as the user, asking for a token) for ever.
+      await transport.close().catch(() => {});
+      throw err;
+    }
     return c;
   };
 
@@ -474,7 +485,21 @@ export function sortToolSchemasByName<T extends { name: string }>(tools: readonl
   return [...tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-export interface McpConnectFailure { name: string; reason: string }
+export interface McpConnectFailure {
+  name: string;
+  reason: string;
+  /** Not down: primus-identity refused a token to call it as the user (`McpIdentityRefusedError`), until access is granted. */
+  refused?: true;
+}
+
+/** The identity refusal behind a failed connect, through the SDK's wrapping, or null. */
+function identityRefusal(err: unknown): McpIdentityRefusedError | null {
+  for (let e: unknown = err, depth = 0; e && depth < 4; depth++) {
+    if (e instanceof McpIdentityRefusedError) return e;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return null;
+}
 
 const FAILURE_REASON_MAX_CHARS = 200;
 
@@ -497,9 +522,15 @@ function connectFailureReason(err: unknown): string {
  */
 export function mcpUnavailableNote(failed: readonly McpConnectFailure[], deferred: readonly McpDeferred[] = []): string {
   const lines: string[] = [];
-  if (failed.length) {
-    const list = failed.map((f) => `${f.name} (${f.reason})`).join("; ");
+  const down = failed.filter((f) => !f.refused);
+  const refused = failed.filter((f) => f.refused);
+  if (down.length) {
+    const list = down.map((f) => `${f.name} (${f.reason})`).join("; ");
     lines.push(`[Unavailable this turn: MCP server(s) ${list}. Their tools are not offered. If the request needs one, tell the user that service is unreachable right now rather than that you lack the capability.]`);
+  }
+  if (refused.length) {
+    const list = refused.map((f) => `${f.name} (${f.reason})`).join("; ");
+    lines.push(`[Not permitted for this user: MCP server(s) ${list}. Their tools are not offered. They are not down: access for this user has not been granted. If the request needs one, tell the user that in one sentence, with who can set it up as given above; do not say the service is down or unreachable, and do not suggest trying again later.]`);
   }
   if (deferred.length) {
     const list = deferred.map((d) => `${d.name} (${d.reason})`).join("; ");
@@ -531,6 +562,8 @@ export interface ConnectPlatformMcpOptions {
   required?: readonly string[];
   /** How long a `required` server is waited for; never less than `budgetMs`. Absent or 0: however long it takes. */
   requiredBudgetMs?: number;
+  /** Exchanges the token of a server called as the user (`mcp-identity.ts`); absent: the process's identity client. */
+  identity?: McpIdentityExchanger | null;
 }
 
 const TIMED_OUT = Symbol("mcp_connect_budget");
@@ -582,7 +615,7 @@ export async function connectPlatformMcp(
     // Connecting is safe to repeat: it opens a client and lists tools, and a
     // server that was mid-swap when this run started is otherwise dropped
     // from the run for its whole life.
-    const open = () => retryTransientMcp("connect", name, () => connectMcpServer(name, spec));
+    const open = () => retryTransientMcp("connect", name, () => connectMcpServer(name, spec, opts.userId, opts.identity));
     if (pool) {
       const lease = pool.acquire(opts.userId!, name, spec, open);
       if (lease.reused) reused.push(name);
@@ -631,7 +664,10 @@ export async function connectPlatformMcp(
       // Log URL + type so operators can diagnose 4xx / DNS / TLS without
       // cross-referencing SaFE Tools API responses.
       logger.warn({ err: outcome.err, name, url: spec.url, type: spec.type || "http" }, "mcp_client.connect_failed");
-      failed.push({ name, reason: connectFailureReason(outcome.err) });
+      const refusal = identityRefusal(outcome.err);
+      failed.push(refusal
+        ? { name, reason: connectFailureReason(refusal), refused: true }
+        : { name, reason: connectFailureReason(outcome.err) });
       return;
     }
     // Ready, or (a health check still running past the budget) the tools it listed last time.
