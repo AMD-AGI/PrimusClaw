@@ -4,10 +4,13 @@
 package router
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -115,7 +118,7 @@ type fakeEnvd struct {
 	mu             sync.Mutex
 	supported      bool
 	refuse         bool
-	dropAfterApply int // apply the newer policy, then answer with no body this many times
+	dropAfterApply int // apply the newer policy, then abort the connection this many times
 	mode           string
 	version        int64
 	hosts          []any
@@ -140,6 +143,15 @@ func (f *fakeEnvd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.hosts, _ = claims["egress_hosts"].([]any)
 		if f.dropAfterApply > 0 {
 			f.dropAfterApply--
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
 			return
 		}
 	}
@@ -152,6 +164,53 @@ func (f *fakeEnvd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		mode = e2b.EgressDefault
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"supported": f.supported, "mode": mode, "version": f.version})
+}
+
+// noRetryClient returns an HTTP client that does not reuse connections and does
+// not transparently retry a GET after the peer aborts.
+func noRetryClient() *http.Client {
+	return &http.Client{Transport: noRetryTransport{}}
+}
+
+type noRetryTransport struct{}
+
+func (noRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	addr := req.URL.Host
+	if !strings.Contains(addr, ":") {
+		if req.URL.Scheme == "https" {
+			addr += ":443"
+		} else {
+			addr += ":80"
+		}
+	}
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if err := req.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	resp.Body = &connBody{body: resp.Body, conn: conn}
+	return resp, nil
+}
+
+type connBody struct {
+	body io.ReadCloser
+	conn net.Conn
+}
+
+func (b *connBody) Read(p []byte) (int, error) { return b.body.Read(p) }
+
+func (b *connBody) Close() error {
+	err := b.body.Close()
+	_ = b.conn.Close()
+	return err
 }
 
 // egressRouter builds a Router that finds egressSession on envd in its own cluster.
@@ -176,6 +235,10 @@ func egressRouter(t *testing.T, envd *httptest.Server, st *fakeEgressStore) *Ser
 // TestSetEgressConfirmsAfterApplyCutsTheHop checks a confirm whose first hop
 // dies after envd has applied the policy still succeeds on the next request.
 func TestSetEgressConfirmsAfterApplyCutsTheHop(t *testing.T) {
+	prev := envdHTTPClient
+	envdHTTPClient = noRetryClient()
+	t.Cleanup(func() { envdHTTPClient = prev })
+
 	envd := &fakeEnvd{supported: true, dropAfterApply: 1}
 	srv := httptest.NewServer(envd)
 	t.Cleanup(srv.Close)
