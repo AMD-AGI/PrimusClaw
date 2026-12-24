@@ -17,6 +17,7 @@ import { CredentialUnavailable } from "./credentials.js";
 import { KeyedLock } from "./lock.js";
 import type { RouterContext } from "./context.js";
 import type { PersonalText } from "./personal-text.js";
+import { isMobile } from "./turn-start.js";
 import { ShowHere } from "./show-here.js";
 import { StopPress } from "./stop-press.js";
 
@@ -122,9 +123,16 @@ export class PersonalRouter {
     if (clawUserId !== undefined) links.setClawUserId(userId, clawUserId);
   }
 
+  /** Which client the person writes from now: an answer read on a phone gets the worker's own thumbs. */
+  private heardFrom(message: InboundMessage, chat: Chat): void {
+    const { assistant, config } = this.ctx.deps;
+    assistant.heardFrom?.(chat.conversation.ref.id, config.ownThumbsMobile && isMobile(message.clientPlatform));
+  }
+
   private async message(message: InboundMessage, chat: Chat): Promise<void> {
     const { remote } = this.ctx.deps;
     const userId = chat.sender.id;
+    this.heardFrom(message, chat);
     // The assistant understands this person's messages: only an exact command is read here
     const { understood, unreached } = this.reading(userId);
     const choice = message.choice === true; // (a pick on the assistant's choice card: an answer, never a command)
