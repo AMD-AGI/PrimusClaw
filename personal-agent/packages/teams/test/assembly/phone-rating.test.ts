@@ -111,11 +111,14 @@ function worker(options: { streaming?: boolean; switchOff?: boolean; understandi
   const plugins = neutralPlugins();
   const requestScope = alsRequestScope();
   const env: Record<string, string> = options.switchOff === true ? { TEAMS_OWN_THUMBS_MOBILE: "0" } : {};
+  const client = createClawClient({ baseUrl: claw.url, clock: systemClock });
+  // (the client gives links to files only for an https Claw, which the fake one is not)
+  client.sessions.deliveryLink = (sessionId, id) => `https://claw.example.com/${sessionId}/${id}`;
   const base: AssemblyBase = {
     settings,
     shape: teamsShape(teamsSettingsFromEnv(env, { queues: false })),
     store,
-    claw: createClawClient({ baseUrl: claw.url, clock: systemClock }),
+    claw: client,
     surface,
     clock: systemClock,
     random: new SeededRandom(5),
@@ -187,6 +190,13 @@ function named(message: OutMessage): string {
 }
 
 const LONG = `${"word ".repeat(3000)}\n\n${"more ".repeat(3000)}`;
+const REPORT = {
+  session_id: "worker-1",
+  id: "0f8fad5b-d9cb-469f-a165-70867728950e",
+  name: "report.pdf",
+  size: 10,
+  content_type: "application/pdf",
+};
 const CHOICES = { choices: { options: ["one", "two"], multiple: false } };
 
 for (const streaming of [false, true]) {
@@ -291,16 +301,21 @@ it("a say that asks the person for something gets no rating card", async () => {
   }
 });
 
-it("what the person did not ask for is as before: no turn, or a later turn of the assistant's own", async () => {
+it("what the person did not ask for: no card, and in a phone's chat no thumbs of Teams either", async () => {
   const w = worker();
   const turn = await w.ask("iOS");
   w.surface.outbox.splice(0);
   await w.say("", { text: "Your job finished." });
-  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
+  assert.deepEqual(shown(w.surface), ["text"]);
   await w.say(turn);
   assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
   await w.say("report-turn", { text: "Task #3 is done." });
-  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
+  assert.deepEqual(shown(w.surface), ["text"]);
+  await w.say(await w.ask("Windows"));
+  w.surface.outbox.splice(0);
+  await w.say("", { text: "Your job finished." });
+  await w.say("report-turn-2", { text: "Task #4 is done." });
+  assert.deepEqual(shown(w.surface), ["text+thumbs", "text+thumbs"], "from a desktop, as before");
 });
 
 it("another turn's say while the receipt waits for the answer does not take the card", async () => {
@@ -308,7 +323,7 @@ it("another turn's say while the receipt waits for the answer does not take the 
   const turn = await w.ask("iOS");
   w.surface.outbox.splice(0);
   await w.say("report-turn", { text: "Task #3 is done." });
-  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
+  assert.deepEqual(shown(w.surface), ["text"]);
   await w.say(turn);
   assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
 });
@@ -376,7 +391,7 @@ it("another turn's say does not take the card where no receipt is open", async (
   const turn = await w.ask("iOS");
   w.surface.outbox.splice(0);
   await w.say("report-turn", { text: "Task #3 is done." });
-  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
+  assert.deepEqual(shown(w.surface), ["text"]);
   await w.say(turn);
   assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
 });
@@ -391,7 +406,7 @@ it("an answer that comes before Claw has answered the message gets the card, onc
   assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
   await w.say(turn, { text: "A second say." });
   await w.say("report-turn", { text: "Task #3 is done." });
-  assert.deepEqual(shown(w.surface), ["text", "text+thumbs"]);
+  assert.deepEqual(shown(w.surface), ["text", "text"]);
 });
 
 it("a Claw that names no id for a queued message: each waiting message still gets its card", async () => {
@@ -404,7 +419,7 @@ it("a Claw that names no id for a queued message: each waiting message still get
   await w.say("turn-b");
   assert.deepEqual(shown(w.surface), ["text", "thumbs", "text", "thumbs"]);
   await w.say("report-turn", { text: "Task #3 is done." });
-  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
+  assert.deepEqual(shown(w.surface), ["text"]);
 });
 
 it("a message Claw did not take leaves no card waiting", async () => {
@@ -413,7 +428,7 @@ it("a message Claw did not take leaves no card waiting", async () => {
   await w.ask("iOS");
   w.surface.outbox.splice(0);
   await w.say("report-turn", { text: "Task #3 is done." });
-  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
+  assert.deepEqual(shown(w.surface), ["text"]);
 });
 
 it("a say after one that asked, in the same turn, still gets the card", async () => {
@@ -434,4 +449,38 @@ it("a choice picked on a phone whose press names no platform: the chat is still 
   w.surface.outbox.splice(0);
   await w.say(picked);
   assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
+});
+
+it("an answer with a file: the card after the file", async () => {
+  const w = worker();
+  const turn = await w.ask("iOS");
+  w.surface.outbox.splice(0);
+  await w.say(turn, { files: [REPORT] });
+  assert.deepEqual(shown(w.surface), ["text", "delivery", "thumbs"]);
+});
+
+it("a file handed over without words gets no card", async () => {
+  const w = worker();
+  const turn = await w.ask("iOS");
+  w.surface.outbox.splice(0);
+  await w.say(turn, { text: "", files: [REPORT] });
+  assert.deepEqual(shown(w.surface), ["delivery"]);
+});
+
+it("a card that cannot be sent does not fail the answer, which Claw would send again", async () => {
+  const w = worker();
+  const turn = await w.ask("iOS");
+  w.surface.outbox.splice(0);
+  const record = w.surface.record.bind(w.surface);
+  let refused = 0;
+  w.surface.record = (entry) => {
+    if ("message" in entry && named(entry.message) === "thumbs") {
+      refused += 1;
+      throw new Error("throttled");
+    }
+    record(entry);
+  };
+  await w.say(turn);
+  assert.equal(refused, 1);
+  assert.deepEqual(shown(w.surface), ["text"]);
 });

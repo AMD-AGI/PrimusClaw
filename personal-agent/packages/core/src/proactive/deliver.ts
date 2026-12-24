@@ -289,14 +289,14 @@ export class Deliveries {
     }
     const card = await this.remoteCard(userId, conversation, event);
     if (card !== undefined) return card;
-    const phone = this.phoneTurn(conversation, event); // (before the receipt is taken)
+    const cardFor = this.cardDue(conversation, event); // (before the receipt is taken)
     let words = workEventText(parseWorkItem(event["item"]) ?? null, event["text"]);
     if (!words && assistantDeliveries(event).length === 0) return false;
     const lang = answerLang(this.deps.store.prefs.getPrefs(userId).lang, this.clientLocale(), words);
     const reader = { remoteState: (u: string) => this.attached(u) };
     const { head, replies } = this.deps.directChat.botExtras(reader, userId, lang);
     if (words && head) words = `${head}\n\n${words}`;
-    const options = { head, replies, ownThumbs: phone !== undefined };
+    const options = { head, replies, ownThumbs: this.deps.receipts.ratings.onPhone(conversation.ref.id) };
     // (in a chat that is an agent's window, attached to its session, nothing said earlier is edited: an addition comes as a
     // message of its own; a chat that is not attached edits as any other)
     const edited = this.agentsWindow(userId)
@@ -304,22 +304,21 @@ export class Deliveries {
       : ((await this.amend(userId, conversation, event, options)) ??
         (await this.replace(userId, conversation, event, options)));
     const sent = edited ? [edited] : await this.closeReceiptWith(userId, conversation, event, { words, ...options });
-    if (phone?.answer) await this.rate(conversation, phone.turn, sent);
+    if (cardFor !== undefined) await this.rate(conversation, cardFor, sent);
     return true;
   }
 
   /**
-   * The turn `event` is said in, when the person waits for it on a phone or had its card there: what it says then carries none of
-   * the channel's thumbs. `answer`: the worker's own card is due under it (not under Claw's "on it" line). Undefined for anything
-   * else, another turn's say while a receipt waits for the message's own included.
+   * The turn `event` is said in, when it answers a message sent from a phone and has had no rating card yet. Undefined for anything
+   * else: Claw's "on it" line, a notice, another turn's say while a receipt waits for the message's own.
    */
-  private phoneTurn(conversation: Conversation, event: JsonObject) {
+  private cardDue(conversation: Conversation, event: JsonObject): string | undefined {
     const turn = event["type"] === "assistant.say" ? str(event["turn_message_id"]) : "";
-    const state = this.deps.receipts.ratings.of(conversation.ref.id, turn);
-    if (state === undefined) return undefined;
-    if (state === "maybe" && this.deps.receipts.openOf(conversation.ref.id)?.answeredBy(turn) === false)
+    const waits = this.deps.receipts.ratings.waits(conversation.ref.id, turn);
+    if (waits === undefined || turnAckOf(event)) return undefined;
+    if (waits === "maybe" && this.deps.receipts.openOf(conversation.ref.id)?.answeredBy(turn) === false)
       return undefined;
-    return { turn, answer: state !== "rated" && !turnAckOf(event) };
+    return turn;
   }
 
   /**

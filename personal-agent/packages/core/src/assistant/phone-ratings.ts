@@ -20,8 +20,9 @@ function keep(set: Set<string>, value: string): void {
 }
 
 /**
- * Which 1:1 chats were last written to from a phone, where the channel's own thumbs never reach the worker, so that each answer
- * carries the worker's own thumbs card instead. In memory: after a restart an answer has the channel's thumbs again.
+ * Which 1:1 chats were last written to from a phone, where the channel's own thumbs never reach the worker and show the person an
+ * error: nothing said there carries them, and each answer gets the worker's own thumbs card. In memory: after a restart an answer
+ * has the channel's thumbs again.
  */
 export class PhoneRatings {
   /** By conversation id. */
@@ -33,6 +34,10 @@ export class PhoneRatings {
     else if (!this.chats.has(conversation)) {
       this.chats.set(conversation, { asked: new Set(), unnamed: 0, rated: new Set() });
     }
+  }
+
+  onPhone(conversation: string): boolean {
+    return this.chats.has(conversation);
   }
 
   /** Their message is being handed to the assistant. */
@@ -57,13 +62,12 @@ export class PhoneRatings {
   }
 
   /**
-   * What the turn `turn` is to a phone: it had the card; it answers a message that waits for one ("asked"); it may be the answer
-   * to a message whose id is not known ("maybe"); or nothing.
+   * Whether the turn `turn` answers a message that waits for its card: "asked", or "maybe" when a message whose id is not known
+   * waits. Undefined for no, and for a turn that had its card.
    */
-  of(conversation: string, turn: string): "rated" | "asked" | "maybe" | undefined {
+  waits(conversation: string, turn: string): "asked" | "maybe" | undefined {
     const chat = this.chats.get(conversation);
-    if (chat === undefined || !turn) return undefined;
-    if (chat.rated.has(turn)) return "rated";
+    if (chat === undefined || !turn || chat.rated.has(turn)) return undefined;
     if (chat.asked.has(turn)) return "asked";
     return chat.unnamed > 0 ? "maybe" : undefined;
   }

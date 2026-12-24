@@ -25,9 +25,10 @@ A patch release over [0.16.4](https://github.com/AMD-AGI/PrimusClaw/releases/tag
 
 - `@primusclaw/personal-agent`: an answer of the assistant to a message sent from a phone or a tablet (iOS, iPadOS, Android) carries the
   worker's own rating card instead of Teams' thumbs, which there never reach the worker and show the person an error. One card follows
-  each answer; none follows Claw's "on it" line or a message that carries a card asking the person for something. A desktop or web
-  client is answered as before, and `TEAMS_OWN_THUMBS_MOBILE=0` turns this off, as it does for the other answers. After a worker
-  restart, an answer to a message sent before it has Teams' thumbs.
+  each answer; none follows Claw's "on it" line or a message that carries a card asking the person for something. While the person's
+  last message came from such a client, a notice nobody asked for carries neither. A desktop or web client is answered as before, and
+  `TEAMS_OWN_THUMBS_MOBILE=0` turns this off, as it does for the other answers. After a worker restart, an answer to a message sent
+  before it has Teams' thumbs.
 
 ## 0.16.4
 
