@@ -15,13 +15,31 @@
 //      also arrived on `GET /v1/tasks/{id}/events` (a warning when not: a
 //      deployment without `task_id` on app events does not forward it there).
 //
+// The manifest declares one sandbox role (`subrun`, one CPU template) and the run
+// asks for a grant of `max_sandboxes: 1`. With the grant's key the program creates
+// one sandbox (async, `POST ${E2B_API_URL}/sandboxes`) and then a second one, waits
+// until the first leaves `pending` (`GET ${E2B_API_URL}/ext/v1/sandboxes/{id}`, at most
+// CHILD_WAIT_SEC), and reports what it saw. The key is used only inside the program (on
+// curl's command line while a request runs; the container runs nothing else) and is
+// never written or reported. The sandbox it created is left to the grant's revoke at
+// the end of the run. With `SANDBOX_ADMIN_KEY`, the probe reads that sandbox after the
+// run (`GET ${SANDBOX_API_URL}/ext/v1/sandboxes/{id}`; only a `system-admin` key reads a
+// grant's sandbox) and expects it ended by the revoke; without the key that check is a
+// warning.
+//
 // It passes only when the run ended with `outcome.cause` `exited`, `final` and
 // return code 0, the report names this run, the input the program read equals the
 // input that was sent, the program saw at least the GPUs that were asked for, and
-// its container's `cpu.max` and `memory.max` match `APP_CPU` and `APP_MEMORY_GI` when given.
-// The last two assume the platform sets a container's limits equal to its requests, as
+// its container's `cpu.max` and `memory.max` match `APP_CPU` and `APP_MEMORY_GI` when given;
+// and when the grant limits the program was given hold `max_sandboxes: 1` and at most
+// the run time asked for, the first create was accepted with a sandbox id, that sandbox
+// reached `running`, and the second create was refused with `429 grant_quota_exceeded`;
+// and, with `SANDBOX_ADMIN_KEY`, when the first sandbox reads `ended` with `endReason`
+// `reclaimed` (what a grant's revoke records) within a minute of the run's end.
+// The cgroup checks assume the platform sets a container's limits equal to its requests, as
 // SaFE does; on a platform that does not, they fail. It needs a deployment with
-// `APP_RUNS_ENABLED=true`; anything else fails.
+// `APP_RUNS_ENABLED=true` that issues grants (`AGENT_SANDBOX_GRANT_URL` and a signing key)
+// and allows at least one sandbox per grant (`APP_SANDBOX_CAPS`); anything else fails.
 //
 // Usage:
 //   CLAW_API_URL=https://<host>/<claw-api> API_KEY=ak-... APP_IMAGE=<image> APP_WORKSPACE=<workspace> \
@@ -30,8 +48,9 @@
 // Required:
 //   CLAW_API_URL      Base URL of the Claw API (no trailing /v1). No default.
 //   API_KEY           A key of the user the run is made as. Never printed.
-//   APP_IMAGE         Image of the app container; it needs `sh`, `base64`, `cat`, `tr`,
-//                     `mkdir` and `mv` (`nproc` is reported when present).
+//   APP_IMAGE         Image of the app container, and of the sandbox the program creates; it
+//                     needs `sh`, `base64`, `cat`, `tr`, `sed`, `grep`, `head`, `mkdir`, `mv`,
+//                     `rm`, `sleep` and `curl` (`nproc` is reported when present).
 //   APP_WORKSPACE     Workspace the app container runs in.
 // Optional:
 //   APP_GPUS          GPUs of the app container (default 0).
@@ -41,6 +60,10 @@
 //   APP_STATE_DIR     The manifest's `state_dir` (default `${USER_DATA_PATH}/.claw-apps/${run_id}`).
 //   PROBE_WAIT_SEC    How long to wait for the run to end (default: the time limit plus 600).
 //   KEEP_SESSION      `1` keeps the session and the plugin for inspection.
+//   SANDBOX_ADMIN_KEY A `system-admin` SaFE API key, used only to read the program's sandbox
+//                     after the run. Never printed and never handed to the run.
+//   SANDBOX_API_URL   Base URL of the sandbox control plane (Claw's `E2B_API_URL`); required
+//                     with SANDBOX_ADMIN_KEY.
 //
 // Exit code: 0 when every check passed, 1 when a check failed, 2 on a usage error.
 
@@ -49,6 +72,8 @@ const BASE = (env.CLAW_API_URL || "").replace(/\/+$/, "");
 const KEY = env.API_KEY || "";
 const IMAGE = env.APP_IMAGE || "";
 const WORKSPACE = env.APP_WORKSPACE || "";
+const ADMIN_KEY = env.SANDBOX_ADMIN_KEY || "";
+const SANDBOX_API = (env.SANDBOX_API_URL || "").replace(/\/+$/, "");
 
 function usage(message) {
   console.error(`ERROR: ${message}`);
@@ -59,6 +84,7 @@ if (!BASE) usage("set CLAW_API_URL; no endpoint is chosen implicitly");
 if (!KEY) usage("set API_KEY (the key of the user the run is made as)");
 if (!IMAGE) usage("set APP_IMAGE (the app container's image)");
 if (!WORKSPACE) usage("set APP_WORKSPACE (the workspace the app container runs in)");
+if (ADMIN_KEY && !SANDBOX_API) usage("set SANDBOX_API_URL (the sandbox control plane) with SANDBOX_ADMIN_KEY");
 
 function numberEnv(name, fallback) {
   const raw = env[name];
@@ -81,6 +107,11 @@ const POLL_MS = 5_000;
 /** Consecutive failed reads of the task (no answer, 429 or 5xx) the wait rides out before it gives up. */
 const MAX_TRANSIENT_READS = 6;
 const REPORT_TYPE = "claw.probe.report";
+const SANDBOX_ROLE = "subrun";
+/** The grant's sandbox cap: one create is accepted, the next is refused. */
+const MAX_SANDBOXES = 1;
+/** How long the program waits for its sandbox to leave `pending`: 10 minutes, and two less than the run's time limit. */
+const CHILD_WAIT_SEC = Math.max(0, Math.min(600, Math.floor(MAX_RUNTIME_SEC) - 120));
 
 // The verification program. It reads the input Claw wrote, looks at the devices
 // and limits of its own container, writes one CloudEvent with what it found, and
@@ -96,11 +127,61 @@ nproc_n=$(nproc 2>/dev/null || echo 0)
 input_b64=""
 [ -f "$PROBE_INPUT_FILE" ] && input_b64=$(b64 "$PROBE_INPUT_FILE")
 limits_b64=$(printf %s "$PROBE_GRANT_LIMITS" | base64 | tr -d '\n')
+has_key=false
+[ -n "$PROBE_SANDBOX_KEY" ] && has_key=true
+has_curl=false
+command -v curl >/dev/null 2>&1 && has_curl=true
+template=$(printf %s "$PROBE_SANDBOX_TEMPLATES" | sed -n 's/.*"0"[[:space:]]*:[[:space:]]*"\([a-z0-9-]*\)".*/\1/p')
+# One async create with the grant's key; prints the HTTP status, 000 when nothing answered.
+create() {
+  code=000
+  if [ "$has_curl" = true ] && [ -n "$E2B_API_URL" ] && [ "$has_key" = true ] && [ -n "$template" ]; then
+    code=$(curl -sS -m 60 -o "$1" -w '%{http_code}' -X POST "$E2B_API_URL/sandboxes" \
+      -H "X-API-Key: $PROBE_SANDBOX_KEY" -H 'Content-Type: application/json' \
+      -d '{"templateID":"'"$template"'","timeout":600,"metadata":{"agent-sandbox.io/async":"true"}}' 2>/dev/null)
+  fi
+  [ -n "$code" ] || code=000
+  printf %s "$code"
+}
+# The first occurrence of a string field in an answer.
+field() {
+  grep -o '"'"$1"'"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-]*"' "$2" 2>/dev/null | head -n 1 \
+    | sed 's/.*:[[:space:]]*"\([A-Za-z0-9._-]*\)"/\1/'
+}
+# The answers carry the sandbox's access token: kept out of the state directory and removed.
+tmp="/tmp/app-run-probe.$$"
+mkdir -p "$tmp" && : > "$tmp/first" && : > "$tmp/second" && : > "$tmp/child"
+first_status=$(create "$tmp/first")
+first_reason=$(field reason "$tmp/first")
+child_id=$(field sandboxID "$tmp/first")
+second_status=$(create "$tmp/second")
+second_reason=$(field reason "$tmp/second")
+# An accepted async create is not yet placed: wait until the sandbox runs or ends.
+child_state=""
+child_waited=0
+if [ -n "$child_id" ]; then
+  while :; do
+    curl -sS -m 30 -o "$tmp/child" "$E2B_API_URL/ext/v1/sandboxes/$child_id" -H "X-API-Key: $PROBE_SANDBOX_KEY" >/dev/null 2>&1
+    # Only the sandbox's own state takes these values; a nested object's never counts.
+    child_state=$(grep -o -E '"state"[[:space:]]*:[[:space:]]*"(pending|running|ended)"' "$tmp/child" 2>/dev/null | head -n 1 \
+      | sed 's/.*:[[:space:]]*"\([a-z]*\)"/\1/')
+    [ -n "$child_state" ] && [ "$child_state" != pending ] && break
+    [ "$child_waited" -ge ${CHILD_WAIT_SEC} ] && break
+    sleep 5
+    child_waited=$((child_waited + 5))
+  done
+fi
+# The code an end reason starts with ("sandbox_create_failed: ..."); the free text after it is not reported.
+child_end_reason=$(grep -o '"endReason"[[:space:]]*:[[:space:]]*"[A-Za-z0-9_]*' "$tmp/child" 2>/dev/null | head -n 1 | sed 's/.*"//')
+rm -rf "$tmp"
 rc=0
 [ -n "$input_b64" ] || rc=3
 mkdir -p "$PROBE_EVENTS_DIR"
-printf '{"specversion":"1.0","id":"1","source":"app-run-probe","type":"${REPORT_TYPE}","datacontenttype":"application/json","data":{"run_id":"%s","input_b64":"%s","gpu_devices":%d,"nproc":%d,"cpu_max":"%s","memory_max":"%s","grant_limits_b64":"%s"}}\n' \
-  "$PROBE_RUN_ID" "$input_b64" "$gpus" "$nproc_n" "$cpu_max" "$mem_max" "$limits_b64" > "$PROBE_EVENTS_DIR/0000000001.jsonl"
+printf '{"specversion":"1.0","id":"1","source":"app-run-probe","type":"${REPORT_TYPE}","datacontenttype":"application/json","data":{"run_id":"%s","input_b64":"%s","gpu_devices":%d,"nproc":%d,"cpu_max":"%s","memory_max":"%s","grant_limits_b64":"%s","grant":{"sandbox_key":%s,"curl":%s,"e2b_api_url":%s,"template":"%s","first_status":"%s","first_reason":"%s","child_sandbox_id":"%s","child_state":"%s","child_end_reason":"%s","child_waited_sec":%d,"second_status":"%s","second_reason":"%s"}}}\n' \
+  "$PROBE_RUN_ID" "$input_b64" "$gpus" "$nproc_n" "$cpu_max" "$mem_max" "$limits_b64" \
+  "$has_key" "$has_curl" "$([ -n "$E2B_API_URL" ] && echo true || echo false)" "$template" \
+  "$first_status" "$first_reason" "$child_id" "$child_state" "$child_end_reason" "$child_waited" \
+  "$second_status" "$second_reason" > "$PROBE_EVENTS_DIR/0000000001.jsonl"
 printf '{"final":true,"returncode":%d}\n' "$rc" > exit.json.tmp && mv -f exit.json.tmp exit.json
 exit "$rc"
 `;
@@ -118,11 +199,21 @@ const MANIFEST = {
     input_file: "PROBE_INPUT_FILE",
     events_dir: "PROBE_EVENTS_DIR",
     grant_limits: "PROBE_GRANT_LIMITS",
+    sandbox_keys: { [SANDBOX_ROLE]: "PROBE_SANDBOX_KEY" },
+    sandbox_templates: "PROBE_SANDBOX_TEMPLATES",
   },
   events: { dir: "events", format: "cloudevents/v1" },
+  // One CPU template from the app's image (Agent Sandbox reads the image of a template from `fromImage`);
+  // it runs in the run's workspace.
+  sandbox_templates: [{
+    name: "probe-child",
+    fromImage: IMAGE,
+    resources: { requests: { cpu: "1", memory: "1Gi" }, limits: { cpu: "1", memory: "1Gi" } },
+  }],
+  sandbox_roles: { [SANDBOX_ROLE]: ["probe-child"] },
   restart: { max_restarts: 0, backoff_sec: [10] },
   stop_grace_sec: 30,
-  limits: { max_runtime_sec: MAX_RUNTIME_SEC, input_max_bytes: 65536 },
+  limits: { max_sandboxes: MAX_SANDBOXES, max_runtime_sec: MAX_RUNTIME_SEC, input_max_bytes: 65536 },
 };
 
 const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -247,7 +338,7 @@ const RESOURCES = {
   workspace: WORKSPACE,
   ...(CPU === undefined ? {} : { cpu: CPU }),
   ...(MEMORY_GI === undefined ? {} : { memory_gi: MEMORY_GI }),
-  grant: { max_runtime_sec: MAX_RUNTIME_SEC },
+  grant: { max_sandboxes: MAX_SANDBOXES, max_runtime_sec: MAX_RUNTIME_SEC },
 };
 
 async function startRun(pluginId, sessionId) {
@@ -326,6 +417,67 @@ function checkReport(taskId, report) {
   }
   const limits = Buffer.from(String(data.grant_limits_b64 ?? ""), "base64").toString("utf8");
   console.log(`container: nproc=${data.nproc} cpu.max=${data.cpu_max} memory.max=${data.memory_max}; grant limits=${limits || "(none)"}`);
+  checkGrant(limits, data.grant ?? {});
+}
+
+/** The grant step: the limits the program was given, and the two creates it made with the grant's key. */
+function checkGrant(limitsText, grant) {
+  let limits = null;
+  try { limits = JSON.parse(limitsText); } catch { /* checked below */ }
+  check(`grant_limits holds max_sandboxes ${MAX_SANDBOXES}`, limits?.max_sandboxes === MAX_SANDBOXES, limitsText || "(none)");
+  check(`grant_limits holds at most ${MAX_RUNTIME_SEC}s of run time`,
+    Number.isInteger(limits?.max_runtime_sec) && limits.max_runtime_sec > 0 && limits.max_runtime_sec <= MAX_RUNTIME_SEC, limits?.max_runtime_sec);
+  check(`the program got a sandbox key for role ${SANDBOX_ROLE}`, grant.sandbox_key === true);
+  check("the program got the grant's template name", Boolean(grant.template), grant.template || "(none)");
+  check("the program has curl and E2B_API_URL", grant.curl === true && grant.e2b_api_url === true,
+    `curl=${grant.curl} E2B_API_URL=${grant.e2b_api_url}`);
+  const accepted = ["201", "202"].includes(grant.first_status) && Boolean(grant.child_sandbox_id);
+  check("one sandbox created with the grant's key", accepted,
+    accepted ? `HTTP ${grant.first_status} ${grant.child_sandbox_id}` : `HTTP ${grant.first_status} ${grant.first_reason || "(no sandbox id)"}`);
+  if (!accepted) {
+    console.log("[WARN] the sandbox's start and the cap were not judged: the first create was not accepted");
+    return;
+  }
+  check(`the program's sandbox ran within ${CHILD_WAIT_SEC}s`, grant.child_state === "running",
+    `${grant.child_state || "(not read)"} ${grant.child_end_reason || ""} after ${grant.child_waited_sec}s`.replace(/ +/g, " "));
+  check(`a second sandbox refused past max_sandboxes ${MAX_SANDBOXES}`,
+    grant.second_status === "429" && grant.second_reason === "grant_quota_exceeded",
+    `HTTP ${grant.second_status} ${grant.second_reason || ""}`.trim());
+}
+
+/**
+ * The revoke at the end of the run: the sandbox the program created with the grant's key
+ * is ended as `reclaimed`, the end reason a grant's revoke records (a failed start or an
+ * explicit delete records another). Read with the admin key, the only kind that reads a
+ * grant's sandbox; the revoke ends the grant's sandboxes before the run ends, so a short
+ * wait covers a slow read. The key is not sent on to another host by a redirect.
+ */
+async function checkRevoke(childId) {
+  if (!ADMIN_KEY) {
+    console.log("[WARN] the revoke at the end was not checked (set SANDBOX_ADMIN_KEY and SANDBOX_API_URL to read the program's sandbox)");
+    return null;
+  }
+  if (!childId) {
+    console.log("[WARN] the revoke at the end was not checked: the program created no sandbox");
+    return null;
+  }
+  const deadline = Date.now() + 60_000;
+  let last = null;
+  for (;;) {
+    last = await fetch(`${SANDBOX_API}/ext/v1/sandboxes/${encodeURIComponent(childId)}`, {
+      headers: { "X-API-Key": ADMIN_KEY },
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    }).then(async (res) => {
+      const body = await res.json().catch(() => null);
+      return { status: res.status, state: body?.state ?? null, endReason: body?.endReason ?? null, reason: body?.reason ?? null };
+    }, (e) => ({ status: 0, state: null, endReason: null, reason: e instanceof Error ? e.name : "error" }));
+    if (last.state === "ended" || Date.now() > deadline) break;
+    await sleep(POLL_MS);
+  }
+  check(`the program's sandbox ${childId} is ended by the revoke`, last.state === "ended" && last.endReason === "reclaimed",
+    last.state === null ? `HTTP ${last.status} ${last.reason ?? ""}`.trim() : `${last.state} ${last.endReason ?? ""}`.trim());
+  return last;
 }
 
 async function removeTemporaries(pluginId, sessionId) {
@@ -355,6 +507,7 @@ async function main() {
       ? "[PASS] report streamed on GET /v1/tasks/{id}/events"
       : "[WARN] report not seen on GET /v1/tasks/{id}/events (a deployment without task_id on app events does not forward it)");
     if (report) checkReport(taskId, report);
+    const child = report ? await checkRevoke(report.data?.grant?.child_sandbox_id || "") : null;
     console.log(JSON.stringify({
       result: failures.length === 0 ? "pass" : "fail",
       failures,
@@ -366,6 +519,7 @@ async function main() {
       app: item?.app ?? null,
       report: report?.data ?? null,
       report_on_task_stream: streamed,
+      child_sandbox_after_run: child,
     }, null, 2));
   } finally {
     if (!KEEP) await removeTemporaries(pluginId, sessionId);
