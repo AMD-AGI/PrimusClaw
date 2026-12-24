@@ -115,6 +115,12 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Assistant: the tool catalog knows the SaFE MCP server's tools for addons, faults, secrets, users, workspace members,
+  cluster GPU statistics and platform service logs. Its new reads run without an approval card; the assistant answers
+  addon and fault status, storage nodes, the workspaces open to access requests and the user's own limits, workspaces and
+  notification setting itself, and leaves member and user lists, single records of other people, secrets, addon details,
+  GPU statistics and platform logs to a worker. Its new writes wait for approval. A site with an `auto_approve` list of
+  SaFE reads adds the new reads to it.
 - Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
   as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.
