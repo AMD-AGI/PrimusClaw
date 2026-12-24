@@ -4,8 +4,10 @@
 /**
  * How an ended attempt is judged: from its run's terminal state, Brain's setup
  * record and the artifacts as they are stored, never from what the sandbox
- * says about them. The patch and the result are read back and hashed here, so
- * the manifest a caller confirms names the bytes it can download.
+ * says about them. Every artifact is read back and hashed here, so the
+ * manifest a caller confirms names the bytes it can download. The patch and
+ * the result are read whole, since the classifier reads them; verification
+ * files are hashed as they stream.
  */
 import { createHash } from "node:crypto";
 import {
@@ -14,14 +16,7 @@ import {
   parseCodeChangeSetup,
   type CodeChangeArtifact, type CodeChangeFacts, type CodeChangeManifest, type CodeChangeSpec, type CodeChangeVerdict,
 } from "@claw/protocol";
-
-/** The store, as settling needs it. */
-export interface ArtifactStore {
-  /** The object's bytes; null when there is none; "too_large" past `maxBytes`, not read further. */
-  get(key: string, maxBytes: number): Promise<Buffer | null | "too_large">;
-  /** Objects under the prefix, at most `maxKeys`. */
-  list(prefix: string, maxKeys: number): Promise<Array<{ key: string; size: number }>>;
-}
+import type { ArtifactStore } from "../task-artifacts/store.js";
 
 /** The run's terminal state, as `GET /v1/runs/:id` reports it. Null while it has not ended. */
 export type AttemptRun = CodeChangeFacts["run"] | null;
@@ -49,9 +44,9 @@ export interface AttemptAssessment {
 }
 
 /**
- * Judge an ended attempt. Every artifact the manifest lists was read whole and
- * hashed; one over its limit is left out of the manifest, and the outcome then
- * says which limit it broke.
+ * Judge an ended attempt. Every artifact the manifest lists was read to its
+ * end and hashed; one over its limit is left out of the manifest, and the
+ * outcome then says which limit it broke.
  */
 export async function assessAttempt(
   input: { spec: CodeChangeSpec; specDigest: string; attempt: number; runId: string; run: NonNullable<AttemptRun>; sessionPrefix: string },
@@ -103,10 +98,10 @@ export async function assessAttempt(
   let readVerification = 0;
   if (withinBudget) {
     for (const [name] of verification) {
-      const bytes = await store.get(`${outPrefix}${name}`, budget - readVerification);
-      if (!Buffer.isBuffer(bytes)) continue;
-      readVerification += bytes.length;
-      artifacts.push({ name, kind: "verification", size: bytes.length, sha256: sha256(bytes) });
+      const read = await store.digest(`${outPrefix}${name}`, budget - readVerification);
+      if (read === null || read === "too_large") continue;
+      readVerification += read.size;
+      artifacts.push({ name, kind: "verification", size: read.size, sha256: read.sha256 });
     }
   }
 
