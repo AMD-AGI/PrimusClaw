@@ -351,7 +351,10 @@ if [ "$DEPLOY_SANDBOX" = "true" ]; then
 
   if [ "$SKIP_SANDBOX_CHECK" != "true" ] && [ "$DRY_RUN" != "true" ]; then
     log "+ NAMESPACE=$SANDBOX_NAMESPACE bash $REPO_ROOT/sandbox/deploy/scripts/check.sh"
-    env NAMESPACE="$SANDBOX_NAMESPACE" bash "$REPO_ROOT/sandbox/deploy/scripts/check.sh"
+    check_rc=0
+    env NAMESPACE="$SANDBOX_NAMESPACE" bash "$REPO_ROOT/sandbox/deploy/scripts/check.sh" || check_rc=$?
+    # check.sh exits 2 when it has warnings and no failure.
+    [ "$check_rc" -eq 0 ] || [ "$check_rc" -eq 2 ] || exit "$check_rc"
   fi
 fi
 

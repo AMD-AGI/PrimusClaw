@@ -23,7 +23,7 @@ import type {
   NotifyRoute,
   NotifySubscriptionRepository,
 } from "@primusclaw/personal-agent";
-import { errorName, silentLogger } from "@primusclaw/personal-agent";
+import { errorName, isRecipientBlocked, silentLogger } from "@primusclaw/personal-agent";
 import { z } from "zod";
 
 import { bodyJson, json, pythonStr, type HttpRequest, type HttpResponse, type HttpRoute } from "./routes.js";
@@ -148,6 +148,24 @@ function dropped(deps: ClawEventsDeps, linked: boolean): HttpResponse {
   return deps.gone ? json(410, { error: "no_chat", status: "dropped" }) : json(200, { status: "dropped" });
 }
 
+/** 410, Claw's "this event has nowhere to go": it drops it at once and does not count it as delivered. */
+function blocked(): HttpResponse {
+  return json(410, { error: "blocked", status: "blocked" });
+}
+
+/** A second finished claim beside the event's own records how it ended: a claim holds no outcome. */
+const blockedKey = (eventId: string): string => `claw-event-blocked:${eventId}`;
+
+function markBlocked(deps: ClawEventsDeps, eventId: string): void {
+  if (deps.claims.claimEvent(blockedKey(eventId)).state === "claimed") deps.claims.finishEvent(blockedKey(eventId));
+}
+
+function wasBlocked(deps: ClawEventsDeps, eventId: string): boolean {
+  const mark = deps.claims.claimEvent(blockedKey(eventId));
+  if (mark.state === "claimed") deps.claims.releaseEvent(blockedKey(eventId), mark.holder);
+  return mark.state === "done";
+}
+
 async function claimed(deps: ClawEventsDeps, key: string): Promise<ReturnType<ClawEventsDeps["claims"]["claimEvent"]>> {
   let claim = deps.claims.claimEvent(key);
   for (let waited = 0; claim.state === "busy" && waited < BUSY_WAIT_MS; waited += BUSY_POLL_MS) {
@@ -167,13 +185,21 @@ async function deliverOnce(
 ): Promise<HttpResponse> {
   const key = `claw-event:${eventId}`;
   const claim = await claimed(deps, key);
-  if (claim.state === "done") return json(200, { status: "duplicate" });
+  // (a copy of an event the person's block refused is told the same again, never "duplicate": that reads as delivered)
+  if (claim.state === "done") return wasBlocked(deps, eventId) ? blocked() : json(200, { status: "duplicate" });
   // (still being sent elsewhere: Claw is told to try again, never that it was delivered: that send may fail)
   if (claim.state === "busy") return json(503, { error: "in_progress" });
   let outcome: string;
   try {
     outcome = await deps.deliver(owner, reference, event);
   } catch (error) {
+    if (isRecipientBlocked(error)) {
+      // Tried once and over: the same event is not sent again, and the next one gets its own try.
+      markBlocked(deps, eventId);
+      deps.claims.finishEvent(key);
+      (deps.logger ?? silentLogger).info("an event from Claw was not delivered: the person has blocked the bot");
+      return blocked();
+    }
     deps.claims.releaseEvent(key, claim.holder);
     (deps.logger ?? silentLogger).error("proactive send failed", { error: errorName(error) });
     return json(503, { error: "send_failed" });

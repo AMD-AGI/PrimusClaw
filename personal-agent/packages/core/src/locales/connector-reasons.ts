@@ -76,6 +76,8 @@ export const connectorReasonText = defineCatalog({
     takeover_failed: "Ending the terminal's hold on the conversation failed, so it was not taken over.",
     // (since connector 0.1.19 a running turn never holds a message back: Claude Code queues it; only someone's half-typed text in
     // the box, or a screen scrolled back, held for 10 minutes ends it terminal_busy)
+    terminal_not_interrupted:
+      "Nothing was interrupted: the person at the terminal is using it. What the terminal already has is still handled, and the replies come here.",
     terminal_busy:
       "Someone was typing in the terminal (or had it scrolled back) for 10 minutes, so the message was not typed in. Send it again later.",
     // (Claude Code took the message into its own queue, then someone at the terminal pulled that queue back into the box)
@@ -180,6 +182,7 @@ export const connectorReasonText = defineCatalog({
       "这段对话开在另一台机器或容器里（共用同一个 Claude 配置目录），这里结束不了它，所以没有接管。在那边退出它再试。",
     takeover_not_permitted: "终端里的这段对话属于另一个系统用户，连接器无权结束它，所以没有接管。",
     takeover_failed: "结束终端里的这段对话失败了，所以没有接管。",
+    terminal_not_interrupted: "终端里的人正在用，没有打断。已经发进终端的消息仍会处理，回复会发到这里。",
     terminal_busy: "终端里有人在输入（或正在回滚查看），等了 10 分钟也没空出来，这条消息没有发进去。稍后再发。",
     terminal_input_withdrawn:
       "这条消息已经排进终端里 Claude Code 的队列，但后来终端里有人把队列拉回了输入框（按了上键编辑），所以它没有作为手机消息发出，现在在终端的输入框里。要发，请在终端里回车，或从手机重发。",

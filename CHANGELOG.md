@@ -134,7 +134,8 @@ release version, and its `appVersion` stays `latest`.
   to 30 days (without `ttlSeconds`, the larger of one day and the max sandbox lifetime of the account plus one hour),
   and the sandboxes of an account and of its keys stay within the quota of the account together, also when creates
   run at the same moment. Every create with the key checks the SaFE API key that issued it and the account's access to the
-  workspace again, and stays within the max lifetime of the key and of the account; it needs the SaFE Workload backend and
+  workspace again, and stays within the max lifetime of the key and of the account; a sandbox runs until its key expires at
+  most, and its `endAt` and `timeoutAt` say so. It needs the SaFE Workload backend and
   cannot request Docker in Pod (`403 docker_in_pod_not_allowed`). The policy routes
   `/v1/sandbox/sessions/{sandboxID}/policy` answer `404` for a sandbox of a key to every caller but a `system-admin`. A
   revoke answers `204` once every sandbox of the key is ended, no control-plane replica is placing one and the Workload of
@@ -626,6 +627,18 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Connector: in a Claude Code session in bypass mode, a subagent's request that would need a person (a safety check, for one
+  an `rm` whose target cannot be worked out) is refused by the approval hook at once, with a message that tells the agent to
+  leave the step that needs a person undone and say so; it may send again the other parts of the call, a script file it was
+  writing, and a removal of what it created itself with the paths written out in full. It used to become a card and, for an
+  agent the Agent tool started, a dialog that waited until somebody answered. The main conversation's requests, the other
+  permission modes and questions (`AskUserQuestion`) behave as before. A running connector records each as
+  `approval_refused_subagent` in `audit.jsonl`.
+- Agent Sandbox: `deploy/upgrade.sh` applies the `sandbox-pod-guardrails` admission policy of the checkout before it upgrades
+  the charts, on a cluster that has the policy; its parameter ConfigMap and binding are kept. `sandbox/deploy/scripts/check.sh`
+  reports whether the policy in the cluster matches the checkout, and warns when `SANDBOX_EGRESS_LLM_HOSTS` is set and the
+  ConfigMap lacks `egress-sidecar.namespaces` or `egress-sidecar.images`. `deploy/deploy.sh` continues when `check.sh` ends
+  with warnings and no failure (exit code 2).
 - Claw: the tool catalog classifies the reads SaFE (`workload_arc_logs`, `workload_log_context`,
   `workload_pending_reason`, `workload_service`), Pulse (`today_summary`, `running_sessions`, `token_usage`,
   `top_model_ci`) and Autopilot (`get_nodeclasses`) added. They are no longer held for approval as unknown tools:
@@ -990,6 +1003,62 @@ release version, and its `appVersion` stays `latest`.
 - Brain: an MCP spec key named `__proto__` no longer becomes the normalised spec's prototype, so a field read through it
   cannot pass a guard that looks at the spec's own keys. A failed MCP connect now closes its transport, so an SSE server
   that refused the connection is no longer asked again every few seconds for ever.
+- A notification whose receiver answers `410` with `{"status": "blocked"}` (the personal agent with `OUTBOUND_MODE=direct`,
+  for a person who has blocked its bot) is reported to the caller of a service notice as `unreachable` with reason
+  `blocked`. The notice state route also takes `{"state": "blocked"}` for a held notice the chat app could not send. The
+  personal agent gives the `410` from the release with its own entry for this (before it, a blocked send was answered `503`
+  and sent again for up to 24 hours). With an older Claw the `410` drops the notification the same way and a service notice
+  reads `unreachable` with reason `no_chat`.
+- Connector: a permission request of a workflow's agent is answered through the approval hook, like the main conversation's: Claude
+  Code shows its dialog while the hook waits, so the card offers every option and its answer no longer depends on the connector
+  recognising the dialog on the screen. Only the request of a subagent the Agent tool started is still released to the terminal and
+  answered with a key; while another's request for the same command is open on that pane it is held instead, and the audit log
+  says why an Agent tool subagent's request was held (`approval_held`).
+- Connector: a card is withdrawn, and an *allow* that came too late is said, as soon as the call's result is in the asking agent's
+  transcript (read at most every 10 s), without waiting for the rest of its batch of calls.
+- Connector: a card whose request was still waiting when the connector was killed is withdrawn at its next start (`cancelled`,
+  by `connector_restart`). Until now only a released request's was, and any other stayed in the chat.
+- Connector: an *allow* tapped on a card after the call had already been refused at the terminal is said not to have taken
+  effect (`terminal_prompt` with `result: "not_applied"`), instead of the card showing it as allowed with nothing more. This
+  needs a Claude Code that records who refused the call (`toolDenialKind` in its transcript; measured on 2.1.351, 2.1.354
+  and 2.1.355); with another, the card shows the answer as before.
+- Connector: a second and later message to a conversation open in a tmux pane is typed into the terminal as soon as the one
+  before it is recorded there (submitted, or in Claude Code's queue), no longer only once that one's turn has ended. Each still
+  gets its own `turn_end`, in the order sent: one that is refused is refused at once (`command_rejected`), and its end waits for
+  those before it. When the person at the terminal queued the same words first, the first of the two to come out of the queue is
+  theirs (see the known limits for what was queued before the chat attached). A `cancel` that stops a turn of the phone's own no longer drops the messages
+  already in Claude Code's queue: they run next and are followed to their ends; only a message not submitted yet is refused
+  (`cancelled`).
+- Personal agent: in a chat attached to a conversation that is typed into a terminal, `/stop` no longer says the messages sent
+  behind the running turn were withdrawn, and goes on reading them: the connector refuses by name any it does not run.
+  A message sent there while the agent works is no longer answered with an offer to send `/stop`, which would interrupt the
+  work in the terminal: it says that the message goes to the terminal.
+- Connector and personal agent, for a conversation typed into a tmux pane:
+  - a message that went into the turn of an earlier one ends with `folded: true`, and the chat says nothing for it instead of
+    "no text output"; the turn that took it in ends with `whole_reply: true`, and the chat shows all of its text, so an
+    answer written before a later tool call is not lost (text too long for the chat is cut at its start, and says so);
+  - `/stop` during an answer sends the part already written before the turn's end, so it no longer shows at the top of the
+    next reply;
+  - a `/stop` while the person at the terminal is using it interrupts nothing and no longer reports the submitted messages
+    `cancelled`: they are followed to their ends, and the chat says nothing was interrupted
+    (`terminal_not_interrupted`);
+  - a second `/stop` before the stopped turn's end was read no longer drops the queued messages the chat said it keeps;
+  - after a connector restart the chat says once that the terminal may still be running what was sent: look there before
+    sending it again. It no longer says the turn was cut short, or to send "continue".
+- Connector: a message typed into a busy terminal that took the Enter more than about 3 seconds late was reported
+  `terminal_input_failed` although it ran, so sending it again ran it twice. The Enter now has as long as the pasted text has to
+  show (20 seconds) before the message is said to have failed.
+- The entries above need connector 0.3.20 and personal agent 0.16.3; Claw needs nothing. Upgrade the
+  personal agent first: with an older one, connector 0.3.20 leaves the chat saying "no text output" for a message that went
+  into an earlier turn, and that `/stop` withdrew queued messages which still run. With an older connector the newer
+  personal agent tells each message's end as before, except for its new line about a restart, said once per message.
+- Known limits of the above: of what the person at the terminal had queued before the chat attached, only what is in the last 20
+  updates read then is known; when the chat queues the same words as an older one that still waits, its message ends with the
+  person's turn, and its own run is shown as the terminal's. A Claw assistant task item does not report the instructions the terminal keeps after a `/stop`,
+  and its end of a `folded` message carries no answer text of its own. With the connector offline, `/stop`, and leaving the
+  session, still say the queued messages were dropped, although those the terminal already has run.
+- Personal agent 0.16.4: a chat message that Claude Code's queue in a busy terminal has already taken is said to be in the terminal, and
+  taken in at the agent's next step or once the current turn ends, no longer to go in only when that turn ends.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next

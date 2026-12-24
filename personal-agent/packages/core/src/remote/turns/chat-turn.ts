@@ -11,7 +11,7 @@
  * later messages get a short head of their own, and the way on and back goes under the last message.
  */
 import { errorName } from "../../errors.js";
-import { toLang } from "../../locales/lang.js";
+import { type Lang, toLang } from "../../locales/lang.js";
 import { turnText } from "../../locales/turn.js";
 import type { Logger } from "../../ports/logger.js";
 import type { Clock } from "../../ports/clock.js";
@@ -48,6 +48,8 @@ export class RemoteStatusPolicy implements StatusPolicy<RemoteStep> {
   tail = "";
   private readonly segments: string[] = [];
   private newSegment = true;
+  /** All it writes is the reply (`RemoteStep.wholeReply`): of a text too long for the chat, the end is kept. */
+  private whole = false;
 
   /** The live view as the status shows it (a remote turn has no setup phase: it never says "Preparing"). */
   readonly view: LiveViewLike;
@@ -56,6 +58,7 @@ export class RemoteStatusPolicy implements StatusPolicy<RemoteStep> {
     private readonly live: RemoteLive,
     private readonly cutError: (text: string) => string,
     private readonly signer: Signer | null,
+    private readonly lang: Lang = "en",
   ) {
     this.view = {
       header: live.header,
@@ -67,6 +70,7 @@ export class RemoteStatusPolicy implements StatusPolicy<RemoteStep> {
 
   applyStep(step: RemoteStep): boolean {
     let changed = this.live.apply(step);
+    if (step.wholeReply) this.whole = true;
     if (step.chunk?.kind === "message") {
       if (this.newSegment || this.segments.length === 0) {
         this.segments.push("");
@@ -112,7 +116,7 @@ export class RemoteStatusPolicy implements StatusPolicy<RemoteStep> {
     if (!input.streamed || !said.startsWith(input.streamed)) return defaultStreamFinish(input);
     let shown = bubbleEnd(said, input);
     const rest = pyStrip(said.slice(shown.length));
-    let more = rest ? answerParts(rest) : [];
+    let more = rest ? answerParts(rest, this.lang, this.whole) : [];
     if (this.signer !== null && more.length > 0) more = this.signer.later(more, 2);
     if (this.tail) {
       if (more.length > 0) more[more.length - 1] = `${more.at(-1) ?? ""}\n\n${this.tail}`;

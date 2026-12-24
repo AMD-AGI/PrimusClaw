@@ -13,15 +13,20 @@
  * puts it to the owner as a card on a session of its own at Claw (origin `terminal_hook`, one per conversation) and gives the
  * owner's choice back to the hook.
  *
- * A subagent's request (its hook carries an `agent_id`) is different: measured on 2.1.354 and 2.1.355, its dialog appears only once
- * the hook has exited without a decision, and what a hook that detached (`async`) prints later is ignored. So a subagent's `Bash`
- * request whose terminal is a tmux pane the connector proved (with `terminal_answer` on) and large enough to show the dialog whole
+ * A subagent's request (its hook carries an `agent_id`) is the same where its dialog is up while the hook waits, as a workflow
+ * agent's is (measured on 2.1.354 and 2.1.355): the hook is held, and its decision answers both. One the Agent tool started (known
+ * by its `subagents/agent-<id>.meta.json`) is different: its dialog appears only once the hook has exited without a decision, and
+ * what a hook that detached (`async`) prints later is ignored. So such an agent's `Bash` request whose terminal is a tmux pane the connector proved (with `terminal_answer` on) and large enough to show the dialog whole
  * (a cut one cannot be matched, so a key would never be pressed) is *released*: the card goes out, offering
  * only *Yes* and *No*, and the hook is answered at once with no decision, so the dialog opens in the terminal too. The request stays
  * pending without its hook; the first answer counts, and a card's answer is the one key pressed on that pane (terminal-answer.ts),
- * once the prompt is the one shown there and the input box is empty. Where a subagent's request cannot be released (no tmux pane,
- * the setting off, another tool) the hook is held as for any other, and the request says `terminal_asks: "after_answer"`: the
- * terminal asks only once the card is answered or its time is up. A request a subagent raised names its type (`asked_by`).
+ * once the prompt is the one shown there and the input box is empty. Where it cannot be released (no tmux pane, the setting off,
+ * another tool, a pane too small for the dialog, or the same command of another subagent still open on that pane, which a key could
+ * not tell apart) the hook is held, and the request says `terminal_asks: "after_answer"`: the terminal asks only once the card is
+ * answered or its time is up (why is in the audit log, `approval_held`). A request a subagent raised names its type (`asked_by`).
+ *
+ * In bypass mode a subagent's request does not get here: the hook refuses it itself (approval-skip.ts, `refusedAtOnce`) and only
+ * says so, for the audit ({@link ApprovalBroker.refused}). A question to a person is not one of those.
  *
  * An answer given at the terminal is also seen on its screen. While a `Bash` request of Claude Code's with a known pane is pending,
  * the pane is read every 2 s: once its prompt has been seen there and then two reads at least a second apart show the input box and
@@ -31,7 +36,11 @@
  *
  * Claude Code also ends a request by itself: a safety-check dialog that nobody answers is denied after two minutes (measured on
  * 2.1.354 and 2.1.355 for a workflow's agent, seen for a main conversation), with no `PermissionDenied` and no `PostToolUseFailure`. The `PostToolBatch` that
- * follows carries the denial as the call's result, and the request is over as `timeout`.
+ * follows carries the denial as the call's result, and the request is over as `timeout`. That event waits for the whole batch,
+ * and the agent's transcript has each call's result as soon as it ends: while a request is pending, or was allowed on its card and
+ * has no result yet, what was appended to that transcript is read every 10 s (transcript-calls.ts), and the call's result there
+ * ends the request as the event for it would. It is read at once when a card is allowed: a call the person had refused at the
+ * terminal by then is said not to have been applied.
  *
  * Claude Code does not tell a waiting hook that the terminal answered first (it lets it run on, and ignores what it prints
  * later); it stops it (SIGTERM) when the answer interrupts the turn, and when the hook's own `timeout` is up, which leaves the dialog
@@ -69,7 +78,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { autoDeniedCalls, neverAsksIn } from "./approval-skip.js";
+import { autoDeniedCalls, neverAsksIn, SAFETY_DENIAL_RE } from "./approval-skip.js";
 import {
   CURSOR_HOLD_DEFAULT_S, CURSOR_HOLD_MAX_S, CURSOR_HOLD_MIN_S, type CursorDecision, type CursorRules, cursorWouldAsk, loadCursorRules, mapCursorRequest,
   parseCursorEvent,
@@ -81,6 +90,7 @@ import { redactDeep, redactText } from "./redact.js";
 import { EDIT_TOOLS, oneLine, toolTitle } from "./tool-title.js";
 import { type AnswerJob, type AnswerResult, parsePrompt, promptIs, type PromptRequest, type ScreenAnswer, WAIT_TIMING } from "./terminal-answer.js";
 import { bashDialogFits, idleScreen, type PaneRef, type TmuxRunner } from "./terminal-input.js";
+import { agentTranscript, canon, TranscriptCalls, type ToolResult } from "./transcript-calls.js";
 import { turnOrigin, type TurnOrigin } from "./turn-origin.js";
 
 export { toolTitle };
@@ -128,6 +138,15 @@ export interface PermissionEvent {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/**
+ * Whether the asking subagent is one the Agent tool started, which shows no dialog while its hook waits: Claude Code keeps its
+ * record directly under the conversation's `subagents` directory, a workflow agent's one level further (measured on 2.1.354 and
+ * 2.1.355). False when that cannot be seen.
+ */
+function agentToolAgent(e: PermissionEvent): boolean {
+  if (!e.transcript_path?.endsWith(".jsonl") || !e.agent_id || !/^[A-Za-z0-9_-]{1,128}$/.test(e.agent_id)) return false;
+  return fs.existsSync(path.join(e.transcript_path.slice(0, -".jsonl".length), "subagents", `agent-${e.agent_id}.meta.json`));
+}
 /** The end of `s`, at most `max` characters (where an answer sums up), marked as cut when it is. */
 const cutEnd = (s: string, max: number): string => (s.length > max ? `…${s.slice(-(max - 1))}` : s);
 
@@ -150,6 +169,14 @@ export const PANE_WATCH_MS = 2_000;
  */
 export const PANE_WATCH_FAST_MS = 300;
 export const PANE_WATCH_FAST_FOR_MS = 10_000;
+/** How often the transcripts of the agents with a request open are read for its call's result: they may be on a network file system. */
+export const TRANSCRIPT_WATCH_MS = 10_000;
+/** How long after a request a call written to the transcript can still be the one that asked. */
+const CALL_WRITTEN_SLACK_MS = 5_000;
+/** How long before a request its call can have been written: it may wait behind the other calls of its batch. */
+const CALL_WRITTEN_BEFORE_MS = 60 * 60_000;
+/** How many requests' calls, and ids of calls that ended one, are remembered. */
+const CALLS_MAX = 512;
 /** The longest option name the wire carries whole (`OfferedOption.name`). */
 export const OPTION_NAME_MAX = 200;
 export const TOO_LONG_NOTE = "Too long to show in full here: it can only be turned down from the phone; approve it at the terminal.";
@@ -414,8 +441,8 @@ export interface BrokerDeps {
     answer(job: AnswerJob): Promise<AnswerResult>;
   };
   /**
-   * The cards of released requests, kept on disk while they are out: no hook waits for them, so a connector that ends without
-   * settling them leaves them to its next run to close (session-store.ts `takePending`).
+   * The cards that are out, kept on disk until they are answered or withdrawn: a connector that ends without doing either (it was
+   * killed) leaves them to its next run to close (session-store.ts `takePending`). Only the session's and the card's ids.
    */
   remember?: {
     /** Settles once the record is on disk: the card is not sent before that. */
@@ -426,6 +453,8 @@ export interface BrokerDeps {
   watchMs?: number;
   /** How often while a prompt just put out has not been seen yet (default {@link PANE_WATCH_FAST_MS}). */
   watchFastMs?: number;
+  /** How often the transcripts are read (default {@link TRANSCRIPT_WATCH_MS}). */
+  transcriptMs?: number;
 }
 
 /**
@@ -542,10 +571,32 @@ interface Pending {
   passedSince: number | null;
   /** Its hook was answered with no decision so that the terminal asks too: the hook's going says nothing, and only a key answers it. */
   released: boolean;
+  /** An Agent tool subagent's: no dialog of it is on a screen until its hook is let go. */
+  quiet: boolean;
+  /** Claude Code: its call as the agent's transcript is to show it. */
+  call: Call | null;
   mapping: Mapping;
   cards: Card[];
-  reply: (r: ConnectorReply) => void;
+  /** False when the hook was no longer there to hear it. */
+  reply: (r: ConnectorReply) => boolean;
   timer: NodeJS.Timeout;
+}
+
+/** Whether no dialog of a request can be on a screen: an Agent tool subagent's, its hook not released. */
+const unseen = (p: { quiet: boolean; released: boolean }): boolean => p.quiet && !p.released;
+
+/** One request's call, kept in the order asked: the transcript's call of the same agent, name and input that is this one (`use`). */
+interface Call {
+  ref: string;
+  agentId: string | null;
+  tool: string;
+  input: string;
+  /** The conversation's transcript, and the config directory it must lie in. */
+  transcript: string;
+  configDir: string;
+  /** The wall clock, which the transcript's entries are stamped with. */
+  askedWall: number;
+  use: string | null;
 }
 
 /** A released request whose card was answered and whose key is still to be pressed: its events still end it. */
@@ -558,15 +609,20 @@ interface Waiting {
   tool: string;
   input: string;
   askedAt: number;
+  call: Call | null;
   ended: boolean;
   /** Whether Claude Code denied the call by itself meanwhile: whatever became of the key, the answer did not decide it. */
   denied: boolean;
   /** Whether the person was told that the answer waits. */
   told: boolean;
+  /** When an *allow* was given (the wall clock, as the transcript's); null for a *deny*. */
+  allowedWall: number | null;
+  /** Whether the person had refused the call at the terminal before the card allowed it. */
+  refused: boolean;
 }
 
 /** A request allowed on its card, whose call has no result yet. */
-interface Given { ref: string; sessionId: string; actionId: string; agentId: string | null; tool: string; input: string; askedAt: number }
+interface Given { ref: string; sessionId: string; actionId: string; agentId: string | null; tool: string; input: string; askedAt: number; call: Call | null; allowedWall: number }
 const GIVEN_MAX = 256;
 
 /** A released request's card: *Yes* and *No* only, as a key can give them (no rule for the session, no stop). */
@@ -574,9 +630,6 @@ const releasedCards = (m: Mapping): Mapping => ({
   cards: m.cards.map((c) => ({ ...c, options: c.options.filter((o) => o.optionId === "allow" || o.optionId === "deny") })),
   decide: (chosen) => m.decide(chosen),
 });
-
-/** Canonical JSON, to tell whether a later event is about the same call. */
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (isObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
 
 /** The tools whose input Claude Code changes between the request and the result (answers added, plan injected): matched by name. */
 const MATCH_BY_NAME = new Set(["AskUserQuestion", "ExitPlanMode"]);
@@ -609,7 +662,7 @@ export class ApprovalBroker {
    * Bash requests of Claude Code's whose card is not out yet (Claw is opening the session): their prompt can be the one on the screen,
    * so they count with the pending ones when a prompt is matched to the request that was answered.
    */
-  private readonly inFlight = new Set<{ ref: string; req: PromptRequest; spot: Spot }>();
+  private readonly inFlight = new Set<{ ref: string; req: PromptRequest; spot: Spot; quiet: boolean }>();
   /**
    * Bash requests whose card was answered and whose screen is still being answered (terminal-answer.ts): no longer pending, but their
    * prompt may still be on the screen, and another answer waiting its turn must not take that prompt for its own.
@@ -631,6 +684,15 @@ export class ApprovalBroker {
    * denial is then said, for a hook that was held as well as for a released one.
    */
   private readonly given = new Set<Given>();
+  /** The calls of the requests asked, ended or not, oldest first: the order tells the same call asked twice apart. */
+  private readonly calls: Call[] = [];
+  /** The ids of the calls whose result has ended a request, whichever of the transcript and the hook's event said it first. */
+  private readonly consumed = new Set<string>();
+  private readonly transcripts = new Map<string, TranscriptCalls>();
+  private transcriptWatcher: NodeJS.Timeout | null = null;
+  /** The look at the transcripts under way or done last, and the one to follow it (one at most: it sees all asked about by then). */
+  private lastLook: Promise<void> = Promise.resolve();
+  private nextLook: Promise<void> | null = null;
   private watcher: NodeJS.Timeout | null = null;
   private looking = false;
   /** Until when (the connector's clock) a prompt not yet seen is looked for often. */
@@ -706,7 +768,17 @@ export class ApprovalBroker {
     const screen = agent === "claude" && e.tool_name === "Bash"
       ? { req: { tool: "Bash", input: e.tool_input, agentType: agentId ? (e.agent_type ?? null) : null, sub: agentId !== null }, pane: lookup, spot } : null;
     const askedBy = agentId && e.agent_type ? oneLine(redactText(e.agent_type).text, ASKED_BY_MAX) : "";
-    return this.put({ agent, configDir, ref: e.session_id, cwd: e.cwd, tool: e.tool_name, input: canon(e.tool_input), toolUseId: null, agentId, askedBy, screen, mapping, askedAt, waitMs: this.d.ttlMs }, once, () => done);
+    const quiet = agentId !== null && agentToolAgent(e);
+    const call: Call | null = agent === "claude" && e.transcript_path && path.isAbsolute(e.transcript_path) && e.transcript_path.endsWith(".jsonl")
+      ? { ref: e.session_id, agentId, tool: e.tool_name, input: canon(e.tool_input), transcript: e.transcript_path, configDir, askedWall: Date.now(), use: null } : null;
+    if (call && this.calls.push(call) > CALLS_MAX) this.calls.shift();
+    return this.put({ agent, configDir, ref: e.session_id, cwd: e.cwd, tool: e.tool_name, input: canon(e.tool_input), toolUseId: null, agentId, quiet, call, askedBy, screen, mapping, askedAt, waitMs: this.d.ttlMs }, once, () => done);
+  }
+
+  /** The hook refused a subagent's request itself (approval-skip.ts): recorded, to be counted. */
+  refused(raw: Record<string, unknown>): void {
+    const text = (v: unknown) => (typeof v === "string" ? oneLine(v, 128) : undefined);
+    this.d.audit("approval_refused_subagent", { ref: text(raw.session_id), tool: text(raw.tool_name), agent_id: text(raw.agent_id), agent_type: text(raw.agent_type) });
   }
 
   /**
@@ -728,24 +800,24 @@ export class ApprovalBroker {
     const waitMs = holdMs >= CURSOR_HOLD_MIN_S * 1000 && holdMs <= CURSOR_HOLD_MAX_S * 1000
       ? Math.min(Math.round(holdMs), this.d.ttlMs)
       : Math.min(CURSOR_HOLD_DEFAULT_S * 1000, this.d.ttlMs);
-    return this.put({ agent: "cursor", configDir, ref: e.ref, cwd: e.cwd, tool, input, toolUseId: e.toolUseId, agentId: null, askedBy: "", screen: null, mapping, askedAt, waitMs }, once, () => done);
+    return this.put({ agent: "cursor", configDir, ref: e.ref, cwd: e.cwd, tool, input, toolUseId: e.toolUseId, agentId: null, quiet: false, call: null, askedBy: "", screen: null, mapping, askedAt, waitMs }, once, () => done);
   }
 
   /** Open (or find) the conversation's Claw session, put the request's cards on it and wait for them to be settled. */
   private async put(
-    q: { agent: HookAgent; configDir: string; ref: string; cwd: string; tool: string; input: string; toolUseId: string | null; agentId: string | null; askedBy: string; screen: { req: PromptRequest; pane: AnswerJob["pane"] | null; spot: Spot } | null; mapping: Mapping; askedAt: number; waitMs: number },
+    q: { agent: HookAgent; configDir: string; ref: string; cwd: string; tool: string; input: string; toolUseId: string | null; agentId: string | null; quiet: boolean; call: Call | null; askedBy: string; screen: { req: PromptRequest; pane: AnswerJob["pane"] | null; spot: Spot } | null; mapping: Mapping; askedAt: number; waitMs: number },
     once: (r: ConnectorReply) => boolean, isDone: () => boolean,
   ): Promise<() => void> {
     // The conversation is at work again (a background task woke it): an end said before is not the end any more.
     this.dropEnding(q.ref, "asked");
     const title = oneLine(path.basename(q.cwd), 80) || q.cwd;
     // (its prompt may be on the screen while Claw opens the session: it is counted from now until its card is pending)
-    const flight = q.screen ? { ref: q.ref, req: q.screen.req, spot: q.screen.spot } : null;
+    const flight = q.screen ? { ref: q.ref, req: q.screen.req, spot: q.screen.spot, quiet: q.quiet } : null;
     if (flight) this.inFlight.add(flight);
     const opened = await this.d.openSession({ agent: q.agent, configDir: q.configDir, ref: q.ref, cwd: q.cwd, title }).catch((err: unknown) => ({ refused: `open_failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200) }));
-    // (a subagent's pane is waited for, while the request still counts as in flight: it is released only with one that was proved while
-    // its hook was alive)
-    const found = q.agentId !== null && q.screen?.pane && !("refused" in opened) && !isDone() ? await q.screen.pane : null;
+    // (an Agent tool subagent's pane is waited for, while the request still counts as in flight: it is released only with one that was
+    // proved while its hook was alive)
+    const found = q.quiet && q.screen?.pane && !("refused" in opened) && !isDone() ? await q.screen.pane : null;
     // (a dialog its pane cannot show whole could not be answered with a key: that request's hook stays held)
     const fits = found?.ok === true && await this.dialogFits(found.pane, found.tmux, q.screen!.req);
     if (flight) this.inFlight.delete(flight);
@@ -757,8 +829,11 @@ export class ApprovalBroker {
     if (isDone()) return () => {};
     const sid = opened.sessionId;
     this.started(sid, q.ref, title, q.agent, q.cwd);
-    // A subagent's Bash request with a proven pane: the terminal is to ask it too, which it does only once the hook has exited.
-    const release = q.agentId !== null && fits;
+    // An Agent tool subagent's Bash request with a proven pane: the terminal is to ask it too, which it does only once the hook has
+    // exited. Not while another's dialog that reads the same may be on that screen. (No `await` from here until `released` is set:
+    // two such requests never both find the way free.)
+    const twin = fits && found?.ok === true && this.twinOn(paneKey(found.pane), q.screen!.req);
+    const release = q.quiet && fits && !twin;
     const mapping = release ? releasedCards(q.mapping) : q.mapping;
     const p: Pending = {
       id: randomUUID(), ref: q.ref, sessionId: sid, tool: q.tool, input: q.input, toolUseId: q.toolUseId, askedAt: q.askedAt, waitMs: q.waitMs, agentId: q.agentId, mapping,
@@ -772,6 +847,8 @@ export class ApprovalBroker {
       queued: null,
       passedSince: null,
       released: false,
+      quiet: q.quiet,
+      call: q.call,
       cards: mapping.cards.map((spec) => ({ actionId: randomUUID(), spec, chosen: null })),
       reply: once,
       // (the time counts from the hook's ask, not from here: Claw may have taken a while to open the session, and the hook's own clock
@@ -783,8 +860,8 @@ export class ApprovalBroker {
     if (!found) void q.screen?.pane?.then((r) => { if (r.ok) { p.found = { pane: r.pane, tmux: r.tmux }; this.watch(); } });
     for (const c of p.cards) {
       this.byAction.set(c.actionId, p);
-      // (a released card has no hook: it is on disk before it is sent, so that a run that ends can never leave it answerable)
-      const recorded = release ? this.d.remember?.add(sid, c.actionId) : undefined;
+      // (on disk before it is sent, so that a run that ends can never leave it answerable)
+      const recorded = this.d.remember?.add(sid, c.actionId);
       this.d.emit(sid, "permissionRequest", {
         actionId: c.actionId, tool: c.spec.tool, kind: c.spec.kind, input: c.spec.input, toolCallId: null, options: c.spec.options,
         timeout_ms: q.waitMs, origin: "terminal_hook", cwd: q.cwd,
@@ -792,8 +869,8 @@ export class ApprovalBroker {
         ...(q.agent === "cursor" ? { terminal_asks: "after_card" } : {}),
         // Codex shows its own prompt once the owner types at the terminal (approval-hook.ts), not as soon as it asks.
         ...(q.agent === "codex" ? { terminal_asks: "on_input" } : {}),
-        // Claude Code shows a subagent's dialog only once its hook has exited: a hook held for it keeps the terminal waiting.
-        ...(q.agent === "claude" && q.agentId !== null && !release ? { terminal_asks: "after_answer" } : {}),
+        // Claude Code shows an Agent tool subagent's dialog only once its hook has exited: a hook held for it keeps the terminal waiting.
+        ...(q.quiet && !release ? { terminal_asks: "after_answer" } : {}),
         ...(q.askedBy ? { asked_by: q.askedBy } : {}),
         ...(c.spec.questionCount ? { question_index: c.spec.questionIndex, question_count: c.spec.questionCount } : {}),
       }, recorded || undefined);
@@ -807,8 +884,12 @@ export class ApprovalBroker {
         // (the hook had gone before it could be told: nothing opened the dialog, and the card ends as any whose hook went)
         this.hookGone(p);
       }
+    } else if (q.quiet) {
+      const why = !q.screen ? "tool" : !this.d.screenAnswer ? "setting" : !found?.ok ? "no_pane" : twin ? "same_command" : "pane_too_small";
+      this.d.audit("approval_held", { session_id: sid, ref: q.ref, why, actions: p.cards.map((c) => c.actionId) });
     }
     if (p.found) this.watch();
+    if (p.call) this.watchTranscripts();
     // The hook went away: stopped by Claude Code (or Codex), or given back to the terminal. A released one was let go by us.
     return () => { if (!p.released) this.hookGone(p); };
   }
@@ -819,6 +900,104 @@ export class ApprovalBroker {
     try { out = await tmux.run(["display-message", "-p", "-t", pane.pane, "#{pane_width} #{pane_height}"]); } catch { return false; }
     const [columns, rows] = out.trim().split(" ").map(Number);
     return Number.isInteger(columns) && Number.isInteger(rows) && bashDialogFits({ columns: columns!, rows: rows! }, req.input, req.agentType);
+  }
+
+  /** Whether a request for the same command as `req`, asked by a subagent too, may have its dialog on that pane now. */
+  private twinOn(key: string, req: PromptRequest): boolean {
+    const command = (r: PromptRequest) => String(r.input.command ?? "").replace(/\s+/g, "");
+    const same = (o: { req: PromptRequest; spot: Spot }) => sameSpot(o.spot, key) && o.req.sub === req.sub && command(o.req) === command(req);
+    return [...this.pending.values()].some((o) => !unseen(o) && o.promptReq !== null && same({ req: o.promptReq, spot: o.spot }))
+      || [...this.inFlight].some((o) => !o.quiet && same(o)) || [...this.answering].some(same) || [...this.lingering].some(same);
+  }
+
+  /** Read the transcripts of the open requests' agents every so often, while there are any. */
+  private watchTranscripts(): void {
+    if (this.transcriptWatcher) return;
+    this.transcriptWatcher = setInterval(() => { void this.lookAtTranscripts(); }, this.d.transcriptMs ?? TRANSCRIPT_WATCH_MS);
+    this.transcriptWatcher.unref?.();
+  }
+
+  private unwatchTranscripts(): void {
+    if (this.transcriptWatcher) clearInterval(this.transcriptWatcher);
+    this.transcriptWatcher = null;
+    this.transcripts.clear();
+  }
+
+  /** The requests that have no result for their call yet: pending, or their card answered. */
+  private openCalls(): Call[] {
+    return [...this.pending.values(), ...[...this.waiting].filter((w) => !w.ended), ...this.given].flatMap((x) => (x.call ? [x.call] : []));
+  }
+
+  /**
+   * One look for calls that are over: what was appended to each agent's transcript is read, each request is told which of its calls
+   * is its own (the same call asked twice, in the order asked), and one whose call has its result ends as the event for it would end
+   * it: `timeout` when Claude Code denied it by itself, `terminal` when it ran, and otherwise no longer waiting.
+   */
+  lookAtTranscripts(): Promise<void> {
+    this.nextLook ??= this.lastLook = this.lastLook.then(() => { this.nextLook = null; return this.readTranscripts(); }).catch(() => {});
+    return this.nextLook;
+  }
+
+  private async readTranscripts(): Promise<void> {
+    const agents = new Map<string, Call>();
+    for (const c of this.openCalls()) agents.set(`${c.transcript}\u0000${c.agentId ?? ""}`, c);
+    if (!agents.size) { this.unwatchTranscripts(); return; }
+    for (const [agent, c] of agents) {
+      const file = await agentTranscript(c.transcript, c.agentId);
+      if (!file) continue;
+      const t = this.transcripts.get(agent) ?? new TranscriptCalls();
+      this.transcripts.set(agent, t);
+      await t.read(file, path.join(c.configDir, "projects"));
+      this.endByTranscript(t, this.calls.filter((o) => o.transcript === c.transcript && o.agentId === c.agentId));
+    }
+  }
+
+  private endByTranscript(t: TranscriptCalls, asked: Call[]): void {
+    const taken = new Set(asked.flatMap((c) => (c.use ? [c.use] : [])));
+    for (const c of asked) {
+      if (c.use) continue;
+      // Its call: of the same name and input, no other request's, written by the time it asked and not over before. The one written
+      // closest to that time (an old one may have been left with no result by a crash), the first of those written together.
+      const could = t.uses.filter((u) => u.name === c.tool && !taken.has(u.id) && !this.consumed.has(u.id)
+        && u.at <= c.askedWall + CALL_WRITTEN_SLACK_MS && u.at >= c.askedWall - CALL_WRITTEN_BEFORE_MS
+        && (MATCH_BY_NAME.has(u.name) || u.input === c.input) && !((t.results.get(u.id)?.at ?? Infinity) < c.askedWall));
+      const latest = Math.max(...could.map((u) => u.at));
+      const use = could.find((u) => u.at >= latest - CALL_WRITTEN_SLACK_MS);
+      if (!use) continue;
+      c.use = use.id;
+      taken.add(use.id);
+    }
+    for (const c of asked) {
+      const result = c.use ? t.results.get(c.use) : undefined;
+      if (result && !this.consumed.has(c.use!)) this.endCall(c, result);
+    }
+  }
+
+  private endCall(c: Call, result: ToolResult): void {
+    const denied = SAFETY_DENIAL_RE.test(result.text);
+    const p = [...this.pending.values()].find((o) => o.call === c);
+    const answered = [...[...this.waiting].filter((w) => !w.ended), ...this.given].find((o) => o.call === c);
+    if (!p && !answered) return;
+    this.consume(c.use!);
+    if (p) this.settle(p, null, denied ? "timeout" : result.failed ? SETTLED_MOVED_ON : "terminal", false, denied ? "auto_denied" : "transcript");
+    else if (denied) this.deniedAfterAnswer(answered!);
+    // (refused before the card allowed it: a later refusal of that kind is a call stopped while it ran)
+    else if (result.failed && result.rejected && answered!.allowedWall !== null && result.at < answered!.allowedWall) this.refusedBeforeAnswer(answered!);
+    else this.answeredOver(answered!);
+    // (a dialog of this call that was left on a screen is gone with it)
+    this.forgetLingering((l) => l.ref === c.ref && l.agentId === c.agentId && l.tool === c.tool && l.input === c.input, true);
+  }
+
+  private consume(use: string): void {
+    this.consumed.add(use);
+    if (this.consumed.size > CALLS_MAX) this.consumed.delete(this.consumed.values().next().value!);
+  }
+
+  /** A hook's event for call `use` ended this request: the transcript's result for that call is not another's. */
+  private endedBy(x: { call: Call | null }, use: string | null): void {
+    if (!use) return;
+    if (x.call) x.call.use = use;
+    this.consume(use);
   }
 
   /** Read the panes of the pending requests every so often, while there are any: often for a prompt just put out. */
@@ -858,7 +1037,7 @@ export class ApprovalBroker {
     try {
       const panes = new Map<string, Pending[]>();
       for (const p of this.pending.values()) {
-        if (!p.found || !p.promptReq) continue;
+        if (!p.found || !p.promptReq || unseen(p)) continue;
         const key = paneKey(p.found.pane);
         panes.set(key, [...(panes.get(key) ?? []), p]);
       }
@@ -937,16 +1116,22 @@ export class ApprovalBroker {
     card.chosen = optionId;
     this.byAction.delete(actionId);
     this.d.emit(p.sessionId, "permission_resolved", { actionId, optionId, by: by ?? "phone" });
+    this.d.remember?.remove(p.sessionId, actionId);
     this.d.audit("permission_resolved", { session_id: p.sessionId, action_id: actionId, option_id: optionId, by: by ?? "phone" });
     // A question asked as several cards is answered once all of them are.
     if (p.cards.some((c) => c.chosen === null)) return true;
     const decision = p.mapping.decide(p.cards.map((c) => c.chosen!));
+    // An Agent tool subagent's request still held has no dialog: one that reads like it is another's.
+    const dialogless = unseen(p);
     this.settle(p, decision, "phone");
-    if (p.cards.length === 1 && (optionId === "allow" || optionId === "allow-session")) {
-      this.given.add({ ref: p.ref, sessionId: p.sessionId, actionId, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt });
+    const allowed = p.cards.length === 1 && (optionId === "allow" || optionId === "allow-session");
+    if (allowed) {
+      this.given.add({ ref: p.ref, sessionId: p.sessionId, actionId, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt, call: p.call, allowedWall: Date.now() });
       if (this.given.size > GIVEN_MAX) this.given.delete(this.given.values().next().value!);
     }
-    this.answerScreen(p, optionId);
+    if (!dialogless) this.answerScreen(p, optionId);
+    // (refused at the terminal before this tap: the record says so already, and the agent's end may forget the request within seconds)
+    if (allowed && p.call) void this.lookAtTranscripts();
     return true;
   }
 
@@ -963,7 +1148,7 @@ export class ApprovalBroker {
     const { promptReq: req, pane } = p;
     const actionId = p.cards[0]!.actionId;
     const held: Waiting | null = p.released
-      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt, ended: false, denied: false, told: false }
+      ? { ref: p.ref, sessionId: p.sessionId, actionId, answer, agentId: p.agentId, tool: p.tool, input: p.input, askedAt: p.askedAt, call: p.call, ended: false, denied: false, told: false, allowedWall: answer === "allow" ? Date.now() : null, refused: false }
       : null;
     if (held) this.waiting.add(held);
     const wait: AnswerJob["wait"] = held ? {
@@ -980,8 +1165,8 @@ export class ApprovalBroker {
     const others = (at: PaneRef) => {
       const key = paneKey(at);
       return [
-        ...[...this.pending.values()].filter((o) => o !== p && o.promptReq !== null && sameSpot(o.spot, key)).map((o) => o.promptReq!),
-        ...[...this.inFlight].filter((o) => sameSpot(o.spot, key)).map((o) => o.req),
+        ...[...this.pending.values()].filter((o) => o !== p && o.promptReq !== null && !unseen(o) && sameSpot(o.spot, key)).map((o) => o.promptReq!),
+        ...[...this.inFlight].filter((o) => !o.quiet && sameSpot(o.spot, key)).map((o) => o.req),
         ...[...this.answering].filter((o) => o !== mine && sameSpot(o.spot, key)).map((o) => o.req),
         ...[...this.lingering].filter((o) => sameSpot(o.spot, key)).map((o) => o.req),
       ];
@@ -993,6 +1178,9 @@ export class ApprovalBroker {
     // prompt that cannot be told from this one's is found among the others)
     const changed = (pane: PaneRef) => (!held && this.askedSince(at, paneKey(pane))) || this.lastOn(paneKey(pane))?.ref !== p.ref;
     void screen.answer({ requestId: p.id, actionId, req, answer, others, changed, pane, ...(wait ? { wait } : {}) }).then((r) => {
+      // A subagent's hook that was held has given Claude Code the decision, and its dialog is gone: one that reads the same, of a
+      // request still open, is that one's, and nothing is to be said of this answer.
+      if (!held && p.agentId !== null && r.result === "unsure" && r.why === "ambiguous") return;
       // A read of that pane that shows no dialog at all: no dropped request has its prompt there any more.
       if (r.result === "cleared") void pane.then((f) => { if (f.ok) this.forgetLingering((l) => l.spot.key === paneKey(f.pane)); });
       // An answer that left its prompt on the screen (not matched for sure, or pressed and still there, or a key that could not be sent): that
@@ -1005,12 +1193,14 @@ export class ApprovalBroker {
       // One that Claude Code denied by itself before the key was in is said even when no wait was: the card shows the answer that was
       // given, and an *allow* on it would be read as the call having run. (A *deny* came to the same.)
       const denied = !!held?.denied && (answer === "allow" || held.told);
-      const dropped = (denied || (!!held?.told && (r.result === "ended" || r.result === "cleared"))) && this.owned.has(p.sessionId);
+      const dropped = (denied || !!held?.refused || (!!held?.told && (r.result === "ended" || r.result === "cleared"))) && this.owned.has(p.sessionId);
       if (!dropped && r.result !== "answered" && r.result !== "still_showing" && r.result !== "unsure" && r.result !== "send_failed" && r.result !== "not_applied") return;
       this.d.emit(p.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, {
         actionId, answer, result: dropped ? "not_applied" : r.result,
-        ...(denied ? { why: "auto_denied" } : { ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}) }),
+        ...(denied ? { why: "auto_denied" } : held?.refused ? {} : { ...("label" in r ? { option: r.label } : {}), ...("why" in r ? { why: r.why } : {}) }),
       });
+      // (said once: the record's result, read later, has nothing to add)
+      if (dropped) this.forgetGiven((g) => g.actionId === actionId);
     }, (err: unknown) => {
       this.d.audit("terminal_answer_error", { request: p.id, action_id: actionId, error: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
     }).finally(() => { this.answering.delete(mine); if (held) this.waiting.delete(held); });
@@ -1087,14 +1277,19 @@ export class ApprovalBroker {
       const tool = typeof raw.tool_name === "string" ? raw.tool_name : "";
       if (tool === "TaskStop" && event === "PostToolUse") this.agentStopped(ref, mine, raw.tool_input, raw.tool_response);
       const input = canon(raw.tool_input);
-      const hit = own.find((p) => p.tool === tool && p.input === input) ?? (MATCH_BY_NAME.has(tool) ? own.find((p) => p.tool === tool) : undefined);
+      const use = typeof raw.tool_use_id === "string" ? raw.tool_use_id : null;
+      // (the transcript said it first: it is over, and is no other request's)
+      if (use && this.consumed.has(use)) return;
+      const bound = use ? own.find((p) => p.call?.use === use) : undefined;
+      const boundAnswered = use ? [...[...this.waiting].filter((w) => !w.ended), ...this.given].find((x) => x.call?.use === use) : undefined;
+      const hit = bound ?? (boundAnswered ? undefined : own.find((p) => p.tool === tool && p.input === input) ?? (MATCH_BY_NAME.has(tool) ? own.find((p) => p.tool === tool) : undefined));
       // The call ran: someone allowed it at the terminal. A call's failure or refusal does not show that anyone answered (it may have been allowed
       // there and failed after, or failed or been refused by a rule or the auto mode classifier without anyone being asked, and the event does not
       // tell which), so only its success is told as an answer: the card says no more than that it no longer waits.
       // (of the same call asked twice, the one asked first has its result first, whether its card still waits or was answered)
-      const answered = this.firstAnswered((x) => x.ref === ref && x.agentId === who && x.tool === tool && (x.input === input || MATCH_BY_NAME.has(tool)));
-      if (hit && !(answered && answered.askedAt <= hit.askedAt)) this.settle(hit, null, event === "PostToolUse" ? "terminal" : SETTLED_MOVED_ON);
-      else if (answered) this.answeredOver(answered);
+      const answered = bound ? undefined : boundAnswered ?? this.firstAnswered((x) => x.ref === ref && x.agentId === who && x.tool === tool && (x.input === input || MATCH_BY_NAME.has(tool)));
+      if (hit && !(answered && answered.askedAt <= hit.askedAt)) { this.endedBy(hit, use); this.settle(hit, null, event === "PostToolUse" ? "terminal" : SETTLED_MOVED_ON); }
+      else if (answered) { this.endedBy(answered, use); this.answeredOver(answered); }
       // (a call's result, when no pending request is its: that of one dropped earlier, whose prompt is gone with it)
       else this.forgetLingering((l) => l.ref === ref && l.agentId === who && l.tool === tool && l.input === input, true);
     } else if (event === "PostToolBatch") {
@@ -1105,10 +1300,14 @@ export class ApprovalBroker {
         const input = canon(c.tool_input);
         const same = (x: { ref: string; agentId: string | null; tool: string; input: string }) =>
           x.ref === ref && x.agentId === who && x.tool === c.tool_name && x.input === input;
-        const p = own.find((x) => this.pending.has(x.id) && same(x));
-        const answered = this.firstAnswered(same);
-        if (p && !(answered && answered.askedAt <= p.askedAt)) this.settle(p, null, "timeout", false, "auto_denied");
-        else if (answered) this.deniedAfterAnswer(answered);
+        const use = c.tool_use_id ?? null;
+        if (use && this.consumed.has(use)) continue;
+        const bound = use ? own.find((x) => this.pending.has(x.id) && x.call?.use === use) : undefined;
+        const boundAnswered = use ? [...[...this.waiting].filter((w) => !w.ended), ...this.given].find((x) => x.call?.use === use) : undefined;
+        const p = bound ?? (boundAnswered ? undefined : own.find((x) => this.pending.has(x.id) && same(x)));
+        const answered = bound ? undefined : boundAnswered ?? this.firstAnswered(same);
+        if (p && !(answered && answered.askedAt <= p.askedAt)) { this.endedBy(p, use); this.settle(p, null, "timeout", false, "auto_denied"); }
+        else if (answered) { this.endedBy(answered, use); this.deniedAfterAnswer(answered); }
         this.forgetLingering(same, true);
       }
     } else if (event === "UserPromptSubmit" || event === "Stop" || event === "StopFailure") {
@@ -1346,6 +1545,13 @@ export class ApprovalBroker {
     if (this.owned.has(x.sessionId)) this.d.emit(x.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: x.actionId, answer: "allow", result: "not_applied", why: "auto_denied" });
   }
 
+  /** A call allowed on its card that the person had already refused at the terminal: the *allow* did nothing. */
+  private refusedBeforeAnswer(x: Waiting | Given): void {
+    this.answeredOver(x);
+    if ("ended" in x) { x.refused = true; return; }
+    if (this.owned.has(x.sessionId)) this.d.emit(x.sessionId, REMOTE_EVENT_TERMINAL_PROMPT, { actionId: x.actionId, answer: "allow", result: "not_applied" });
+  }
+
   /** Forget requests allowed on their card: the call has a result, or its agent went on (one match only when `once`). */
   private forgetGiven(over: (g: Given) => boolean, once = false): void {
     for (const g of [...this.given]) if (over(g)) { this.given.delete(g); if (once) return; }
@@ -1374,6 +1580,8 @@ export class ApprovalBroker {
     }
     this.waiting.clear();
     this.given.clear();
+    this.calls.length = 0;
+    this.unwatchTranscripts();
     this.unwatch();
     for (const e of this.endings.values()) { clearTimeout(e.timer); e.gone = { stopped: true }; }
     for (const e of this.opening) e.gone = { stopped: true };
@@ -1389,7 +1597,7 @@ export class ApprovalBroker {
     // (the prompt behind this one, if any, is drawn now)
     this.fastUntil = this.now() + PANE_WATCH_FAST_FOR_MS;
     if (lingers) this.linger(p);
-    if (p.released) for (const c of p.cards) this.d.remember?.remove(p.sessionId, c.actionId);
+    for (const c of p.cards) this.d.remember?.remove(p.sessionId, c.actionId);
     for (const c of p.cards) {
       if (c.chosen !== null) continue;
       this.byAction.delete(c.actionId);
@@ -1437,6 +1645,7 @@ export async function serveApprovals(stateDir: string, broker: ApprovalBroker, c
         sock.end();
         return;
       }
+      if (msg.type === "refused") { broker.refused(event); sock.end(); return; }
       if (msg.type !== "ask") { sock.destroy(); return; }
       const onReply = (r: ConnectorReply) => {
         gone = null;

@@ -268,6 +268,14 @@ type SidecarRunner interface {
 	RunsSidecars() bool
 }
 
+// DeadlineCapper shortens the timeout of the Workload of a sandbox so that it
+// ends at until at the latest, and returns the deadline the Workload then has. A
+// Workload that ends earlier keeps its timeout, also one that is changed at the
+// same moment.
+type DeadlineCapper interface {
+	CapDeadline(ctx context.Context, sandboxID string, until time.Time) (time.Time, error)
+}
+
 // TimeoutRunner updates the stored lifetime of a sandbox.
 type TimeoutRunner interface {
 	SetTimeout(ctx context.Context, sandboxID string, timeout time.Duration) error

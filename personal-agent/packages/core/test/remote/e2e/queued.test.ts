@@ -140,7 +140,7 @@ test("past what the machine queues a message is not sent, and the person is told
       await w.until(() => w.last() === en.queuedBehind({ n: i }));
     }
     await w.send("one too many");
-    await w.until(() => w.last() === en.queueFull({ n: QUEUED_PROMPTS_MAX }));
+    await w.until(() => w.last() === en.queueFull({ n: QUEUED_PROMPTS_MAX, typed: false }));
     assert.equal(w.server.commandsOf("prompt").length, 1 + QUEUED_PROMPTS_MAX);
     await w.send("/stop");
     await w.idle();

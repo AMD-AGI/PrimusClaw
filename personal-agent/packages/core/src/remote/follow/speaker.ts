@@ -65,6 +65,8 @@ export interface SpeakerDeps {
     to: Conversation,
   ): Promise<void>;
   lang(): Lang;
+  /** The chat's messages are typed into a terminal. */
+  typed(): boolean;
   /** The chat is the agent's window itself (`direct-chat`): what the agent says is signed with its head. */
   direct(): boolean;
   /** The bot's name in this deployment, for the way back to it under what the agent said. */
@@ -376,7 +378,14 @@ export class BurstSpeaker {
     const to = this.reachable(false);
     const state = this.deps.remoteState.attachedRemote(this.chatKey);
     if (to === null || state === null) return;
-    const line = recoveredLine(state.agentLabel, state.host, this.langOr("en"), interrupted, continuing);
+    const line = recoveredLine(
+      state.agentLabel,
+      state.host,
+      this.langOr("en"),
+      interrupted,
+      continuing,
+      this.deps.typed(),
+    );
     await this.tell(to, textMessage(line), "that the remote session is back could not be told");
   }
 

@@ -85,6 +85,17 @@ test("asked for it, the receiver's status word in a small 2xx JSON body comes ba
   }
 });
 
+test("a 410's status word comes back too: a receiver says why there is nowhere to go", async () => {
+  const body = '{"error":"blocked","status":"blocked"}';
+  const srv = await answering(json(410, body), body);
+  try {
+    const answer = await httpTransport({ target: target(srv.port), headers: {}, body: "{}", timeoutMs: 2000, readStatus: true });
+    assert.deepEqual(answer, { code: 410, status: "blocked" });
+  } finally {
+    srv.close();
+  }
+});
+
 test("a body over the cap, one that is not JSON, a word that is not a word, or a non-2xx is read as no status", async () => {
   const big = `{"status":"held","pad":"${"x".repeat(2000)}"}`;
   const cases: Array<[string, string, number]> = [
