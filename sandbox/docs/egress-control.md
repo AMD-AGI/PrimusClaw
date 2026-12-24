@@ -152,7 +152,7 @@ A change applies to sandboxes created afterwards. A running sandbox keeps the eg
 | 404 | `sandbox_not_found` | The sandbox does not exist or belongs to another caller |
 | 409 | `egress_unsupported` | The sandbox has no egress control |
 | 501 | `egress_unavailable` | The control plane has no egress control configured |
-| 503 | `sandbox_unavailable` | The sandbox did not confirm the change. The policy is recorded and applied with the next request to the sandbox. Read the state again or repeat the call. |
+| 503 | `sandbox_unavailable` | The sandbox did not confirm the change after a retry. The policy may already be recorded; read the state with `GET /ext/v1/sandboxes/{id}/network`. |
 
 ## Behavior notes
 

@@ -1012,6 +1012,9 @@ release version, and its `appVersion` stays `latest`.
   (`-sigterm-*.jsonl`) carry `toolStats` in their header, as the other transcripts do: the run's tool calls as of its last
   checkpoint. It is left out when nothing counted them (no checkpoint yet, or a script run). A user's stop of a script run
   that had been resumed leaves it out too, where it reported zeroes.
+- Agent Sandbox: switching a sandbox to `llm-only` no longer returns `503 sandbox_unavailable` when the first
+  confirm hop is cut by the new restriction. The control plane asks envd once more on a new request; if the
+  policy is already applied it answers success. No peer version is needed.
 - Claw: a sandbox template of an app manifest that names no `fromImage` gets the run's image. Claw wrote the
   inherited image as `image`, which Agent Sandbox does not read, so such a run was refused with `503 grant_issue_failed` or
   could start no sandbox. A nested `template` without a `fromImage` gets it there; with `host_mounts`, `workspaceStorage`
