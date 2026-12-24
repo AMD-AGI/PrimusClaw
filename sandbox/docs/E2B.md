@@ -588,7 +588,7 @@ A template with `egressControl: true` creates sandboxes whose outbound traffic c
 - The role that owns the sandbox and a `system-admin` identity key may call them; another key gets `404 sandbox_not_found`.
 - A [sandbox key](#sandbox-keys) issued with `egressPolicy: "llm-only"` reads the policy and sets `llm-only`; `default` returns `403 egress_policy_not_allowed` and changes nothing. Its sandboxes are `llm-only` before they can be reached; metadata `agent-sandbox.io/egress-policy` records that. A `system-admin` sets either policy on such a sandbox.
 - `llm-only` allows TCP only to the hosts `SANDBOX_EGRESS_LLM_HOSTS` lists on the control plane, through the transparent proxy, and DNS to the sandbox nameservers. Other outbound traffic is rejected, and open connections are cut. `default` removes the restriction.
-- `400 invalid_policy`: a policy other than the two. `409 egress_unsupported`: the sandbox has no egress control. `503 sandbox_unavailable`: the sandbox did not confirm the change; the policy is kept and applied with the next request to the sandbox. `501 egress_unavailable`: the control plane has no egress control configured.
+- `400 invalid_policy`: a policy other than the two. `409 egress_unsupported`: the sandbox has no egress control. `503 sandbox_unavailable`: the sandbox did not confirm the change after a retry. `501 egress_unavailable`: the control plane has no egress control configured.
 - Workload sessions take the same switch with `PATCH /v1/sandbox/sessions/{id}/policy` and `{"runtimePolicy": "llm-only"}` (see [API.md](API.md#egress-control)). For a sandbox of a [sandbox key](#sandbox-keys) that route and its `GET` answer `404` to every caller but a `system-admin`.
 
 ## Quotas
