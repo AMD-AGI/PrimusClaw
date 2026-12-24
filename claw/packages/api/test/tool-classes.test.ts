@@ -127,7 +127,7 @@ describe("MCP tool classes", () => {
     }
   });
 
-  test("TC3 the derived approval spec, read by Brain, holds every write and runs every read", () => {
+  test("TC3 the derived approval spec, read by Brain, holds every write and runs every read but those to ask first", () => {
     for (const server of Object.keys(TOOL_CATALOG)) {
       const spec = approvalSpec(server);
       const b = brain(server, spec);
@@ -136,7 +136,9 @@ describe("MCP tool classes", () => {
         assert.ok(b.held(w), `${server}: ${w} is held`);
         assert.equal(b.released(w), releasable.has(w), `${server}: ${w} is released only when releasable`);
       }
-      for (const r of toolsOfClass(server, "read")) assert.ok(b.released(r), `${server}: ${r} runs without a decision`);
+      const askFirst = TOOL_CATALOG[server]!.askFirst ?? {};
+      for (const r of toolsOfClass(server, "read")) assert.equal(b.released(r), !(r in askFirst), `${server}: ${r} runs without a decision unless it is to ask first`);
+      for (const r of Object.keys(askFirst)) assert.ok(toolsOfClass(server, "read").includes(r) && b.held(r), `${server}: ${r} is a read and held`);
       // A tool the server adds later is held until it is classified.
       assert.ok(b.held("tool_added_tomorrow") && !b.released("tool_added_tomorrow"), server);
       assert.deepEqual(specProblems(server, spec, b.held), [], server);
@@ -144,6 +146,7 @@ describe("MCP tool classes", () => {
     const safe = brain("safe", approvalSpec("safe"));
     assert.ok(safe.held("workload_resume") && !safe.released("workload_resume"), "workload_resume waits for the person");
     assert.ok(safe.released("workload_get"));
+    assert.ok(safe.held("addon_get") && !safe.released("addon_get"), "Helm values may hold credentials: addon_get waits for the person");
     assert.throws(() => approvalSpec("no-such-server"), /no catalog/);
   });
 

@@ -119,9 +119,10 @@ release version, and its `appVersion` stays `latest`.
   cluster GPU statistics and platform service logs. Its new reads need no approval on a site that holds writes only; the
   assistant answers addon and fault status, storage nodes, the workspaces open to access requests and the user's own
   limits, workspaces and notification setting itself, and leaves member and user lists, single records of other people,
-  secrets, addon details, GPU statistics and platform logs to a worker. Its new writes wait for approval. A site that uses
-  `requires_approval: true` with an `auto_approve` list adds the new reads to the list, but leaves `addon_get` out: it gives
-  system administrators an addon's Helm values, which may hold credentials.
+  secrets, addon details, GPU statistics and platform logs to a worker. Its new writes wait for approval. A site that
+  uses `requires_approval: true` with an `auto_approve` list adds the new reads to the list, but leaves `addon_get` out,
+  as the catalog's derived policy does: it gives system administrators an addon's Helm values, which may hold
+  credentials.
 - Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
   as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.

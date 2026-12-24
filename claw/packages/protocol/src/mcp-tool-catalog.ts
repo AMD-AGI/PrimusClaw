@@ -32,6 +32,8 @@ export interface ServerCatalog {
   reviewed: Readonly<Record<string, ToolClass>>;
   /** Reads a router turn is not offered, each with why. */
   notForRouter?: Readonly<Record<string, string>>;
+  /** Reads the derived approval policy does not release (`auto_approve`), each with why. A site's own list may. */
+  askFirst?: Readonly<Record<string, string>>;
   /** Writes an approval policy may release (`auto_approve`) without a decision, each with why. */
   releasable?: Readonly<Record<string, string>>;
 }
@@ -99,6 +101,9 @@ export const TOOL_CATALOG: ToolCatalog = {
       user_list: "a list of people with their email addresses and roles",
       workspace_member_policies: "a list of a workspace's members with their limits: workspace_effective_policy answers for the user",
       workspace_members: "a list of a workspace's members with their email addresses",
+    },
+    askFirst: {
+      addon_get: "a system administrator is answered the Helm values, which may hold credentials",
     },
   },
   // Autopilot's admin MCP: get_* read; preview_* answer what an apply would do; apply_* change the fleet.
