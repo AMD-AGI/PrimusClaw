@@ -386,7 +386,7 @@ export class AssistantChat {
     let follower: TurnFollower | undefined;
     let messageId: string | undefined;
     let front: TurnInFront | undefined;
-    this.o.receipts.ratings.asked(handing.conversation.ref.id); // (before it is sent: the answer may come first)
+    this.o.receipts.ratings.asking(handing.conversation.ref.id); // (before it is sent: the answer may come first)
     try {
       const sessionId = knownSession ?? (await this.o.claw.assistant.session(handing.credential)).sessionId;
       const inFront = new TurnInFront(
@@ -404,9 +404,11 @@ export class AssistantChat {
       });
       receipt?.takenAs(sent);
       messageId = sent ?? undefined;
+      this.o.receipts.ratings.taken(handing.conversation.ref.id, messageId);
       this.tellSent(handing.onSent, sessionId, sent);
       return { ok: true };
     } catch (error) {
+      this.o.receipts.ratings.notTaken(handing.conversation.ref.id);
       if (!clawFailure(error)) throw error;
       const refused = refusal(error);
       this.o.logger.warn(

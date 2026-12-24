@@ -125,6 +125,8 @@ export class PersonalRouter {
 
   /** Which client the person writes from now: an answer read on a phone gets the worker's own thumbs. */
   private heardFrom(message: InboundMessage, chat: Chat): void {
+    // (a pick on a card is a press: one that names no client says nothing about where the person is)
+    if (message.choice === true && !message.clientPlatform) return;
     const { assistant, config } = this.ctx.deps;
     assistant.heardFrom?.(chat.conversation.ref.id, config.ownThumbsMobile && isMobile(message.clientPlatform));
   }

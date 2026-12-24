@@ -317,8 +317,9 @@ export class Deliveries {
     const turn = event["type"] === "assistant.say" ? str(event["turn_message_id"]) : "";
     const state = this.deps.receipts.ratings.of(conversation.ref.id, turn);
     if (state === undefined) return undefined;
-    if (state === "due" && this.deps.receipts.openOf(conversation.ref.id)?.answeredBy(turn) === false) return undefined;
-    return { turn, answer: state === "due" && !turnAckOf(event) };
+    if (state === "maybe" && this.deps.receipts.openOf(conversation.ref.id)?.answeredBy(turn) === false)
+      return undefined;
+    return { turn, answer: state !== "rated" && !turnAckOf(event) };
   }
 
   /**
@@ -328,7 +329,7 @@ export class Deliveries {
   private async rate(conversation: Conversation, turn: string, sent: readonly OutMessage[]): Promise<void> {
     const asks = sent.some((m) => m.body.type === "view" && m.body.view.name !== "delivery");
     if (!asks && !sent.some((m) => m.body.type === "rich")) return;
-    if (!this.deps.receipts.ratings.claim(conversation.ref.id, turn) || asks) return;
+    if (asks || !this.deps.receipts.ratings.claim(conversation.ref.id, turn)) return;
     try {
       await conversation.send(thumbsMessage());
     } catch (error) {

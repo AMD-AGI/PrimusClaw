@@ -7,7 +7,7 @@
  * (`/claw-events`), and what Teams would be sent is rendered as the worker renders it.
  */
 import assert from "node:assert/strict";
-import { after, before, it } from "node:test";
+import { after, afterEach, before, it } from "node:test";
 
 import {
   neutralPlugins,
@@ -26,7 +26,7 @@ import {
 } from "@primusclaw/personal-agent-runtime";
 import { buildFeatures, type AssemblyBase } from "@primusclaw/personal-agent-runtime/worker";
 
-import { FakeHttpServer } from "../../../../test-support/http-server.js";
+import { FakeHttpServer, type Reply } from "../../../../test-support/http-server.js";
 import { inboundMessage } from "../../../../test-support/inbound.js";
 import { RecordingLogger } from "../../../../test-support/recording-logger.js";
 import { SeededRandom } from "../../../../test-support/random.js";
@@ -51,6 +51,8 @@ const WIRE = {
 let claw: FakeHttpServer;
 /** The message id Claw gives the next message to the assistant. */
 let sent = 0;
+/** How Claw answers that message when it is not simply taken under that id. */
+let taking: ((id: string) => Reply | Promise<Reply>) | undefined;
 
 before(async () => {
   claw = await FakeHttpServer.start([
@@ -62,7 +64,10 @@ before(async () => {
     {
       method: "POST",
       path: "/v1/sessions/sa/messages",
-      handle: () => ({ status: 200, json: { message_id: `q${String(++sent)}` } }),
+      handle: () => {
+        const id = `q${String(++sent)}`;
+        return taking?.(id) ?? { status: 200, json: { message_id: id } };
+      },
     },
     {
       method: "GET",
@@ -86,6 +91,10 @@ before(async () => {
 
 after(async () => {
   await claw.close();
+});
+
+afterEach(() => {
+  taking = undefined;
 });
 
 function worker(options: { streaming?: boolean; switchOff?: boolean; understanding?: boolean } = {}) {
@@ -132,7 +141,7 @@ function worker(options: { streaming?: boolean; switchOff?: boolean; understandi
 
   let asked = 0;
   /** Alice writes from `platform`; the Claw message id of what she wrote. */
-  const ask = async (platform: string): Promise<string> => {
+  const ask = async (platform: string, extra: { choice?: true } = {}): Promise<string> => {
     const id = `act-${String(++asked)}`;
     await features.router.handle(
       inboundMessage({
@@ -141,6 +150,7 @@ function worker(options: { streaming?: boolean; switchOff?: boolean; understandi
         clientPlatform: platform,
         conversation: { id: "dm-a", kind: "personal", tenantId: "t1", wire: { ...WIRE, activityId: id } },
         text: "what is new?",
+        ...extra,
       }),
     );
     await features.router.settled();
@@ -344,4 +354,84 @@ it("a press on the card is a vote in the assistant's session, under the card's i
   const [vote] = claw.requests.filter((r) => r.method === "PUT");
   assert.equal(vote?.path, "/v1/sessions/sa/feedback");
   assert.deepEqual(vote.json, { message_id: "teams:card-7", vote: "up" });
+});
+
+it("two questions before the first answer: a card after each answer, no thumbs of Teams", async () => {
+  for (const streaming of [false, true]) {
+    for (const understanding of [false, true]) {
+      const w = worker({ streaming, understanding });
+      const first = await w.ask("iOS");
+      const second = await w.ask("iOS");
+      w.surface.outbox.splice(0);
+      await w.say(first);
+      assert.deepEqual(shown(w.surface), ["text", "thumbs"], "the first answer");
+      await w.say(second);
+      assert.deepEqual(shown(w.surface), ["text", "thumbs"], "the second answer");
+    }
+  }
+});
+
+it("another turn's say does not take the card where no receipt is open", async () => {
+  const w = worker();
+  const turn = await w.ask("iOS");
+  w.surface.outbox.splice(0);
+  await w.say("report-turn", { text: "Task #3 is done." });
+  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
+  await w.say(turn);
+  assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
+});
+
+it("an answer that comes before Claw has answered the message gets the card, once", async () => {
+  const w = worker();
+  taking = async (id) => {
+    await w.say(id);
+    return { status: 200, json: { message_id: id } };
+  };
+  const turn = await w.ask("iOS");
+  assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
+  await w.say(turn, { text: "A second say." });
+  await w.say("report-turn", { text: "Task #3 is done." });
+  assert.deepEqual(shown(w.surface), ["text", "text+thumbs"]);
+});
+
+it("a Claw that names no id for a queued message: each waiting message still gets its card", async () => {
+  const w = worker();
+  taking = () => ({ status: 200, json: { queued: true } });
+  await w.ask("iOS");
+  await w.ask("iOS");
+  w.surface.outbox.splice(0);
+  await w.say("turn-a");
+  await w.say("turn-b");
+  assert.deepEqual(shown(w.surface), ["text", "thumbs", "text", "thumbs"]);
+  await w.say("report-turn", { text: "Task #3 is done." });
+  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
+});
+
+it("a message Claw did not take leaves no card waiting", async () => {
+  const w = worker();
+  taking = () => ({ status: 500, json: { ok: false } });
+  await w.ask("iOS");
+  w.surface.outbox.splice(0);
+  await w.say("report-turn", { text: "Task #3 is done." });
+  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
+});
+
+it("a say after one that asked, in the same turn, still gets the card", async () => {
+  const w = worker();
+  const turn = await w.ask("iOS");
+  w.surface.outbox.splice(0);
+  await w.say(turn, { text: LONG, ...CHOICES });
+  const got = shown(w.surface);
+  assert.ok(got.includes("choiceCard") && !got.includes("thumbs"), got.join());
+  await w.say(turn, { text: "Done." });
+  assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
+});
+
+it("a choice picked on a phone whose press names no platform: the chat is still a phone's", async () => {
+  const w = worker();
+  await w.say(await w.ask("iOS"));
+  const picked = await w.ask("", { choice: true });
+  w.surface.outbox.splice(0);
+  await w.say(picked);
+  assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
 });
