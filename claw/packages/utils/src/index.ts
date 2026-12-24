@@ -10,7 +10,7 @@ export {
 } from "./security/redact-secrets.js";
 export { redactStoredText, redactStoredValue } from "./security/stored-secrets.js";
 export { storableText, storableJson, storableJsonText, UNSTORABLE_REPLACEMENT } from "./security/storable.js";
-export { hasSecretArguments, maskToolInput } from "./security/tool-secrets.js";
+export { hasSecretArguments, maskToolInput, restoreArgumentNames, writesMaskedValue } from "./security/tool-secrets.js";
 export { endsInSensitiveWord, isCredentialName, isSensitiveKey } from "./security/sensitive-keys.js";
 export { coerceToolInput, isPlainObject } from "./tool-input.js";
 export {

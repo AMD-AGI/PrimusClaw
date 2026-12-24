@@ -46,3 +46,60 @@ test("another tool's params and values are shown as before", () => {
   assert.deepEqual(redactPublicJson({ tool: "mcp__ops__scale", input }), { tool: "mcp__ops__scale", input });
   assert.match(approvalTarget("mcp__ops__scale", input), /replicas/);
 });
+
+test("an entry's server is shown for an image registry's login only", () => {
+  const login = { server: "registry.example", username: "fake-user", password: FAKE };
+  const shown = (tool: string, input: Record<string, unknown>) => approvalTarget(tool, input);
+  for (const [tool, input] of [
+    ["mcp__safe__secret_create", { name: "demo", type: "general", params: [{ server: FAKE }] }],
+    ["mcp__safe__secret_create", { name: "demo", type: "general", params: [login] }],
+    ["mcp__safe__secret_create", { name: "demo", params: [login] }],
+    ["mcp__safe__secret_update", { secret_id: "demo", params: [{ server: FAKE }] }],
+    ["mcp__safe__secret_update", { secret_id: "demo", params: [{ server: FAKE, username: "fake-user" }] }],
+    ["mcp__safe__secret_update", { secret_id: "demo", params: [{ ...login, SETTING: "x" }] }],
+  ] as Array<[string, Record<string, unknown>]>) {
+    const text = shown(tool, input);
+    assert.ok(text.includes("server") && !text.includes(FAKE) && !text.includes("registry.example"), text);
+  }
+  assert.match(shown("mcp__safe__secret_update", { secret_id: "demo", params: [login] }), /registry\.example/);
+});
+
+test("Helm values are shown as their top-level keys and nothing else", () => {
+  const yaml = [
+    "# comment: not a key",
+    "image: registry.example/demo",
+    "replicas: 2",
+    `adminPassword: ${FAKE}`,
+    "nested:",
+    `  inner: ${FAKE}`,
+    "script: |",
+    `  export PW: ${FAKE}`,
+    "list:",
+    `- item: ${FAKE}`,
+  ].join("\n");
+  const object = { image: "demo", adminPassword: FAKE, nested: { inner: FAKE } };
+  for (const [values, expected] of [
+    [yaml, "keys: image, replicas, adminPassword, nested, script, list (values hidden)"],
+    [object, "keys: image, adminPassword, nested (values hidden)"],
+    [JSON.stringify(object, null, 2), "keys: image, adminPassword, nested (values hidden)"],
+    [`{a: ${FAKE}}`, "<redacted>, 1 lines"],
+    [`${FAKE}\n${FAKE}`, "<redacted>, 2 lines"],
+    [JSON.stringify([FAKE]), "<redacted>, 1 lines"],
+  ] as Array<[unknown, string]>) {
+    const input = { cluster_id: "cluster-demo", addon_id: "demo-addon", values };
+    const event = redactPublicJson({ tool: "mcp__safe__addon_update", input }) as { input: { values: string } };
+    assert.equal(event.input.values, expected);
+    assert.deepEqual(redactPublicJson(event), event, "masking a masked copy changes nothing");
+    const texts = [approvalTarget("mcp__safe__addon_update", input), approvalAction("mcp__safe__addon_update", input, false).action];
+    for (const text of texts) assert.ok(text.includes(expected) && !text.includes(FAKE), text);
+  }
+});
+
+test("the list of keys is bounded in number and length", () => {
+  const values = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`k${i}_${"x".repeat(80)}`, FAKE]));
+  const event = redactPublicJson({ tool: "mcp__safe__addon_create", input: { values } }) as { input: { values: string } };
+  const names = event.input.values.slice("keys: ".length, -" (values hidden)".length).split(", ");
+  assert.equal(names.length, 21);
+  assert.ok(names.slice(0, 20).every((name) => name.length === 60), event.input.values);
+  assert.equal(names[20], "and 5 more");
+});

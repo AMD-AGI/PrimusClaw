@@ -9,6 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { HitlController } from "../src/agent/hitl.js";
 import { redactPersistedEvent } from "../src/events/redaction.js";
+import { ToolRouter } from "../src/tools/router.js";
 
 const FAKE = "ZmFrZS12YWx1ZS0x";
 const CALLS: Array<[string, Record<string, unknown>, string[]]> = [
@@ -48,4 +49,63 @@ test("a tool call's progress event shows no value either", () => {
     const stored = JSON.stringify(redactPersistedEvent({ type: "toolUsed", tool, argumentsDetail: { [tool]: input } }));
     assert.ok(!stored.includes(FAKE), stored);
   }
+});
+
+const REFUSED = /the value is masked in the history; ask the user for it again or leave the field out/;
+
+function recordingRouter() {
+  const made: Array<Record<string, unknown>> = [];
+  const client = { callTool: async (_name: string, args: Record<string, unknown>) => { made.push(args); return "done"; } };
+  return { made, router: new ToolRouter(null, new Map([["safe", client as never]])) };
+}
+
+test("a call that would write a mask back is not made", async () => {
+  const { made, router } = recordingRouter();
+  for (const mark of ["<redacted>", "[REDACTED]", "keys: adminPw (values hidden)", "<redacted>, 2 lines", `prefix-<redacted>`]) {
+    for (const [tool, input] of [
+      ["mcp__safe__secret_create", { name: "demo", type: "general", params: [{ SETTING: mark }] }],
+      ["mcp__safe__secret_update", { secret_id: "demo", params: [{ A: FAKE }, { B: mark }] }],
+      ["mcp__safe__addon_create", { values: mark }],
+      ["mcp__safe__addon_update", { values: { nested: { list: [mark] } } }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const outcome = { isError: false };
+      assert.match(await router.route(tool, input, undefined, outcome), REFUSED, `${tool} ${mark}`);
+      assert.equal(outcome.isError, true);
+    }
+  }
+  assert.equal(made.length, 0);
+  // A field left out, and another field holding the words, are not a mask being written.
+  await router.route("mcp__safe__secret_update", { secret_id: "demo", workspace_ids: ["<redacted>"] });
+  await router.route("mcp__safe__addon_update", { values: "replicas: 3" });
+  assert.equal(made.length, 2);
+});
+
+/** What the call is made with after an approver sends back `change` of the input the card showed. */
+async function edited(tool: string, input: Record<string, unknown>, change: (shown: Record<string, unknown>) => Record<string, unknown>) {
+  let answer: (message: unknown) => void = () => {};
+  const dispatcher = { register: () => new Promise((r) => { answer = r; }) };
+  const hitl = new HitlController(dispatcher as never, async (e) => {
+    if (e.type !== "permissionRequest") return;
+    const shown = structuredClone(e.input) as Record<string, unknown>;
+    answer({ type: "decision", session_id: "s", action_id: "a", decision: "edit", edited_input: change(shown) });
+  }, { requireApproval: () => true });
+  const result = await hitl.beforeToolUse({ tool, input, actionId: "a", sessionId: "s" });
+  return (result as { input: Record<string, unknown> }).input;
+}
+
+test("an approver's edit keeps the secret's argument name, and a card sent back with its masks is not made", async () => {
+  const { made, router } = recordingRouter();
+  const input = { secret_id: "demo", params: [{ SETTING: FAKE }], workspace_ids: ["ws-demo"] };
+
+  const unchanged = await edited("mcp__safe__secret_update", input, (shown) => shown);
+  assert.equal(unchanged.secret_id, "demo");
+  assert.ok(!("id" in unchanged));
+  assert.match(await router.route("mcp__safe__secret_update", unchanged), REFUSED);
+  assert.equal(made.length, 0);
+
+  const narrowed = await edited("mcp__safe__secret_update", input, ({ params: _params, ...shown }) => ({ ...shown, workspace_ids: ["ws-other"] }));
+  assert.equal(await router.route("mcp__safe__secret_update", narrowed), "done");
+  assert.deepEqual(made, [{ secret_id: "demo", workspace_ids: ["ws-other"] }]);
+
+  assert.deepEqual(await edited("mcp__safe__secret_delete", { secret_id: "demo" }, (shown) => shown), { secret_id: "demo" });
 });

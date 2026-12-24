@@ -23,7 +23,7 @@ export const APPROVAL_TARGET_MAX = 300;
 const SCAN_MAX = 20_000;
 const MAX_FIELDS = 6;
 const VALUE_MAX = 80;
-/** A masked secret's parameters or Helm values: the parameter names are what is approved, so more of them fit. */
+/** A masked secret's parameters or Helm values: the parameter or key names are what is approved, so more of them fit. */
 const MASKED_MAX = 200;
 
 // A credential's name, as a word that may sit inside a longer one (`--kube-token`, `MY_API_KEY`).
@@ -60,7 +60,7 @@ function salientInput(tool: string, input: unknown, maxFields = MAX_FIELDS): str
     if (parts.length >= maxFields) break;
     if (value === null || value === undefined || value === "") continue;
     const text = typeof value === "object" ? JSON.stringify(value) : String(value);
-    parts.push(`${key}=${clip(oneLine(text), key === "params" && hasSecretArguments(tool) ? MASKED_MAX : VALUE_MAX)}`);
+    parts.push(`${key}=${clip(oneLine(text), (key === "params" || key === "values") && hasSecretArguments(tool) ? MASKED_MAX : VALUE_MAX)}`);
   }
   return parts.join(" ");
 }
