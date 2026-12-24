@@ -174,7 +174,7 @@ function worker(options: { streaming?: boolean; switchOff?: boolean; understandi
   return { features, store, surface, ask, say };
 }
 
-/** The id of Claw's "on it" line for a turn, as Claw makes it (`deterministicEventId` in its `lookup-ack.ts`). */
+/** The id of Claw's "on it" line for a turn, as Claw makes it (`lookupAckSayId`). */
 function turnAckId(user: string, turn: string): string {
   const h = createHash("sha256").update(`assistant.notice\u0000${user}\u0000lookup_ack:${turn}`).digest("hex");
   return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20, 32)].join("-");
