@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Tool arguments that carry credentials whatever their key is called: a general secret takes entries of any
+// SaFE's tool arguments that carry credentials whatever their key is called: a general secret takes entries of any
 // name, and Helm values are one YAML string. Neither the shape rules nor the key-name rule can see them, so
 // they are listed here by tool. This is for copies that are shown, logged or stored as an event: the call
 // itself is made with the input as the model wrote it.
@@ -17,34 +17,28 @@ const HIDDEN = "<redacted>";
 /** The tools that take a `secret_id`. */
 const NAMES_SECRET = new Set(["secret_update", "secret_delete"]);
 
-const bareToolName = (tool: string): string => /^mcp__.+?__(.+)$/.exec(tool)?.[1] ?? tool;
+/** SaFE's name in `mcpServers`, as in the tool catalog: another server's tool of the same name takes other arguments. */
+const SAFE_TOOL = /^mcp__safe__(.+)$/;
+
+/** The tool's own name if it is one of SaFE's, else "". */
+const safeToolName = (tool: string): string => SAFE_TOOL.exec(tool)?.[1] ?? "";
 
 /** Whether a call of this tool carries values that must not be shown. */
 export function hasSecretArguments(tool: string): boolean {
-  return Object.hasOwn(SECRET_ARGUMENTS, bareToolName(tool));
+  return Object.hasOwn(SECRET_ARGUMENTS, safeToolName(tool));
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
-/** The only entry names of an image registry's login. */
-const REGISTRY_LOGIN = new Set(["server", "username", "password"]);
-
 /**
- * Whether an entry's `server` is a registry's address and may be shown. A general secret takes entries of any
- * name, so the name alone says nothing: the call has to say it is an image secret, or, for an update (which
- * has no type), the entry has to be a registry login and nothing else.
+ * The entries of a secret with their parameter names and no value. An entry's `server` is shown only if the call
+ * says it is an image secret, where it is the registry's address. A general secret takes entries of any name, and
+ * an update does not say which type it changes, so there it is hidden too.
  */
-function keepsServer(tool: string, type: unknown, entry: Record<string, unknown>): boolean {
-  if (type === "image") return true;
-  return tool === "secret_update" && Object.hasOwn(entry, "username") && Object.hasOwn(entry, "password")
-    && Object.keys(entry).every((k) => REGISTRY_LOGIN.has(k));
-}
-
-/** The entries of a secret with their parameter names and an image registry's server, and no value. */
-function maskParams(tool: string, type: unknown, params: unknown): unknown {
-  if (Array.isArray(params)) return params.map((entry) => maskParams(tool, type, entry));
+function maskParams(type: unknown, params: unknown): unknown {
+  if (Array.isArray(params)) return params.map((entry) => maskParams(type, entry));
   if (!isObject(params)) return HIDDEN;
-  const server = keepsServer(tool, type, params);
+  const server = type === "image";
   return Object.fromEntries(Object.entries(params).map(([k, v]) => [k, server && k === "server" && typeof v === "string" ? v : HIDDEN]));
 }
 
@@ -95,7 +89,7 @@ function holdsPlaceholder(value: unknown): boolean {
  * back by an approver who edited the card. Such a call must not be made.
  */
 export function writesMaskedValue(tool: string, input: unknown): boolean {
-  const name = bareToolName(tool);
+  const name = safeToolName(tool);
   if (!Object.hasOwn(SECRET_ARGUMENTS, name) || !isObject(input)) return false;
   return holdsPlaceholder(input[SECRET_ARGUMENTS[name]!]);
 }
@@ -109,7 +103,7 @@ export function restoreArgumentNames(
   original: Record<string, unknown>,
   edited: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (!NAMES_SECRET.has(bareToolName(tool)) || original.secret_id === undefined || original.id !== undefined) return edited;
+  if (!NAMES_SECRET.has(safeToolName(tool)) || original.secret_id === undefined || original.id !== undefined) return edited;
   const { id, ...rest } = edited;
   return id !== undefined && rest.secret_id === undefined ? { secret_id: id, ...rest } : edited;
 }
@@ -121,7 +115,7 @@ export function restoreArgumentNames(
  * secret is being changed, so the copy says it as `id`.
  */
 export function maskToolInput(tool: string, input: unknown): unknown {
-  const name = bareToolName(tool);
+  const name = safeToolName(tool);
   const field = Object.hasOwn(SECRET_ARGUMENTS, name) ? SECRET_ARGUMENTS[name] : undefined;
   const namesSecret = NAMES_SECRET.has(name);
   if ((!field && !namesSecret) || input === null || input === undefined) return input;
@@ -133,7 +127,7 @@ export function maskToolInput(tool: string, input: unknown): unknown {
     const value = out[field];
     // Last, so that a line cut to length still says what the call is about.
     delete out[field];
-    out[field] = field === "params" ? maskParams(name, input.type, value) : maskValues(value);
+    out[field] = field === "params" ? maskParams(name === "secret_create" ? input.type : undefined, value) : maskValues(value);
   }
   return out;
 }

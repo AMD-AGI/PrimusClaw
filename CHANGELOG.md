@@ -1007,13 +1007,14 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
-- Security: the values of a secret (`secret_create`, `secret_update`) and an addon's Helm values (`addon_create`,
+- Security: the values of a SaFE secret (`secret_create`, `secret_update`) and an addon's Helm values (`addon_create`,
   `addon_update`) are masked in approval cards and notifications, in the events that are stored and streamed, and in
-  Brain's `tool.call` log line. The secret's ID or name, type, workspaces and parameter names and the addon, template and
-  cluster stay readable, as does an image secret's registry server; for Helm values the card lists the top-level keys and
-  no value. The call is made with the arguments unchanged, and Brain refuses one whose parameters or values hold a mask
-  (copied from the history or left in an approver's edit), so a mask is never written back. Their approval request carries
-  no model summary and none of what the agent said before the call.
+  Brain's `tool.call` log line. The secret's ID or name, type, workspaces and parameter names and the addon, template
+  and cluster stay readable, as does the registry server when an image secret is created; for Helm values the card lists
+  the top-level keys and no value. This covers the MCP server named `safe`, as the tool catalog does. The call is made
+  with the arguments unchanged, and Brain refuses one whose parameters or values hold a mask (copied from the history or
+  left in an approver's edit), so a mask is never written back. Their approval request carries no model summary and none
+  of what the agent said before the call.
 - Brain: an MCP spec key named `__proto__` no longer becomes the normalised spec's prototype, so a field read through it
   cannot pass a guard that looks at the spec's own keys. A failed MCP connect now closes its transport, so an SSE server
   that refused the connection is no longer asked again every few seconds for ever.

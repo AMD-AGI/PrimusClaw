@@ -4,6 +4,7 @@
 /** A secret's values and an addon's Helm values are not in an approval's words or in an event a client reads. */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { maskToolInput, writesMaskedValue } from "@claw/utils";
 import { redactPublicJson } from "../src/events/redaction.js";
 import { approvalAction, approvalTarget } from "../src/notifications/approval-target.js";
 
@@ -45,9 +46,15 @@ test("another tool's params and values are shown as before", () => {
   const input = { params: [{ replicas: "3" }], values: "replicas: 3" };
   assert.deepEqual(redactPublicJson({ tool: "mcp__ops__scale", input }), { tool: "mcp__ops__scale", input });
   assert.match(approvalTarget("mcp__ops__scale", input), /replicas/);
+  // The same tool name on another server: its arguments are not SaFE's.
+  for (const tool of ["mcp__ops__addon_update", "mcp__ops__secret_update", "addon_update"]) {
+    const other = { secret_id: "demo", params: { size: 3 }, values: "replicas: 3" };
+    assert.deepEqual(maskToolInput(tool, other), other);
+    assert.equal(writesMaskedValue(tool, { params: "<redacted>", values: "<redacted>" }), false);
+  }
 });
 
-test("an entry's server is shown for an image registry's login only", () => {
+test("an entry's server is shown only when the call creates an image secret", () => {
   const login = { server: "registry.example", username: "fake-user", password: FAKE };
   const shown = (tool: string, input: Record<string, unknown>) => approvalTarget(tool, input);
   for (const [tool, input] of [
@@ -57,11 +64,14 @@ test("an entry's server is shown for an image registry's login only", () => {
     ["mcp__safe__secret_update", { secret_id: "demo", params: [{ server: FAKE }] }],
     ["mcp__safe__secret_update", { secret_id: "demo", params: [{ server: FAKE, username: "fake-user" }] }],
     ["mcp__safe__secret_update", { secret_id: "demo", params: [{ ...login, SETTING: "x" }] }],
+    // An update has no type: a general secret can hold just these three names.
+    ["mcp__safe__secret_update", { secret_id: "demo", params: [login] }],
+    ["mcp__safe__secret_update", { secret_id: "demo", type: "image", params: [login] }],
   ] as Array<[string, Record<string, unknown>]>) {
     const text = shown(tool, input);
     assert.ok(text.includes("server") && !text.includes(FAKE) && !text.includes("registry.example"), text);
   }
-  assert.match(shown("mcp__safe__secret_update", { secret_id: "demo", params: [login] }), /registry\.example/);
+  assert.match(shown("mcp__safe__secret_create", { name: "demo", type: "image", params: [login] }), /registry\.example/);
 });
 
 test("Helm values are shown as their top-level keys and nothing else", () => {
