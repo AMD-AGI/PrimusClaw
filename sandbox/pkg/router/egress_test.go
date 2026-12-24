@@ -112,17 +112,20 @@ func (f *fakeEgressStore) SetEgressMode(_ context.Context, id, mode string) (int
 // fakeEnvd answers GET /egress the way envd does: it applies a newer policy
 // carried by the token when it supports egress control.
 type fakeEnvd struct {
-	mu        sync.Mutex
-	supported bool
-	refuse    bool
-	mode      string
-	version   int64
-	hosts     []any
+	mu             sync.Mutex
+	supported      bool
+	refuse         bool
+	dropAfterApply int // apply the newer policy, then answer with no body this many times
+	mode           string
+	version        int64
+	hosts          []any
+	hits           int
 }
 
 func (f *fakeEnvd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.hits++
 	claims := map[string]any{}
 	if raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); raw != "" {
 		claims = decodeClaims(raw)
@@ -135,6 +138,10 @@ func (f *fakeEnvd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mode, f.version = mode, int64(v)
 		f.hosts, _ = claims["egress_hosts"].([]any)
+		if f.dropAfterApply > 0 {
+			f.dropAfterApply--
+			return
+		}
 	}
 	if r.URL.Path != "/egress" {
 		http.NotFound(w, r)
@@ -164,6 +171,27 @@ func egressRouter(t *testing.T, envd *httptest.Server, st *fakeEgressStore) *Ser
 	})
 	s.WithEgress(st, []string{"llm.example.com"})
 	return s
+}
+
+// TestSetEgressConfirmsAfterApplyCutsTheHop checks a confirm whose first hop
+// dies after envd has applied the policy still succeeds on the next request.
+func TestSetEgressConfirmsAfterApplyCutsTheHop(t *testing.T) {
+	envd := &fakeEnvd{supported: true, dropAfterApply: 1}
+	srv := httptest.NewServer(envd)
+	t.Cleanup(srv.Close)
+	st := &fakeEgressStore{}
+	s := egressRouter(t, srv, st)
+
+	got, err := s.SetEgress(context.Background(), egressSession, e2b.EgressLLMOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (e2b.EgressState{Policy: e2b.EgressLLMOnly, Version: 1, Supported: true}) {
+		t.Fatalf("state=%+v", got)
+	}
+	if envd.hits < 3 {
+		t.Fatalf("hits=%d, want a query, a dropped confirm and a retry", envd.hits)
+	}
 }
 
 // TestSetEgressAppliesAndConfirms checks a switch records the next version,

@@ -157,15 +157,31 @@ func (s *Server) SetEgress(ctx context.Context, sessionID, mode string) (e2b.Egr
 	}
 	s.dropEgress(sessionID)
 	want := e2b.EgressPolicy{Mode: mode, Hosts: s.egressHosts, Version: version}
-	state, err = s.envdEgress(ctx, sessionID, cluster, namespace, want)
+	state, err = s.confirmEnvdEgress(ctx, sessionID, cluster, namespace, want)
 	if err != nil {
-		return e2b.EgressState{}, fmt.Errorf("%w: %v", e2b.ErrEgressUnavailable, err)
-	}
-	if state.Version < version || state.Policy != mode {
-		return e2b.EgressState{}, fmt.Errorf("%w: envd reports %s version %d", e2b.ErrEgressUnavailable, state.Policy, state.Version)
+		return e2b.EgressState{}, err
 	}
 	log.Info("egress: policy applied", "session_id", sessionID, "policy", mode, "version", version, "cluster", cluster)
 	return state, nil
+}
+
+// confirmEnvdEgress asks envd for want and, when the first answer fails or is
+// short of want, asks once more on a new request. Applying llm-only can cut the
+// hop that is confirming it; the policy is then already on the sandbox and the
+// next request still sees it.
+func (s *Server) confirmEnvdEgress(ctx context.Context, sessionID, cluster, namespace string, want e2b.EgressPolicy) (e2b.EgressState, error) {
+	state, err := s.envdEgress(ctx, sessionID, cluster, namespace, want)
+	if err == nil && state.Version >= want.Version && state.Policy == want.Mode {
+		return state, nil
+	}
+	retry, retryErr := s.envdEgress(ctx, sessionID, cluster, namespace, want)
+	if retryErr == nil && retry.Version >= want.Version && retry.Policy == want.Mode {
+		return retry, nil
+	}
+	if err != nil {
+		return e2b.EgressState{}, fmt.Errorf("%w: %v", e2b.ErrEgressUnavailable, err)
+	}
+	return e2b.EgressState{}, fmt.Errorf("%w: envd reports %s version %d", e2b.ErrEgressUnavailable, state.Policy, state.Version)
 }
 
 // locateEgress returns the cluster and namespace of a live Workload session.
