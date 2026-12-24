@@ -5,9 +5,11 @@
  * How long a task's settled artifacts are kept. They are held from settling
  * until the caller confirms, by the manifest's digest, that it persisted them
  * (released), or until the hold runs out (expired); either way they are then
- * deleted from the store. A row records released or expired only before its
- * artifacts are deleted, never after a deletion it cannot confirm, so a
- * deletion that fails is tried again.
+ * deleted from the store. The two orders differ on purpose. A release is
+ * recorded first and its artifacts deleted after, so a deletion that fails
+ * leaves nothing held and a repeated release deletes again. A hold that ran
+ * out is marked expired only after its artifacts are deleted, so a deletion
+ * that fails leaves it held for the next expiry pass.
  */
 import pino from "pino";
 import { retentionAt, type CodeChangeRetention } from "@claw/protocol";
