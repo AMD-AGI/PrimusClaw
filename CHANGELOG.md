@@ -128,8 +128,9 @@ release version, and its `appVersion` stays `latest`.
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.
   It needs the identity client (`identity.enabled`), Claw's client allowed the audience and scope at the provider, and a
   binding of the user with that client. Without them the server is left out of the turn: a refusal is told to the user as
-  access not set up (by whom, from the refusal's code), not as the service being down, and a short outage of the provider
-  is retried as one of the server is. The fields are dropped from a request's, a marketplace tool's and a plugin's server,
+  access not set up, not as the service being down; `invalid_grant` as the user's binding, any other refusal, and the
+  provider rejecting the client's own credentials, as the deployment's operator's to fix. A short outage of the provider is
+  retried as one of the server is. Both hold for an SSE server too. The fields are dropped from a request's, a marketplace tool's and a plugin's server,
   and a defaults entry that also carries a token or an `Authorization` header is refused, which leaves the defaults file
   unloaded; a `scope` without an `audience` is ignored. Only turns that take the defaults use it: a router turn skips them,
   and a plugin server of the same name replaces the entry.

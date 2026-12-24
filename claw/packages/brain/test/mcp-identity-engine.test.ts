@@ -16,6 +16,7 @@ import { startPluginWorld, uniqueSession } from "./support/plugin-world.js";
 import { startIdentityClient } from "../src/clients/identity.js";
 
 const exchanges: Array<Record<string, string>> = [];
+let refuse = false;
 const idServer = http.createServer((req, res) => {
   let raw = "";
   req.on("data", (c) => (raw += c));
@@ -23,6 +24,7 @@ const idServer = http.createServer((req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url !== "/token") { res.writeHead(404); res.end("{}"); return; }
     exchanges.push(Object.fromEntries(new URLSearchParams(raw)));
+    if (refuse) { res.writeHead(400); res.end(JSON.stringify({ error: "invalid_grant" })); return; }
     res.end(JSON.stringify({ access_token: `issued-for-user-${exchanges.length}`, token_type: "Bearer", expires_in: 300 }));
   });
 });
@@ -55,11 +57,11 @@ test.after(async () => {
   await new Promise<void>((r) => idServer.close(() => r()));
 });
 
-async function run(over: Record<string, unknown>): Promise<void> {
+async function run(over: Record<string, unknown>, events: Array<Record<string, unknown>> = []): Promise<void> {
   world.script([{ text: "done" }]);
   await new AgentEngine().execute(
     baseRequest({ session_id: uniqueSession(), ...over }),
-    (async () => {}) as never, undefined, null as never, { attachHands: async () => fakeHands() as never } as never,
+    (async (e: Record<string, unknown>) => { events.push(e); }) as never, undefined, null as never, { attachHands: async () => fakeHands() as never } as never,
   );
 }
 
@@ -89,5 +91,20 @@ test("only the defaults file's server receives the token exchanged for the user"
     assert.equal(e.subject_token, "user_id:u1");
     assert.equal(e.audience, "pulse-mcp");
     assert.equal(e.scope, "pulse.mcp");
+  }
+});
+
+test("a user without a binding is told so, not that the server is down", async () => {
+  refuse = true;
+  try {
+    const events: Array<Record<string, unknown>> = [];
+    const before = world.llmBodies.length;
+    await run({ user_id: "unbound-user" }, events);
+    assert.ok(!events.some((e) => e.event === "mcp_unavailable"), "a refusal went out as mcp_unavailable");
+    const prompt = world.llmBodies.slice(before).join("\n");
+    assert.match(prompt, /Not permitted for this user: MCP server\(s\) pd \(/);
+    assert.ok(!/Unavailable this turn:[^\]]*\bpd\b/.test(prompt), "the refused server was called unreachable");
+  } finally {
+    refuse = false;
   }
 });

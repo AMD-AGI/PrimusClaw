@@ -126,39 +126,71 @@ test("what keeps the server out of the run, with nothing sent to it", async () =
 test("a refusal is said as a refusal, by whom it concerns, and not as the server being down", async () => {
   const refusedBy = (code: string) => fakeIdentity(() => new IdentityExchangeRefusedError(code, 400));
   const user = await connectPlatformMcp({ pulse: SPEC }, { userId: "u", identity: refusedBy("invalid_grant") });
-  assert.equal(user.failed[0]!.refused, true);
+  assert.equal(user.failed[0]!.refused, "user");
   assert.match(user.failed[0]!.reason, /has not allowed this deployment to act for them on pulse \(primus-identity: invalid_grant\); an administrator/);
-  for (const code of ["invalid_target", "invalid_scope"]) {
-    const client = await connectPlatformMcp({ pulse: SPEC }, { userId: "u", identity: refusedBy(code) });
-    assert.equal(client.failed[0]!.refused, true, code);
-    assert.match(client.failed[0]!.reason, new RegExp(`client is not allowed audience pulse-mcp scope pulse\\.mcp \\(primus-identity: ${code}\\); the deployment's operator`), code);
-    assert.ok(!client.failed[0]!.reason.endsWith("..."), `${code}: the reason reaches the model whole`);
+  const deployment: Array<[string, () => Error]> = [
+    ...["invalid_target", "invalid_scope", "unauthorized_client", "invalid_request", "invalid_client", "unsupported_grant_type"]
+      .map((code): [string, () => Error] => [code, () => new IdentityExchangeRefusedError(code, 400)]),
+    ["client_rejected 401", () => new IdentityUnavailableError("exchange", "client_rejected", 401)],
+  ];
+  for (const [code, refusal] of deployment) {
+    const id = fakeIdentity(refusal);
+    const r = await connectPlatformMcp({ pulse: SPEC }, { userId: "u", identity: id });
+    assert.equal(r.failed[0]!.refused, "client", code);
+    assert.equal(id.calls.length, 1, `${code}: not retried`);
+    assert.match(r.failed[0]!.reason, new RegExp(`cannot get a token for audience pulse-mcp scope pulse\\.mcp \\(primus-identity: ${code}\\); its operator`), code);
+    assert.ok(!r.failed[0]!.reason.endsWith("..."), `${code}: the reason reaches the model whole`);
   }
   assert.deepEqual(seen, [], "nothing reached the server");
 
-  const note = mcpUnavailableNote([...user.failed, { name: "board", reason: "connect ECONNREFUSED" }]);
+  const client = { name: "board2", reason: "x", refused: "client" as const };
+  const note = mcpUnavailableNote([...user.failed, client, { name: "board", reason: "connect ECONNREFUSED" }]);
   assert.match(note, /Unavailable this turn: MCP server\(s\) board \(connect ECONNREFUSED\)\./);
   assert.match(note, /Not permitted for this user: MCP server\(s\) pulse \(/);
-  assert.ok(!/Unavailable this turn:[^\]]*pulse/.test(note), "the refused server is not called unreachable");
+  assert.match(note, /Not set up on this deployment: MCP server\(s\) board2 \(x\)\. [^\]]*not registered/);
+  assert.ok(!/Unavailable this turn:[^\]]*(pulse|board2)/.test(note), "a refused server is not called unreachable");
 });
 
 test("a short outage of the identity provider is ridden out like one of the server", async () => {
   accepted.add("Bearer tok-1");
-  let outages = 1;
-  const id = fakeIdentity((_r, n) => (outages-- > 0 ? new IdentityUnavailableError("exchange", "http_5xx", 503) : `tok-${n - 1}`));
-  const r = await connectPlatformMcp({ pulse: SPEC }, { userId: "u", identity: id });
-  try {
-    assert.deepEqual(r.failed, []);
-    assert.equal(await r.clients.get("pulse")!.callTool("today_summary", {}), "ok");
-  } finally {
-    await r.closeAll();
+  const outages: Array<[string, Error]> = [
+    ["a proxy's 503", new IdentityUnavailableError("exchange", "http_5xx", 503)],
+    ["a restart: connection refused", new IdentityUnavailableError("exchange", "network", undefined,
+      Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:1"), { code: "ECONNREFUSED" }))],
+  ];
+  for (const [what, outage] of outages) {
+    let left = 1;
+    const id = fakeIdentity((_r, n) => (left-- > 0 ? outage : `tok-${n - 1}`));
+    const r = await connectPlatformMcp({ pulse: SPEC }, { userId: "u", identity: id });
+    try {
+      assert.deepEqual(r.failed, [], what);
+      assert.equal(await r.clients.get("pulse")!.callTool("today_summary", {}), "ok", what);
+    } finally {
+      await r.closeAll();
+    }
   }
 
-  const notFound = await connectPlatformMcp({ pulse: SPEC }, {
-    userId: "u", identity: fakeIdentity(() => new IdentityUnavailableError("exchange", "http_4xx", 404)),
-  });
-  assert.equal(notFound.failed.length, 1, "a 404 is not retried as a transient failure");
+  const id404 = fakeIdentity(() => new IdentityUnavailableError("exchange", "http_4xx", 404));
+  const notFound = await connectPlatformMcp({ pulse: SPEC }, { userId: "u", identity: id404 });
+  assert.equal(notFound.failed.length, 1);
   assert.ok(!notFound.failed[0]!.refused);
+  assert.equal(id404.calls.length, 1, "a 404 is not retried as a transient failure");
+});
+
+test("an SSE server gets the same: a refusal said as one, an outage retried, and a refused connect not asked again", async () => {
+  const sse = { ...SPEC, type: "sse" };
+  const refusing = fakeIdentity(() => new IdentityExchangeRefusedError("invalid_grant", 400));
+  const refused = await connectPlatformMcp({ pulse: sse }, { userId: "u", identity: refusing });
+  assert.equal(refused.failed[0]!.refused, "user");
+  assert.match(refused.failed[0]!.reason, /primus-identity: invalid_grant/);
+  const asked = refusing.calls.length;
+  await new Promise((r) => setTimeout(r, 3_500));
+  assert.equal(refusing.calls.length, asked, "the closed transport asked for a token again");
+
+  let left = 1;
+  const flaky = fakeIdentity((_r, n) => (left-- > 0 ? new IdentityUnavailableError("exchange", "http_5xx", 503) : `tok-${n - 1}`));
+  await connectPlatformMcp({ pulse: sse }, { userId: "u", identity: flaky });
+  assert.ok(flaky.calls.length >= 2, "the provider's 503 was not retried");
 });
 
 test("a pooled connection is the user's own: another user's turn exchanges its own token", async () => {
