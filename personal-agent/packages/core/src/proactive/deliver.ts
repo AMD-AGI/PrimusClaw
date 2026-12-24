@@ -296,7 +296,8 @@ export class Deliveries {
     const reader = { remoteState: (u: string) => this.attached(u) };
     const { head, replies } = this.deps.directChat.botExtras(reader, userId, lang);
     if (words && head) words = `${head}\n\n${words}`;
-    const options = { head, replies, ownThumbs: this.deps.receipts.ratings.onPhone(conversation.ref.id) };
+    const ownThumbs = cardFor !== undefined || this.deps.receipts.ratings.onPhone(conversation.ref.id);
+    const options = { head, replies, ownThumbs };
     // (in a chat that is an agent's window, attached to its session, nothing said earlier is edited: an addition comes as a
     // message of its own; a chat that is not attached edits as any other)
     const edited = this.agentsWindow(userId)

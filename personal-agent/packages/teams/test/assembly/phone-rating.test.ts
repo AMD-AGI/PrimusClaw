@@ -409,17 +409,27 @@ it("an answer that comes before Claw has answered the message gets the card, onc
   assert.deepEqual(shown(w.surface), ["text", "text"]);
 });
 
-it("a Claw that names no id for a queued message: each waiting message still gets its card", async () => {
+it("a Claw that names no id for the message: no card, for another turn's say neither, and no thumbs of Teams", async () => {
   const w = worker();
   taking = () => ({ status: 200, json: { queued: true } });
   await w.ask("iOS");
-  await w.ask("iOS");
   w.surface.outbox.splice(0);
-  await w.say("turn-a");
-  await w.say("turn-b");
-  assert.deepEqual(shown(w.surface), ["text", "thumbs", "text", "thumbs"]);
   await w.say("report-turn", { text: "Task #3 is done." });
-  assert.deepEqual(shown(w.surface), ["text"]);
+  await w.say("turn-a");
+  assert.deepEqual(shown(w.surface), ["text", "text"]);
+});
+
+it("a message from a desktop before the phone's answer: each answer is rated as its own message's client can", async () => {
+  const w = worker();
+  const phone = await w.ask("iOS");
+  const desktop = await w.ask("Windows");
+  w.surface.outbox.splice(0);
+  await w.say("", { text: "Your job finished." });
+  assert.deepEqual(shown(w.surface), ["text+thumbs"], "a notice: the desktop is where the person is now");
+  await w.say(phone);
+  assert.deepEqual(shown(w.surface), ["text", "thumbs"]);
+  await w.say(desktop);
+  assert.deepEqual(shown(w.surface), ["text+thumbs"]);
 });
 
 it("a message Claw did not take leaves no card waiting", async () => {
