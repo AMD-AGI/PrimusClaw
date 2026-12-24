@@ -106,6 +106,34 @@ it("in quiet hours it is held; when released it is sent and Claw is told, a fail
   assert.ok(sentTexts(w.surface.outbox).some((t) => t.startsWith("**second**")));
 });
 
+it("a held notice for a person who blocked the bot is tried once, not held again, and Claw is told blocked", async () => {
+  const told: Array<[string, string, string]> = [];
+  const w = world({
+    now: at(23),
+    reportNoticeState: (userId, id, state) => {
+      told.push([userId, id, state]);
+      return Promise.resolve();
+    },
+  });
+  w.store.prefs.setQuiet(ALICE, ["22:00", "08:00"]);
+  assert.equal(await w.proactive.handle(ALICE, w.reference, notice()), "held");
+  let tries = 0;
+  const conversation = w.surface.conversation.bind(w.surface);
+  w.surface.conversation = (ref) =>
+    Object.assign(conversation(ref), {
+      send: () => {
+        tries += 1;
+        return Promise.reject(Object.assign(new Error("status 403"), { recipientBlocked: true }));
+      },
+    });
+  w.clock.setEpochMs(at(8, 5, 28) * 1000);
+  await w.release.releaseDue();
+  await w.release.releaseDue();
+  assert.equal(tries, 1);
+  assert.deepEqual(w.store.held.usersWithHeld(), []);
+  assert.deepEqual(told, [[ALICE, "n-1", "blocked"]]);
+});
+
 it("a subscription asks for the services' notices first, and falls back to the rungs before them", () => {
   for (const understood of [true, false]) {
     const [best] = wantedTypes(understood);

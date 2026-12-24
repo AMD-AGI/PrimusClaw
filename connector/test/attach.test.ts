@@ -2508,13 +2508,14 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     let release = () => {};
     const held = new Promise<void>((r) => { release = r; });
     const s = support(dir, { lookCapMs: 200 });
-    failingLooks(s, () => true, () => held);
-    // The look fails while the heartbeat that gave up on it waits for the registry's summary (the second one: the first is the look's own).
-    const any = s as unknown as { summarize(rows?: unknown): Promise<string> };
+    // The look fails while the heartbeat that gave up on it takes the registry's summary. The look takes no summary of its own here, so the
+    // only one taken without rows is that heartbeat's (how far a real look gets before the heartbeat gives up depends on the machine).
+    const any = s as unknown as { looking: Promise<unknown> | null; lookAtLive(): Promise<unknown>; summarize(rows?: unknown): Promise<string> };
     const real = any.summarize.bind(s);
-    let taken = 0;
+    any.lookAtLive = async () => { await held; throw new Error("the processes could not be looked at"); };
     any.summarize = async (rows) => {
-      if (++taken === 2) { release(); await new Promise((r) => setTimeout(r, 100)); }
+      // (`looking` settles after the watch of the late look has seen the failure, which was registered on it first)
+      if (rows === undefined) { release(); await any.looking; }
       return real(rows);
     };
     assert.equal((await shown(s))?.state, "unknown", "the look is held until the heartbeat has given up on it");

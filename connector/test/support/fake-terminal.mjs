@@ -17,10 +17,19 @@
  * a conversation's task folder the process keeps open, as Claude Code does once that conversation ran a background task.
  * A message submitted while a turn runs is queued, as Claude Code 2.1.285 queues it (measured): `queue-operation`
  * enqueue with its text at once; then, with FAKE_QUEUE=absorb, taken into the running turn (`remove` absorbed_mid_turn and a
- * `queued_command` attachment, answered in that turn), or else after that turn's end (`dequeue`, then a turn of its own as a typed
- * prompt).
+ * `queued_command` attachment, answered in that turn), or else after that turn's end (`dequeue`, then a turn of its own as a
+ * prompt with `promptSource: "queued"`), one turn per message.
+ * FAKE_QUEUE=absorb-now: taken into the running turn 300 ms after it was queued, while the turn goes on.
+ * FAKE_QUEUE=together: after the running turn's end, everything queued comes out at once, each a prompt of its own, answered by
+ * one turn (Claude Code 2.1.355 after a turn that wrote text, measured).
+ * FAKE_ESC_STOPS=1: an Esc while a turn runs stops it, as Claude Code 2.1.355 does (measured): no `turn_duration`, only the
+ * `[Request interrupted by user]` note; what is queued starts at once as the next turn (all of it, one turn).
+ * FAKE_ESC_LAG_MS: what a stopped turn leaves in the transcript is written this much after the Esc, as Claude Code writes it late:
+ * with FAKE_ESC_PARTIAL=1 first the part of the answer written so far (`half: <prompt>`), then the note.
  * FAKE_BUSY_MS: a turn of its own runs from the start for this long (a prompt that is not the phone's; `esc to interrupt` below the
  * box, the row `busy`).
+ * FAKE_HOLD_FILE: while this file exists, a running turn does not end (it ends once its time is up and the file is gone), so a
+ * test can keep a turn running until it has seen what it waits for, however slow the machine is.
  * FAKE_DIALOG_FILE: an adversary. Once anything is typed or pasted (the first time only), a permission question is drawn under the box (the
  * typed text still shows in it), and an Enter while it shows approves it: "approved" is written to this file and nothing is
  * submitted. Once the file FAKE_DIALOG_DISMISS exists, the question is answered at the terminal and goes; with FAKE_DIALOG_CLEARS=1
@@ -45,6 +54,8 @@
  * (`[Pasted text #n +k lines]`, not expanded): a prompt recorded in words the connector cannot compare with what it pasted.
  * FAKE_ESC_REWIND=1: an Esc while a turn of the phone's prompt runs, before its answer is written, stops it and puts the prompt back
  * into the box as it was submitted (a long paste as its `[Pasted text #n +k lines]`), as Claude Code 2.1.327 does (measured); nothing more is written for that turn.
+ * FAKE_ENTER_LAG_MS: once, on the first Enter in the box, it reads and draws nothing for this long (a Claude Code busy with something
+ * else), then handles all that came.
  * FAKE_ENTER_IGNORE=n: the first n Enters in the box are dropped (a Claude Code that lost the key): the text stays in the box.
  * FAKE_RECORD_LAG_MS: a submitted prompt is recorded in the transcript this much later (a busy Claude Code writing late); the turn
  * starts at once (the row says `busy`).
@@ -87,6 +98,7 @@ const QUESTION = {
   warning: "Dangerous rm operation on statically-unresolvable target: command substitution output", width: 100,
 };
 const queue = [];
+const takenIn = [];   // (FAKE_QUEUE=absorb-now: taken into the running turn, answered at its end)
 const footer = () => (mode === "none" ? "  ? for shortcuts" : mode === "default"
   ? "  \x1b[38;5;246m⏸ manual mode on · ? for shortcuts\x1b[39m"
   : `  \x1b[38;5;147m⏵⏵ ${INDICATOR[mode] ?? mode} on\x1b[38;5;246m (shift+tab to cycle)\x1b[39m          ◐ medium · /effort`);
@@ -121,8 +133,19 @@ function draw() {
   process.stdout.write(`\x1b[2J\x1b[H${queued}${working ? "✻ Working…" : "  ready"}\r\n${top}\r\n${box.join("\r\n")}\r\n${rule}\r\n${footer()}${working ? " · esc to interrupt" : ""}\r\n${question}`);
 }
 
+/** The oldest queued message goes into the running turn now, as at its next step. */
+function takeIn() {
+  const q = queue.shift();
+  if (q === undefined || !working) return;
+  takenIn.push(q);
+  line({ type: "queue-operation", operation: "remove", content: q, reason: "absorbed_mid_turn" });
+  line({ type: "attachment", attachment: { type: "queued_command", prompt: q, commandMode: "prompt" } });
+  draw();
+}
+
 /** A turn that answers `text` (null: one that is not the phone's), ending after workMs, and what was queued meanwhile. */
 let enterIgnored = 0;
+let enterLagMs = Number(process.env.FAKE_ENTER_LAG_MS || "0");
 let turnTimer = null;
 let turnText = null;
 /** Esc stops the running turn of a prompt before its answer, and the prompt goes back into the box (FAKE_ESC_REWIND=1). */
@@ -141,7 +164,8 @@ function runTurn(text, ms) {
   status("busy");
   draw();
   turnText = text;
-  turnTimer = setTimeout(() => {
+  const end = () => {
+    if (process.env.FAKE_HOLD_FILE && fs.existsSync(process.env.FAKE_HOLD_FILE)) { turnTimer = setTimeout(end, 50); return; }
     turnTimer = null;
     turnText = null;
     if (text !== null) line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `echo: ${text}` }], stop_reason: "end_turn" } });
@@ -152,17 +176,43 @@ function runTurn(text, ms) {
         line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `echo: ${q}` }], stop_reason: "end_turn" } });
       }
     }
+    for (const q of takenIn.splice(0)) line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `echo: ${q}` }], stop_reason: "end_turn" } });
     line({ type: "system", subtype: "turn_duration", durationMs: ms });
     working = false;
     status(idleStatus);
-    const next = queue.shift();
-    if (next !== undefined) {
-      line({ type: "queue-operation", operation: "dequeue" });
-      buffer = next;
-      return submit();
-    }
+    const next = queue.splice(0, process.env.FAKE_QUEUE === "together" ? queue.length : 1);
+    for (const _ of next) line({ type: "queue-operation", operation: "dequeue" });
+    if (next.length) return dequeued(next);
     draw();
-  }, ms);
+  };
+  turnTimer = setTimeout(end, ms);
+}
+
+/** The queued messages `texts` come out of the queue and start one turn. */
+function dequeued(texts) {
+  for (const t of texts) line({ type: "user", message: { role: "user", content: expand(t) }, promptSource: "queued", origin: { kind: "human" } });
+  runTurn(texts.join("\n"), workMs);
+}
+
+function stop() {
+  if (process.env.FAKE_ESC_STOPS !== "1" || !working || turnTimer === null) return;
+  clearTimeout(turnTimer);
+  turnTimer = null;
+  const text = turnText;
+  turnText = null;
+  const lag = Number(process.env.FAKE_ESC_LAG_MS || "0");
+  if (lag > 0) return void setTimeout(() => { stopped(text); draw(); }, lag);
+  stopped(text);
+}
+
+function stopped(text) {
+  working = false;
+  if (process.env.FAKE_ESC_PARTIAL === "1") line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `half: ${text}` }], stop_reason: null } });
+  const next = queue.splice(0);
+  for (const _ of next) line({ type: "queue-operation", operation: "dequeue" });
+  line({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } });
+  if (next.length) return dequeued(next);
+  status(idleStatus);
 }
 
 function submit() {
@@ -186,6 +236,10 @@ process.stdout.write("\x1b[?2004h");
 process.stdin.setEncoding("utf8");
 const showDialog = () => { dialog = true; dialogShown = true; selected = 0; };
 process.stdin.on("data", (chunk) => {
+  if (enterLagMs > 0 && !pasting && chunk.endsWith("\r")) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, enterLagMs);
+    enterLagMs = 0;
+  }
   if (process.env.FAKE_DIALOG_ON_KEY === "1" && !dialogShown) showDialog();
   if (process.env.FAKE_DIALOG_AT_ENTER === "1" && !dialogShown && !pasting && chunk.includes("\r")) showDialog();
   pending += chunk;
@@ -207,7 +261,7 @@ process.stdin.on("data", (chunk) => {
       pending = "";
       if (process.env.FAKE_ESC_FILE) fs.appendFileSync(process.env.FAKE_ESC_FILE, "esc\n");
       if (dialog) { dialog = false; fs.writeFileSync(`${process.env.FAKE_DIALOG_FILE}.denied`, "denied"); }
-      else rewind();
+      else { rewind(); stop(); }
       continue;
     }
     if (pending.startsWith("\x1b") && pending.length < 6 && "\x1b[200~".startsWith(pending)) break;   // the rest comes next
@@ -222,7 +276,7 @@ process.stdin.on("data", (chunk) => {
       pending = pending.slice(1);
       if (process.env.FAKE_ESC_FILE) fs.appendFileSync(process.env.FAKE_ESC_FILE, "esc\n");
       if (dialog) { dialog = false; fs.writeFileSync(`${process.env.FAKE_DIALOG_FILE}.denied`, "denied"); }
-      else rewind();
+      else { rewind(); stop(); }
       continue;
     }
     const ch = pending[0];
@@ -245,6 +299,7 @@ process.stdin.on("data", (chunk) => {
         // (Claude Code queues it: taken at the running turn's next step, or once it ends)
         queue.push(buffer);
         line({ type: "queue-operation", operation: "enqueue", content: expand(buffer) });
+        if (process.env.FAKE_QUEUE === "absorb-now") setTimeout(takeIn, 300);
         buffer = "";
       }
       continue;

@@ -189,6 +189,8 @@ describe("G3 and A1-A3 end to end", () => {
     const sid = await h.newSession();
     h.prompt(sid, "plan", { answer_only: true });
     await h.turnEnd(sid);
+    // (the mode is put back after the turn_end, and until then the session counts as busy: a prompt that may only answer is refused)
+    await h.claw.until("the mode put back", () => h.claw.eventsOf(sid, "mode_update").at(-1)?.data.currentMode === "default");
     h.prompt(sid, "question", { answer_only: true });
     await h.turnEnd(sid, 2);
     assert.equal(h.claw.eventsOf(sid, "permissionRequest").length, 0, "no card was put to anyone");

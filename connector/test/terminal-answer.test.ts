@@ -475,13 +475,13 @@ describe("A3 the broker answers the screen for a card answered on the phone", ()
   });
 
   describe("a request dropped with its prompt possibly still on the screen stays a competitor", () => {
-    // Two subagents of one type ask for the same command; the screen shows that prompt.
+    // Two workflow agents ask for the same command; the screen shows that prompt. (Their dialogs are up while their hooks wait.)
     const SUBP = prompt({ title: "Bash command · from the general-purpose agent", body: ["", "   npm test", ""] });
-    const A = { agent_id: "a1", agent_type: "general-purpose" };
-    const B = { agent_id: "a2", agent_type: "general-purpose" };
+    const A = { agent_id: "w1", agent_type: "general-purpose" };
+    const B = { agent_id: "w2", agent_type: "general-purpose" };
     const samePane = () => "%7";
     const subReq = (who: Record<string, unknown>) => req("Bash", { command: "npm test" }, who);
-    /** A is dropped by its card's time running out; B stays pending. (Both are released: their hooks are gone from the start.) */
+    /** A is dropped by its card's time running out; B stays pending. */
     async function dropped(screens: string[] = [SUBP]) {
       const t = fakeTmux(screens);
       const r = rig(undefined, { paneOf: samePane, real: t, ttlMs: 30 });
@@ -505,7 +505,8 @@ describe("A3 the broker answers the screen for a card answered on the phone", ()
       answerCard(r, "allow", 1);
       await r.idle();
       assert.deepEqual(t.sent(), []);
-      assert.deepEqual(r.prompts().map((e) => [e.data.result, e.data.why]), [["unsure", "ambiguous"]]);
+      // (B's hook took the answer: what the screen shows is A's, and nothing is said of B's)
+      assert.deepEqual(r.prompts(), []);
     });
 
     test("Claw closing the session leaves it a competitor the same way", async () => {
@@ -513,7 +514,6 @@ describe("A3 the broker answers the screen for a card answered on the phone", ()
       answerCard(r, "allow", 1);
       await r.idle();
       assert.deepEqual(t.sent(), []);
-      assert.deepEqual(r.prompts().map((e) => e.data.result), ["unsure"]);
       // Claw closing the session ends every request: a later one's card is not answered on A's prompt.
       const t2 = fakeTmux([SUBP]);
       const r2 = rig(undefined, { paneOf: samePane, real: t2 });
@@ -545,32 +545,18 @@ describe("A3 the broker answers the screen for a card answered on the phone", ()
       assert.equal(await gone(event("PostToolUse", { tool_name: "Bash", tool_input: { command: "git status" }, ...A })), 0, "another call of A's");
     });
 
-    test("A's own answer left its prompt on the screen (ambiguous, still showing, key not sent): it stays a competitor for B's card", async () => {
-      // A and B are identical pending requests; A's card is answered first and the screen cannot be told to be A's or B's.
-      const t = fakeTmux([SUBP]);
+    test("A's card, answered through its hook while B's dialog reads the same: nothing is said of it, and it is no competitor after", async () => {
+      const t = fakeTmux([SUBP, SUBP, SUBP, SUBP, SUBP, IDLE]);
       const r = rig(undefined, { paneOf: samePane, real: t });
       await r.ask(subReq(A), 4000);
       await r.ask(subReq(B), 4001);
       answerCard(r, "allow", 0);
       await r.idle();
-      assert.deepEqual(r.prompts().map((e) => [e.data.result, e.data.why]), [["unsure", "ambiguous"]], "A's answer: nothing pressed, said so");
-      assert.deepEqual(t.sent(), []);
-      // A's prompt is still what the screen shows; B's card is answered afterwards, with A neither pending nor being answered.
-      answerCard(r, "deny", 1);
+      assert.deepEqual(r.prompts(), [], "its hook took the answer");
+      assert.deepEqual(t.sent(), [], "nothing pressed on B's prompt");
+      answerCard(r, "allow", 1);
       await r.idle();
-      assert.deepEqual(t.sent(), [], "B's choice is not pressed on A's prompt");
-      assert.deepEqual(r.prompts().map((e) => e.data.result), ["unsure", "unsure"]);
-      // The control: once A's prompt is known to be gone (its agent stopped), B's card is answered.
-      const t2 = fakeTmux([SUBP, SUBP, SUBP, SUBP, SUBP, IDLE]);
-      const r2 = rig(undefined, { paneOf: samePane, real: t2 });
-      await r2.ask(subReq(A), 4000);
-      await r2.ask(subReq(B), 4001);
-      answerCard(r2, "allow", 0);
-      await r2.idle();
-      r2.broker.settled(event("SubagentStop", A));
-      answerCard(r2, "allow", 1);
-      await r2.idle();
-      assert.equal(t2.sent().length, 1);
+      assert.equal(t.sent().length, 1);
     });
 
     test("which answers leave the request a competitor: unsure, still showing, a key that could not be sent; not answered or cleared", async () => {
@@ -586,7 +572,8 @@ describe("A3 the broker answers the screen for a card answered on the phone", ()
         await r.idle();
         return seen[1];
       };
-      assert.equal(await after({ result: "unsure", why: "ambiguous" }), 1);
+      assert.equal(await after({ result: "unsure", why: "amending" }), 1);
+      assert.equal(await after({ result: "unsure", why: "ambiguous" }), 0, "a subagent's hook took its answer: the prompt is the other's");
       assert.equal(await after({ result: "still_showing", label: "Yes" }), 1);
       assert.equal(await after({ result: "send_failed" }), 1);
       assert.equal(await after({ result: "answered", label: "Yes" }), 0);
@@ -821,7 +808,10 @@ sleep 30
       await h.online();
       const sock = approvalSocketFile(h.dirs.state);
       await until(() => fs.existsSync(sock));
-      const request = { ...req("Bash", { command: "npm test", description: "Run the unit tests" }, { agent_id: "a1", agent_type: "general-purpose" }), cwd: h.work };
+      // (an Agent tool subagent's: its record directly under the conversation's `subagents` directory)
+      fs.mkdirSync(path.join(h.work, REF, "subagents"), { recursive: true });
+      fs.writeFileSync(path.join(h.work, REF, "subagents", "agent-a1.meta.json"), "{}");
+      const request = { ...req("Bash", { command: "npm test", description: "Run the unit tests" }, { agent_id: "a1", agent_type: "general-purpose" }), cwd: h.work, transcript_path: path.join(h.work, `${REF}.jsonl`) };
       pane = startPane(dir, standIn(dir, sock, h.attachDir, request));
       await h.claw.until("the terminal session to be opened", () => h.claw.terminalOpens.length === 1);
       const sid = h.claw.terminalSessions.get(REF)!;

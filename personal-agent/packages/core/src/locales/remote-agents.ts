@@ -20,22 +20,34 @@ export const remoteAgentText = defineCatalog({
         ? "Got it. The agent is still on your previous message; this one is queued and goes to it as soon as that is answered."
         : `Got it. This one is queued as number ${String(p.n)}; the agent takes them in order once it has answered your previous message.`) +
       " /stop stops the running one and drops what is queued.",
-    queueFull: (p: { n: number }) =>
-      `${String(p.n)} messages already wait behind the running one, so this one was not sent. Send it once the agent has answered, or /stop to stop it and drop the queue.`,
+    /** `typed`: the chat's messages are typed into a terminal, where `/stop` ends the agent's work there: it is not offered as a way on. */
+    queueFull: (p: { n: number; typed: boolean }) =>
+      `${String(p.n)} messages already wait behind the running one, so this one was not sent. ` +
+      (p.typed
+        ? "Send it again once the agent has got to some of them."
+        : "Send it once the agent has answered, or /stop to stop it and drop the queue."),
     queueDropped: (p: { n: number }) =>
       p.n === 1
         ? " The message queued behind it was dropped too."
         : ` The ${String(p.n)} messages queued behind it were dropped too.`,
     queuedRefused: (p: { reason: string }) => `A message you queued was not run on the machine: ${p.reason}`,
+    /** `/stop` in a chat whose messages are typed into a terminal: what waits behind is not given up here (the connector says which it drops). */
+    queuedKept: (p: { n: number }) =>
+      (p.n === 1 ? " The message queued behind it:" : ` The ${String(p.n)} messages queued behind it:`) +
+      " any stopped along with this turn is not handled; any still in the terminal's queue runs next; you will be told of any never typed in.",
+    /** `queuedBehind` for a chat whose messages are typed into a terminal. `/stop` is not named: it would interrupt the work there. */
+    queuedTyped: (p: { n: number }) =>
+      p.n === 1
+        ? "Got it. The agent is still on your previous message; this one goes to the terminal behind it."
+        : `Got it. This one goes to the terminal in order, as number ${String(p.n)}.`,
     /** The message waits for the turn the terminal is running (`terminal_input_queued`, `terminal_working`), said once per message. */
     terminalBusy: "The session is busy: your message is queued and goes in when the current turn ends.",
-    /** ... and it is in Claude Code's own queue there (`held: "terminal"`): only the terminal can take it back. */
-    terminalBusyHeld: " To withdraw it, press ↑ in that terminal: the queued message goes back into its input box.",
-    /** ... and it still waits on the connector: /stop takes it back. */
-    terminalBusyWaiting: " To withdraw it, send /stop.",
+    /** Said instead when Claude Code's own queue there has it (`held: "terminal"`): it is there already, taken in at the turn's next step or once it ends, and only the terminal can take it back. */
+    terminalBusyHeld:
+      "Your message is in the terminal. The agent is busy and takes it in at its next step, or once the current turn ends. To withdraw it, press ↑ in that terminal: the queued message goes back into its input box.",
     /** A message said to wait that the terminal's own queue has taken since: where it is now, and how to take it back from there. */
     terminalBusyNowHeld:
-      "Your queued message is now in the terminal's own queue. To withdraw it, press ↑ in that terminal.",
+      "Your queued message is now in the terminal's own queue: the agent takes it in at its next step, or once the current turn ends. To withdraw it, press ↑ in that terminal.",
     stopFirst: "A task is still running. Send /stop first.",
     notAttached:
       "You are not attached to a remote session. Start one with `/agent new AGENT PATH`, or `/agent attach N`.",
@@ -45,8 +57,6 @@ export const remoteAgentText = defineCatalog({
     unreachableTail:
       "I could not read where the agent stands just now, so nothing was sent (it would have been mixed with what the agent said before). Please send your message again in a moment.",
     attachedBelow: "Attached. The session is in the message below.",
-    agentAtWork:
-      "The agent is working right now. I will tell you what it says when it pauses. Send /stop to interrupt it.",
     sessionGone: "That remote session is no longer available. Start a new one with `/agent new AGENT PATH`.",
     sessionLimit:
       "You already have the maximum number of active remote sessions. Close one with `/agent close N` first.",
@@ -201,14 +211,23 @@ export const remoteAgentText = defineCatalog({
         : `收到。这条已排队（第 ${String(p.n)} 条），agent 回答完上一条后按顺序处理。`) +
       "发 /stop 会停下正在运行的这条，并撤回排队的消息。",
     queueFull: (p) =>
-      `正在运行的这条后面已经排了 ${String(p.n)} 条消息，这条没有发出去。等 agent 回答后再发，或者发 /stop 停下并清空排队。`,
+      `正在运行的这条后面已经排了 ${String(p.n)} 条消息，这条没有发出去。` +
+      (p.typed ? "等 agent 处理掉几条后再发。" : "等 agent 回答后再发，或者发 /stop 停下并清空排队。"),
     queueDropped: (p) =>
       p.n === 1 ? "排在后面的那条消息也一起撤回了。" : `排在后面的 ${String(p.n)} 条消息也一起撤回了。`,
     queuedRefused: (p) => `你排队的一条消息没有在机器上运行：${p.reason}`,
+    queuedKept: (p) =>
+      (p.n === 1 ? "排在后面的那条消息：" : `排在后面的 ${String(p.n)} 条消息：`) +
+      "跟着这一轮一起停的不再处理，还在终端队列里的会接着处理，没打进去的会另外告诉你。",
+    queuedTyped: (p) =>
+      p.n === 1
+        ? "收到。agent 还在处理你上一条消息，这条会接着送进终端。"
+        : `收到。这条是第 ${String(p.n)} 条，会按顺序送进终端。`,
     terminalBusy: "会话正忙，已排队，当前回合结束后发送。",
-    terminalBusyHeld: "要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
-    terminalBusyWaiting: "要撤回：发 /stop。",
-    terminalBusyNowHeld: "排队的消息已进入终端自己的队列。要撤回：在那台机器的终端里按 ↑。",
+    terminalBusyHeld:
+      "已送进终端。agent 正忙，会在下一步或当前回合结束后处理。要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
+    terminalBusyNowHeld:
+      "排队的消息已进入终端自己的队列，agent 会在下一步或当前回合结束后处理。要撤回：在那台机器的终端里按 ↑。",
     stopFirst: "还有任务在运行。先发 /stop。",
     notAttached: "你还没有接入远程会话。用 `/agent new AGENT PATH` 开一个，或者发 `/agent attach N`。",
     approvalInactive: "这个审批请求已经失效了。",
@@ -217,7 +236,6 @@ export const remoteAgentText = defineCatalog({
     unreachableTail:
       "我刚才读不到 agent 进行到哪一步了，所以什么都没有发出去（不然会和 agent 之前说的混在一起）。请稍后再发一次。",
     attachedBelow: "已接入。会话在下面的消息里。",
-    agentAtWork: "agent 正在工作。它停下来时我会告诉你它说了什么。发 /stop 打断它。",
     sessionGone: "那个远程会话已经不在了。用 `/agent new AGENT PATH` 开一个新的。",
     sessionLimit: "你的活跃远程会话已经到上限了。先用 `/agent close N` 关掉一个。",
     sessionEnded: "那个会话已经结束了。用 `/agent new AGENT PATH` 开一个新的。",

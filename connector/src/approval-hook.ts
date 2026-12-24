@@ -25,9 +25,10 @@
  * audit, if one is listening.
  *
  * Claude Code (the default): for the main conversation's request Claude Code shows its own dialog while this waits, and stops this
- * with SIGTERM when the person at the terminal interrupts the turn. For a subagent's request it shows the dialog only once this has
- * exited without a decision (measured on 2.1.354), so the connector, where it can answer that dialog on the screen, replies at once
- * with no decision (approvals.ts, a released request); where it cannot, this waits and the terminal shows the dialog only afterwards.
+ * with SIGTERM when the person at the terminal interrupts the turn; so it does for a workflow agent's. For the request of a
+ * subagent the Agent tool started it shows the dialog only once this has exited without a decision (measured on 2.1.354), so the
+ * connector, where it can answer that dialog on the screen, replies at once with no decision (approvals.ts, a released request);
+ * where it cannot, this waits and the terminal shows the dialog only afterwards.
  *
  * Codex (`--agent codex`, measured on 0.153.4): Codex runs this before it shows its own prompt, and shows that prompt only once
  * this has exited without a decision. So the question goes to the phone only when the session is the `codex` TUI (the

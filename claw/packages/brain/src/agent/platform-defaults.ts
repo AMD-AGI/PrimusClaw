@@ -15,6 +15,7 @@ import { listRegularFiles, uploadDirToSandbox, writeFileToSandbox } from "../san
 import { PERSONAL_SKILLS_DIR } from "../workspace/excludes.js";
 import { createPrivateStagingRoot } from "../tasks/plugin-from-message.js";
 import { ENV_PLACEHOLDER_NAME_RE } from "../clients/mcp-config.js";
+import { mcpIdentityProblem } from "../clients/mcp-identity.js";
 import type { HandsClient } from "../clients/hands.js";
 import type { EventCallback } from "@claw/protocol";
 
@@ -148,6 +149,8 @@ function parseDefaults(raw: unknown): PlatformDefaults {
     if (!isRecord(raw.mcp_servers)) throw new Error("mcp_servers must be an object");
     for (const [k, v] of Object.entries(raw.mcp_servers)) {
       if (!isRecord(v)) throw new Error(`mcp server '${k}' must be an object`);
+      const identityProblem = mcpIdentityProblem(v);
+      if (identityProblem) throw new Error(`mcp server '${k}': ${identityProblem}`);
       mcpServers[k] = v;
     }
   }

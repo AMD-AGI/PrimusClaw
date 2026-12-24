@@ -264,7 +264,7 @@ describe("the notification entry", { skip }, () => {
       const id = (await post(notice({ recipients: ["u-held", "u-muted", "u-plain", "u-dropped", "u-gone"] }))).body.data.id;
       const answers: Record<string, number | TransportAnswer> = {
         "u-held": { code: 200, status: "held" }, "u-muted": { code: 200, status: "muted" }, "u-plain": 200,
-        "u-dropped": { code: 200, status: "dropped" }, "u-gone": { code: 410 },
+        "u-dropped": { code: 200, status: "dropped" }, "u-gone": { code: 410, status: "dropped" },
       };
       const byUser: Transport = async (req) => { sent.push(req); return answers[JSON.parse(req.body).user_id]!; };
       await outbox.deliverDue({ transport: byUser, resolve: pub, allowedHosts: new Set() });
@@ -273,6 +273,26 @@ describe("the notification entry", { skip }, () => {
       assert.deepEqual(stateOf(await read(id)), {
         "u-held": "held", "u-muted": "muted", "u-plain": "delivered", "u-dropped": "unreachable/no_chat", "u-gone": "unreachable/no_chat",
       });
+    });
+
+    test("a person who blocked the app reads unreachable/blocked: one try, never delivered, and the next notice gets its own", async () => {
+      await subscribe("u1");
+      const { registry } = await import("../src/infra/metrics.js");
+      const count = async (outcome: string) =>
+        (await registry.getSingleMetric("claw_notification_delivery_total")!.get()).values.find((v) => v.labels.outcome === outcome)!.value;
+      const before = { delivered: await count("delivered"), gone: await count("dropped_gone") };
+      const id = (await post(notice())).body.data.id;
+      answer = { code: 410, status: "blocked" };
+      assert.deepEqual(await deliver(), { delivered: 0, failed: 1 });
+      assert.deepEqual(stateOf(await read(id)), { u1: "unreachable/blocked" });
+      assert.deepEqual([await count("delivered") - before.delivered, await count("dropped_gone") - before.gone], [0, 1]);
+      await q("UPDATE claw_notification_outbox SET next_attempt_at = NOW() - interval '1 second'");
+      await deliver();
+      assert.equal(sent.length, 1, "not sent again");
+      const next = (await post(notice())).body.data.id;
+      answer = { code: 200, status: "delivered" };
+      await deliver();
+      assert.deepEqual(stateOf(await read(next)), { u1: "delivered" });
     });
 
     test("a held notice is not final: a later copy the app delivers moves it on to delivered", async () => {
@@ -428,6 +448,19 @@ describe("the notification entry", { skip }, () => {
         assert.equal((await report(id, "u1", bad)).status, 400, JSON.stringify(bad));
       }
       assert.equal((await report(id, null, { state: "delivered" })).status, 403, "the person's own credential only");
+    });
+
+    test("a held notice the app could not send because it is blocked reads unreachable/blocked, and a repeat is done", async () => {
+      await subscribe("u1");
+      const id = (await post(notice())).body.data.id;
+      answer = { code: 200, status: "held" };
+      await deliver();
+      assert.deepEqual(await report(id, "u1", { state: "blocked" }), { status: 200, body: { ok: true, data: { state: "blocked" } } });
+      assert.deepEqual(stateOf(await read(id)), { u1: "unreachable/blocked" });
+      assert.equal((await report(id, "u1", { state: "blocked" })).status, 200);
+      assert.equal((await report(id, "u1", { state: "delivered" })).status, 409);
+      await q("UPDATE claw_service_notice_recipients SET reason = 'no_chat'");
+      assert.equal((await report(id, "u1", { state: "blocked" })).status, 409, "another kind of unreachable is not this report");
     });
 
     test("a notice still pending for the person is not held, and is left alone", async () => {

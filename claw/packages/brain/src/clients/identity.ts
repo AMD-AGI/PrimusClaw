@@ -19,7 +19,8 @@ let instance: IdentityClient | null = null;
 
 /**
  * The process's identity client, or null while IDENTITY_CLIENT_ENABLED is off,
- * which is the default. Nothing in Brain reads this yet.
+ * which is the default. Read by `a2a_call` for a peer with an audience and by
+ * an MCP server the defaults file has called as the user (`mcp-identity.ts`).
  */
 export function identityClient(): IdentityClient | null {
   return instance;

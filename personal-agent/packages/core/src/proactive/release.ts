@@ -15,7 +15,7 @@ import { answerLang } from "../language/detect.js";
 import type { ServiceNoticeReleaseState } from "../protocol.js";
 import { proactiveLines } from "../locales/proactive-lines.js";
 import { clientLocaleOf, noRequestScope } from "../ports/request-scope.js";
-import type { Conversation } from "../ports/surface.js";
+import { isRecipientBlocked, type Conversation } from "../ports/surface.js";
 import { lit } from "../remote/inert.js";
 import { ASSISTANT_SAID_TYPES, SERVICE_NOTICE } from "../subscriptions/event-types.js";
 import type { ProactiveDeps } from "./deps.js";
@@ -66,7 +66,10 @@ export class Release {
     }
   }
 
-  /** Send what was held for this person; on a failure everything is held again for the next sweep, and the error goes on. */
+  /**
+   * Send what was held for this person; on a failure everything is held again for the next sweep, and the error goes on
+   * (not when the person has blocked the bot: `blocked`).
+   */
   async release(userId: string): Promise<void> {
     const { store } = this.deps;
     const reference = store.references.getReference(userId);
@@ -95,8 +98,20 @@ export class Release {
       // (sorting reads the store too: a read that fails here holds everything again, like a send that fails)
       await this.sendAll(userId, reference, this.sort(events));
     } catch (error) {
+      if (isRecipientBlocked(error)) return this.blocked(userId, events);
       for (const event of events) this.deps.store.held.holdEvent(userId, event);
       throw error;
+    }
+  }
+
+  /**
+   * The person has blocked the bot: what was due has had its one try and is not held again (every sweep would send it). Claw
+   * is told of each service notice; one already reported as sent or muted is no longer held there, and stays as reported.
+   */
+  private async blocked(userId: string, events: readonly JsonObject[]): Promise<void> {
+    this.deps.logger.info("held notices were not delivered: the person has blocked the bot", { count: events.length });
+    for (const event of events) {
+      if (event["type"] === SERVICE_NOTICE) await this.report(userId, event, "blocked");
     }
   }
 
@@ -200,7 +215,7 @@ export class Release {
     try {
       await this.deps.reportNoticeState(userId, id, state);
     } catch (error) {
-      this.deps.logger.warn("Claw was not told that a held notice was sent", { error: errorName(error) });
+      this.deps.logger.warn("Claw was not told what became of a held notice", { error: errorName(error) });
     }
   }
 
