@@ -177,6 +177,15 @@ test("a template with host_mounts must turn its workspace's storage off or read-
     "sandbox_templates[0].template.workspaceStorage",
   ]);
   assert.deepEqual(issuesOf({ template: { fromImage: "x", workspaceStorage: "readOnly" }, host_mounts: [{ hostPath: CACHE, readOnly: true }] }), []);
+  // One that inherits the run's image has it written into the nested template, where the mounts and the storage then belong too.
+  const inherits = (template: Record<string, unknown>) => ({ ...manifest({}), sandbox_templates: [{ name: "measurement", host_mounts: [{ hostPath: CACHE, readOnly: true }], ...template }] }) as ReturnType<typeof manifest>;
+  assert.deepEqual(validateAppManifest(inherits({ workspaceStorage: "readOnly", template: {} })).map((i) => i.path), ["sandbox_templates[0].template.workspaceStorage"]);
+  assert.deepEqual(validateAppManifest(inherits({ template: { workspaceStorage: "readOnly" } })), []);
+  const nested = appGrantTemplates(inherits({ template: { workspaceStorage: "readOnly" } }), { image: "img:run", sandboxWorkspace: "ws" })[0]!;
+  const inner = nested.template as Record<string, unknown>;
+  assert.equal(inner.fromImage, "img:run");
+  assert.equal((inner.volumes as unknown[]).length, 1);
+  assert.ok(!("volumes" in nested) && !("fromImage" in nested));
   // Spelt in another case it is not the key Claw reads, and is refused as such.
   const misspelt = { name: "measurement", fromImage: "registry.example.invalid/m:1", WorkspaceStorage: "off", host_mounts: [{ hostPath: CACHE, readOnly: true }] };
   assert.deepEqual(validateAppManifest({ ...manifest({}), sandbox_templates: [misspelt] }).map((i) => i.path), [

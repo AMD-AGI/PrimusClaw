@@ -1281,6 +1281,57 @@ test("a SIGTERM records what the run had done, not what this attempt had", async
     "and the event announcing the interruption, so all three agree");
 });
 
+// The transcripts of an attempt the run goes on after are what is left of it when its worker is lost, so their
+// header says what the run had called by then, in the shape the completion, failure and interrupt headers use.
+for (const [ending, stop] of [
+  ["a retried attempt", (_ctrl: AbortController) => { throw new Error("ECONNREFUSED connecting to sandbox"); }],
+  ["a SIGTERMed attempt", (ctrl: AbortController) => { ctrl.abort(SIGTERM_ABORT_REASON); throw SIGTERM_ABORT_REASON; }],
+] as const) {
+  const endedAfter = async (work: { seedCheckpoint?: Partial<CheckpointState>; checkpoint?: Partial<CheckpointState> }) => {
+    let ctrl!: AbortController;
+    const r = await runScenario({
+      ...(work.seedCheckpoint ? { deliveryCount: 2, seedCheckpoint: work.seedCheckpoint } : {}),
+      onStart: (c) => { ctrl = c; },
+      engineBehavior: async (_signal, extras) => {
+        if (work.checkpoint) {
+          await extras?.onCheckpoint?.({
+            messages: [], turns_completed: 5, text_parts: [],
+            usage: { input_tokens: 1, output_tokens: 2, cache_read: 0, cache_create: 0 },
+            error_count: 3, tool_calls_by_name: { bash: 11 }, total_tool_calls: 11,
+            elapsed_ms_before: 61_000, setup_commands: [],
+            ...work.checkpoint,
+          } as CheckpointState);
+        }
+        return stop(ctrl);
+      },
+    });
+    assert.equal(r.completion, undefined, "the run goes on, so this is not a terminal header");
+    assert.equal(r.transcripts.length, 1);
+    return r.transcripts[0]!;
+  };
+
+  test(`${ending} leaves the run's tool counts in its transcript header`, async () => {
+    assert.deepEqual((await endedAfter({ checkpoint: {} })).toolStats,
+      { total_calls: 11, error_calls: 3, by_tool: { bash: 11 } });
+  });
+
+  test(`${ending} that resumed the run and finished no turn leaves the counts it resumed with`, async () => {
+    assert.deepEqual((await endedAfter({ seedCheckpoint: {} })).toolStats,
+      { total_calls: 9, error_calls: 2, by_tool: { bash: 7 } });
+  });
+
+  test(`${ending} with no checkpoint leaves no counts rather than zeroes`, async () => {
+    assert.equal((await endedAfter({})).toolStats, undefined);
+  });
+
+  test(`${ending} that resumed a script's progress, which counts no tool calls, leaves none either`, async () => {
+    const script = { step: 1 } as CheckpointState["script"];
+    assert.equal((await endedAfter({
+      seedCheckpoint: { script, turns_completed: 1, error_count: 0, tool_calls_by_name: {}, total_tool_calls: 0 },
+    })).toolStats, undefined);
+  });
+}
+
 test("a DAG node interrupted by SIGTERM keeps its shells for the pod that resumes it", async () => {
   // The run is not over: the checkpoint stays and another pod picks the same
   // task up, into the same sandbox. Reaping here would kill work mid-flight and

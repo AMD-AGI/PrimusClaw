@@ -791,7 +791,9 @@ checked.
   `"readOnly"` (anything else is refused: "must be one of ...").
 - A template with `host_mounts` sets `workspaceStorage` to `"off"` or
   `"readOnly"` where Agent Sandbox reads the template: in the nested
-  `template` when that carries the `fromImage`, else at the template's top.
+  `template`, unless only the template's top carries the `fromImage`. A
+  template that names no `fromImage` inherits the run's image, in the nested
+  `template` when it has one.
   Every path a mount may name lies under a directory the workspace mounts into
   its sandboxes, read-write where it allows writes; with that mount in the
   sandbox the directory would stay writable through its parent, and a

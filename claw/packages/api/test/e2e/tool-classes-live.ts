@@ -99,9 +99,9 @@ async function main(): Promise<void> {
   // Each server is listed once, from the first spec that names it: the catalog is per server name.
   for (const s of sources) {
     if (Object.hasOwn(tools, s.server) || skipped.includes(s.server)) continue;
-    // Called with a token exchanged for the run's user, which this check does not hold; the test identity's key is not
-    // what that server takes, and a refusal of it says nothing about the server.
-    if (Object.hasOwn(s.spec, "audience")) { skipped.push(s.server); continue; }
+    // A defaults entry with `audience` is called with a token exchanged for the run's user, which this check does not hold;
+    // the test identity's key is not what that server takes. Brain drops the field from a plugin's entry, which is listed.
+    if (s.from.startsWith("file ") && Object.hasOwn(s.spec, "audience")) { skipped.push(s.server); continue; }
     try {
       const got = await listed(s.spec);
       tools[s.server] = got.length;
