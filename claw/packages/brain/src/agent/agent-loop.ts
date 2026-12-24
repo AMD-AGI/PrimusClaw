@@ -33,7 +33,7 @@ import {
   KNOWLEDGE_READ_TOOL, modelKeyRefusalOf,
 } from "@claw/protocol";
 import type { RunIdentity } from "../tasks/run-identity.js";
-import { safePreview } from "@claw/utils";
+import { safePreview, maskToolInput } from "@claw/utils";
 import {
   HandsClient, isHandsNetworkError, isHandsToolTimeout, explainHandsError, handsNetworkErrorReason, type ToolImage,
 } from "../clients/hands.js";
@@ -2585,7 +2585,7 @@ class AgentLoopRunner {
       // Inputs routinely carry credentials: a `write` of a config file, or a
       // `bash` command with a token on its argument list.
       const logInput: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(toolInput)) {
+      for (const [k, v] of Object.entries(maskToolInput(toolName, toolInput) as Record<string, unknown> ?? {})) {
         logInput[k] = typeof v === "string" ? safePreview(v, 300) : v;
       }
     logger.info({ turn, sessionId: this.sessionId, toolName, input: logInput }, "tool.call");

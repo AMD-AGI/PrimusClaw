@@ -11,6 +11,7 @@
  * runs without a decision and is recorded as `by: "policy"`.
  */
 
+import { maskToolInput } from "@claw/utils";
 import {
   HITL_ENABLED,
   HITL_AUTO_ALLOW,
@@ -223,6 +224,8 @@ export class HitlController {
     });
     pending.catch(() => { /* consumed below; this only keeps an early failure from being unhandled */ });
 
+    // What is shown and stored; the call keeps `req.input`.
+    const shown = maskToolInput(req.tool, req.input) as Record<string, unknown>;
     try {
       await this.onEvent({
         type: "permissionRequest",
@@ -231,8 +234,8 @@ export class HitlController {
         // The web client keys on tool_use_id (same value as actionId).
         tool_use_id: req.actionId,
         tool: req.tool,
-        input: req.input,
-        description: `${label ? `[${label}] ` : ""}${req.tool}: ${JSON.stringify(req.input).slice(0, 200)}`,
+        input: shown,
+        description: `${label ? `[${label}] ` : ""}${req.tool}: ${JSON.stringify(shown).slice(0, 200)}`,
         ...(label ? { approval_label: label } : {}),
         timeout_ms: waitMs,
         ts: Date.now(),

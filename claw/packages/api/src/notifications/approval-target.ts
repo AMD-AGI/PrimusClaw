@@ -14,6 +14,7 @@
  * carries other shapes that nothing else covers (`GH_TOKEN=abc`, `--token abc`,
  * `curl -u user:pass`), so those are masked here, for this text only.
  */
+import { hasSecretArguments, maskToolInput } from "@claw/utils";
 import { redactPublicJson } from "../events/redaction.js";
 
 /** The longest `approval.target`, ellipsis included. */
@@ -22,6 +23,8 @@ export const APPROVAL_TARGET_MAX = 300;
 const SCAN_MAX = 20_000;
 const MAX_FIELDS = 6;
 const VALUE_MAX = 80;
+/** A masked secret's parameters or Helm values: the parameter names are what is approved, so more of them fit. */
+const MASKED_MAX = 200;
 
 // A credential's name, as a word that may sit inside a longer one (`--kube-token`, `MY_API_KEY`).
 // `author` is not one, though it begins with the letters.
@@ -47,17 +50,17 @@ function clip(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-function salientInput(input: unknown, maxFields = MAX_FIELDS): string {
+function salientInput(tool: string, input: unknown, maxFields = MAX_FIELDS): string {
   if (!input || typeof input !== "object" || Array.isArray(input)) return "";
   // Keys that look like credentials are masked by value, and kept, so the reader
   // sees that one was passed.
-  const safe = redactPublicJson(input) as Record<string, unknown>;
+  const safe = redactPublicJson(maskToolInput(tool, input)) as Record<string, unknown>;
   const parts: string[] = [];
   for (const [key, value] of Object.entries(safe)) {
     if (parts.length >= maxFields) break;
     if (value === null || value === undefined || value === "") continue;
     const text = typeof value === "object" ? JSON.stringify(value) : String(value);
-    parts.push(`${key}=${clip(oneLine(text), VALUE_MAX)}`);
+    parts.push(`${key}=${clip(oneLine(text), key === "params" && hasSecretArguments(tool) ? MASKED_MAX : VALUE_MAX)}`);
   }
   return parts.join(" ");
 }
@@ -74,7 +77,7 @@ export function approvalTarget(tool: unknown, input: unknown): string {
     const command = input && typeof input === "object" ? (input as Record<string, unknown>).command : undefined;
     raw = typeof command === "string" ? command : name;
   } else {
-    const salient = salientInput(input);
+    const salient = salientInput(name, input);
     raw = salient ? `${name} ${salient}` : name;
   }
   return clip(oneLine(redactCommandSecrets(raw.slice(0, SCAN_MAX))), APPROVAL_TARGET_MAX);
@@ -98,7 +101,8 @@ export const APPROVAL_DETAIL_MAX = 1500;
  */
 export function approvalAction(tool: unknown, input: unknown, zh: boolean): { action: string; detail: string } {
   const name = typeof tool === "string" ? tool : "";
-  const a = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+  const shown = maskToolInput(name, input);
+  const a = shown && typeof shown === "object" && !Array.isArray(shown) ? shown as Record<string, unknown> : {};
   const str = (v: unknown, max = VALUE_MAX): string => clip(oneLine(redactCommandSecrets(typeof v === "string" ? v : typeof v === "number" ? String(v) : "")), max);
   const list = (v: unknown): string => (Array.isArray(v) ? v.filter((x) => typeof x === "string" || typeof x === "number").map((x) => str(x)).join(", ") : "");
   const at = `${str(a.repo)}${a.number !== undefined ? `#${str(a.number)}` : ""}`;
@@ -114,7 +118,7 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean): { ac
     }
     // Masked as the target is: a value can carry a command line's credential shapes (`GH_TOKEN=…`), which only the target's masking knows.
     // Every one of them, not the target's first six: what is approved is what is shown.
-    const more = redactCommandSecrets(salientInput(rest, Infinity));
+    const more = redactCommandSecrets(salientInput(name, rest, Infinity));
     const action = zh ? known.zh : known.en;
     if (!more) return { action, detail: body };
     if (mcp?.[1] === "github") return { action: zh ? `${action}（另设 ${more}）` : `${action} (also setting ${more})`, detail: body };
