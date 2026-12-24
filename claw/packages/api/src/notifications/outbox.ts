@@ -681,13 +681,14 @@ export async function deliverDue(deps: DeliveryDeps = {}): Promise<{ delivered: 
           return;
         }
         if (code === 410) {
-          // Gone: the receiver says this event has nowhere to go and never will (a person it cannot reach), so it is
+          // Gone: the receiver says this event has nowhere to go and never will (a person it cannot reach, or who blocked its bot), so it is
           // dropped now rather than retried for a day. It says nothing against the receiver itself -- which answered,
           // and on purpose -- so it is not a failure of the subscription: counted as one, a receiver that cannot reach
           // one of a user's conversations would have that user's whole subscription disabled within a day.
           await db.query(
-            `UPDATE claw_notification_outbox SET dropped_at = NOW(), last_status = 'http_410' WHERE id = $1`,
-            [row.id],
+            `UPDATE claw_notification_outbox SET dropped_at = NOW(), last_status = $2 WHERE id = $1`,
+            // (the receiver's word `blocked`, read for a service notice, is the reason its caller is given)
+            [row.id, answer.status === "blocked" ? "http_410_blocked" : "http_410"],
           );
           logger.warn({ eventId: row.event_id, subscriptionId: row.subscription_id }, "notification.dropped_gone");
           metrics.onNotificationDelivery("dropped_gone");

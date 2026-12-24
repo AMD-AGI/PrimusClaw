@@ -24,6 +24,7 @@ import { collectCodeChange, prepareCodeChange, renderCodeChangeBlock, type CodeC
 import { sandboxUnavailableOf } from "../sandbox/errors.js";
 import { repoSkillsToList } from "../workspace/repo-skills.js";
 import { normalizeMcpConfigs, originsSendingPlaceholder } from "../clients/mcp-config.js";
+import { withoutMcpIdentity } from "../clients/mcp-identity.js";
 import { DEFAULT_BASH_APPROVAL_RULES } from "./bash-approval-defaults.js";
 import { approvalPolicyFromMcp } from "./approval-policy.js";
 import { decisionWaitMs, HitlController } from "./hitl.js";
@@ -267,10 +268,12 @@ export class AgentEngine {
       ...MCP_PLATFORM_KEY_ALLOWED_HOSTS,
       ...originsSendingPlaceholder(defaults?.mcpServers ?? {}, "SAFE_API_KEY"),
     ]);
+    // Only the defaults file's servers may be called as the user (`audience`, mcp-identity.ts): the others name URLs
+    // nobody vetted, and a token for the user is not theirs to ask for.
     const mergedMcp = {
       ...normalizeMcpConfigs(defaultMcp, envOverrides, defaults?.mcpEnvAllow),
-      ...normalizeMcpConfigs(requestMcp, envOverrides),
-      ...normalizeMcpConfigs(toolMcp, envOverrides, undefined, platformKeyHosts),
+      ...normalizeMcpConfigs(withoutMcpIdentity(requestMcp, "request"), envOverrides),
+      ...normalizeMcpConfigs(withoutMcpIdentity(toolMcp, "tool"), envOverrides, undefined, platformKeyHosts),
     };
 
     const allSkills: Record<string, string> = {};
@@ -524,8 +527,10 @@ export class AgentEngine {
       : { clients: new Map(), schemas: [], failed: [], deferred: [], closeAll: async () => {} };
     // A server that is down is said, to the user as a progress line and to the
     // model in the prompt, instead of its tools quietly not being there.
-    if (mcpResult.failed.length) {
-      await onEvent({ type: "statusUpdate", agentStatus: "running", event: "mcp_unavailable", servers: mcpResult.failed });
+    // A server primus-identity refused to let the run call as the user is not down; the model says why instead.
+    const mcpDown = mcpResult.failed.filter((f) => !f.refused);
+    if (mcpDown.length) {
+      await onEvent({ type: "statusUpdate", agentStatus: "running", event: "mcp_unavailable", servers: mcpDown });
     }
 
     // Tools a server's `requires_approval` policy holds for a person. Built

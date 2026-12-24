@@ -519,3 +519,11 @@ export function richMessage(markdown: string, options: { lead?: boolean; aiGener
     ...(options.aiGenerated === undefined ? {} : { aiGenerated: options.aiGenerated }),
   };
 }
+
+/**
+ * Whether what a send threw says the person has blocked the bot: the channel's adapter sets `recipientBlocked` on its
+ * error. It is a definite answer about that message (another try gets the same one), not about later ones.
+ */
+export function isRecipientBlocked(error: unknown): boolean {
+  return error instanceof Error && "recipientBlocked" in error && error.recipientBlocked === true;
+}

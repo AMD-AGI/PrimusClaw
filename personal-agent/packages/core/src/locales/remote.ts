@@ -171,6 +171,8 @@ ${p.quoted}`,
       `✅ Recovered: the connector of ${p.where} restarted; it is going on from where it stopped, and what was waiting for your approval comes back as a new card.`,
     recoveredInterrupted: (p: { where: string }) =>
       `✅ Recovered: the connector of ${p.where} restarted and cut the last turn short; the session is still there, send "continue" to have it go on.`,
+    recoveredTyped: (p: { where: string }) =>
+      `✅ Recovered: the connector of ${p.where} restarted and stopped following what you sent. The terminal may still be running it: check the terminal before you send it again.`,
     recovered: (p: { where: string }) =>
       `✅ Recovered: the connector of ${p.where} restarted; the session is connected again, just keep writing.`,
     back: "—— Back to the assistant ——",
@@ -226,6 +228,7 @@ ${p.quoted}`,
       "ℹ️ Claude Code's session record for this terminal cannot be read, so the connector recognizes the session only by the name on its input box, and a confirmation on the screen hides it. Exit Claude Code there and reopen this conversation with `claude --resume`: then it is recognized reliably.",
     noTextOutput: "Done. There was no text output.",
     answerShortened: "\n\n... (shortened: ask the agent to continue, or read the rest on your machine)",
+    answerStartCut: "(shortened: what the agent wrote before this is on your machine)\n\n",
     pairBody: (p: {
       command: string;
       minutes: string;
@@ -378,6 +381,8 @@ ${p.quoted}`,
       `✅ 已恢复：${p.where} 的连接器重启过，正在从断点接着做；刚才等你批准的操作会重新发一张卡。`,
     recoveredInterrupted: (p) =>
       `✅ 已恢复：${p.where} 的连接器重启过，刚才那一轮被打断了；会话还在，发「继续」让它接着做。`,
+    recoveredTyped: (p) =>
+      `✅ 已恢复：${p.where} 的连接器重启过，发进终端的消息没能跟到结束。终端里可能还在执行，重发前先看终端。`,
     recovered: (p) => `✅ 已恢复：${p.where} 的连接器重启过，会话已重新接上，接着发消息就行。`,
     back: "—— 已回到助理 ——",
     leftRunning: "这一轮还在机器上接着跑，没有被打断；手机不再接收它的输出。",
@@ -431,6 +436,7 @@ ${p.quoted}`,
       "ℹ️ 这个终端里 Claude Code 的会话登记读不出来，连接器只能靠输入框上的会话名认出它，终端弹出确认时就认不出了。在终端里退出 Claude Code，再用 `claude --resume` 重新打开这段会话，之后就能稳定识别。",
     noTextOutput: "完成了，没有文字输出。",
     answerShortened: "\n\n……（已截断：让 agent 接着说，或在你的机器上看其余部分）",
+    answerStartCut: "（已截断：agent 在这之前写的内容，可在你的机器上看）\n\n",
     pairBody: (
       p,
     ) => `在要连接的机器上打开终端，进入 agent 可以工作的目录，运行下面这一行（${p.minutes} 分钟内有效，只能用一次）：

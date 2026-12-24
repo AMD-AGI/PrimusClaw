@@ -35,6 +35,8 @@ export interface TurnRecord {
   waiting_permission?: boolean;
   /** Its prompt parks the permission requests of its turn (`prompt.park_permissions`). */
   park?: boolean;
+  /** Messages typed into the same terminal behind this one and not ended yet, in order (session.ts `terminalTurns`). */
+  also?: Array<{ cmd_id: string | null; cmd_seq: number | null }>;
 }
 
 export class SessionStore {

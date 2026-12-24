@@ -12,7 +12,7 @@
  *   R3  a released request answered on the card: one key once its prompt is the one shown and the box is empty; two queued requests
  *       answered in either order; the person told once when it waits, and when it never could be pressed
  *   R4  a card is withdrawn once its prompt, seen on the screen, has given way to the normal screen
- *   R5  a released card is on disk before it is sent and while it is out, for the next run to close
+ *   R5  a card is on disk before it is sent and while it is out, for the next run to close
  *   R6  a dialog its pane could not show whole is not released
  *   R7  what keeps the key from being taken is waited out, never pressed into and never given up on: copy mode, a box in shell mode
  *       or with a long draft, words being added to the dialog, a window too small for a while
@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import { ApprovalBroker, approvalSocketFile, serveApprovals, type BrokerDeps, type ConnectorReply } from "../src/approvals.js";
 import { readPane } from "../src/screen-wait.js";
 import { SessionStore } from "../src/session-store.js";
+import { TRANSCRIPT_READ_MAX, TranscriptCalls } from "../src/transcript-calls.js";
 import { parsePrompt, readScreen, ScreenAnswerer, type AnswerJob, type PromptRequest, type WaitTiming } from "../src/terminal-answer.js";
 import { dialogOnScreen, dialogSummary, enterGuard, idleScreen, inputBox, normalScreen, TerminalInput, type PaneRef, type TmuxRunner } from "../src/terminal-input.js";
 import { tmpdir } from "./support/tmp.js";
@@ -255,10 +256,19 @@ function rig(o: RigOptions = {}) {
   return { term, broker, deps, emitted, audited, replies, ask, cards, answer, prompts, ends };
 }
 
+/** The transcript of a conversation whose Agent tool subagents these are: each has its record directly under \`subagents\`. */
+const TRANSCRIPT_PATH = (() => {
+  const dir = tmpdir("cc-conv-");
+  fs.mkdirSync(path.join(dir, REF, "subagents"), { recursive: true });
+  for (const id of ["a32a496646d794afb", "b11111111111111aa", "a1", "a4a76dd0b35d5ffea", "a4a76dd0b35d50000"]) fs.writeFileSync(path.join(dir, REF, "subagents", `agent-${id}.meta.json`), "{}");
+  return path.join(dir, `${REF}.jsonl`);
+})();
 const AGENT = { agent_id: "a32a496646d794afb", agent_type: "general-purpose" };
 const AGENT_B = { agent_id: "b11111111111111aa", agent_type: "general-purpose" };
+/** A workflow agent: no record of it directly under \`subagents\`, and its dialog is up while its hook waits. */
+const SHOWN = { agent_id: "c22222222222222bb", agent_type: "workflow-subagent" };
 const req = (command: string, extra: Record<string, unknown> = AGENT, tool = "Bash"): Record<string, unknown> => ({
-  session_id: REF, transcript_path: "/x/y.jsonl", cwd: "/work/proj", permission_mode: "default", hook_event_name: "PermissionRequest", tool_name: tool,
+  session_id: REF, transcript_path: TRANSCRIPT_PATH, cwd: "/work/proj", permission_mode: "default", hook_event_name: "PermissionRequest", tool_name: tool,
   tool_input: tool === "Bash" ? { command } : { file_path: command, content: "hi" }, ...extra,
 });
 const result = (command: string, extra: Record<string, unknown> = AGENT) => ({ session_id: REF, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command }, ...extra });
@@ -523,7 +533,7 @@ describe("R3 a released request's answer is one key, when its turn comes", () =>
     await until(() => apart.prompts().includes("answered"));
     const same = rig({ term: terminal(RM) });
     await same.ask(req(RM, AGENT));
-    await same.ask(req(RM, AGENT_B));
+    await same.ask(req(RM, SHOWN));
     same.answer("allow", 0);
     await until(() => same.prompts().length === 1);
     assert.deepEqual(same.prompts(), ["unsure ambiguous"]);
@@ -660,7 +670,7 @@ describe("R4 a card answered at the terminal is withdrawn from its screen", () =
   });
 });
 
-describe("R5 a released card is on disk while it is out", () => {
+describe("R5 a card is on disk while it is out", () => {
   test("recorded before it is sent: the card waits for the record to be written", async () => {
     const order: string[] = [];
     const written = Promise.resolve("written");
@@ -669,7 +679,7 @@ describe("R5 a released card is on disk while it is out", () => {
     assert.deepEqual(order, ["add, 0 cards sent"]);
     assert.equal(r.emitted.find((e) => e.type === "permissionRequest")!.after, written);
     await r.ask(req("ls", {}));
-    assert.equal(r.emitted.filter((e) => e.type === "permissionRequest")[1]!.after, undefined, "a held request's card waits for nothing");
+    assert.equal(r.emitted.filter((e) => e.type === "permissionRequest")[1]!.after, written, "a held request's too");
   });
 
   test("kept until it is answered or withdrawn; a run that ends without either leaves it to the next one to close", async () => {
@@ -680,16 +690,27 @@ describe("R5 a released card is on disk while it is out", () => {
     await r.ask(req("npm test", AGENT));
     await r.ask(req("git status", AGENT_B));
     await r.ask(req("ls", {}));
-    const [first, second] = r.cards().map((e) => String(e.data.actionId));
+    const [, second, held] = r.cards().map((e) => String(e.data.actionId));
     r.broker.settled(stopOf(AGENT));
     await store.flushed();
-    // (the main conversation's card has a hook waiting for it: not kept)
-    assert.deepEqual(new SessionStore(file).takePending(), [{ session_id: SID, action_id: second }]);
-    assert.notEqual(first, second);
+    // (the main conversation's card has a hook waiting for it: kept too, and only the ids are)
+    assert.deepEqual(JSON.parse(fs.readFileSync(`${file}.pending`, "utf8")), [{ session_id: SID, action_id: second }, { session_id: SID, action_id: held }]);
     r.answer("deny", 1);
+    r.answer("allow", 2);
     await store.flushed();
     assert.deepEqual(new SessionStore(file).takePending(), []);
-    assert.ok(fs.existsSync(path.dirname(file)));
+  });
+
+  test("a question of several cards: one answered is not left to be withdrawn", async () => {
+    const out = new Set<string>();
+    const r = rig({ remember: { add: (_s, id) => { out.add(id); }, remove: (_s, id) => { out.delete(id); } } });
+    const q = (question: string) => ({ question, header: "h", options: [{ label: "a" }, { label: "b" }] });
+    await r.ask({ ...req("x", {}), tool_name: "AskUserQuestion", tool_input: { questions: [q("one?"), q("two?")] } });
+    assert.equal(out.size, 2);
+    r.answer("a0", 0);
+    assert.deepEqual([...out], [String(r.cards()[1]!.data.actionId)]);
+    r.broker.stopAll();
+    assert.equal(out.size, 0);
   });
 });
 
@@ -1023,7 +1044,7 @@ describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself 
   const DENIED = "Permission for this command was denied by a built-in Claude Code safety check, not by the user. The check stops removals.";
   const batch = (command: string, response: string = DENIED, extra: Record<string, unknown> = WF) => ({
     session_id: REF, hook_event_name: "PostToolBatch", ...extra,
-    tool_calls: [{ tool_name: "Bash", tool_input: { command }, tool_use_id: "toolu_01ABC", tool_response: response }],
+    tool_calls: [{ tool_name: "Bash", tool_input: { command }, tool_response: response }],
   });
 
   test("its title is read: a card's answer is the key on it, and the main conversation's request does not match it", () => {
@@ -1118,10 +1139,10 @@ describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself 
     const again = rig({ term: terminal(RM) });
     again.term.state.view = wfDialog(RM);
     await again.ask(req(RM, WF));
-    await again.ask(req(RM, AGENT_B));
+    await again.ask(req(RM, SHOWN));
     again.answer("allow", 0);
     await until(() => again.prompts().includes("unsure ambiguous"));
-    again.broker.settled(result(RM, AGENT_B));
+    again.broker.settled(result(RM, SHOWN));
     again.broker.settled(batch(RM));
     await again.ask(req(RM, { ...WF, agent_id: "a4a76dd0b35d50000" }));
     again.answer("allow", 2);
@@ -1199,7 +1220,7 @@ describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself 
     await r.ask(req(RM, WF));
     await r.ask(req(RM, WF));
     const both = batch(RM);
-    both.tool_calls.push({ ...both.tool_calls[0]!, tool_use_id: "toolu_02DEF" });
+    both.tool_calls.push({ ...both.tool_calls[0]! });
     r.broker.settled(both);
     assert.equal(r.broker.size, 0);
   });
@@ -1265,10 +1286,403 @@ describe("R7 a workflow agent's dialog, and a call Claude Code denies by itself 
       await run(batch(RM, "removed"));
       assert.deepEqual(seen, []);
       const both = batch(RM);
-      both.tool_calls.unshift({ tool_name: "Bash", tool_input: { command: "cat big.log" }, tool_use_id: "toolu_02", tool_response: "x".repeat(3000) });
+      both.tool_calls.unshift({ tool_name: "Bash", tool_input: { command: "cat big.log" }, tool_response: "x".repeat(3000) });
       await run(both);
       assert.deepEqual((seen.at(0)!["tool_calls"] as Array<{ tool_input: unknown }>).map((c) => c.tool_input), [{ command: RM }]);
       assert.deepEqual(r.ends(), [[null, "timeout"]]);
     } finally { await close(); }
+  });
+});
+
+describe("R10 which subagent's request is released", () => {
+  const sugg = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm test" }], behavior: "allow", destination: "localSettings" }];
+  const options = (r: ReturnType<typeof rig>, i = 0) => (r.cards()[i]!.data.options as Array<{ optionId: string }>).map((o) => o.optionId);
+  const held = (r: ReturnType<typeof rig>) => r.audited.filter((a) => a.event === "approval_held").map((a) => a.detail.why);
+
+  test("one not known to be the Agent tool's is held like the main conversation's: every option, no terminal_asks, answered by its hook", async () => {
+    for (const [what, extra] of [
+      ["a workflow agent", SHOWN],
+      ["no transcript named", { ...AGENT, transcript_path: undefined }],
+      ["an id that is no file name", { agent_id: "../x", agent_type: "general-purpose" }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const r = rig();
+      await r.ask(req("npm test", { ...extra, permission_suggestions: sugg }));
+      assert.deepEqual(options(r), ["allow", "allow-session", "deny", "deny-stop"], what);
+      assert.equal("terminal_asks" in r.cards()[0]!.data, false, what);
+      assert.equal(r.replies.length, 0, what);
+      assert.deepEqual(held(r), [], what);
+      r.answer("allow");
+      assert.deepEqual(r.replies[0]!.decision, { behavior: "allow" }, what);
+    }
+  });
+
+  test("an Agent tool subagent's that is held says why in the audit log", async () => {
+    for (const [why, o, raw, size] of [
+      ["tool", {}, req("/work/proj/a.txt", AGENT, "Write"), "200 50"],
+      ["setting", { pane: "none" }, req("npm test"), "200 50"],
+      ["no_pane", { pane: "fails" }, req("npm test"), "200 50"],
+      ["pane_too_small", {}, req("npm test"), "80 18"],
+    ] as Array<[string, RigOptions, Record<string, unknown>, string]>) {
+      const r = rig(o);
+      r.term.state.size = size;
+      await r.ask(raw);
+      assert.deepEqual(held(r), [why]);
+      assert.equal(r.cards()[0]!.data.terminal_asks, "after_answer", why);
+    }
+  });
+
+  test("a workflow agent's is not released though its pane could show the dialog", async () => {
+    const r = rig();
+    await r.ask(req("npm test", SHOWN));
+    assert.deepEqual(r.replies, []);
+    assert.equal(r.audited.some((a) => a.event === "approval_released"), false);
+  });
+
+  test("the same command of a second one is held: it has no dialog, so it stands in the way of nothing and no key answers it", async () => {
+    const r = rig({ term: terminal(RM) });
+    await r.ask(req(RM, AGENT));
+    await r.ask(req(RM, AGENT_B));
+    assert.deepEqual(held(r), ["same_command"]);
+    assert.equal(r.cards()[1]!.data.terminal_asks, "after_answer");
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "released" }]);
+    // The first's card is answered with a key on its dialog: the held one's does not read as a twin of it.
+    r.answer("deny", 0);
+    await until(() => r.prompts().includes("answered"));
+    assert.deepEqual(r.term.state.pressed, [[RM, "2"]]);
+    // The held one's card goes to its hook, and nothing is typed on whatever the screen shows.
+    r.term.state.queue.push(RM);
+    r.answer("allow", 1);
+    assert.deepEqual(r.replies.at(-1)!.decision, { behavior: "allow" });
+    await sleep(30);
+    assert.equal(r.term.state.pressed.length, 1);
+    assert.equal(r.prompts().length, 1);
+  });
+
+  test("a held one is not withdrawn for what the screen shows: its dialog was never there", async () => {
+    let t = 0;
+    const r = rig({ term: terminal(RM), now: () => t });
+    await r.ask(req(RM, AGENT));
+    await r.ask(req(RM, AGENT_B));
+    await sleep(5);
+    await r.broker.lookAtPanes();
+    r.term.state.queue.shift();
+    await r.broker.lookAtPanes();
+    t = 1_100;
+    await r.broker.lookAtPanes();
+    assert.equal(r.ends().length, 1);
+    assert.equal(r.broker.size, 1);
+  });
+
+  test("another command, or the same one once the first is over, is released", async () => {
+    const r = rig();
+    await r.ask(req(RM, AGENT));
+    await r.ask(req(RM2, AGENT_B));
+    assert.equal(r.replies.length, 2);
+    r.broker.settled(result(RM));
+    await r.ask(req(RM, AGENT));
+    assert.equal(r.replies.length, 3);
+  });
+});
+
+describe("R11 a call's result in the agent's transcript ends the request", () => {
+  const DENIED = "Permission for this command was denied by a built-in Claude Code safety check, not by the user.";
+  const use = (id: string, command: string, at = Date.now()) => JSON.stringify({ type: "assistant", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } });
+  const over = (id: string, content: unknown = "done", failed = false, at = Date.now()) => JSON.stringify({ type: "user", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id, content, ...(failed ? { is_error: true } : {}) }] } });
+
+  /** A config directory with one conversation, its workflow agent's record and the main one; `ask` asks as that configuration. */
+  function conversation(o: RigOptions = {}) {
+    const r = rig(o);
+    const config = tmpdir("cc-cfg-");
+    const project = path.join(config, "projects", "p");
+    const run = path.join(project, REF, "subagents", "workflows", "wf_1");
+    fs.mkdirSync(run, { recursive: true });
+    const main = path.join(project, `${REF}.jsonl`);
+    const files = { main, agent: path.join(run, `agent-${SHOWN.agent_id}.jsonl`) };
+    const add = (file: string, ...lines: string[]) => fs.appendFileSync(file, lines.map((l) => `${l}\n`).join(""));
+    const ask = (command: string, who: Record<string, unknown> = SHOWN) => r.broker.ask(req(command, { ...who, transcript_path: main }), config, (x) => r.replies.push(x), "claude", 4242);
+    return { ...r, ask, add, files, config };
+  }
+  const look = (c: ReturnType<typeof conversation>) => c.broker.lookAtTranscripts();
+
+  test("denied by Claude Code, run, or failed: timed out, answered in the terminal, or no longer waiting; the hook is let go", async () => {
+    for (const [content, failed, by] of [[DENIED, true, "timeout"], [[{ type: "text", text: DENIED }], true, "timeout"], ["removed", false, "terminal"], ["The user doesn't want to proceed", true, "moved_on"]] as const) {
+      for (const [who, file] of [[SHOWN, "agent"], [{}, "main"]] as const) {
+        const c = conversation();
+        c.add(c.files[file], use("t1", RM));
+        await c.ask(RM, who);
+        await look(c);
+        assert.deepEqual(c.ends(), [], "still open");
+        c.add(c.files[file], over("t1", content, failed));
+        await look(c);
+        assert.deepEqual(c.ends(), [[null, by]]);
+        assert.deepEqual(c.replies, [{ v: 1, decision: null, why: by }]);
+      }
+    }
+  });
+
+  test("a line still being written is waited for", async () => {
+    const c = conversation();
+    c.add(c.files.agent, use("t1", RM));
+    await c.ask(RM);
+    const line = over("t1");
+    fs.appendFileSync(c.files.agent, line.slice(0, 40));
+    await look(c);
+    fs.appendFileSync(c.files.agent, `${line.slice(40)}\n`);
+    await look(c);
+    assert.deepEqual(c.ends(), [[null, "terminal"]]);
+  });
+
+  test("an earlier call of the same command, over before this one asked, is not this one's", async () => {
+    const c = conversation();
+    const before = Date.now() - 60_000;
+    c.add(c.files.agent, use("t0", RM, before), over("t0", "removed", false, before), use("t1", RM));
+    await c.ask(RM);
+    await look(c);
+    assert.deepEqual(c.ends(), []);
+    // Nor is a call of another command, or one written long after this one asked.
+    c.add(c.files.agent, use("t2", RM2), over("t2"), use("t3", RM, Date.now() + 60_000), over("t3"));
+    await look(c);
+    assert.deepEqual(c.ends(), []);
+    c.add(c.files.agent, over("t1"));
+    await look(c);
+    assert.deepEqual(c.ends(), [[null, "terminal"]]);
+  });
+
+  test("a call written long after this one asked is not this one's, also when its own is not in the record", async () => {
+    const c = conversation();
+    await c.ask(RM);
+    c.add(c.files.agent, use("t3", RM, Date.now() + 60_000), over("t3"));
+    await look(c);
+    assert.deepEqual(c.ends(), []);
+  });
+
+  test("the same command asked twice: each result ends the request of its own call, in the order asked", async () => {
+    const c = conversation();
+    c.add(c.files.agent, use("t1", RM), use("t2", RM));
+    await c.ask(RM);
+    await c.ask(RM);
+    c.add(c.files.agent, over("t2", DENIED, true));
+    await look(c);
+    assert.deepEqual(c.emitted.filter((e) => e.type === "permission_resolved").map((e) => e.data.actionId), [c.cards()[1]!.data.actionId]);
+    // The events that say it again, later, end nothing more.
+    c.broker.settled({ session_id: REF, hook_event_name: "PostToolBatch", ...SHOWN, tool_calls: [{ tool_name: "Bash", tool_input: { command: RM }, tool_use_id: "t2", tool_response: DENIED }] });
+    c.broker.settled({ ...result(RM, SHOWN), tool_use_id: "t2" });
+    assert.equal(c.broker.size, 1);
+  });
+
+  test("a result the hook's event said first is not taken for the other request's", async () => {
+    const c = conversation();
+    c.add(c.files.agent, use("t1", RM), use("t2", RM));
+    await c.ask(RM);
+    await c.ask(RM);
+    // (the second call ran first: the event ends the request asked first, and the other is then the first call's)
+    c.broker.settled({ ...result(RM, SHOWN), tool_use_id: "t2" });
+    c.add(c.files.agent, over("t2"));
+    await look(c);
+    assert.equal(c.broker.size, 1);
+    c.add(c.files.agent, over("t1"));
+    await look(c);
+    assert.equal(c.broker.size, 0);
+  });
+
+  test("allowed on the card and then denied by Claude Code: said at once that the answer did not take effect", async () => {
+    const c = conversation();
+    c.add(c.files.agent, use("t1", RM));
+    await c.ask(RM);
+    c.answer("allow");
+    c.add(c.files.agent, over("t1", DENIED, true));
+    await look(c);
+    assert.deepEqual(c.prompts(), ["not_applied auto_denied"]);
+    c.broker.settled({ session_id: REF, hook_event_name: "PostToolBatch", ...SHOWN, tool_calls: [{ tool_name: "Bash", tool_input: { command: RM }, tool_use_id: "t1", tool_response: DENIED }] });
+    assert.equal(c.prompts().length, 1, "once");
+  });
+
+  test("no record, one that is not a file, or one outside the config directory: nothing is concluded", async () => {
+    for (const what of ["none", "directory", "outside"]) {
+      const c = conversation();
+      if (what === "directory") fs.mkdirSync(c.files.agent);
+      if (what === "outside") {
+        const elsewhere = path.join(tmpdir("cc-else-"), "a.jsonl");
+        c.add(elsewhere, use("t1", RM), over("t1"));
+        fs.symlinkSync(elsewhere, c.files.agent);
+      }
+      await c.ask(RM);
+      await look(c);
+      assert.deepEqual(c.ends(), [], what);
+      assert.equal(c.broker.size, 1, what);
+    }
+  });
+
+  test("read by itself while a request is open", async () => {
+    const c = conversation();
+    (c.deps as { transcriptMs?: number }).transcriptMs = 5;
+    c.add(c.files.agent, use("t1", RM));
+    await c.ask(RM);
+    c.add(c.files.agent, over("t1"));
+    await until(() => c.ends().length === 1);
+  });
+
+  /** As `over`, with what Claude Code puts on a result that is the person's refusal. */
+  const refused = (id: string, at = Date.now()) => JSON.stringify({ ...JSON.parse(over(id, "Permission for this tool use was denied. The user declined it.", true, at)), toolDenialKind: "user-rejected" });
+  const notApplied = (c: ReturnType<typeof conversation>) => c.emitted.filter((e) => e.type === "terminal_prompt").map((e) => e.data);
+  const agentRecord = (c: ReturnType<typeof conversation>, id: string) => {
+    const subagents = path.join(path.dirname(c.files.main), REF, "subagents");
+    fs.writeFileSync(path.join(subagents, `agent-${id}.meta.json`), "{}");
+    return path.join(subagents, `agent-${id}.jsonl`);
+  };
+
+  test("refused at the terminal and then allowed on the card: said at once that the answer did not take effect", async () => {
+    for (const [who, file] of [[SHOWN, "agent"], [{}, "main"]] as const) {
+      const c = conversation();
+      c.add(c.files[file], use("t1", RM));
+      await c.ask(RM, who);
+      c.add(c.files[file], refused("t1"));
+      await sleep(5);
+      c.answer("allow");
+      await until(() => notApplied(c).length > 0);
+      assert.deepEqual(notApplied(c), [{ actionId: c.cards()[0]!.data.actionId, answer: "allow", result: "not_applied" }]);
+    }
+  });
+
+  test("so for a released request, whose refusal the key job cannot tell from any other end", async () => {
+    const c = conversation({ term: terminal(RM) });
+    const record = agentRecord(c, AGENT.agent_id);
+    c.add(record, use("t1", RM));
+    await c.ask(RM, AGENT);
+    c.term.state.queue = [];
+    c.add(record, refused("t1"));
+    await sleep(5);
+    c.answer("allow");
+    await until(() => notApplied(c).length > 0);
+    await sleep(30);
+    assert.deepEqual(notApplied(c), [{ actionId: c.cards()[0]!.data.actionId, answer: "allow", result: "not_applied" }]);
+    assert.deepEqual(c.term.state.pressed, []);
+  });
+
+  test("not said for a command that failed by itself, one stopped after it was allowed, or a deny", async () => {
+    // (`at`: after the request and before the tap)
+    for (const [option, line] of [
+      ["allow", (at) => over("t1", "Exit code 3", true, at)],
+      ["allow", () => refused("t1", Date.now() + 1_000)],
+      ["deny", (at) => refused("t1", at)],
+    ] as Array<[string, (at: number) => string]>) {
+      const c = conversation();
+      c.add(c.files.agent, use("t1", RM));
+      await c.ask(RM);
+      const at = Date.now();
+      await sleep(5);
+      c.answer(option);
+      c.add(c.files.agent, line(at));
+      await look(c);
+      await look(c);
+      assert.deepEqual(notApplied(c), [], option);
+    }
+  });
+
+  test("an old call left with no result is not taken for the request's", async () => {
+    for (const ago of [2 * 60 * 60_000, 10 * 60_000]) {
+      const c = conversation();
+      c.add(c.files.agent, use("t0", RM, Date.now() - ago), use("t1", RM));
+      await c.ask(RM);
+      c.add(c.files.agent, over("t1"));
+      await look(c);
+      assert.deepEqual(c.ends(), [[null, "terminal"]], String(ago));
+    }
+    // Nor when it is the only one there and very old.
+    const c = conversation();
+    c.add(c.files.agent, use("t0", RM, Date.now() - 2 * 60 * 60_000));
+    await c.ask(RM);
+    c.add(c.files.agent, over("t0"));
+    await look(c);
+    assert.deepEqual(c.ends(), []);
+  });
+
+  test("a result in the record takes the dropped request of its call off the pane", async () => {
+    const c = conversation({ term: terminal(RM) });
+    c.term.state.mode = "1";
+    c.add(c.files.agent, use("t1", RM));
+    await c.ask(RM);
+    c.answer("allow");
+    await until(() => c.prompts().length === 1);
+    await sleep(10);
+    c.add(c.files.agent, over("t1"));
+    await look(c);
+    c.term.state.mode = "0";
+    agentRecord(c, AGENT.agent_id);
+    await c.ask(RM, AGENT);
+    assert.deepEqual(c.replies.at(-1), { v: 1, decision: null, why: "released" });
+  });
+});
+
+describe("R12 the transcript reader starts again from the end", () => {
+  const line = (id: string) => `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "ls" } }] } })}\n`;
+  const reader = () => {
+    const dir = tmpdir("cc-read-");
+    const file = path.join(dir, "a.jsonl");
+    const t = new TranscriptCalls();
+    return { file, t, read: async () => { await t.read(file, dir); return t.uses.map((u) => u.id); } };
+  };
+
+  test("a file that got shorter is read again", async () => {
+    const r = reader();
+    fs.writeFileSync(r.file, line("a") + line("b"));
+    assert.deepEqual(await r.read(), ["a", "b"]);
+    fs.writeFileSync(r.file, line("c"));
+    assert.deepEqual(await r.read(), ["a", "b", "c"]);
+  });
+
+  test("of a file that grew by more than one look reads, only the end is read", async () => {
+    const r = reader();
+    fs.writeFileSync(r.file, line("a"));
+    assert.deepEqual(await r.read(), ["a"]);
+    fs.appendFileSync(r.file, `${line("skipped")}${"x".repeat(TRANSCRIPT_READ_MAX)}\n${line("b")}`);
+    assert.deepEqual(await r.read(), ["a", "b"]);
+  });
+});
+
+describe("R13 which requests stand in the way of releasing one", () => {
+  const whyHeld = (r: ReturnType<typeof rig>) => r.audited.filter((a) => a.event === "approval_held").map((a) => a.detail.why);
+
+  test("a held Agent tool request, which has no dialog, does not", async () => {
+    const r = rig();
+    r.term.state.size = "80 18";
+    await r.ask(req(RM, AGENT));
+    r.term.state.size = "200 50";
+    await r.ask(req(RM, AGENT_B));
+    assert.deepEqual(whyHeld(r), ["pane_too_small"]);
+    assert.deepEqual(r.replies, [{ v: 1, decision: null, why: "released" }]);
+  });
+
+  test("a workflow agent's still waiting for its Claw session does", async () => {
+    const r = rig();
+    let open!: () => void;
+    const gate = new Promise<void>((res) => { open = res; });
+    const openSession = r.deps.openSession;
+    let first = true;
+    r.deps.openSession = async (p) => { if (first) { first = false; await gate; } return openSession(p); };
+    const waiting = r.ask(req(RM, SHOWN));
+    await r.ask(req(RM, AGENT));
+    assert.deepEqual(whyHeld(r), ["same_command"]);
+    open();
+    await waiting;
+  });
+
+  test("another Agent tool request still waiting for its session does not: the first to get one is released", async () => {
+    const r = rig();
+    await Promise.all([r.ask(req(RM, AGENT)), r.ask(req(RM, AGENT_B))]);
+    assert.deepEqual(r.cards().map((c) => c.data.terminal_asks), [undefined, "after_answer"]);
+    assert.deepEqual(whyHeld(r), ["same_command"]);
+  });
+});
+
+describe("R14 an ambiguous screen", () => {
+  test("is said for the main conversation's answer", async () => {
+    const r = rig({ term: terminal(RM) });
+    r.term.state.view = mainDialog(RM);
+    await r.ask(req(RM, {}));
+    await r.ask(req(RM, {}));
+    r.answer("allow");
+    await until(() => r.prompts().length === 1);
+    assert.deepEqual(r.prompts(), ["unsure ambiguous"]);
   });
 });

@@ -78,6 +78,7 @@ function speakerThatHangs(
       showPermission: () => new Promise<never>(() => undefined), // (the card's send never comes back either)
       lang: () => "en",
       direct: () => false,
+      typed: () => false,
       botName: BOT_NAME,
     },
     turn,

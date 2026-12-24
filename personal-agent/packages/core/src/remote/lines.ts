@@ -165,18 +165,21 @@ export function switchedLine(label: string, host: string, lang: Lang): string {
 }
 
 /** What a chat is told, once, when the connector on the machine restarted and its session is back: whether a turn was cut off,
- * and whether the agent goes on with it by itself or waits for a word. */
+ * and whether the agent goes on with it by itself or waits for a word. `typed`: its messages are typed into a terminal. */
 export function recoveredLine(
   label: string,
   host: string,
   lang: Lang,
   interrupted: boolean,
   continuing: boolean,
+  typed = false,
 ): string {
   const words = remoteText.in(lang);
   const where = words.recoveredWhere({ host: neutral(host, 80), label: neutral(label, 80) });
   if (continuing) return words.recoveredContinuing({ where });
-  return interrupted ? words.recoveredInterrupted({ where }) : words.recovered({ where });
+  if (!interrupted) return words.recovered({ where });
+  // (a terminal goes on by itself: nothing there is known to be cut short, and a "continue" would be typed into it)
+  return typed ? words.recoveredTyped({ where }) : words.recoveredInterrupted({ where });
 }
 
 export function backLine(lang: Lang): string {
