@@ -1008,6 +1008,10 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw: a sandbox template of an app manifest that names no `fromImage` gets the run's image. Claw wrote the
+  inherited image as `image`, which Agent Sandbox does not read, so such a run was refused with `503 grant_issue_failed` or
+  could start no sandbox. A nested `template` without a `fromImage` gets it there; with `host_mounts`, `workspaceStorage`
+  then belongs in the nested `template` too. Templates that name a `fromImage` are sent unchanged.
 - Security: the values of a SaFE secret (`secret_create`, `secret_update`) and an addon's Helm values (`addon_create`,
   `addon_update`) are masked in approval cards and notifications, in stored and streamed events, and in Brain's
   `tool.call` log line. The card still says which secret or addon is changed, with the names of the secret's parameters
