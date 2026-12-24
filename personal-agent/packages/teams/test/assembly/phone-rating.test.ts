@@ -7,6 +7,7 @@
  * (`/claw-events`), and what Teams would be sent is rendered as the worker renders it.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { after, afterEach, before, it } from "node:test";
 
 import {
@@ -32,7 +33,6 @@ import { RecordingLogger } from "../../../../test-support/recording-logger.js";
 import { SeededRandom } from "../../../../test-support/random.js";
 import { openTestStore } from "../../../../test-support/store.js";
 import { FakeSurface } from "../../../../test-support/surface.js";
-import { turnAckId } from "../../../core/src/proactive/events.js";
 import { teamsShape } from "../../src/assembly/worker.js";
 import { toInboundEvent } from "../../src/activity/inbound/to-event.js";
 import { teamsSettingsFromEnv } from "../../src/config/env.js";
@@ -172,6 +172,12 @@ function worker(options: { streaming?: boolean; switchOff?: boolean; understandi
     });
   };
   return { features, store, surface, ask, say };
+}
+
+/** The id of Claw's "on it" line for a turn, as Claw makes it (`deterministicEventId` in its `lookup-ack.ts`). */
+function turnAckId(user: string, turn: string): string {
+  const h = createHash("sha256").update(`assistant.notice\u0000${user}\u0000lookup_ack:${turn}`).digest("hex");
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20, 32)].join("-");
 }
 
 /** What the chat was sent since the last call, in order: "text", "text+thumbs" (the channel's own), or a card's name. */
