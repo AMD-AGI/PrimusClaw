@@ -23,7 +23,7 @@
  * stores and what the app sees through `env_map.grant_limits`.
  */
 import type { AppManifestV1 } from "./app-manifest.js";
-import { foldedValue, renderTemplateMounts } from "./app-template-mounts.js";
+import { agentSandboxTemplate, foldedValue, renderTemplateMounts, templateFromImage } from "./app-template-mounts.js";
 
 /** The GPU resource name a sandbox spec carries. */
 export const APP_GPU_RESOURCE = "amd.com/gpu";
@@ -350,8 +350,9 @@ export function resolveAppResources(
 
 /**
  * The manifest's templates as the grant hands them to Agent Sandbox. A template
- * that sets its own `image` or `workspace` keeps it; one that does not inherits
- * the run's image and `sandbox_workspace` (which defaults to `workspace`).
+ * that sets its own `fromImage` (or `image`) or `workspace` keeps it; one that
+ * does not inherits the run's image and `sandbox_workspace` (which defaults to
+ * `workspace`).
  * `host_mounts` becomes the template's read-only hostPath volumes
  * (renderTemplateMounts). Everything else in a template passes through untouched.
  */
@@ -359,11 +360,24 @@ export function appGrantTemplates(
   manifest: AppManifestV1,
   resolved: Pick<ResolvedAppResources, "image" | "sandboxWorkspace">,
 ): Array<Record<string, unknown>> {
-  return (manifest.sandbox_templates ?? []).map((t) => renderTemplateMounts({
+  return (manifest.sandbox_templates ?? []).map((t) => renderTemplateMounts(withFromImage({
     ...withoutFolded(t, ["image", "workspace"]),
     image: foldedValue(t, "image") ?? resolved.image,
     workspace: foldedValue(t, "workspace") ?? resolved.sandboxWorkspace,
-  }));
+  })));
+}
+
+/**
+ * `t` with its `image` also written as `fromImage`, the one key Agent Sandbox
+ * reads an image from, in the object it takes the container from. A template
+ * that names a `fromImage` is returned as it is: a grant that is issued again
+ * must carry the spec it was first issued with, or Agent Sandbox refuses it.
+ */
+function withFromImage(t: Record<string, unknown>): Record<string, unknown> {
+  const container = agentSandboxTemplate(t);
+  if (templateFromImage(container) !== undefined || typeof t.image !== "string" || t.image === "") return t;
+  const named = { ...withoutFolded(container, ["fromImage"]), fromImage: t.image };
+  return container === t ? named : { ...withoutFolded(t, ["template"]), template: named };
 }
 
 /**

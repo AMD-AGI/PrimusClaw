@@ -21,7 +21,7 @@
  *  - `sandbox_templates` and `sandbox_roles` stay in the manifest, but Claw
  *    does not register templates itself: they are handed to Agent Sandbox as
  *    the grant's `templates` and `roles` when the grant is issued. A template
- *    that sets no `image` or `workspace` inherits the run's. The names Agent
+ *    that sets no `fromImage` or `workspace` inherits the run's. The names Agent
  *    Sandbox stored them under come back in the grant response and are injected
  *    through `env_map.sandbox_templates` as `{ role: { cards: name } }` (see
  *    app-sandbox-templates.ts); a manifest with no `sandbox_roles` gets none.

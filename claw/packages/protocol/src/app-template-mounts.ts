@@ -15,8 +15,8 @@
  * What a mount may name, and why:
  *
  *  - A template with mounts must set `workspaceStorage` to `"off"` or
- *    `"readOnly"` where Agent Sandbox reads it (the nested `template` when
- *    that carries the image, else the template itself), so the sandbox is
+ *    `"readOnly"` where Agent Sandbox reads it (the nested `template`, unless
+ *    only the template itself carries the image), so the sandbox is
  *    created without its workspace's storage or with all of it read-only.
  *    Every path a mount may name lies under a directory the workspace mounts
  *    into its sandboxes, read-write where it allows writes: with that mount in
@@ -235,15 +235,21 @@ function storageModeIssues(obj: Record<string, unknown>, at: string, bad: (path:
   }
 }
 
+/** The image `template` names for Agent Sandbox, or undefined when it names none. */
+export function templateFromImage(template: Record<string, unknown>): string | undefined {
+  const image = foldedValue(template, "fromImage");
+  return typeof image === "string" && image !== "" ? image : undefined;
+}
+
 /**
  * The template object Agent Sandbox takes the container from (templateFromSpec):
  * the nested `template` when its `fromImage` is set, else the template itself,
- * each key read as its decoder reads it.
+ * each key read as its decoder reads it. When neither names an image, it is the
+ * nested one, since the grant writes the inherited image there (appGrantTemplates).
  */
-function agentSandboxTemplate(template: Record<string, unknown>): Record<string, unknown> {
+export function agentSandboxTemplate(template: Record<string, unknown>): Record<string, unknown> {
   const inner = foldedValue(template, "template");
-  const fromImage = isObj(inner) ? foldedValue(inner, "fromImage") : undefined;
-  return isObj(inner) && typeof fromImage === "string" && fromImage !== "" ? inner : template;
+  return isObj(inner) && (templateFromImage(inner) !== undefined || templateFromImage(template) === undefined) ? inner : template;
 }
 
 /** Whether `key` is ASCII only. */
