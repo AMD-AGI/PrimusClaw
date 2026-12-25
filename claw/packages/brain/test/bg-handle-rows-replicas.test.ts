@@ -11,8 +11,9 @@ import type { JetStreamClient, KvOptions } from "nats";
 
 import { makeKv } from "./nats-kv-stub.js";
 
-// Neither the default in config (3) nor JetStream's own (1).
-process.env.NATS_REPLICAS = "5";
+// The bucket's own setting: not the deployment-wide one (2), the default in config (3) or JetStream's own (1).
+process.env.NATS_REPLICAS = "2";
+process.env.BG_HANDLE_ROWS_REPLICAS = "5";
 
 const { initBgHandleRows, bindBgHandleRowsForTest } = await import("../src/sandbox/bg-row-store.js");
 

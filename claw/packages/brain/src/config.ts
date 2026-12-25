@@ -917,6 +917,8 @@ export const BRAIN_CHECKPOINTS_REPLICAS = envInt("BRAIN_CHECKPOINTS_REPLICAS", N
 // `sandbox.use` resolves through. The same single point of failure that took
 // task dispatch down, one bucket over.
 export const DAG_HANDLES_REPLICAS = envInt("DAG_HANDLES_REPLICAS", NATS_REPLICAS, { min: 1 });
+// BG_HANDLE_ROWS (the rows of background commands) is the other bucket Brain creates itself.
+export const BG_HANDLE_ROWS_REPLICAS = envInt("BG_HANDLE_ROWS_REPLICAS", NATS_REPLICAS, { min: 1 });
 export const BRAIN_CHECKPOINTS_MAX_VALUE_BYTES = envInt(
   "BRAIN_CHECKPOINTS_MAX_VALUE_BYTES",
   16 * 1024 * 1024,
