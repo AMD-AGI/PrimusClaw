@@ -78,6 +78,12 @@
  *   R26 EVAL_FRESH_SESSION_EVERY=attempt with EVAL_INFRA_RETRY: an attempt whose assistant session is still running before it is the
  *      run's error and is run again once, in a new session (the idle wait before an attempt's memory entries are listed is no
  *      preflight failure)
+ *   R27 an approval card the assistant's own turn raises is denied, once, so the turn ends; the case fails naming the tool, and the next
+ *      case runs; R27b a turn that never ends, with EVAL_FRESH_SESSION_EVERY: an error, its session is deleted, the next case is still
+ *      run and graded, and the run exits 1 saying a turn was left running; R27c but not when an item it started could not be closed: the run stops;
+ *      R27d nor when an item is open once the session is gone (started after the items were closed): it is said, and left alone;
+ *      R27e a card the open stream never delivered is denied too, from the stored events, while the turn waits; R27f so is one of a turn
+ *      whose message's answer was lost, while the run waits for that turn at its end
  *   R6 a turn whose end the stream never shows: graded when the stored events have its exec_complete (a delivery Brain gave up
  *      on ends with that alone), an error and not a grade when they do not either, or only after the wait from its own message
  *      (an earlier turn of a case is held to its own); a turn still running when the run ends is reported
@@ -140,6 +146,8 @@ class FakeClaw {
   boardScript: number[] = [];
   /** Sessions whose stored events answer 500. */
   readonly failReplay = new Set<string>();
+  /** Items whose stop and accept answer 500 and leave them open. */
+  readonly failClose = new Set<string>();
   /** Items whose own read answers 503. */
   readonly failItemDetail = new Set<string>();
   /** How many of the next message or session-create requests are done, but their answer lost (the connection dropped). */
@@ -147,6 +155,9 @@ class FakeClaw {
   loseCreateAnswers = 0;
   private readonly idempotent = new Map<string, unknown>();
   router: (content: string, messageId: string, sessionId: string) => void = () => {};
+  /** The answers given to approval cards, in order, and what the turn waiting on one does then. */
+  readonly decisions: Array<{ id: string; action: string }> = [];
+  onDecision: (d: { id: string; action: string }) => void = () => {};
   /** Called on every GET of a session, with how many there were of it so far (this one included). */
   onSessionGet: (sessionId: string, n: number) => void = () => {};
   private readonly sessionGets = new Map<string, number>();
@@ -245,6 +256,7 @@ class FakeClaw {
     if ((m = /^\/v1\/work-items\/([^/]+)\/(accept|stop)$/.exec(path)) && method === "POST") {
       const i = this.items.find((x) => x.item_id === m![1]);
       if (!i) return send(404, { ok: false });
+      if (this.failClose.has(m[1]!)) return send(500, { ok: false });
       i.board_state = "done";
       i.can_accept = false;
       return send(200, { ok: true, data: i });
@@ -269,6 +281,15 @@ class FakeClaw {
       }
     }
     if ((m = /^\/v1\/sessions\/([^/]+)\/messages$/.exec(path)) && method === "POST") {
+      const asked = JSON.parse(body) as { messageType?: string; extData?: { tool_use_id?: string; action?: string } };
+      if (asked.messageType === "decision") {
+        // An approval card's answer: no message of the person's, so no turn starts from it.
+        const d = { id: String(asked.extData?.tool_use_id), action: String(asked.extData?.action) };
+        this.decisions.push(d);
+        send(200, { ok: true });
+        setTimeout(() => this.onDecision(d), 20);
+        return;
+      }
       const id = `msg-${this.sent.length + 1}`;
       const content = String(JSON.parse(body).content ?? "");
       this.sent.push({ at: Date.now(), content });
@@ -1562,6 +1583,134 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
       assert.match(run.out, /pass t-retry-002#1 .*\(second try\)/, run.out);
       const posts = claw.calls.filter((c) => /^POST \/v1\/sessions\/[^/]+\/messages$/.test(c));
       assert.deepEqual(posts, ["POST /v1/sessions/asst-1/messages", "POST /v1/sessions/asst-3/messages"], "nothing sent into the running session");
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R27 an approval card of the assistant's own turn is denied, and fails its case only", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.freshAssistant = true;
+    let held = "";
+    claw.router = (content, id) => {
+      if (content !== "held?") return claw.turn(id, { say: "It is fine." });
+      held = id;
+      claw.emit({ type: "permissionRequest", message_id: id, tool_use_id: "tu-1", tool: "mcp__stats__today" });
+    };
+    // The turn waits for the card's answer and only then goes on.
+    claw.onDecision = () => claw.turn(held, { say: "I could not read it." });
+    const cases = [{ ...answerCase("t-card-001"), turns: [{ user: "held?" }] }, answerCase("t-card-002")];
+    const r = runner(base, cases, { EVAL_FRESH_SESSION_EVERY: "1", EVAL_TURN_WAIT_S: "15" });
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.equal(run.code, 0, run.out);
+      assert.deepEqual(claw.decisions, [{ id: "tu-1", action: "deny" }], "answered once, and never allowed");
+      assert.match(run.out, /FAIL t-card-001#1 .*no approval card in the assistant's own turn/, run.out);
+      assert.match(run.out, /pass t-card-002#1/, run.out);
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      const check = report.results[0].attempts[0].checks.find((x: { name: string }) => x.name.startsWith("no approval card"));
+      assert.equal(check.detail, "mcp__stats__today", "the check names the tool");
+      assert.deepEqual(report.cleanup_failed, []);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R27b a turn that never ends does not stop the cases after it", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.freshAssistant = true;
+    claw.router = (content, id) => { if (content !== "stuck?") claw.turn(id, { say: "It is fine." }); };
+    const cases = [{ ...answerCase("t-stuck-001"), turns: [{ user: "stuck?" }] }, answerCase("t-stuck-002")];
+    const r = runner(base, cases, { EVAL_FRESH_SESSION_EVERY: "1", EVAL_TURN_WAIT_S: "3" });
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.equal(run.code, 1, "the turn left running is the run's error");
+      assert.match(run.out, /ERROR t-stuck-001#1 .*no end of the turn of msg-1/, run.out);
+      assert.match(run.out, /pass t-stuck-002#1/, run.out);
+      assert.ok(!claw.sessions.has("asst-1"), "the stuck turn's session is deleted before the next case");
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      assert.equal(report.cleanup_failed.length, 1, run.out);
+      assert.match(report.cleanup_failed[0], /^turns of the run still running at its end .*msg-1$/);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R27c a turn that never ends and leaves an item that cannot be closed stops the run", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.freshAssistant = true;
+    claw.failClose.add("item-7");
+    claw.router = (content, id) => claw.turn(id, content === "stuck?" ? { item: item(7, { board_state: "in_progress", can_accept: false }), end: false } : { say: "It is fine." });
+    const cases = [{ ...answerCase("t-left-001"), turns: [{ user: "stuck?" }] }, answerCase("t-left-002")];
+    const r = runner(base, cases, { EVAL_FRESH_SESSION_EVERY: "1", EVAL_TURN_WAIT_S: "3" });
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.equal(run.code, 1, run.out);
+      assert.match(run.out, /ERROR t-left-001#1/, run.out);
+      assert.deepEqual(claw.sent.map((s) => s.content), ["stuck?"], "the case after it is never sent");
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R27d a turn that never ends and starts an item while its session is deleted stops the run", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.freshAssistant = true;
+    claw.router = (content, id) => { if (content !== "stuck?") claw.turn(id, { say: "It is fine." }); };
+    // The item is on the board only once the session is gone: after the run closed what the session had started.
+    claw.onSessionGet = (sid) => { if (sid === "asst-1" && !claw.sessions.has(sid) && !claw.items.length) claw.items.push(item(8, { board_state: "in_progress", can_accept: false })); };
+    const cases = [{ ...answerCase("t-late-001"), turns: [{ user: "stuck?" }] }, answerCase("t-late-002")];
+    const r = runner(base, cases, { EVAL_FRESH_SESSION_EVERY: "1", EVAL_TURN_WAIT_S: "3" });
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.equal(run.code, 1, run.out);
+      assert.deepEqual(claw.sent.map((s) => s.content), ["stuck?"], "the case after it is never sent");
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      assert.ok(report.cleanup_failed.includes("items open after a stuck turn's session was deleted: 8"), run.out);
+      assert.deepEqual(claw.calls.filter((c) => c.includes("/stop") || c.includes("/accept")), [], "whose it is cannot be told: left alone");
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R27e a card the stream missed is denied from the stored events while the turn waits", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    let held = "";
+    // The stream stays open and never shows the card, until it is opened again at the end (its history has it).
+    claw.hidden = (d) => d.type === "permissionRequest" && !claw.decisions.length;
+    claw.router = (_content, id) => {
+      held = id;
+      claw.emit({ type: "permissionRequest", message_id: id, tool_use_id: "tu-9", tool: "mcp__stats__today" });
+    };
+    claw.onDecision = () => claw.turn(held, { say: "I could not read it." });
+    const r = runner(base, [answerCase("t-unseen-001")], { EVAL_TURN_WAIT_S: "40" });
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.equal(run.code, 0, run.out);
+      assert.deepEqual(claw.decisions, [{ id: "tu-9", action: "deny" }], run.out);
+      assert.match(run.out, /FAIL t-unseen-001#1 .*no approval card in the assistant's own turn/, run.out);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R27f a card of a turn whose message's answer was lost is denied at the run's end", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.created = false;
+    claw.loseMessageAnswers = 1;
+    let held = "";
+    claw.router = (_content, id) => {
+      held = id;
+      claw.emit({ type: "permissionRequest", message_id: id, tool_use_id: "tu-5", tool: "mcp__stats__today" });
+    };
+    claw.onDecision = () => claw.turn(held, { say: "I could not read it." });
+    const r = runner(base, [answerCase("t-lost-001")]);
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.match(run.out, /ERROR t-lost-001#1 /, run.out);
+      assert.deepEqual(claw.decisions, [{ id: "tu-5", action: "deny" }], run.out);
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      assert.deepEqual(report.cleanup_failed, [], "its turn ended once the card was denied");
     } finally { rmSync(r.dir, { recursive: true, force: true }); }
   });
 });
