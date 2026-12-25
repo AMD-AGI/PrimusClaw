@@ -1711,6 +1711,7 @@ test("S25d a memory entry's and a plan's number, read or written this turn, are 
 test("S25e a value written with thousands separators", () => {
   assert.ok(names("一天是 86,400 秒", "86400"));
   assert.ok(names("1,086,400", "1086400"));
+  for (const v of ["86400", "12345", "7000"]) assert.ok(names("共有 86,400, 12,345 和 7,000。", v), `${v} in a list of numbers`);
   for (const other of ["1,086,400", "86,400,000", "86,4000", "8,6400", "86,400.5"]) assert.ok(!names(other, "86400"), other);
 });
 
