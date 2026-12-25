@@ -230,7 +230,7 @@ async function assertSayReadable(
   // A text the user asked for in a named language (a translation) is said in that language, and not refused for it.
   const report = prompt.startsWith(WORK_EVENT_PREFIX);
   const asked = report ? null : requestedTextLanguage(prompt);
-  const strictEnglish = chosen || asked === "English" || (!report && writtenInEnglishOnly(prompt));
+  const strictEnglish = chosen || (!report && writtenInEnglishOnly(prompt));
   const found = expected ? replyLanguageMismatch(text, expected, items.map((i) => i.title), asked, strictEnglish) : null;
   if (expected && found) {
     throw new ToolRefused(

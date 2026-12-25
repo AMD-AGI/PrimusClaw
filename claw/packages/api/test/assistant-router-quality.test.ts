@@ -182,8 +182,6 @@ describe("router quality, through the tools", { skip }, () => {
     assert.equal((await say(askedZh, "构建挂在一个不稳定的测试上。")).ok, true, "a message that names Chinese is not refused");
     const askedJa = await chosenTurn("Did you get that? Japanese please.", {});
     assert.equal((await say(askedJa, "了解")).ok, true, "a short Japanese answer may be all kanji");
-    const askedEn = await chosenTurn("Please answer in English: what did the Japanese build report?", {});
-    await assert.rejects(say(askedEn, "构建挂在一个不稳定的测试上。"), (err: any) => err.code === "reply_language", "asked for English by name");
   });
 
   test("Q4 work_create tells the user at once that it started, once, in their language, only when answering them", async () => {
@@ -445,8 +443,7 @@ describe("router quality, pure", () => {
     assert.equal(writtenInEnglishOnly("Chinese please, what are my items?"), false, "names Chinese");
     assert.equal(writtenInEnglishOnly("Japanese please, did you get that?"), false, "names Japanese, whose short answers may be all kanji");
     assert.equal(writtenInEnglishOnly("What are my items? 用中文回答"), false, "asks in Chinese");
-    const { requestedTextLanguage: asksFor } = await import("../src/assistant/language.js");
-    assert.equal(asksFor("Please answer in English: what did the Japanese build report?"), "English", "asks for English by name, so say checks it");
+    assert.equal(writtenInEnglishOnly("Please answer in English: what did the Japanese build report?"), false, "names Japanese: left to the model");
     assert.equal(writtenInEnglishOnly("我的事项有哪些？"), false);
     assert.equal(writtenInEnglishOnly("ok"), false, "no words of its own");
   });
@@ -548,7 +545,7 @@ describe("router quality, the prompt", () => {
       ["work_recall for how far an item got", /call work_recall\(item, "live"\) for each item asked about, all in one step/],
       ["memory and channel tools", /the memory tools of the Memory section[\s\S]*channel_action, whether the user typed its command or said it in words/],
       ["a declined request in a line", /A request you will not carry out[^\n]*say so in one short line/],
-      ["every say in the reply language", /Write every say in it, the last one too \(say refuses a reply due in Chinese that has no Chinese in it, and a reply all in Chinese to a user who chose English or wrote in English without asking for Chinese\)/],
+      ["every say in the reply language", /Write every say in it, the last one too \(say refuses a reply due in Chinese that has no Chinese in it, and a reply all in Chinese to a user who chose English, or whose message is in English and names no Chinese or Japanese\)/],
       // router-v22: the line names the language the user chose, whatever their message is in, and an answer asked for in a named language is in it.
       ["the line names the chosen language", /Reply in the language a line like \[Reply language: X\] after the user's message names[^\n]*even when the message itself is written in another one: X is the language the user chose to be answered in, or else the one their message is in\. Without that line, reply in the language of the user's latest message\./],
       ["a translation said alone, in its language", /a text \(把这句翻成英文, translate it into English\) is said alone, in that language, with nothing before or after it \(no 译文：, no quotes, no note\)/],
