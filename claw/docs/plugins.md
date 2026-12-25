@@ -791,8 +791,8 @@ checked.
   `"readOnly"` (anything else is refused: "must be one of ..."). Set it where
   Agent Sandbox reads the template (see the next item): beside a nested
   `template` that it reads instead, `"off"` and `"readOnly"` have no effect.
-  Without `host_mounts` that is not refused, and the storage is mounted as with
-  `"on"`.
+  Without `host_mounts` that is not refused, and the storage is mounted as the
+  nested `template` sets it (`"on"` when unset).
 - A template with `host_mounts` sets `workspaceStorage` to `"off"` or
   `"readOnly"` where Agent Sandbox reads the template: in the nested
   `template`, unless only the template's top carries the `fromImage`. A

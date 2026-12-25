@@ -447,10 +447,11 @@ describe("router quality, pure", () => {
     assert.equal(writtenInEnglishOnly("Could you reply exactly 'はい'?"), false, "fixes a reply in kana");
     assert.equal(writtenInEnglishOnly("Please write 'ni hao' in hanzi."), false, "names the script");
     assert.equal(writtenInEnglishOnly("What does this pinyin say: ni hao"), false, "names a spelling of it");
-    for (const asked of ["Reply in zh please", "What are my items? Use zh-CN.", "Answer in Traditional characters, please", "Is that in simplified?", "Can you use the Simplified script?", "Can you answer in Traditional please?", "What are my items? Use zh_TW."]) {
+    for (const asked of ["Reply in zh please", "What are my items? Use zh-CN.", "Answer in Traditional characters, please", "Is that in simplified?", "Can you use the Simplified script?", "Please reply in Simplified script", "Can you write it in Traditional script?", "Use traditional script for the answer", "Can you write it in a simplified script?", "Can you answer in Traditional please?", "What are my items? Use zh_TW."]) {
       assert.equal(writtenInEnglishOnly(asked), false, asked);
     }
-    for (const other of ["Can you give me a simplified answer?", "Is the traditional way still in use?", "Is it written in simplified form?", "I wrote a simplified script for the deploy, can you review it?"]) {
+    for (const other of ["Can you give me a simplified answer?", "Is the traditional way still in use?", "Is it written in simplified form?", "I wrote a simplified script for the deploy, can you review it?", "Is my simplified script any good?",
+      "Why does messages_zh.json fail to load in the build?", "Can you check why the deploy of my_zh service failed?", "What is zh_config for?"]) {
       assert.equal(writtenInEnglishOnly(other), true, other);
     }
     const long = "This is what the build said and what I did about it. ".repeat(60);
