@@ -472,6 +472,7 @@ test("a 64-hex string the text calls a digest is kept", () => {
     `sha256sum hello.txt\n${DIGEST}  hello.txt`,
     `Checksums:\n\n\`\`\`text\n${DIGEST} *keyboard.bin\n${DIGEST}  tokenizer.json\n\`\`\`\n`,
     `sha256sum monkey.txt\n${DIGEST}  monkey.txt`,
+    `the design of the tokenization, SIGTERM sent, keywords read, secretary told: sha256:${DIGEST}`,
     `文件的 sha256：\n${DIGEST}  hello.txt`,
     `{"command":"sha256sum hello.txt","output":"${DIGEST}  hello.txt\\n"}`,
     `{"text":"sha256sum hello.txt\\n ${DIGEST}  hello.txt"}`,
@@ -518,6 +519,8 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     `${DIGEST}  active 2026-01-01`,
     `Authorization: sha256:${DIGEST}`,
     `X-Hub-Signature-256: sha256=${DIGEST}`,
+    // A credential's word inside a longer name, in any case.
+    ...["tokenValue", "signatureValue", "TOKENVALUE", "keyData", "sigValue", "hubSig", "SIG", "secretsMap"].map((name) => `{"${name}":"sha256:${DIGEST}"}`),
     `https://h.example/hook?sig=sha256:${DIGEST}`,
     // A Windows path has no line end in it: what the line says before it counts.
     `API token stored in C:\\new\\cfg:\nsha256: ${DIGEST}`,

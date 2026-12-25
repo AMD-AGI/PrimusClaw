@@ -26,8 +26,12 @@ const DIGEST_LABEL_RE =
   /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/i;
 const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
 const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
+// Also inside a longer name (`tokenValue`, `TOKENSHA`, `keystore`): only the words listed after it are known to be something else.
 const CREDENTIAL_WORD_RE =
-  /(?:token|(?<!mon|don|tur|hoc|joc|whis)key|secret|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|(?<![a-z])sig)s?(?![a-z])|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据/i;
+  /token(?!i[sz])|(?<!mon|don|tur|hoc|joc|whis)key(?!board|stroke|frame|note|word)|secret(?!ar|ion|iv)|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据/i;
+/** `sig` as a word or a part of a camel case name (`?sig=`, `sigValue`, `hubSig`), not in `SIGTERM`, `sign` or `design`. */
+const SIG_WORD_RE = /(?<![A-Za-z])(?:sig(?![a-z])|SIG(?![A-Za-z]))|(?<=[a-z0-9])Sig(?![a-z])/;
+const namesCredential = (line: string): boolean => CREDENTIAL_WORD_RE.test(line) || SIG_WORD_RE.test(line);
 const DIGEST_WORD_RE = /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)s?(?![A-Za-z0-9])|校验和|摘要/i;
 /** A line that says nothing of the hashes around it: blank, a code fence, or a hash with a name. */
 const NEUTRAL_LINE_RE = /^[ \t]*(?:(?:```|~~~)[A-Za-z0-9]{0,20}[ \t]*|[A-Fa-f0-9]{64}(?:  | \*)[^\s]{1,300}[ \t]*)?$/;
@@ -503,7 +507,7 @@ function digestFinder(text: string): (at: number) => boolean {
         const last = text.slice(start, Math.max(start, end));
         if (!NEUTRAL_LINE_RE.test(last)) {
           introduced = DIGEST_WORD_RE.test(last);
-          underCredential = CREDENTIAL_WORD_RE.test(last);
+          underCredential = namesCredential(last);
         }
         start = next;
         LINE_BREAK_RE.lastIndex = start;
@@ -512,7 +516,7 @@ function digestFinder(text: string): (at: number) => boolean {
         next = m ? m.index + m[0].length : text.length;
       }
       const line = text.slice(start, end);
-      credential = CREDENTIAL_WORD_RE.test(line);
+      credential = namesCredential(line);
       digest = DIGEST_WORD_RE.test(line);
     }
     if (credential || underCredential) return false;
