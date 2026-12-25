@@ -11,6 +11,7 @@ import { submitSessionMessage } from "../sessions/submit-message.js";
 import { CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_FIRST_ACK_USERS, SESSION_SANDBOX_HOLD_MS, SESSION_SANDBOX_START_ENABLED } from "../config.js";
 import { attendedViaOfRequest, parseChannelContext, preemptReportTurn, recordAssistantMessage } from "../assistant/inbound.js";
 import { armFirstAck } from "../assistant/lookup-ack.js";
+import { sessionRole } from "../assistant/role-profile.js";
 import { actingTurnRefusalFor } from "../github-review/acting-turns.js";
 import { checkSessionCreate } from "../github-review/acting-session.js";
 import { REQUESTED_REVIEW_CONFIG_KEYS } from "../github-review/requested-by.js";
@@ -1967,6 +1968,12 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       return reply.status(403).send(keyless);
     }
 
+    // Files the client names beside the text (`channel_context.files`). An assistant's router and observer turns are given theirs
+    // by their role (assistant/role-profile.ts), so theirs are not put in the prompt here as well.
+    const namedFiles = parseChannelContext(body.channel_context).files;
+    const role = CLAW_ASSISTANT_ENABLED && namedFiles.length ? (await sessionRole(sessionId))?.role : undefined;
+    const files = role === "router" || role === "observer" ? [] : namedFiles;
+
     // Lock, gate, queue or dispatch: all of it is `submitSessionMessage`, which is
     // also what a caller that is not an HTTP request goes through.
     let submitted: Awaited<ReturnType<typeof submitSessionMessage>>;
@@ -1975,7 +1982,7 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       sessionId, userId, user,
       content, messageType, toolIds, pluginId,
       requestImage, requestResource, requestTimeout, topology, toolsAllowlist,
-      workspaceId, mcpServers, sessionEnv,
+      workspaceId, mcpServers, sessionEnv, files,
       isCancelled: () => isClientGone(req),
       // A turn in a session that acts as a user is the person's say, like creating it: the key a sandbox holds is the owner's own and
       // reaches this route, so it must not be able to put work in front of a model that holds the person's GitHub account.

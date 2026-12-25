@@ -1754,6 +1754,10 @@ export async function initDb(): Promise<void> {
     await client.query(
       `ALTER TABLE claw_pending_messages ADD COLUMN IF NOT EXISTS tools_allowlist JSONB`,
     ).catch(() => {});
+    // The files sent with the message (`channel_context.files`), for the same reason.
+    await client.query(
+      `ALTER TABLE claw_pending_messages ADD COLUMN IF NOT EXISTS files JSONB`,
+    ).catch(() => {});
     // How many times replaying this message has been refused a workspace.
     //
     // The replay is driven by a redelivered completion event, which the consumer
