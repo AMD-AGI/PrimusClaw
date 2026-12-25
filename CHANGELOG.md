@@ -652,12 +652,16 @@ release version, and its `appVersion` stays `latest`.
   is not recorded yet holds nothing and gets its row when its run is recorded. A manifest moved is rewritten in the new
   shape, so a digest read before the upgrade is `409 digest_mismatch` on release: read the manifest again. During a
   rolling release, replicas of the previous release keep serving for some minutes after the first new one moved the
-  columns: there a code change's read, settlement and release, the delete of its session, the expiry sweep and the
-  archived-session retention pass fail with an error and delete nothing, and a code change they start records its run
-  without the task's row. A new replica writes that row at the start of every expiry pass and before it reads the
-  change or the task or deletes the session, so such an attempt is settled and held as any other. A replica of the
-  previous release that restarts after the move does not start (its schema step needs the dropped columns), and a
-  rollback has to add the dropped columns back first.
+  columns: there a code change's settlement and release, the delete of its session, the expiry sweep and the
+  archived-session retention pass fail with an error and delete nothing; their read of an attempt already settled
+  answers `200` with `state: "ended"`, no manifest and `retention: null`, which is not an attempt that left nothing:
+  read it again. A code change they start records its run without the task's row; a new replica writes that row at
+  the start of every expiry pass and before it reads the change or the task or deletes the session, so such an
+  attempt is settled and held as any other. A start once the columns are gone takes no lock on the attempts table;
+  the move itself waits for its lock at most `PG_MIGRATION_LOCK_TIMEOUT_MS` per try. A replica of the previous release
+  that restarts after the move does not start (its schema step needs the dropped columns). A rollback has to put the
+  columns back with their values first, or the previous release deletes sessions whose artifacts are held: see
+  "Rolling back to a release from before `claw_task_artifacts`" in [`claw/deploy/README.md`](claw/deploy/README.md).
 - Assistant: the router's answers follow more of what the user asked. Advice or an explanation is at most five
   short points or one paragraph; only a list, table, document or result asked for in full, or the list of the user's own pull requests, is longer than the brief length, and an answer whose form the user fixed (only the number, yes or no) is that alone, unless none in that form would be true.
   A scheduled task asked at a shorter interval than the minimum is proposed at the minimum and says so. A resolve or release

@@ -15,10 +15,12 @@
  *                               its run's task in claw_task_artifacts.
  */
 import type pg from "pg";
+import pino from "pino";
 import {
   taskManifestDigest,
   type CodeChangeArtifact, type CodeChangeOutcome, type TaskArtifactManifest,
 } from "@claw/protocol";
+import { MIGRATION_RETRY_CODES, type MigrationLockPolicy } from "../infra/migration-guard.js";
 
 export const CODE_CHANGE_SCHEMA_SQL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS claw_code_changes (
@@ -83,25 +85,52 @@ export function taskManifestOfStored(m: StoredAttemptManifest): TaskArtifactMani
 
 type Client = Pick<pg.PoolClient, "query">;
 
+const logger = pino({ name: "db-migration" });
+
+/** Whether any of the moved columns is still on claw_code_change_attempts. A catalog read: it takes no lock on the table. */
+async function movedColumnsPresent(client: Client): Promise<boolean> {
+  const present = await client.query(
+    `SELECT 1 FROM information_schema.columns
+      WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'claw_code_change_attempts' AND column_name = ANY($1)
+      LIMIT 1`,
+    [[...MOVED_COLUMNS]],
+  );
+  return present.rows.length > 0;
+}
+
 /**
  * Move the attempts' manifests and retention to claw_task_artifacts, once, in
  * one transaction: every attempt whose run is recorded gets the row of its
  * run's task, with its retention, hold and settlement times as stored, settled
  * or not; then the columns are dropped. An attempt whose run is not recorded
  * has no manifest and holds nothing, so it has no row to move: it gets one
- * when its run is recorded (`setAttemptRun`). Does nothing once the columns
- * are gone. Returns how many rows it wrote.
+ * when its run is recorded (`setAttemptRun`). Returns how many rows it wrote.
+ *
+ * Once the columns are gone it returns before it takes any lock. The move
+ * itself waits at most `policy.lockTimeoutMs` for the table and is retried as
+ * a whole, as `lockBoundedMigrationClient` retries one statement.
  */
-export async function moveAttemptRetention(client: Client): Promise<number> {
+export async function moveAttemptRetention(client: Client, policy: MigrationLockPolicy): Promise<number> {
+  if (!(await movedColumnsPresent(client))) return 0;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await moveOnce(client, policy.lockTimeoutMs);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (!code || !MIGRATION_RETRY_CODES.has(code) || attempt >= policy.attempts) throw err;
+      const pause = Math.min(policy.backoffMs * 2 ** (attempt - 1), policy.maxBackoffMs);
+      logger.warn({ attempt, of: policy.attempts, code, pauseMs: pause }, "db.code_change_retention_move_lock_busy");
+      await new Promise((r) => setTimeout(r, pause * (0.75 + Math.random() * 0.5)));
+    }
+  }
+}
+
+async function moveOnce(client: Client, lockTimeoutMs: number): Promise<number> {
   await client.query("BEGIN");
   try {
+    await client.query(`SET LOCAL lock_timeout = ${Math.max(1, Math.trunc(lockTimeoutMs))}`);
     await client.query("LOCK TABLE claw_code_change_attempts IN ACCESS EXCLUSIVE MODE");
-    const present = await client.query(
-      `SELECT column_name FROM information_schema.columns
-        WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'claw_code_change_attempts' AND column_name = ANY($1)`,
-      [[...MOVED_COLUMNS]],
-    );
-    if (present.rows.length === 0) {
+    if (!(await movedColumnsPresent(client))) {
       await client.query("COMMIT");
       return 0;
     }
@@ -112,11 +141,17 @@ export async function moveAttemptRetention(client: Client): Promise<number> {
     let moved = 0;
     for (const a of attempts.rows as Array<Record<string, unknown>>) {
       const manifest = a.manifest ? taskManifestOfStored(a.manifest as StoredAttemptManifest) : null;
+      // A row already there is from an earlier move that a rollback undid: a
+      // settlement in the columns since is the newer state.
       const r = await client.query(
         `INSERT INTO claw_task_artifacts
            (task_id, owner_user_id, session_id, manifest, manifest_digest, retention_state, hold_until, released_at, settled_at)
          VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)
-         ON CONFLICT (task_id) DO NOTHING`,
+         ON CONFLICT (task_id) DO UPDATE SET
+           manifest = EXCLUDED.manifest, manifest_digest = EXCLUDED.manifest_digest,
+           retention_state = EXCLUDED.retention_state, hold_until = EXCLUDED.hold_until,
+           released_at = EXCLUDED.released_at, settled_at = EXCLUDED.settled_at
+         WHERE EXCLUDED.settled_at IS NOT NULL`,
         [a.run_id, a.owner_user_id, a.session_id, manifest ? JSON.stringify(manifest) : null,
           manifest ? taskManifestDigest(manifest) : null, a.retention_state, a.hold_until, a.released_at, a.settled_at],
       );
@@ -134,7 +169,7 @@ export async function moveAttemptRetention(client: Client): Promise<number> {
   }
 }
 
-export async function ensureCodeChangeSchema(client: Client): Promise<number> {
+export async function ensureCodeChangeSchema(client: Client, policy: MigrationLockPolicy): Promise<number> {
   for (const sql of CODE_CHANGE_SCHEMA_SQL) await client.query(sql);
-  return moveAttemptRetention(client);
+  return moveAttemptRetention(client, policy);
 }

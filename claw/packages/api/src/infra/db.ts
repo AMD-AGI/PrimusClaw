@@ -2855,7 +2855,7 @@ export async function initDb(): Promise<void> {
     // whose first start on this release moves the attempts' retention to the task artifacts. Always created: a
     // session delete reads them.
     await ensureTaskArtifactSchema(client);
-    const moved = await ensureCodeChangeSchema(client);
+    const moved = await ensureCodeChangeSchema(client, MIGRATION_LOCK_POLICY);
     if (moved > 0) logger.info({ moved }, "db.code_change_retention_moved");
 
     // Off by default: a deployment that has not opted in gets no new tables.

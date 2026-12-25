@@ -35,6 +35,9 @@
  *   M2 an attempt whose run was not recorded at the move holds nothing, and gets its row, and its hold, when its run is found
  *   M3 an attempt a replica from before the move started has a run and no row: the expiry pass, a read of its
  *      task or its change, and a delete of its session write the row, and it is settled, held, readable and releasable
+ *   M5 a rollback that added the columns back, and an attempt the previous release settled there: the next move takes
+ *      its settlement over the row the first move wrote
+ *   M6 a start on a moved database sends no lock; a move whose lock is busy is tried again as a whole
  *   D1 the DDL, and the move, run twice
  */
 import test, { after, afterEach, before, beforeEach } from "node:test";
@@ -47,12 +50,12 @@ import { parseCodeChangeSpec, taskManifestDigest, type CodeChangeSpec } from "@c
 import { db } from "../src/infra/db.js";
 import type { UserInfo } from "../src/auth/models.js";
 import { CODE_CHANGE_SCHEMA_SQL, ensureCodeChangeSchema } from "../src/code-changes/schema.js";
-import { callerFor, registerCodeChangeRoutes, settleCodeChangeTask, type CodeChangeDeps } from "../src/code-changes/routes.js";
+import { registerCodeChangeRoutes, type CodeChangeDeps } from "../src/code-changes/routes.js";
 import { assessAttempt, attemptRunOf } from "../src/code-changes/settle.js";
 import type { ArtifactStore } from "../src/task-artifacts/store.js";
 import { sessionHoldsArtifacts } from "../src/task-artifacts/rows.js";
 import { codeChangeSessionHoldsArtifacts } from "../src/code-changes/store.js";
-import { registerTaskArtifactRoutes, sweepExpiredHolds, type TaskArtifactDeps } from "../src/task-artifacts/routes.js";
+import { registerTaskArtifactRoutes, sweepExpiredHolds, taskArtifactDeps, type TaskArtifactDeps } from "../src/task-artifacts/routes.js";
 import { TASK_ARTIFACT_SCHEMA_SQL } from "../src/task-artifacts/schema.js";
 import { retentionPredicate } from "../src/sessions/retention.js";
 import { settleUnreadAttempts } from "../src/code-changes/expiry.js";
@@ -104,7 +107,7 @@ const deps: CodeChangeDeps = {
   now: () => new Date(),
 };
 
-const taskDeps: TaskArtifactDeps = {
+const taskDeps: TaskArtifactDeps = taskArtifactDeps({
   store: memoryStore,
   async sendArtifact(reply, key, contentType) {
     const b = objects.get(key);
@@ -116,10 +119,7 @@ const taskDeps: TaskArtifactDeps = {
     if (deleteFails) throw new Error("store unavailable");
     for (const k of keys) objects.delete(k);
   },
-  async settle(owner, taskId, call) { await settleCodeChangeTask(owner, taskId, call, deps); },
-  callerFor,
-  now: () => new Date(),
-};
+}, deps);
 
 before(async () => {
   pg = await PGlite.create();
@@ -719,13 +719,18 @@ const OLD_ATTEMPTS_DDL = `CREATE TABLE claw_code_change_attempts (
   hold_until TIMESTAMPTZ, released_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), settled_at TIMESTAMPTZ,
   PRIMARY KEY (owner_user_id, change_id, attempt))`;
 
-/** A PGlite database as `initDb`'s client: `rowCount` as node-postgres reports it. */
-const clientOf = (r: PGlite) => ({
+/** A PGlite database as `initDb`'s client: `rowCount` as node-postgres reports it. `sent` records each statement. */
+const clientOf = (r: PGlite, sent: string[] = [], fail?: (sql: string) => Error | null) => ({
   query: async (sql: string, params?: unknown[]) => {
+    sent.push(sql);
+    const err = fail?.(sql);
+    if (err) throw err;
     const x = await r.query(sql, params);
     return { rows: x.rows, rowCount: x.affectedRows ?? x.rows.length };
   },
 }) as unknown as Parameters<typeof ensureCodeChangeSchema>[0];
+
+const POLICY = { lockTimeoutMs: 100, attempts: 3, backoffMs: 1, maxBackoffMs: 1 };
 
 test("M1 the first start moves every attempt with a run to claw_task_artifacts as stored, in the new manifest, and drops the columns", async () => {
   const r = await PGlite.create();
@@ -746,7 +751,7 @@ test("M1 the first start moves every attempt with a run to claw_task_artifacts a
   await ins(["u", "d", 1, "s-4", "run-4", null, null, null, null, null, null, null]);
   await ins(["u", "e", 1, "s-5", null, null, null, null, null, null, null, null]);
 
-  assert.equal(await ensureCodeChangeSchema(clientOf(r)), 4, "every attempt with a run, settled or not");
+  assert.equal(await ensureCodeChangeSchema(clientOf(r), POLICY), 4, "every attempt with a run, settled or not");
   const rows = (await r.query<Record<string, any>>("SELECT * FROM claw_task_artifacts ORDER BY task_id")).rows;
   assert.deepEqual(rows.map((x) => [x.task_id, x.owner_user_id, x.session_id, x.retention_state,
     x.hold_until?.toISOString() ?? null, x.released_at?.toISOString() ?? null, x.settled_at?.toISOString() ?? null]), [
@@ -769,7 +774,7 @@ test("M1 the first start moves every attempt with a run to claw_task_artifacts a
     ["owner_user_id", "change_id", "attempt", "session_id", "run_id", "outcome", "violations", "detail", "created_at"]);
   assert.equal((await r.query("SELECT 1 FROM pg_indexes WHERE indexname = 'idx_code_change_attempts_held'")).rows.length, 0);
   assert.equal((await r.query("SELECT 1 FROM claw_code_change_attempts")).rows.length, 5, "no attempt is lost");
-  assert.equal(await ensureCodeChangeSchema(clientOf(r)), 0, "a second start moves nothing");
+  assert.equal(await ensureCodeChangeSchema(clientOf(r), POLICY), 0, "a second start moves nothing");
   await r.close();
 });
 
@@ -841,8 +846,65 @@ test("M4 a read of the task alone writes the missing row and settles it", async 
   await a.close();
 });
 
+test("M5 a rollback that added the columns back, and an attempt the previous release settled there: the next move takes its settlement", async () => {
+  const r = await PGlite.create();
+  for (const sql of TASK_ARTIFACT_SCHEMA_SQL) await r.exec(sql);
+  await r.exec(OLD_ATTEMPTS_DDL);
+  await r.exec(`INSERT INTO claw_code_change_attempts (owner_user_id, change_id, attempt, session_id, run_id)
+    VALUES ('u', 'c', 1, 's-1', 'run-1')`);
+  assert.equal(await ensureCodeChangeSchema(clientOf(r), POLICY), 1, "the first move: the attempt runs, its row is unsettled");
+
+  await r.exec(`ALTER TABLE claw_code_change_attempts ADD COLUMN manifest JSONB, ADD COLUMN manifest_digest TEXT,
+    ADD COLUMN retention_state TEXT, ADD COLUMN hold_until TIMESTAMPTZ, ADD COLUMN released_at TIMESTAMPTZ, ADD COLUMN settled_at TIMESTAMPTZ`);
+  const old = {
+    version: 1, change_id: "c", attempt: 1, run_id: "run-1", spec_digest: `sha256:${"0".repeat(64)}`, base_commit: COMMIT,
+    outcome: "changed", violations: [], artifacts: [{ name: "patch.diff", kind: "patch", size: 10, sha256: "1".repeat(64) }],
+  };
+  await r.query(`UPDATE claw_code_change_attempts SET outcome = 'changed', manifest = $1::jsonb, manifest_digest = 'sha256:old',
+    retention_state = 'held', hold_until = NOW() + INTERVAL '7 days', settled_at = NOW()`, [JSON.stringify(old)]);
+
+  assert.equal(await ensureCodeChangeSchema(clientOf(r), POLICY), 1, "the next move");
+  const row = (await r.query<Record<string, any>>("SELECT * FROM claw_task_artifacts")).rows[0]!;
+  assert.equal(row.retention_state, "held");
+  assert.ok(row.settled_at instanceof Date);
+  assert.equal(row.manifest.code_change.outcome, "changed");
+  assert.equal(row.manifest_digest, taskManifestDigest(row.manifest));
+
+  await r.exec(`ALTER TABLE claw_code_change_attempts ADD COLUMN manifest JSONB, ADD COLUMN manifest_digest TEXT,
+    ADD COLUMN retention_state TEXT, ADD COLUMN hold_until TIMESTAMPTZ, ADD COLUMN released_at TIMESTAMPTZ, ADD COLUMN settled_at TIMESTAMPTZ`);
+  await ensureCodeChangeSchema(clientOf(r), POLICY);
+  assert.equal((await r.query<{ retention_state: string }>("SELECT retention_state FROM claw_task_artifacts")).rows[0]!.retention_state, "held",
+    "columns added back empty do not undo a settlement");
+  await r.close();
+});
+
+test("M6 a start on a moved database sends no lock; a move whose lock is busy is tried again as a whole", async () => {
+  const sent: string[] = [];
+  assert.equal(await ensureCodeChangeSchema(clientOf(pg, sent), POLICY), 0);
+  assert.deepEqual(sent.filter((q) => /^\s*(BEGIN|LOCK)/.test(q)), [], "no transaction and no lock once the columns are gone");
+
+  const r = await PGlite.create();
+  for (const sql of TASK_ARTIFACT_SCHEMA_SQL) await r.exec(sql);
+  await r.exec(OLD_ATTEMPTS_DDL);
+  await r.exec(`INSERT INTO claw_code_change_attempts (owner_user_id, change_id, attempt, session_id, run_id)
+    VALUES ('u', 'c', 1, 's-1', 'run-1')`);
+  const tried: string[] = [];
+  let busy = 2;
+  const lockBusy = (sql: string) => /^LOCK TABLE/.test(sql) && busy-- > 0
+    ? Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" }) : null;
+  assert.equal(await ensureCodeChangeSchema(clientOf(r, tried, lockBusy), POLICY), 1);
+  assert.equal(tried.filter((q) => /^LOCK TABLE/.test(q)).length, 3);
+  assert.equal(tried.filter((q) => /^SET LOCAL lock_timeout = 100$/.test(q)).length, 3, "every try waits a bounded time");
+  assert.equal(tried.filter((q) => q === "ROLLBACK").length, 2);
+
+  await r.exec(`ALTER TABLE claw_code_change_attempts ADD COLUMN manifest JSONB`);
+  busy = 5;
+  await assert.rejects(ensureCodeChangeSchema(clientOf(r, [], lockBusy), POLICY), /lock timeout/, "given up after the policy's attempts");
+  await r.close();
+});
+
 test("D1 the DDL, and the move, run twice", async () => {
   for (const sql of TASK_ARTIFACT_SCHEMA_SQL) await pg.exec(sql);
-  assert.equal(await ensureCodeChangeSchema(clientOf(pg)), 0);
-  assert.equal(await ensureCodeChangeSchema(clientOf(pg)), 0);
+  assert.equal(await ensureCodeChangeSchema(clientOf(pg), POLICY), 0);
+  assert.equal(await ensureCodeChangeSchema(clientOf(pg), POLICY), 0);
 });

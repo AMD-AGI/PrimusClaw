@@ -372,21 +372,29 @@ of its kind: `code_change` as above, or `app` with `{manifest_digest}`.
 `manifest_digest` is `sha256:` and the hex SHA-256 of the manifest canonicalized per
 RFC 8785, as for an app run's manifest above.
 
-`GET .../artifacts` answers `{task_id, session_id, manifest, manifest_digest, retention,
-settled_at}`, or `409 task_not_ended` while the run has not ended. `retention` is
+`GET .../artifacts` answers `{"ok": true, "data": {task_id, session_id, manifest,
+manifest_digest, retention, settled_at}}`, or `409 task_not_ended` while the run has not
+ended. An error is `{"ok": false, "error": "<code>"}`. `retention` is
 `{state: "held", hold_until}`, `{state: "released", released_at}` or
 `{state: "expired", hold_until}`. The artifacts are held for `TASK_ARTIFACT_HOLD_DAYS`
 (default 7) from settlement.
 
 `GET .../artifacts/{name}` streams one artifact named in the manifest, with its sha256 in
 `x-claw-artifact-sha256`. After a release it is `410 artifacts_released`, after the hold
-ran out `410 artifacts_expired`; a name not in the manifest is `404 artifact_not_found`.
+ran out `410 artifacts_expired`; a name not in the manifest is `404 artifact_not_found`,
+and an artifact the store no longer has is `410 artifact_gone`.
 
 `POST .../artifacts/release` says the caller has persisted the artifacts of the manifest
-whose digest it names, and deletes them. It answers the same view with
-`artifacts_deleted`; a repeated release is not an error and deletes again. A digest of
-another manifest is `409 digest_mismatch`, a task not settled yet `409 not_terminal`, a
-hold that ran out `410 expired`.
+whose digest it names, and deletes them. It answers the same envelope, its `data` the view
+above with `artifacts_deleted`. The release is recorded either way; `artifacts_deleted:
+false` means the store could not delete them yet, and the caller repeats the release,
+which is not an error and deletes again. A body without `manifest_digest` is
+`400 manifest_digest required`, a task not settled yet `409 not_terminal`, a hold that ran
+out `410 expired`, and a release that lost a race with the expiry or another release and
+finds the artifacts neither released nor expired `409 not_released`. A digest of another
+manifest is `409 digest_mismatch`: read the manifest again and release by its digest. A
+digest kept from before the upgrade that introduced this shape is one of another manifest
+and gets that answer every time, also after the hold ran out.
 
 While a task's artifacts are to come or held, its session cannot be deleted
 (`409 task_artifacts_held`) and archived-session retention does not take it.

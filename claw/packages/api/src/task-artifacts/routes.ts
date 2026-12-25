@@ -16,7 +16,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { CODE_CHANGE_MAX_VERIFICATION_FILES, decideRelease, retentionAt, type TaskArtifactKind } from "@claw/protocol";
 import { getUser } from "../auth/middleware.js";
-import { callerFor, settleCodeChangeTask } from "../code-changes/routes.js";
+import { callerFor, defaultDeps, settleCodeChangeTask } from "../code-changes/routes.js";
 import type { LeaderLease } from "../infra/leader-lock.js";
 import { artifactsGone, deleteArtifactsUnder, expireHolds, retentionOf, type ExpirySweepResult } from "./retention.js";
 import {
@@ -82,13 +82,22 @@ export const defaultTaskArtifactStore = {
   deleteObjects: deleteStoredObjects,
 };
 
-export const defaultTaskArtifactDeps: TaskArtifactDeps = {
-  ...defaultTaskArtifactStore,
-  // Code-change attempts are the only tasks that keep artifacts.
-  async settle(owner, taskId, call) { await settleCodeChangeTask(owner, taskId, call); },
-  callerFor,
-  now: () => new Date(),
-};
+/** The routes' dependencies over an object store, settling with the code-change deps given. */
+export function taskArtifactDeps(
+  objects: Pick<TaskArtifactDeps, "store" | "sendArtifact" | "deleteObjects">,
+  codeChanges: Parameters<typeof settleCodeChangeTask>[3] = defaultDeps,
+  now: () => Date = () => new Date(),
+): TaskArtifactDeps {
+  return {
+    ...objects,
+    // Code-change attempts are the only tasks that keep artifacts.
+    async settle(owner, taskId, call) { await settleCodeChangeTask(owner, taskId, call, codeChanges); },
+    callerFor,
+    now,
+  };
+}
+
+export const defaultTaskArtifactDeps: TaskArtifactDeps = taskArtifactDeps(defaultTaskArtifactStore);
 
 function view(row: TaskArtifactRow, now: Date) {
   const retention = retentionOf(row);

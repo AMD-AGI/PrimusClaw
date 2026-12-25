@@ -414,6 +414,50 @@ kubectl rollout undo deployment/primus-claw-api -n primus-claw
 kubectl rollout undo deployment/primus-claw-brain -n primus-claw
 ```
 
+#### Rolling back to a release from before `claw_task_artifacts`
+
+The release that added `claw_task_artifacts` moved each code-change attempt's
+manifest and retention there and dropped `manifest`, `manifest_digest`,
+`retention_state`, `hold_until`, `released_at` and `settled_at` from
+`claw_code_change_attempts`. An earlier release does not start without those
+columns, and with them added back empty it sees no hold: its session delete and
+its archived-session retention then delete sessions whose artifacts are held.
+
+So before `kubectl rollout undo` of the API, scale the API of the newer release
+to 0 and run, in one transaction, the statements below. They add the columns
+back with each attempt's retention, manifest in the earlier shape and the digest
+it had before the upgrade, and drop `claw_task_artifacts`; the next upgrade moves
+everything again.
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+LOCK TABLE claw_code_change_attempts IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE claw_task_artifacts IN ACCESS EXCLUSIVE MODE;
+ALTER TABLE claw_code_change_attempts
+  ADD COLUMN manifest JSONB, ADD COLUMN manifest_digest TEXT, ADD COLUMN retention_state TEXT,
+  ADD COLUMN hold_until TIMESTAMPTZ, ADD COLUMN released_at TIMESTAMPTZ, ADD COLUMN settled_at TIMESTAMPTZ;
+UPDATE claw_code_change_attempts a
+   SET retention_state = t.retention_state, hold_until = t.hold_until, released_at = t.released_at, settled_at = t.settled_at,
+       manifest = CASE WHEN t.manifest IS NOT NULL THEN
+         (t.manifest->'code_change') || jsonb_build_object('version', 1, 'run_id', t.manifest->'run_id', 'artifacts', t.manifest->'artifacts') END
+  FROM claw_task_artifacts t WHERE t.task_id = a.run_id;
+UPDATE claw_code_change_attempts a
+   SET manifest_digest = 'sha256:' || encode(sha256(convert_to(
+         '{"artifacts":[' || COALESCE((SELECT string_agg('{"kind":' || (x->'kind')::text || ',"name":' || (x->'name')::text
+              || ',"sha256":' || (x->'sha256')::text || ',"size":' || (x->'size')::text || '}', ',' ORDER BY n)
+            FROM jsonb_array_elements(a.manifest->'artifacts') WITH ORDINALITY e(x, n)), '')
+         || '],"attempt":' || (a.manifest->'attempt')::text || ',"base_commit":' || (a.manifest->'base_commit')::text
+         || ',"change_id":' || (a.manifest->'change_id')::text || ',"outcome":' || (a.manifest->'outcome')::text
+         || ',"run_id":' || (a.manifest->'run_id')::text || ',"spec_digest":' || (a.manifest->'spec_digest')::text
+         || ',"version":1,"violations":[' || COALESCE((SELECT string_agg(v::text, ',' ORDER BY n)
+            FROM jsonb_array_elements(a.manifest->'violations') WITH ORDINALITY e(v, n)), '') || ']}', 'UTF8')), 'hex')
+ WHERE a.manifest IS NOT NULL;
+CREATE INDEX idx_code_change_attempts_held ON claw_code_change_attempts(hold_until) WHERE retention_state = 'held';
+DROP TABLE claw_task_artifacts;
+COMMIT;
+```
+
 ### Check Status
 
 ```bash
