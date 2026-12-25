@@ -1009,6 +1009,16 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- API: `POST /v1/sessions/:id/upload` keeps the folder a file's name carries. The multipart parser cut every filename to its last part,
+  so an uploaded folder arrived flat, and of two files with one name sent to a session in different folders the later replaced the
+  earlier: two screenshots pasted into two chat messages are both `image-1.png`. `uploaded[].path` and `s3_url` now carry the folder,
+  and a folder's `.git`, `node_modules`, `dist` and `build` are skipped, as documented in the route. A file sent with a bare name or an
+  absolute path is still stored by its name alone.
+- Assistant: how a scheduled run is going (a daily CI, a nightly, a top-model or release plan) is read from the scheduler that runs it
+  (`router-read-v21`), not only from a board of results. Since the assistant reads Pulse's daily figures itself, "how is the daily CI
+  going" was answered "no data yet today" from Pulse, while Dispatron had today's run running and yesterday's failed. On eight such
+  questions asked three times each, the first lookups reached Dispatron 13 times of 24 before and 24 of 24 now; questions about the
+  leaderboard, sessions and upstream pull requests still go to Pulse.
 - Brain: the transcript files of an attempt that is retried (`-attemptN.jsonl`) or stopped by a pod shutdown
   (`-sigterm-*.jsonl`) carry `toolStats` in their header, as the other transcripts do: the run's tool calls as of its last
   checkpoint. It is left out when nothing counted them (no checkpoint yet, or a script run). A user's stop of a script run
