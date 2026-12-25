@@ -50,6 +50,13 @@ test("a note ahead of a tool call is left out of the answer and kept in the fina
   assert.equal(result.answerText, ANSWER);
 });
 
+test("the notes seen in real runs are recognised", async () => {
+  for (const note of ["Let me check the latest runs of plan 2.", "Likely defined in mcp.ts; verify.", "I'll read the policy first:",
+    "I need the user's login; try pr_list without author first.", "Plan 45 is the release test. I'll check its recent runs."]) {
+    assert.equal((await run([working(note), closing(ANSWER)])).answerText, ANSWER, note);
+  }
+});
+
 test("with no note there is no separate answer", async () => {
   assert.equal((await run([closing(ANSWER)])).answerText, undefined);
 });
@@ -69,7 +76,8 @@ test("a line longer than the closing text, or than the note limit, is kept", asy
 
 test("an answer given before a call that saves it is kept", async () => {
   const saved = "已经把结果保存到报告里了，下次可以直接在报告里查看，需要修改的话告诉我。";
-  for (const answer of ["42", "`train-a`", "DeepSeek-V4", "结果是 42，比上周多 3 个。"]) {
+  for (const answer of ["42", "`train-a`", "DeepSeek-V4", "结果是 42，比上周多 3 个。", "claw/packages/api", "Docs/Setup/Guide.md: /a/b/c.",
+    "kubectl get pods -n demo", "train the small model", "https://example.com/a/b/c"]) {
     assert.equal((await run([working(answer), closing(saved)])).answerText, undefined, answer);
   }
   // In the language of the closing text a line may be the answer, so it stays even when it reads like a note.
