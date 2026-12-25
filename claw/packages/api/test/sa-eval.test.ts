@@ -821,13 +821,15 @@ test("S23 files in, files and long answers out", () => {
   assert.deepEqual(says[0].files, [{ name: "chart.png", content_type: "image/png", item_id: "i1" }]);
   assert.deepEqual(says[2].files, []);
   assert.deepEqual(filesFrom(says, ["i1"]).map((f) => f.name), ["chart.png"], "only the case's own items' files");
+  // As the API publishes a deliver_text file: no item and no turn_message_id.
   const written = saysOf([
-    say(1, "m1", "the file", { files: [{ name: "early.md", content_type: "text/markdown" }] }),
-    say(2, "m2", "the file", { files: [{ name: "notes.md", content_type: "text/markdown" }] }),
-    say(3, "m2", "#4 again", { files: [{ name: "other.csv", content_type: "text/csv", item_id: "i9" }] }),
+    say(1, "", "File: `early.md`", { files: [{ name: "early.md", content_type: "text/markdown" }] }),
+    say(5, "", "File: `notes.md`", { files: [{ name: "notes.md", content_type: "text/markdown" }] }),
+    say(6, "", "#4 delivered a file: other.csv", { files: [{ name: "other.csv", content_type: "text/csv", item_id: "i9" }] }),
   ]);
-  assert.deepEqual(filesFrom(written, [], "m2").map((f) => f.name), ["notes.md"], "a file the turn wrote itself (deliver_text) has no item");
-  assert.deepEqual(filesFrom(written, []), [], "and is no item's");
+  assert.equal(written[1].turn, "");
+  assert.deepEqual(filesFrom(written, [], written[1].at).map((f) => f.name), ["notes.md"], "the assistant's own file since the graded message");
+  assert.deepEqual(filesFrom(written, []), [], "none without that time");
 
   const c = caseOf({ delivers: [{ name: "\\.png$", type: "image/" }], style: { min_chars: 700 } });
   const delivered = filesFrom(says, ["i1"]);

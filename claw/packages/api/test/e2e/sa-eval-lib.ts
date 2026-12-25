@@ -1160,9 +1160,13 @@ export const saysOf = (events: readonly LiveEvent[]): Say[] => events
       .filter((x: any) => x && typeof x.url === "string" && x.url).map((x: any) => String(x.url)),
   }));
 
-/** The files the user was handed, in order: by these items' messages, and by the turn itself (`deliver_text`, a file of no item). */
-export const filesFrom = (says: readonly Say[], itemIds: readonly string[], turnId: string | null = null): SaidFile[] =>
-  says.flatMap((s) => s.files.filter((f) => f.item_id === null ? turnId !== null && s.turn === turnId : itemIds.includes(f.item_id)));
+/**
+ * The files the user was handed, in order: by these items' messages, and, `since` a time (the graded message's), by the assistant itself.
+ * A file of its own (`deliver_text`) comes in a message that names no item and no turn, so the time is all that tells whose it is: one
+ * session has one turn at a time, and an attempt has its own.
+ */
+export const filesFrom = (says: readonly Say[], itemIds: readonly string[], since = Infinity): SaidFile[] =>
+  says.flatMap((s) => s.files.filter((f) => f.item_id === null ? s.itemId === null && s.at >= since : itemIds.includes(f.item_id)));
 
 /** The tool calls of the turns that answered these messages (live events carry the turn's message id). */
 export function turnCalls(events: readonly LiveEvent[], messageIds: readonly string[]): ToolCall[] {
