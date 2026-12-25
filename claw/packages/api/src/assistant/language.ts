@@ -337,7 +337,7 @@ export function writtenInEnglishOnly(message: string): boolean {
  * quotes. The other way cannot be told safely from the answer alone: an English sentence may quote a Chinese title of anything (a pull
  * request, a page) at any length, and a short Japanese answer may be all kanji, so an answer due in English, Japanese or Korean is not
  * refused here (the prompt asks for it), with one exception, `strictEnglish`: English the user chose to be answered in (`/lang en`),
- * whatever they write in, or the English of their latest message when it names no language written in such characters (`writtenInEnglishOnly`). Then the model's pull is toward the language of the message, and an answer is refused when it is Chinese with not one
+ * whatever they write in, or the English of their latest message when it asks for English or names no language written in such characters (`writtenInEnglishOnly`). Then the model's pull is toward the language of the message, and an answer is refused when it is Chinese with not one
  * English word of its own: Chinese characters outside the item titles and quotations, and no English function word (`the`, `is`, `you`)
  * beside them, which every English sentence that only quotes a Chinese name has. Pure, for the tests.
  */

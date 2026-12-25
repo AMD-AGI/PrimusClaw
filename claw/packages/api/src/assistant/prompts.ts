@@ -69,7 +69,7 @@ import { chatSurface } from "./chat-surface.js";
  * a translation (a /lang en user who wrote Chinese was answered in Chinese under English cards).
  * router-v23: v22 with what may be longer than the brief length named (only what was asked for in full), an answer whose form the user
  * fixed said as that alone, the allocation to resolve or release among what is asked first, and say refusing a Chinese reply to a user who
- * wrote in English and asked for no Chinese (failing nightly cases).
+ * wrote in English and asked for English or named neither Chinese nor Japanese (failing nightly cases).
  */
 export const ROUTER_PROMPT_VERSION = "router-v23";
 /**

@@ -180,6 +180,10 @@ describe("router quality, through the tools", { skip }, () => {
     await assert.rejects(say(oldEn, "构建挂在一个不稳定的测试上。"), (err: any) => err.code === "reply_language" && /answered in English/.test(err.message));
     const askedZh = await chosenTurn("Why is the build red? Chinese please.", {});
     assert.equal((await say(askedZh, "构建挂在一个不稳定的测试上。")).ok, true, "a message that names Chinese is not refused");
+    const askedJa = await chosenTurn("Did you get that? Japanese please.", {});
+    assert.equal((await say(askedJa, "了解")).ok, true, "a short Japanese answer may be all kanji");
+    const askedEn = await chosenTurn("Please answer in English: what did the Japanese build report?", {});
+    await assert.rejects(say(askedEn, "构建挂在一个不稳定的测试上。"), (err: any) => err.code === "reply_language", "asked for English by name");
   });
 
   test("Q4 work_create tells the user at once that it started, once, in their language, only when answering them", async () => {
@@ -441,6 +445,8 @@ describe("router quality, pure", () => {
     assert.equal(writtenInEnglishOnly("Chinese please, what are my items?"), false, "names Chinese");
     assert.equal(writtenInEnglishOnly("Japanese please, did you get that?"), false, "names Japanese, whose short answers may be all kanji");
     assert.equal(writtenInEnglishOnly("What are my items? 用中文回答"), false, "asks in Chinese");
+    const { requestedTextLanguage: asksFor } = await import("../src/assistant/language.js");
+    assert.equal(asksFor("Please answer in English: what did the Japanese build report?"), "English", "asks for English by name, so say checks it");
     assert.equal(writtenInEnglishOnly("我的事项有哪些？"), false);
     assert.equal(writtenInEnglishOnly("ok"), false, "no words of its own");
   });
