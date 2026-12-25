@@ -477,6 +477,7 @@ test("a 64-hex string the text calls a digest is kept", () => {
     `{"command":"sha256sum hello.txt","output":"${DIGEST}  hello.txt\\n"}`,
     `{"text":"sha256sum hello.txt\\n ${DIGEST}  hello.txt"}`,
     `the token was rotated\nthe image is\nsha256: ${DIGEST}`,
+    `pin the image by path, compass and author: sha256:${DIGEST}`,
   ]) {
     const r = redactSecrets(text);
     assert.equal(r.text, text);
@@ -521,6 +522,9 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     `X-Hub-Signature-256: sha256=${DIGEST}`,
     // A credential's word inside a longer name, in any case.
     ...["tokenValue", "signatureValue", "TOKENVALUE", "keyData", "sigValue", "hubSig", "SIG", "secretsMap"].map((name) => `{"${name}":"sha256:${DIGEST}"}`),
+    // Every other word that names a credential in a variable's name.
+    ...["JWT", "session jwt", "PAT", "DSN", "auth", "X-Auth", "DB_PASS", "salt", "PSK", "otp", "connection string", "DATABASE_URL"].map((name) => `${name} sha256: ${DIGEST}`),
+    `JWT:\nsha256: ${DIGEST}`,
     `https://h.example/hook?sig=sha256:${DIGEST}`,
     // A Windows path has no line end in it: what the line says before it counts.
     `API token stored in C:\\new\\cfg:\nsha256: ${DIGEST}`,
@@ -552,6 +556,9 @@ test("the digest exemption keeps redaction linear on many hashes and long labels
     "a long line before a hash": `${"`".repeat(N)}${" ".repeat(N)}\n${"a".repeat(N)}\n${DIGEST}  a.b`,
     "a long markdown run after a label": `sha256${" **".repeat(N)}x ${DIGEST}`,
     "many labels with a long name": `sha256 of ${"x".repeat(199)} ${DIGEST} `.repeat(2000),
+    "a long run of capitals before a hash": `${"A".repeat(N)} sha256: ${DIGEST}`,
+    "many lines of words before a hash": `${"the session was started by a user of the cluster\n".repeat(20000)}sha256: ${DIGEST}`,
+    "many words on the line of a hash": `${"SessionStarted by_user of-the cluster ".repeat(3000)}sha256: ${DIGEST}`,
     "many open parentheses": `${"sha256 (".repeat(N / 8)} ${DIGEST}`,
   })) {
     const t0 = Date.now();
