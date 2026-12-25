@@ -81,7 +81,8 @@
  *   R27 an approval card the assistant's own turn raises is denied, once, so the turn ends; the case fails naming the tool, and the next
  *      case runs; R27b a turn that never ends, with EVAL_FRESH_SESSION_EVERY: an error, its session is deleted, the next case is still
  *      run and graded, and the run exits 1 saying a turn was left running; R27c but not when an item it started could not be closed: the run stops;
- *      R27d nor when an item is open once the session is gone (started after the items were closed): it is said, and left alone
+ *      R27d nor when an item is open once the session is gone (started after the items were closed): it is said, and left alone;
+ *      R27e a card the open stream never delivered is denied too, from the stored events, while the turn waits
  *   R6 a turn whose end the stream never shows: graded when the stored events have its exec_complete (a delivery Brain gave up
  *      on ends with that alone), an error and not a grade when they do not either, or only after the wait from its own message
  *      (an earlier turn of a case is held to its own); a turn still running when the run ends is reported
@@ -1666,6 +1667,27 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
       const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
       assert.ok(report.cleanup_failed.includes("items open after a stuck turn's session was deleted: 8"), run.out);
       assert.deepEqual(claw.calls.filter((c) => c.includes("/stop") || c.includes("/accept")), [], "whose it is cannot be told: left alone");
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R27e a card the stream missed is denied from the stored events while the turn waits", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    let held = "";
+    // The stream stays open and never shows the card, until it is opened again at the end (its history has it).
+    claw.hidden = (d) => d.type === "permissionRequest" && !claw.decisions.length;
+    claw.router = (_content, id) => {
+      held = id;
+      claw.emit({ type: "permissionRequest", message_id: id, tool_use_id: "tu-9", tool: "mcp__stats__today" });
+    };
+    claw.onDecision = () => claw.turn(held, { say: "I could not read it." });
+    const r = runner(base, [answerCase("t-unseen-001")], { EVAL_TURN_WAIT_S: "40" });
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.equal(run.code, 0, run.out);
+      assert.deepEqual(claw.decisions, [{ id: "tu-9", action: "deny" }], run.out);
+      assert.match(run.out, /FAIL t-unseen-001#1 .*no approval card in the assistant's own turn/, run.out);
     } finally { rmSync(r.dir, { recursive: true, force: true }); }
   });
 });

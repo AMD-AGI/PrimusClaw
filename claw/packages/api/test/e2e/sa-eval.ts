@@ -810,11 +810,10 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
       session.messages.push(id);
       messageIds.push(id);
       sentAt.push(at);
+      const deny = (events: readonly CardEvent[]): Promise<void> =>
+        denyTurnCards(sessionId, events.filter((e) => messageIds.includes(String(e.data?.message_id))), denied);
       over.push(turnsOver(sessionId, (stored) => stored.includes(id), () => turnEnded(stream.events, id), at + turnWaitMs(true),
-        (probe, deadlineAt, every) => waitFor(async () => {
-          await denyTurnCards(sessionId, stream.events.filter((e) => messageIds.includes(String(e.data?.message_id))), denied);
-          return probe();
-        }, deadlineAt, every)));
+        (probe, deadlineAt, every) => waitFor(async () => { await deny(stream.events); return probe(); }, deadlineAt, every), undefined, deny));
     }
   } finally {
     // A watch left behind by a failed send or a stop ends on its own; what it answers is not read.
@@ -958,17 +957,23 @@ async function answerHold(spec: HoldSpec, items: readonly ItemSeen[], deadline: 
   return seen;
 }
 
+/** An event as the stream delivered it, or as it is stored. */
+type CardEvent = { data?: Record<string, any> };
+
 /**
  * Deny every approval card the session's own turns raised that was not answered yet (`denied`: the calls already answered), so a turn
- * waiting on one does not hang the run. Nothing is sent after a stop.
+ * waiting on one does not hang the run. Nothing is sent after a stop. Given the stream's events and, each time they are read
+ * (`turnsOver`), the stored ones: a card a stream missed would else wait out Brain's own limit (5 min), and then its tool may run.
  */
-async function denyTurnCards(sessionId: string, events: readonly LiveEvent[], denied: Set<string>): Promise<void> {
+async function denyTurnCards(sessionId: string, events: readonly CardEvent[], denied: Set<string>): Promise<void> {
   for (const e of events) {
     const tid = e.data?.tool_use_id;
     if (e.data?.type !== "permissionRequest" || typeof tid !== "string" || denied.has(tid)) continue;
     denied.add(tid);
     live();
-    await api("POST", `/v1/sessions/${sessionId}/messages`, { messageType: "decision", extData: { tool_use_id: tid, action: "deny" } });
+    const r = await api("POST", `/v1/sessions/${sessionId}/messages`, { messageType: "decision", extData: { tool_use_id: tid, action: "deny" } })
+      .catch(() => null);
+    if (!r || r.status >= 500) denied.delete(tid);   // it may not have arrived: sent again at the next look
   }
 }
 
@@ -978,17 +983,21 @@ async function denyTurnCards(sessionId: string, events: readonly LiveEvent[], de
  * it; the stream's end of a turn (`streamed`: its executionStats) only says it is finishing. So the stored events are read
  * once the stream says so, every `readEveryMs` whatever it says (10 s in an attempt; a turn whose delivery Brain gave up on
  * has exec_complete alone), and in the last 2 s before the deadline; never after it, so a turn that ends late is late, by this
- * runner's clock. `wait` is the `until` the caller's waits use (one a stop ends, or not).
+ * runner's clock. `wait` is the `until` the caller's waits use (one a stop ends, or not). `onStored` is given the stored events at
+ * each read.
  */
 async function turnsOver(
   sessionId: string, over: (stored: readonly string[]) => boolean, streamed: () => boolean, deadlineAt: number,
-  wait: <T>(probe: () => Promise<T | undefined>, deadlineAt: number, everyMs: number) => Promise<T | null>, readEveryMs = 10_000,
+  wait: <T>(probe: () => Promise<T | undefined>, deadlineAt: number, everyMs: number) => Promise<T | null>,
+  readEveryMs = 10_000, onStored: (rows: readonly EventRow[]) => Promise<void> = async () => {},
 ): Promise<boolean> {
   let readAt = 0;
   const probe = async (): Promise<true | undefined> => {
     if (!streamed() && Date.now() - readAt < readEveryMs && deadlineAt - Date.now() > 2_000) return undefined;
     readAt = Date.now();
-    return over(storedTurnEnds(await replay(sessionId).catch(() => []))) ? true : undefined;
+    const rows = await replay(sessionId).catch(() => []);
+    await onStored(rows);
+    return over(storedTurnEnds(rows)) ? true : undefined;
   };
   return (await wait(probe, deadlineAt, 1_000)) === true;
 }
@@ -1081,7 +1090,7 @@ async function runBaseline(c: EvalCase, turns: Turn[]): Promise<Attempt> {
       const over = await turnsOver(sessionId, overBy(k), streamedBy(k), sentAt[k]! + turnWaitMs(false), (probe, at, every) => waitFor(async () => {
         await denyTurnCards(sessionId, stream.events, denied);
         return probe();
-      }, at, every));
+      }, at, every), undefined, (rows) => denyTurnCards(sessionId, rows, denied));
       if (!over) throw new Error(`no end of turn ${k + 1} within ${turnWaitMs(false) / 1000} s of its message: not graded`);
     };
     await waitTurn(0);
