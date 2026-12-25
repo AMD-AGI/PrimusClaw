@@ -38,8 +38,11 @@
  *       in the session; one whose publish failed (or never happened) is not recorded as announced, and is published again by the
  *       sweep once settled, with its file, once
  *   F10 a delivered file's name goes through the same redaction as the message's text, in the file the channel gets too
+ *   F11 the message route puts no files note on a message to the assistant itself (its turn's role tells of them), and does keep the
+ *       files of a message to an ordinary session of the same deployment
  */
 import assert from "node:assert/strict";
+import Fastify from "fastify";
 import test, { after, before, beforeEach, describe } from "node:test";
 
 import { postgresSkipReason } from "./support/pg-cluster.js";
@@ -582,5 +585,38 @@ describe("assistant files in, results out", { skip }, () => {
     assert.equal(payload.files[0].name, "keys-<redacted>.txt", "the file the channel shows carries no credential either");
     assert.equal(payload.files[0].content_type, "text/plain", "the type is still the file's own");
     assert.equal(payload.files[0].id, DELIVERY_A, "the download is found by its id");
+  });
+
+  test("F11 a message to the assistant gets no files note from the route; an ordinary session's keeps its files", async () => {
+    const { registerSessionRoutes } = await import("../src/routes/sessions.js");
+    const app = Fastify();
+    app.addHook("preHandler", async (req) => {
+      (req as unknown as { user: unknown }).user = {
+        userId: "alice", userName: "alice", roles: ["default"], platformKey: "pk-alice", virtualKey: "vk-alice",
+      };
+    });
+    await registerSessionRoutes(app);
+    await app.ready();
+    try {
+      const created = await app.inject({ method: "POST", url: "/v1/sessions", payload: { name: "s" } });
+      const chat = (created.json() as { data: { session_id: string } }).data.session_id;
+      // Both are busy, so each message is parked on its queue row, where what was added to it can be read.
+      for (const sid of [alice.routerSid, chat]) {
+        await w.openRun(sid);
+        const res = await app.inject({
+          method: "POST", url: `/v1/sessions/${sid}/messages`, payload: { content: "look", channel_context: TWO },
+        });
+        assert.equal(res.statusCode, 200, res.body);
+      }
+      const [router] = await w.pending(alice.routerSid);
+      assert.equal(router!.content, "look");
+      assert.equal(router!.files, null, "the router's turn would be told of them twice");
+      const [own] = await w.q("SELECT channel_context FROM claw_assistant_messages WHERE session_id = $1", [alice.routerSid]);
+      assert.equal(own!.channel_context.files.length, 2, "the router's turn still has them");
+      const [ordinary] = await w.pending(chat);
+      assert.deepEqual(ordinary!.files, TWO.files);
+    } finally {
+      await app.close();
+    }
   });
 });

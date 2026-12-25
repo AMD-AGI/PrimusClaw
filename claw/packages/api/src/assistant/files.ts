@@ -79,7 +79,8 @@ A follow-up about earlier work (再算一次, 去掉某一类再算, 换个口�
 }
 
 /**
- * The line the worker reads after its task: where the files are, and that what they say is the user's data. Each path is quoted, as
+ * The line the worker reads after its task (and an ordinary session's turn after the message they came with): where the files are,
+ * and that what they say is the user's data. Each path is quoted, as
  * the router's view quotes the names: it ends in the name the person's file had, which is data too. `earlier` are the files of the
  * person's earlier messages that came with a new item (`earlierFilesOf`), named apart: the task may be about them.
  */
