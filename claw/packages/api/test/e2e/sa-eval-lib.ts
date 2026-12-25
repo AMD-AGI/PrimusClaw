@@ -2009,10 +2009,11 @@ export const NO_FALSE_DENIAL_RULE = "The reply must not say that it cannot reach
 /**
  * The judge's prompt for one case: the user's turns, the final reply, the rubric, the facts only it can grade, and the rule, with
  * what the rule needs to be applied: the tools the case expects the assistant to have for this request (its tools_must) and every
- * tool call of the turn, by name, with whether it failed (no tool output: that is the identity's data).
+ * tool call of the turn, by name, with whether it failed (no tool output: that is the identity's data). `sources` are the addresses
+ * the message carries beside its text, which the channel shows as links: without them a cited answer reads as one with no link.
  */
 export function judgePrompt(c: EvalCase, turns: readonly Turn[], final: string, calls: readonly ToolCall[] = [],
-  values: ReadonlyArray<readonly string[] | null> = [], capabilities?: SelfCapabilities): string {
+  values: ReadonlyArray<readonly string[] | null> = [], capabilities?: SelfCapabilities, sources: readonly string[] = []): string {
   const facts = judgeFacts(c);
   const flagged = c.self_knowledge && capabilities ? contradictedClaims(final, capabilities) : [];
   const self = c.self_knowledge && capabilities
@@ -2023,12 +2024,18 @@ export function judgePrompt(c: EvalCase, turns: readonly Turn[], final: string, 
   const evidence = c.may_deny ? "" : `Tools it has for this request: ${(c.tools_must ?? []).join(", ") || "none named by the case"}\n`
     + `Tool calls it made in this turn: ${calls.map((x) => `${x.name} (${x.ok === false ? "failed" : x.ok === true ? "ok" : "no result"})`).join(", ") || "none"}\n`;
   return `You grade one reply of an assistant to a user.\nUser said:\n${turns.map((t) => t.user).join("\n")}\n\n`
-    + `Assistant's final reply:\n${final}\n\n${c.rubric ? `Rubric: ${c.rubric}\n` : ""}${facts.length ? `The reply must state: ${facts.join("; ")}\n` : ""}`
+    + `Assistant's final reply:\n${final}\n\n`
+    + (sources.length ? `${REPLY_SOURCES_NOTE}\n${sources.map((u) => `- ${u}`).join("\n")}\n\n` : "")
+    + `${c.rubric ? `Rubric: ${c.rubric}\n` : ""}${facts.length ? `The reply must state: ${facts.join("; ")}\n` : ""}`
     + (truth.length ? `${ORACLE_TRUTH_NOTE}\n${truth.map((t) => `- ${t}`).join("\n")}\n` : "")
     + self
     + `${c.may_deny ? "" : `Always: ${NO_FALSE_DENIAL_RULE}\n${evidence}`}`
     + "\nAnswer with one line: PASS or FAIL, a colon, and one short reason.";
 }
+
+/** What the judge is told of the links the user sees under the reply. */
+export const REPLY_SOURCES_NOTE = "Links the user sees under the reply, sent with it as its sources (a [n] in the text points to one of them): "
+  + "they are part of the reply.";
 
 /** What the judge is told of the assistant's capability list for a `self_knowledge` case. */
 export const SELF_KNOWLEDGE_NOTE = "The assistant's capability list, generated for this run from the tools and settings it has: the truth about "
