@@ -337,6 +337,60 @@ Events are for progress. An event line over 64 KiB is skipped, not forwarded, so
 report larger than that must not be sent as an event; reading a run's files back is not
 available yet.
 
+## Task artifacts
+
+```text
+GET  /v1/tasks/{task_id}/artifacts
+GET  /v1/tasks/{task_id}/artifacts/{name}
+POST /v1/tasks/{task_id}/artifacts/release   {"manifest_digest": "sha256:..."}
+```
+
+`task_id` is the run's `run_id`. Today the tasks that keep artifacts are the runs of
+code-change attempts: an attempt in `GET /v1/code-changes/{id}` names its `task_id`.
+Another user's task, and a task that keeps no artifacts, is `404 task_artifacts_not_found`.
+
+The first of these reads after the run ended, or else an expiry sweep, settles the task:
+its artifacts are hashed into a manifest, the same shape for every task:
+
+```json
+{
+  "version": 1,
+  "task_id": "ktsk_...",
+  "run_id": "ktsk_...",
+  "task_kind": "code_change",
+  "artifacts": [{ "name": "patch.diff", "kind": "patch", "size": 1234, "sha256": "..." }],
+  "code_change": {
+    "change_id": "...", "attempt": 1, "spec_digest": "sha256:...", "base_commit": "...",
+    "outcome": "changed", "violations": []
+  }
+}
+```
+
+`task_kind` is `code_change` or `app`. An artifact's `kind` is `patch`, `result` or
+`verification` for a code change and `file` for an app run. The manifest has one block
+of its kind: `code_change` as above, or `app` with `{manifest_digest}`.
+`manifest_digest` is `sha256:` and the hex SHA-256 of the manifest canonicalized per
+RFC 8785, as for an app run's manifest above.
+
+`GET .../artifacts` answers `{task_id, session_id, manifest, manifest_digest, retention,
+settled_at}`, or `409 task_not_ended` while the run has not ended. `retention` is
+`{state: "held", hold_until}`, `{state: "released", released_at}` or
+`{state: "expired", hold_until}`. The artifacts are held for `TASK_ARTIFACT_HOLD_DAYS`
+(default 7) from settlement.
+
+`GET .../artifacts/{name}` streams one artifact named in the manifest, with its sha256 in
+`x-claw-artifact-sha256`. After a release it is `410 artifacts_released`, after the hold
+ran out `410 artifacts_expired`; a name not in the manifest is `404 artifact_not_found`.
+
+`POST .../artifacts/release` says the caller has persisted the artifacts of the manifest
+whose digest it names, and deletes them. It answers the same view with
+`artifacts_deleted`; a repeated release is not an error and deletes again. A digest of
+another manifest is `409 digest_mismatch`, a task not settled yet `409 not_terminal`, a
+hold that ran out `410 expired`.
+
+While a task's artifacts are to come or held, its session cannot be deleted
+(`409 task_artifacts_held`) and archived-session retention does not take it.
+
 ## Walk terminal runs
 
 ```text

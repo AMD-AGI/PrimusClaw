@@ -636,6 +636,22 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: a code change's artifacts are read and released by the task id of the attempt's run, through routes every task
+  that keeps artifacts shares: `GET /v1/tasks/{id}/artifacts` (the manifest, its digest and the retention),
+  `GET /v1/tasks/{id}/artifacts/{name}` (with `x-claw-artifact-sha256`) and `POST /v1/tasks/{id}/artifacts/release`
+  `{manifest_digest}`, for the task's owner only. An attempt in `GET /v1/code-changes/{id}` names its `task_id`. The
+  manifest has one shape for every task: `{version: 1, task_id, run_id, task_kind, artifacts, code_change | app}`, with
+  the change id, attempt, spec digest, base commit, outcome and violations under `code_change`; its digest (RFC 8785)
+  is that of the new shape. **Incompatible**, with no alias: `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>`
+  and `POST .../attempts/:n/release` are removed; deleting a session whose artifacts are held is now
+  `409 task_artifacts_held` (was `code_change_artifacts_held`) on both delete routes; `CODE_CHANGE_HOLD_DAYS` is now
+  `TASK_ARTIFACT_HOLD_DAYS` (default 7), and the old name is no longer read. Schema: a new table,
+  `claw_task_artifacts`. The first start moves, in one transaction, every attempt whose run is recorded into it, with
+  its retention, hold and settlement times as stored, settled or not, and drops `manifest`, `manifest_digest`,
+  `retention_state`, `hold_until`, `released_at` and `settled_at` from `claw_code_change_attempts`; an attempt whose run
+  is not recorded yet holds nothing and gets its row when its run is recorded. A manifest moved is rewritten in the new
+  shape, so a digest read before the upgrade is `409 digest_mismatch` on release: read the manifest again. Old and new
+  replicas must not run side by side, and a rollback has to add the dropped columns back first.
 - Assistant: the router's answers follow more of what the user asked. Advice or an explanation is at most five
   short points or one paragraph; only a list, table, document or result asked for in full, or the list of the user's own pull requests, is longer than the brief length, and an answer whose form the user fixed (only the number, yes or no) is that alone, unless none in that form would be true.
   A scheduled task asked at a shorter interval than the minimum is proposed at the minimum and says so. A resolve or release
