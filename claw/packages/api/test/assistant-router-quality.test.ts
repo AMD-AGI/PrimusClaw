@@ -447,7 +447,9 @@ describe("router quality, pure", () => {
     assert.equal(writtenInEnglishOnly("Could you reply exactly 'はい'?"), false, "fixes a reply in kana");
     assert.equal(writtenInEnglishOnly("Please write 'ni hao' in hanzi."), false, "names the script");
     assert.equal(writtenInEnglishOnly("What does this pinyin say: ni hao"), false, "names a spelling of it");
-    for (const asked of ["Reply in zh please", "What are my items? Use zh-CN.", "Answer in Traditional characters, please", "Is that in simplified?", "Can you use the Simplified script?", "Please reply in Simplified script", "Can you write it in Traditional script?", "Use traditional script for the answer", "Can you write it in a simplified script?", "Can you answer in Traditional please?", "What are my items? Use zh_TW.", "Can you answer in zh-Hant-TW?", "Reply in zh, please."]) {
+    for (const asked of ["Reply in zh please", "What are my items? Use zh-CN.", "Answer in Traditional characters, please", "Is that in simplified?", "Can you use the Simplified script?", "Reply in zh-CN/zh-TW please", "Please answer in zh/ja", "Answer in en/zh/ja, one line each", "Translate this en-zh", "Use zh-MY please",
+      "Reply in zh-Hant-TW please", "Is it available in zh?", "Translate it into a simplified script", "Convert my answer to a traditional script",
+      "Rewrite the reply into a traditional script, please", "Give me the answer as a simplified script", "Please reply in Simplified script", "Can you write it in Traditional script?", "Use traditional script for the answer", "Can you write it in a simplified script?", "Can you answer in Traditional please?", "What are my items? Use zh_TW.", "Can you answer in zh-Hant-TW?", "Reply in zh, please."]) {
       assert.equal(writtenInEnglishOnly(asked), false, asked);
     }
     for (const other of ["Can you give me a simplified answer?", "Is the traditional way still in use?", "Is it written in simplified form?", "I wrote a simplified script for the deploy, can you review it?", "Is my simplified script any good?",

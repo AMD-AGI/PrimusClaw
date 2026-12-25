@@ -320,10 +320,14 @@ export function requestedTextLanguage(message: string): string | null {
 }
 
 /**
- * A Chinese character or kana, or the English name or code (`zh`, `zh-CN`, `zh_TW`; not a file or a name that holds it, `messages-zh.json`) of a
- * language or script written in them, or of a way to spell them. `a simplified script` is a program, unless something is to be written in it.
+ * A Chinese character or kana, or the English name or code of a language or script written in them, or of a way to spell them.
+ *
+ * In doubt it counts as named: a mention taken for a request only leaves the choice to the model, while a request not seen has say
+ * refuse the Chinese reply the user asked for. So `zh` counts with any subtag and beside a `/` or `-` (`zh-MY`, `zh-CN/zh-TW`, `en-zh`),
+ * and only a file, a name or a directory that holds it does not (`messages-zh.json`, `my_zh`, `docs/zh/start.md`). `a simplified script`
+ * is a program, unless something is to be written in it or turned into it.
  */
-const HAN_WRITTEN = /(?<![\w./-])zh(?:[-_](?:cn|tw|hk|mo|sg|hans|hant))*(?![\w/-]|\.\w)|\b(?:traditional|simplified) characters?\b|(?<!(?<!\b(?:in|use|using|with) )\b(?:a|my|our|your|this|that) )\b(?:traditional|simplified) script\b|\bin (?:traditional|simplified)\b(?! (?!please\b)\p{L})|chinese|mandarin|cantonese|putonghua|hokkien|taiwanese|hanzi|pinyin|japanese|nihongo|kanji|hiragana|katakana|romaji|\bkana\b|\bhanja\b|\bcjk\b|\bhan characters?\b|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu;
+const HAN_WRITTEN = /(?<!\w)(?<!\/(?=zh[\w-]*\/(?![a-z]{2}\b)))zh(?:-(?:[a-z]{2,4}|\d{3})|_(?:cn|tw|hk|mo|sg|hans|hant))*(?![-_]?\w|\.\w)|\b(?:traditional|simplified) characters?\b|(?<!(?<!\b(?:in|into|to|as|use|using|with) )\b(?:a|my|our|your|this|that) )\b(?:traditional|simplified) script\b|\bin (?:traditional|simplified)\b(?! (?!please\b)\p{L})|chinese|mandarin|cantonese|putonghua|hokkien|taiwanese|hanzi|pinyin|japanese|nihongo|kanji|hiragana|katakana|romaji|\bkana\b|\bhanja\b|\bcjk\b|\bhan characters?\b|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu;
 
 /**
  * Whether the user's own message is in English, has no Chinese character or kana in it and names no language written in them, so a
