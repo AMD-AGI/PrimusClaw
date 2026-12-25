@@ -16,6 +16,7 @@ import {
   TranscriptTail, TwinCheckError, transcriptUpdates, unwrapPasted, type Resumable,
 } from "../src/attach.js";
 import { ChildRegistry, processStart } from "../src/children.js";
+import type { PaneLook } from "../src/screen-wait.js";
 import { DEFAULT_SESSION_TIMING, SPECTATE_MS, entryTime } from "../src/session.js";
 import { memoryAudit } from "../src/audit.js";
 import { ConfigError, parseConfig } from "../src/config.js";
@@ -47,7 +48,10 @@ function configDir(): string {
 const registryRow = (dir: string, pid: number, extra: Record<string, unknown>) =>
   fs.writeFileSync(path.join(dir, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: REF, status: "idle", kind: "interactive", ...extra }));
 
-function support(dir: string, o: { cli?: string; cliEnv?: Record<string, string>; cliTimeoutMs?: number; recentWriteMs?: number; attached?: string[]; blindCheckMs?: number; screenName?: (pid: number) => Promise<string | null>; lookCapMs?: number; onLateLook?: () => void } = {}): AttachSupport {
+function support(dir: string, o: {
+  cli?: string; cliEnv?: Record<string, string>; cliTimeoutMs?: number; recentWriteMs?: number; attached?: string[]; blindCheckMs?: number; screenName?: (pid: number) => Promise<string | null>; lookCapMs?: number; onLateLook?: () => void;
+  now?: () => number; screenLook?: (pid: number) => Promise<PaneLook>; cardOut?: (ref: string) => boolean;
+} = {}): AttachSupport {
   const cfg = parseConfig(`
 [[agents]]
 id = "a"
@@ -63,6 +67,7 @@ ${Object.entries(o.cliEnv ?? {}).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).
     env: process.env, catalogMs: 60_000, cliTimeoutMs: o.cliTimeoutMs ?? 1500, recentWriteMs: o.recentWriteMs ?? 10_000, attachedRefs: () => new Set(o.attached ?? []),
     ...(o.blindCheckMs !== undefined ? { blindCheckMs: o.blindCheckMs } : {}), ...(o.screenName ? { screenName: o.screenName } : {}),
     ...(o.lookCapMs !== undefined ? { lookCapMs: o.lookCapMs } : {}), ...(o.onLateLook ? { onLateLook: o.onLateLook } : {}),
+    ...(o.now ? { now: o.now } : {}), ...(o.screenLook ? { screenLook: o.screenLook } : {}), ...(o.cardOut ? { cardOut: o.cardOut } : {}),
   });
 }
 
@@ -2503,13 +2508,14 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     let release = () => {};
     const held = new Promise<void>((r) => { release = r; });
     const s = support(dir, { lookCapMs: 200 });
-    failingLooks(s, () => true, () => held);
-    // The look fails while the heartbeat that gave up on it waits for the registry's summary (the second one: the first is the look's own).
-    const any = s as unknown as { summarize(rows?: unknown): Promise<string> };
+    // The look fails while the heartbeat that gave up on it takes the registry's summary. The look takes no summary of its own here, so the
+    // only one taken without rows is that heartbeat's (how far a real look gets before the heartbeat gives up depends on the machine).
+    const any = s as unknown as { looking: Promise<unknown> | null; lookAtLive(): Promise<unknown>; summarize(rows?: unknown): Promise<string> };
     const real = any.summarize.bind(s);
-    let taken = 0;
+    any.lookAtLive = async () => { await held; throw new Error("the processes could not be looked at"); };
     any.summarize = async (rows) => {
-      if (++taken === 2) { release(); await new Promise((r) => setTimeout(r, 100)); }
+      // (`looking` settles after the watch of the late look has seen the failure, which was registered on it first)
+      if (rows === undefined) { release(); await any.looking; }
       return real(rows);
     };
     assert.equal((await shown(s))?.state, "unknown", "the look is held until the heartbeat has given up on it");
@@ -2608,5 +2614,214 @@ describe("a look at what holds the conversations that is slower than a heartbeat
     await eventually("the turn to be shown", () => word(h.claw.heartbeats.at(-1))?.activity === "working");
     assert.equal(word(h.claw.heartbeats.at(-1)).state, "live");
     await stop(term);
+  });
+});
+
+// A dialog left on a terminal's screen after its card on the phone ended (a card's hour is up, the hook was stopped): Claude Code reports
+// nothing of it, the registry row of a process in `busy` says `busy` while a background subagent's dialog stands (and one whose row cannot be
+// read says nothing at all), so the screen is read (screen-wait.ts) and the conversation is reported as waiting: Claw tells its owner once
+// that has lasted a minute. One such dialog stood on a terminal for 41 hours with nobody told.
+describe("a question left on a terminal's screen once its card is gone", { skip: process.platform !== "linux" }, () => {
+  const DIALOG: PaneLook = { kind: "dialog", summary: "Bash command · from the general-purpose agent: rm -rf …/build", permission: true };
+  const NONE: PaneLook = { kind: "none" };
+  const UNREADABLE: PaneLook = { kind: "unreadable" };
+
+  /** The conversation's terminal in a tmux pane (the pane's screen is what the test's `screenLook` says), its registry row as given. */
+  function tmuxTerminal(dir: string, status: string): ChildProcess {
+    const c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore", env: { ...process.env, TMUX: "/tmp/claw-test-tmux.sock,1,0", TMUX_PANE: "%3" },
+    });
+    children.push(c);
+    fs.writeFileSync(path.join(dir, "sessions", `${c.pid}.json`), JSON.stringify({
+      pid: c.pid, sessionId: REF, status, kind: "interactive", procStart: processStart(c.pid!), pidDomain: localPidDomain(), updatedAt: Date.now(),
+    }));
+    return c;
+  }
+
+  /** A support whose clock, screen and card the test moves, and what its heartbeat says of the conversation. */
+  function rig(dir: string) {
+    const st = { now: Date.now(), screen: NONE as PaneLook, card: false, reads: 0 };
+    const s = support(dir, {
+      now: () => st.now, cardOut: (ref) => st.card && ref === REF, screenLook: async () => { st.reads++; return st.screen; },
+    });
+    const any = s as unknown as { listed: unknown[]; waitedOnce: boolean; listedAt: number };
+    any.listed = [{ ref: REF, title: "the terminal", cwd: os.tmpdir(), updatedAt: Date.now() }];
+    any.waitedOnce = true;
+    any.listedAt = Date.now();
+    const shown = async (): Promise<Resumable> => (await s.resumable(20_000))[0]!;
+    const pass = (ms: number) => { st.now += ms; };
+    return { st, s, shown, pass };
+  }
+  const says = (r: Resumable) => [r.state, r.activity, r.waiting_for, r.waiting_on];
+
+  test("reported as waiting once its card is gone and it has stood a while, with what it asks; and as before once it is gone", async () => {
+    const dir = configDir();
+    const term = tmuxTerminal(dir, "busy");
+    const { st, shown, pass } = rig(dir);
+    assert.deepEqual(says(await shown()), ["live", "working", undefined, undefined], "nothing on the screen: what its row says");
+    // The dialog comes up with its card out: the card is the news, and Claw would count a wait told while it lasts as told for good.
+    st.screen = DIALOG;
+    st.card = true;
+    pass(6_000);
+    await shown();   // (the dialog is seen)
+    pass(11_000);
+    assert.deepEqual(says(await shown()), ["live", "working", undefined, undefined], "a card waits on the phone for it: not a wait");
+    // Its card ends (the hour is up, or its hook was stopped) and the dialog is still there.
+    st.card = false;
+    assert.deepEqual(says(await shown()), ["live", "waiting", "permission prompt", "Bash command · from the general-purpose agent: rm -rf …/build"]);
+    // It is answered at the terminal.
+    st.screen = NONE;
+    pass(6_000);
+    assert.deepEqual(says(await shown()), ["live", "working", undefined, undefined], "gone: the report is what it was");
+    await stop(term);
+  });
+
+  test("a question that has just come up, or one answered within seconds, is not reported", async () => {
+    const dir = configDir();
+    const term = tmuxTerminal(dir, "idle");
+    const { st, shown, pass } = rig(dir);
+    await shown();
+    st.screen = DIALOG;
+    pass(6_000);
+    assert.equal((await shown()).activity, "idle", "seen for the first time");
+    pass(6_000);
+    assert.equal((await shown()).activity, "idle", "6 seconds");
+    st.screen = NONE;
+    pass(6_000);
+    assert.equal((await shown()).activity, "idle", "answered at the terminal before the wait counted");
+    // Another question after it starts the time again.
+    st.screen = DIALOG;
+    pass(6_000);
+    assert.equal((await shown()).activity, "idle");
+    pass(11_000);
+    assert.equal((await shown()).activity, "waiting");
+    await stop(term);
+  });
+
+  test("a registry row that already says it waits is its own word: the screen is not read for it", async () => {
+    const dir = configDir();
+    const term = tmuxTerminal(dir, "waiting");
+    const { st, shown, pass } = rig(dir);
+    st.screen = DIALOG;
+    pass(60_000);
+    const r = await shown();
+    assert.deepEqual([r.activity, r.waiting_on], ["waiting", undefined], "Claude Code's own word, not the screen's summary");
+    assert.equal(st.reads, 0);
+    await stop(term);
+  });
+
+  test("the panes are read at most every few seconds, however often the phone is told, and not at all when typing into terminals is off", async () => {
+    const dir = configDir();
+    const term = tmuxTerminal(dir, "busy");
+    const { st, shown, pass, s } = rig(dir);
+    st.screen = DIALOG;
+    for (let n = 0; n < 5; n++) await shown();
+    assert.equal(st.reads, 1, "five reports within a moment: one read");
+    pass(5_000);
+    await shown();
+    assert.equal(st.reads, 2);
+    await Promise.all([shown(), shown(), s.poll()]);
+    assert.equal(st.reads, 2, "overlapping looks share the read");
+    // `terminal_input = false` for the agent: its panes are left alone.
+    const off = parseConfig(`
+[[agents]]
+id = "a"
+preset = "claude-attach"
+roots = [${JSON.stringify(os.tmpdir())}]
+terminal_input = false
+[agents.env]
+CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
+`);
+    assert.equal(off.agents[0]!.attach!.tmux, null);
+    let looked = 0;
+    const quiet = new AttachSupport(off.agents[0]!, {
+      registry: new ChildRegistry(path.join(tmpdir(), "children.json")), audit: memoryAudit(), log: silentLogger, logDir: tmpdir(), version: "test",
+      env: process.env, catalogMs: 60_000, cliTimeoutMs: 1500, recentWriteMs: 10_000, attachedRefs: () => new Set(),
+      screenLook: async () => { looked++; return DIALOG; },
+    });
+    const any = quiet as unknown as { listed: unknown[]; waitedOnce: boolean; listedAt: number };
+    any.listed = [{ ref: REF, title: "the terminal", cwd: os.tmpdir(), updatedAt: Date.now() }];
+    any.waitedOnce = true;
+    any.listedAt = Date.now();
+    await quiet.resumable(20_000);
+    assert.equal(looked, 0);
+    await stop(term);
+  });
+
+  test("the poll asks for a report when the question has stood long enough, when its card ended, and when it is gone; and for none in between", async () => {
+    const dir = configDir();
+    const term = tmuxTerminal(dir, "busy");
+    const { st, s, shown, pass } = rig(dir);
+    await shown();
+    assert.equal(await s.poll(), false, "nothing on the screen");
+    st.screen = DIALOG;
+    st.card = true;
+    pass(6_000);
+    assert.equal(await s.poll(), false, "just seen");
+    pass(11_000);
+    assert.equal(await s.poll(), false, "a card is out for it");
+    st.card = false;
+    assert.equal(await s.poll(), true, "its card ended: the conversation waits");
+    assert.equal((await shown()).activity, "waiting");
+    for (let n = 0; n < 3; n++) { pass(6_000); assert.equal(await s.poll(), false, `told once (${n})`); }
+    st.screen = NONE;
+    pass(6_000);
+    assert.equal(await s.poll(), true, "gone");
+    assert.equal((await shown()).activity, "working");
+    pass(6_000);
+    assert.equal(await s.poll(), false);
+    await stop(term);
+  });
+
+  test("a screen that cannot be read changes nothing for a minute, and is then no wait", async () => {
+    const dir = configDir();
+    const term = tmuxTerminal(dir, "busy");
+    const { st, shown, pass } = rig(dir);
+    st.screen = DIALOG;
+    await shown();
+    pass(11_000);
+    assert.equal((await shown()).activity, "waiting");
+    st.screen = UNREADABLE;
+    pass(30_000);
+    assert.equal((await shown()).activity, "waiting", "tmux did not answer: what was seen stands");
+    pass(40_000);
+    assert.equal((await shown()).activity, "working", "nothing known of it for over a minute");
+    await stop(term);
+  });
+
+  test("a process whose registry row cannot be read, proven to hold the conversation by its task folder and its screen: the wait is reported for it too", async () => {
+    const dir = configDir();
+    const work = fs.realpathSync(tmpdir("cc-blind-"));
+    const project = work.replace(/[^A-Za-z0-9]/g, "-");
+    const tasks = path.join(tmpdir("cc-tmp-"), `claude-${process.getuid!()}`, project, REF, "tasks");
+    fs.mkdirSync(tasks, { recursive: true });
+    const blind = spawn(process.execPath, ["-e", "require('fs').openSync(process.argv[1], 'r'); setInterval(() => {}, 1000)", tasks], {
+      stdio: "ignore", cwd: work, argv0: "claude", env: { ...process.env, TMUX: "/tmp/claw-test-tmux.sock,1,0", TMUX_PANE: "%4" },
+    });
+    children.push(blind);
+    await new Promise((r) => setTimeout(r, 300));
+    emptyRow(dir, blind.pid!);
+    const transcripts = path.join(dir, "projects", project);
+    fs.mkdirSync(transcripts, { recursive: true });
+    fs.writeFileSync(path.join(transcripts, `${REF}.jsonl`), `${JSON.stringify({ type: "user", sessionId: REF, entrypoint: "cli" })}\n${JSON.stringify({ type: "custom-title", customTitle: "autopilot", sessionId: REF })}\n`);
+    let reads = 0;
+    let screen: PaneLook = DIALOG;
+    let now = Date.now();
+    const s = support(dir, { now: () => now, screenName: async () => "autopilot", cardOut: () => false, screenLook: async () => { reads++; return screen; } });
+    const any = s as unknown as { listed: unknown[]; waitedOnce: boolean; listedAt: number };
+    any.listed = [{ ref: REF, title: "autopilot", cwd: work, updatedAt: Date.now() }];
+    any.waitedOnce = true;
+    any.listedAt = Date.now();
+    const shown = async () => (await s.resumable(20_000))[0]!;
+    const first = await shown();
+    assert.deepEqual([first.state, first.activity, first.input], ["live", undefined, "terminal"], "what the phone saw of it: live, typed into, saying nothing of what it does");
+    now += 11_000;
+    const later = await shown();
+    assert.deepEqual([later.state, later.activity, later.waiting_for, later.waiting_on, later.input], ["live", "waiting", "permission prompt", DIALOG.kind === "dialog" ? DIALOG.summary : null, "terminal"]);
+    assert.ok(reads >= 1);
+    screen = NONE;
+    now += 6_000;
+    assert.equal((await shown()).activity, undefined, "gone");
+    await stop(blind);
   });
 });

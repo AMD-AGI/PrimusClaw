@@ -13,7 +13,7 @@ import {
   type HandsRecoveryAllowance,
   type RecreateHandsResult,
 } from "../agent/index.js";
-import type { TurnPool } from "../agent/agent-loop.js";
+import { ModelRefusedError, type TurnPool } from "../agent/agent-loop.js";
 import { EmitStoodDownError, type NatsEmitter } from "../events/emitter.js";
 import {
   HandsClient, isHandsNetworkError,
@@ -90,7 +90,7 @@ import {
   AgentDoneDeliveryError, AgentDoneRejectedError, postAgentDone, postAppFinishDone, postAppFinishHandOver, postRunLease, postTaskRunning, sandboxForLease,
   type LeaseRenewal, type RunAttemptToken,
 } from "./callback.js";
-import { modelKeyFailureCode, modelKeyRefusalOf, modelKeyRefusalOfCode, TURN_FAILURE_REASON_FIELD, taskSubject, type RunTimeReport, RUN_FAILURE_MESSAGE_FIELD, RUN_FAILURE_REASON_FIELD, WORKSPACE_SAVE_EVENT, WORKSPACE_SAVE_ID_FIELD, WORKSPACE_SAVE_PENDING, WORKSPACE_SAVE_PENDING_FIELD, type WorkspaceSaveFinishedEvent, type WorkspaceSaveOutcome } from "@claw/protocol";
+import { MODEL_REFUSED, modelKeyFailureCode, modelKeyRefusalOf, modelKeyRefusalOfCode, TURN_FAILURE_REASON_FIELD, taskSubject, type RunTimeReport, RUN_FAILURE_MESSAGE_FIELD, RUN_FAILURE_REASON_FIELD, WORKSPACE_SAVE_EVENT, WORKSPACE_SAVE_ID_FIELD, WORKSPACE_SAVE_PENDING, WORKSPACE_SAVE_PENDING_FIELD, type WorkspaceSaveFinishedEvent, type WorkspaceSaveOutcome } from "@claw/protocol";
 import { randomUUID } from "node:crypto";
 import { declareFinalReport } from "../delivery/doorbell-delivery.js";
 import { settleClaimedRun } from "../clients/run-claim.js";
@@ -870,6 +870,21 @@ function classifyTaskFailure(rawMsg: string, err?: unknown, ctx: FailureContext 
     };
   }
 
+  // The model itself declined (`ModelRefusedError`, from the agent loop): the user is told so, in their language, and not the loop's
+  // English sentence. By the class, ahead of the patterns below, which read words of messages and this one is not an API failure.
+  if (err instanceof ModelRefusedError) {
+    // A refusal during a tool call may follow text the user already has, so it is not said to have given no answer.
+    const [zh, en] = err.duringToolCall
+      ? ["任务没有完成", "did not complete it"]
+      : ["没有给出回答", "gave no answer"];
+    return {
+      reason: MODEL_REFUSED,
+      userText: writesChinese(ctx.prompt)
+        ? `模型拒绝了这个请求，${zh}。请换一种说法，或把任务拆小后再试。`
+        : `The model declined this request and ${en}. Try rephrasing it, or split the task into smaller steps.`,
+    };
+  }
+
   // First, because the sentence below mentions a deadline and would otherwise
   // be classified as an upstream timeout -- telling the user to retry a run
   // that will hit the same budget again.
@@ -1501,6 +1516,18 @@ class TaskRunner {
    */
   private get reportedCkpt(): CheckpointState | null {
     return this.latestCheckpointState ?? this.pendingResumeCkpt;
+  }
+
+  /**
+   * The run's tool calls as of its last checkpoint, for a report on a run that has not finished.
+   * Undefined with no checkpoint, or with a script's, whose zero is a filler (`onScriptProgress`):
+   * not known, which a zero would hide.
+   */
+  private get reportedToolStats(): ExecuteResult["toolStats"] | undefined {
+    const ckpt = this.reportedCkpt;
+    return ckpt && !ckpt.script
+      ? { total_calls: ckpt.total_tool_calls, error_calls: ckpt.error_count, by_tool: ckpt.tool_calls_by_name }
+      : undefined;
   }
 
   /**
@@ -3973,6 +4000,7 @@ class TaskRunner {
       message_id: this.messageId,
       user_id: this.request.user_id || "default",
       final_text: result.finalText,
+      ...(result.answerText !== undefined ? { answer_text: result.answerText } : {}),
       token_usage: result.tokenUsage,
       turns: result.turns,
       failed: false,
@@ -4079,7 +4107,9 @@ class TaskRunner {
             syncOk = !r.exhausted && !r.empty;
             saveOutcome = r.empty ? "empty" : r.exhausted ? "partial" : "synced";
             syncedGit = r.git;
-            if (r.empty) {
+            // A session deleted before or during the save (`sessionDeleted`, which also sets
+            // `empty`) has nobody to tell, and "no files under /workspace" is untrue of it.
+            if (r.empty && !r.sessionDeleted) {
               await this.onEvent({
                 type: "sandboxStatus",
                 status: "workspace_sync_empty",
@@ -4463,6 +4493,7 @@ class TaskRunner {
     await fx().flushTranscript(this.sessionId, this.userId, this.messageId, this.transcriptStartedAt, this.transcriptLog, {
       failed: false, sigterm: true,
       turnsCompleted: this.reportedCkpt?.turns_completed ?? 0,
+      toolStats: this.reportedToolStats,
     });
     metrics.onSigtermCheckpoint(
       (Date.now() - sigtermStartedAt) / 1000,
@@ -4539,13 +4570,7 @@ class TaskRunner {
     // `turns_completed` is the one that is always right, and it is what the
     // DAG row was already storing.
     const tokenUsage = ckptState ? { ...ckptState.usage, turns: turnsCompleted } : undefined;
-    const toolStats = ckptState
-      ? {
-        total_calls: ckptState.total_tool_calls,
-        error_calls: ckptState.error_count,
-        by_tool: ckptState.tool_calls_by_name,
-      }
-      : undefined;
+    const toolStats = this.reportedToolStats;
     // Redact BEFORE truncating, and redact at all: latestCheckpointState is
     // held verbatim now, and this string becomes the interrupted run's
     // final_text -- it reaches NATS, the event DB, SSE and any downstream node
@@ -4748,6 +4773,7 @@ class TaskRunner {
       lockKey: this.lockKey,
       retryPendingDeadlineMs,
       retryPendingGraceSec: RETRY_PENDING_KEEPALIVE_GRACE_SEC,
+      toolStats: this.reportedToolStats,
     });
     // Backed off by the attempt this was: a claimed run counts its claims, a
     // fat delivery its deliveries.
@@ -4761,7 +4787,8 @@ class TaskRunner {
     // an operator record of what this brain did before it died, not of what the
     // run had done in total. The reported figures further down are the latter.
     const failedCkpt = this.latestCheckpointState;
-    logger.error({
+    // A model that declined the request is an outcome of the request, not a fault of Claw's: warn, not error.
+    logger[err instanceof ModelRefusedError ? "warn" : "error"]({
       err,
       sessionId: this.sessionId,
       workloadId: this.handsWorkloadId,
@@ -4858,7 +4885,9 @@ class TaskRunner {
       );
     }
     // What happened, for a person, beside the code: the platform's account of a sandbox it did not provide, or what to do about a key.
-    const failureMessage = sandboxFailureMessage ?? (keyRefused ? finalText : undefined);
+    // The model declining is likewise told by its code and the sentence the user got, not by the loop's raw message.
+    const modelRefused = taskFailure.reason === MODEL_REFUSED;
+    const failureMessage = sandboxFailureMessage ?? (keyRefused || modelRefused ? finalText : undefined);
     // Partial progress fields. agentLoop's `result` is unavailable on the
     // failure path, so we fall back to the latest checkpoint state captured
     // by onCheckpoint (same source the interrupt path already trusts), and
@@ -4945,7 +4974,7 @@ class TaskRunner {
           toolStats: partialToolStats,
           elapsedMs: elapsedMsAtFailure,
           abortReason: "error",
-          failureReason: sandboxReason || (keyRefused ? taskFailure.reason : rawMsg.slice(0, 500)),
+          failureReason: sandboxReason || (keyRefused || modelRefused ? taskFailure.reason : rawMsg.slice(0, 500)),
           ...(failureMessage ? { failureMessage } : {}),
           ...(err instanceof AppRunFailedError && err.captures ? { captures: err.captures } : {}),
         }),

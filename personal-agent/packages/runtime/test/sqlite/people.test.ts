@@ -114,6 +114,81 @@ test("held events: one per id, oldest first, the newest 100 per person, a week a
   assert.equal(held.takeHeld("aad-e").length, 2);
 });
 
+test("held events taken apart: the wanted ones come out oldest first and once, the others stay as they were", () => {
+  const { store, clock } = openTestStore();
+  const held = store.held;
+  held.holdEvent("aad-a", { event_id: "a1", ask: true });
+  advanceSeconds(clock, 5);
+  held.holdEvent("aad-a", { event_id: "a2", ask: false });
+  advanceSeconds(clock, 5);
+  held.holdEvent("aad-a", { event_id: "a3", ask: true });
+  held.holdEvent("aad-b", { event_id: "b1", ask: true });
+  const asks = (e: Readonly<Record<string, unknown>>) => e["ask"] === true;
+  assert.deepEqual(held.takeHeldWhere("aad-a", asks), [
+    { event_id: "a1", ask: true },
+    { event_id: "a3", ask: true },
+  ]);
+  assert.deepEqual(held.takeHeldWhere("aad-a", asks), []); // (taken once)
+  // The one left is still held for aad-a, and aad-b's is not touched by aad-a's.
+  assert.deepEqual(new Set(held.usersWithHeld()), new Set(["aad-a", "aad-b"]));
+  // It kept the time it was held (a2, 5 s in): it is gone a week after that, when b1 (10 s in) is still held.
+  advanceSeconds(clock, HELD_TTL_SECONDS - 3);
+  held.holdEvent("aad-c", { event_id: "c1" }); // (any hold sweeps what outlived its week)
+  assert.deepEqual(held.takeHeld("aad-a"), []);
+  assert.deepEqual(held.takeHeld("aad-b"), [{ event_id: "b1", ask: true }]);
+});
+
+test("held events taken apart: a test that throws takes nothing, and nothing the test does not want is lost", () => {
+  const { store } = openTestStore();
+  const held = store.held;
+  held.holdEvent("aad-a", { event_id: "a1", ask: true });
+  held.holdEvent("aad-a", { event_id: "a2", ask: true });
+  let seen = 0;
+  assert.throws(() => {
+    held.takeHeldWhere("aad-a", () => {
+      seen += 1;
+      if (seen === 2) throw new RangeError("cannot judge it");
+      return true;
+    });
+  }, RangeError);
+  assert.deepEqual(
+    held.takeHeld("aad-a").map((e) => e["event_id"]),
+    ["a1", "a2"],
+  );
+  assert.deepEqual(
+    held.takeHeldWhere("aad-nobody", () => true),
+    [],
+  );
+});
+
+test("held events taken apart: a delete that fails takes none of them, and an id that is a number is taken as its text", () => {
+  const opened = openFileTestStore();
+  const { store, raw } = opened;
+  try {
+    const held = store.held;
+    held.holdEvent("aad-a", { event_id: 2, ask: true });
+    held.holdEvent("aad-a", { event_id: "a2", ask: true });
+    held.holdEvent("aad-a", { event_id: "a3", ask: false });
+    // (the file refuses the delete of one of them: the other must not have been deleted before it)
+    raw.exec(
+      "CREATE TRIGGER refuse_a2 BEFORE DELETE ON held_events WHEN OLD.event_id = 'a2' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    );
+    const asks = (e: Readonly<Record<string, unknown>>) => e["ask"] === true;
+    assert.throws(() => held.takeHeldWhere("aad-a", asks), /refused/);
+    raw.exec("DROP TRIGGER refuse_a2");
+    assert.deepEqual(
+      held.takeHeldWhere("aad-a", asks).map((e) => e["event_id"]),
+      [2, "a2"],
+    );
+    assert.deepEqual(
+      held.takeHeld("aad-a").map((e) => e["event_id"]),
+      ["a3"],
+    );
+  } finally {
+    opened.close();
+  }
+});
+
 test("the member directory knows people by their channel id and keeps a known address", () => {
   const { store, clock } = openTestStore();
   const members = store.members;

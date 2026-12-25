@@ -20,6 +20,7 @@ import pino from "pino";
 import { CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN } from "../config.js";
 import { LEADER_LOCK_IDS, withLeaderLock, type LeaderLease } from "../infra/leader-lock.js";
 import { readRunViews } from "../runs/routes.js";
+import { expireHolds, type ExpirySweepResult } from "../task-artifacts/retention.js";
 import { defaultDeps, deleteArtifacts, settleFromRun, type CodeChangeDeps } from "./routes.js";
 import { getChange, listExpiredHolds, listUnsettledAttempts, markHoldExpired } from "./store.js";
 
@@ -27,12 +28,6 @@ const logger = pino({ name: "code-change-expiry" });
 
 /** The most expired holds one pass takes; the rest wait for the next. */
 export const CODE_CHANGE_EXPIRY_BATCH = 200;
-
-export interface ExpirySweepResult {
-  found: number;
-  expired: number;
-  failed: number;
-}
 
 /** The runs by id, as `GET /v1/runs/:runId` renders them. */
 export type RunReader = (ids: string[]) => Promise<Array<{ run_id: string }>>;
@@ -71,16 +66,7 @@ export async function sweepExpiredHolds(
   lease?: LeaderLease,
 ): Promise<ExpirySweepResult> {
   const rows = await listExpiredHolds(CODE_CHANGE_EXPIRY_BATCH);
-  const result: ExpirySweepResult = { found: rows.length, expired: 0, failed: 0 };
-  for (const row of rows) {
-    if (lease?.lost()) break;
-    if (!(await deleteArtifacts(row, deps))) {
-      result.failed += 1;
-      continue;
-    }
-    if (await markHoldExpired(row)) result.expired += 1;
-  }
-  return result;
+  return expireHolds(rows, { deleteArtifacts: (row) => deleteArtifacts(row, deps), markExpired: markHoldExpired }, lease);
 }
 
 export async function runExpirySweepPass(): Promise<void> {

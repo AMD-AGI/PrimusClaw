@@ -15,7 +15,7 @@ This page uses these placeholders:
 
 | Policy | Outbound traffic |
 |---|---|
-| `default` | Not restricted. A new sandbox starts with this policy. |
+| `default` | Not restricted. A new sandbox starts with this policy, except one of a [sandbox key](E2B.md#sandbox-keys) issued with `egressPolicy: "llm-only"`. |
 | `llm-only` | TCP only to the hosts in `SANDBOX_EGRESS_LLM_HOSTS`, DNS to the sandbox nameservers, and traffic to the sandbox's own addresses (loopback and its pod IP). Other traffic is rejected and open connections are cut. |
 
 Every path of a listed host is reachable under `llm-only`. Traffic to any other host is rejected, whether it addresses the host by name or by IP, over HTTP or HTTPS.
@@ -148,13 +148,15 @@ A change applies to sandboxes created afterwards. A running sandbox keeps the eg
 | Status | Code | Meaning |
 |---|---|---|
 | 400 | `invalid_policy` | The policy is neither `llm-only` nor `default` |
+| 403 | `egress_policy_not_allowed` | A sandbox key issued with `egressPolicy: "llm-only"` sets `default` |
 | 404 | `sandbox_not_found` | The sandbox does not exist or belongs to another caller |
 | 409 | `egress_unsupported` | The sandbox has no egress control |
 | 501 | `egress_unavailable` | The control plane has no egress control configured |
-| 503 | `sandbox_unavailable` | The sandbox did not confirm the change. The policy is recorded and applied with the next request to the sandbox. Read the state again or repeat the call. |
+| 503 | `sandbox_unavailable` | The sandbox did not confirm the change after a retry. The policy may already be recorded; read the state with `GET /ext/v1/sandboxes/{id}/network`. |
 
 ## Behavior notes
 
 - A recreated Pod (eviction, reschedule) starts with open egress and version 0. The recorded policy is applied again with the next Router request or the next `GET /ext/v1/sandboxes/{id}/network`.
 - Packages needed at run time are installed in the template steps, or while the policy is `default`.
 - The owner of a sandbox and a `system-admin` identity key may read and switch the policy. Another key gets `404 sandbox_not_found`.
+- A [sandbox key](E2B.md#sandbox-keys) issued with `egressPolicy: "llm-only"` creates sandboxes that are `llm-only` before they can be reached, and cannot open them: `default` returns `403 egress_policy_not_allowed`. Install the packages such a sandbox needs in the template steps. The start command of the image runs before the switch, and a recreated Pod starts as described above.

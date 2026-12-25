@@ -221,22 +221,26 @@ test("a message the busy terminal queues is said so in the chat at once, once, w
         ...(held ? { held: "terminal" } : {}),
       });
     await queued(true);
-    const notice = zh.terminalBusy + zh.terminalBusyHeld;
+    const notice = zh.terminalBusyHeld;
     assert.equal(
       notice,
-      "会话正忙，已排队，当前回合结束后发送。要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
+      "已送进终端。agent 正忙，会在下一步或当前回合结束后处理。要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
     );
     await w.until(() => w.said().includes(notice));
+    assert.ok(
+      !w.said().some((line) => line.includes(zh.terminalBusy)),
+      "a message already in the terminal is not said to go in only when the turn ends",
+    );
     await queued(true);
     await step(w.server, sid, "toolu_9", "Bash", { command: "npm run lint" });
     await queued(true);
     await words(w.server, sid, "lint 没问题。");
     await endOf(w, sid, cmd);
     await w.idle();
-    assert.equal(w.said().filter((t) => t.startsWith(zh.terminalBusy)).length, 1, w.said().join("\n"));
+    assert.equal(w.said().filter((t) => t === notice).length, 1, w.said().join("\n"));
     assert.equal(w.answer(), "lint 没问题。");
 
-    // The next message, still waiting on the connector (no `held`): /stop takes it back.
+    // The next message, still waiting on the connector (no `held`): only that it waits.
     await w.send("再跑一次");
     await w.until(() => prompts.length === 2);
     const next = prompts[1];
@@ -246,7 +250,7 @@ test("a message the busy terminal queues is said so in the chat at once, once, w
       cmd_seq: seqOf(w, next),
       queued: 1,
     });
-    await w.until(() => w.said().includes(zh.terminalBusy + zh.terminalBusyWaiting));
+    await w.until(() => w.said().includes(zh.terminalBusy));
     // (the busy terminal drew the paste late, then Claude Code's queue took it: where it is now, said once)
     const nowHeld = () =>
       w.server.emit(sid, "terminal_input_queued", {
@@ -262,7 +266,7 @@ test("a message the busy terminal queues is said so in the chat at once, once, w
     await words(w.server, sid, "好了。");
     await endOf(w, sid, next);
     await w.idle();
-    assert.equal(w.said().filter((t) => t.startsWith(zh.terminalBusy)).length, 2);
+    assert.equal(w.said().filter((t) => t.startsWith(zh.terminalBusy)).length, 1, "said of this one only");
     assert.equal(w.said().filter((t) => t === zh.terminalBusyNowHeld).length, 1, w.said().join("\n"));
   }));
 

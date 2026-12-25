@@ -19,7 +19,7 @@
  *    Code honours the hook's allow, deny or `updatedInput.answers` for them as for any prompt (a card is answered as usual). So they
  *    are carded: nobody watching is exactly when a blocked session needs the phone. Claude Code itself blocks a safety-check dialog
  *    after about two minutes ("to avoid holding up an unattended session", measured on 2.1.332); a card still open then is withdrawn
- *    when the turn ends, as for any answer given at the terminal. `dontAsk` never asks at all.
+ *    as timed out (`autoDeniedCalls`). `dontAsk` never asks at all.
  *  - Neither stdin nor the parent's terminal tells anything: a hook's stdin is always a pipe, and the shell Claude Code starts it
  *    from has no controlling terminal, in a terminal session as much as in `-p`.
  *
@@ -32,6 +32,10 @@
  * were not measured, so for Codex bypass stays left alone), and a session the connector runs
  * (codex-acp) has `CLAW_CONNECTOR_AGENT` in its environment (adapter.ts). That Codex has a person at its terminal is told by the hook itself
  * (approval-hook.ts): only the TUI (`originator: "codex-tui"`, so never `codex exec` or codex-acp), only a terminal device.
+ *
+ * One request is neither carded nor left to the terminal: a subagent's in bypass mode ({@link refusedAtOnce}). Whoever runs a
+ * session in that mode does not watch it for prompts, and the call of an agent the Agent tool started waits until somebody
+ * answers, so the hook refuses it at once and tells the agent what to do instead ({@link SUBAGENT_REFUSAL}).
  *
  * Imports nothing: the hook program is a bundle of its own that Claude Code waits for.
  */
@@ -52,6 +56,51 @@ export function neverAsksIn(agent: "claude" | "codex", mode: string): boolean {
 
 export function optedOut(env: Record<string, string | undefined>): boolean {
   return OFF.has((env[OPT_OUT_ENV] ?? "").trim().toLowerCase());
+}
+
+/** The tools whose prompt is the question itself: only a person can answer them, whatever the permission mode. */
+const ASKS_A_PERSON: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
+/**
+ * Whether Claude Code's permission request `event` is one to refuse at once: a subagent's (it carries `agent_id`, the main
+ * conversation's does not) in a session in bypass mode, for anything but a question to a person. Measured on 2.1.355 for an
+ * agent the Agent tool started and a workflow's: both carry the two fields, get the refusal at once and go on, with no dialog left
+ * (one can show for the moment the hook takes to start).
+ */
+export function refusedAtOnce(event: Record<string, unknown>): boolean {
+  return typeof event.agent_id === "string" && event.agent_id !== "" && event.permission_mode === "bypassPermissions"
+    && !(typeof event.tool_name === "string" && ASKS_A_PERSON.has(event.tool_name));
+}
+
+/**
+ * What the refused agent reads: the step that needs a person stays undone, and what may be sent again. It is an instruction, not a
+ * lock: in bypass mode Claude Code itself runs a removal whose paths are written out without asking anybody.
+ */
+export const SUBAGENT_REFUSAL = "Claude Code wants a person to confirm this call, and a subagent has nobody to ask, so it was refused at once "
+  + "and none of it ran. The step that needs a person stays undone: say so in your result, so that a person can decide it. You may send again: "
+  + "the other parts of the call, each as a call of its own (each is checked again, and one that is refused too stays undone); a script file "
+  + "the call was only writing, with the Write tool, but do not run it to do what was refused; and a removal of nothing but what you created "
+  + "yourself in this task, in a call of its own, without `bash -c`, with every path written out in full (no variables, command substitutions "
+  + "or wildcards). Never do what was refused in another way (a script, another command or language), and do not send it a third time.";
+
+/**
+ * How Claude Code begins the result of a call it denied by itself because nobody answered its safety-check dialog (measured on 2.1.354
+ * and 2.1.355: two minutes after the request, for a workflow's agent; seen for a main conversation too). It runs no `PermissionDenied` and no `PostToolUseFailure` for
+ * it, only `PostToolBatch`, whose `tool_calls` carry this text.
+ */
+export const SAFETY_DENIAL_RE = /^Permission for this [a-z ]+ was denied by a built-in Claude Code safety check\b/;
+
+/**
+ * The calls of a `PostToolBatch` event's `tool_calls` that Claude Code denied that way, each with only what names it and the start of
+ * its result: the batch carries every call's whole output, which the connector has no use for.
+ */
+export function autoDeniedCalls(calls: unknown): Array<{ tool_name: string; tool_input: unknown; tool_response: string; tool_use_id?: string }> {
+  if (!Array.isArray(calls)) return [];
+  return calls.flatMap((c: unknown) => {
+    const { tool_name, tool_input, tool_response, tool_use_id } = (typeof c === "object" && c !== null ? c : {}) as Record<string, unknown>;
+    return typeof tool_name === "string" && typeof tool_response === "string" && SAFETY_DENIAL_RE.test(tool_response)
+      ? [{ tool_name, tool_input, tool_response: tool_response.slice(0, 200), ...(typeof tool_use_id === "string" ? { tool_use_id } : {}) }] : [];
+  });
 }
 
 /**

@@ -33,9 +33,11 @@ import type { Message } from "@claw/protocol";
 const logger = pino({ name: "tool-allowlist" });
 
 export interface ToolAllowlist {
-  /** The patterns as the request gave them, for logs. Empty only for a list that allows nothing. */
+  /** The patterns as the request gave them, for logs. Empty only for a list that allows nothing (or one that only denies). */
   readonly patterns: readonly string[];
   allows(toolName: string): boolean;
+  /** What a call of a tool the list does not allow is answered with, when the list has a text of its own for it (`withDeniedTools`). */
+  notAllowedMessage?(toolName: string): string;
 }
 
 function buildAllowlist(patterns: string[]): ToolAllowlist {
@@ -72,6 +74,37 @@ export function parseToolAllowlist(raw: unknown): ToolAllowlist | null {
     logger.warn({ entries: raw.length }, "tool_allowlist.no_usable_entry_allows_nothing");
   }
   return buildAllowlist(patterns);
+}
+
+/** The longest text a denied tool answers a call with. */
+export const DENIED_MESSAGE_MAX = 600;
+
+/**
+ * `ExecuteRequest.tools_denied`, read once per run: exact tool names, each with the text a call of it is answered with. An entry whose
+ * name is not an MCP tool name (`mcp__<server>__<tool>`, so no prefix pattern widens it) or whose text is empty is left out. Null when
+ * nothing is denied.
+ */
+export function parseToolsDenied(raw: unknown): ReadonlyMap<string, string> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = new Map<string, string>();
+  for (const [name, text] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_.-]+$/.test(name) || typeof text !== "string" || !text.trim()) continue;
+    out.set(name, Array.from(text.replace(/\s+/g, " ").trim()).slice(0, DENIED_MESSAGE_MAX).join(""));
+  }
+  return out.size ? out : null;
+}
+
+/**
+ * The run's list with the denied tools taken out: a tool is allowed only when `base` (null: any) allows it and it is not denied, and a
+ * call of a denied one is answered with its own text. With nothing denied, `base` as it was.
+ */
+export function withDeniedTools(base: ToolAllowlist | null, denied: ReadonlyMap<string, string> | null): ToolAllowlist | null {
+  if (!denied) return base;
+  return {
+    patterns: base?.patterns ?? [],
+    allows: (name) => !denied.has(name) && (base === null || base.allows(name)),
+    notAllowedMessage: (name) => denied.get(name) ?? base?.notAllowedMessage?.(name) ?? toolNotAllowedMessage(name),
+  };
 }
 
 /**

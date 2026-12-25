@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -537,6 +538,47 @@ func TestReserveOutlastsAnotherReplica(t *testing.T) {
 	}
 }
 
+// TestQuotaSumsDoNotWrap checks that a GPU count at the top of the int32 range
+// is held to the role cap, the grant cap and the quota of the account, and
+// that a negative GPU count is refused.
+func TestQuotaSumsDoNotWrap(t *testing.T) {
+	const huge = int32(math.MaxInt32)
+	eight := int32(8)
+	record := func(grantGPUs *int32) *runtimev1alpha1.SandboxGrant {
+		return &runtimev1alpha1.SandboxGrant{
+			Spec: runtimev1alpha1.SandboxGrantSpec{MaxGPUs: grantGPUs, Roles: map[string]runtimev1alpha1.GrantRole{
+				"capped": {MaxSandboxes: -1, MaxGPUs: 2}, "open": {MaxSandboxes: -1, MaxGPUs: -1}}},
+			Status: runtimev1alpha1.SandboxGrantStatus{State: runtimev1alpha1.GrantStateActive, Usage: map[string]runtimev1alpha1.GrantRoleUsage{
+				"capped": {Sandboxes: 1, GPUs: 1}, "open": {Sandboxes: 1, GPUs: 1}}},
+		}
+	}
+	account := func(gpus int32) *AccountUsage {
+		return &AccountUsage{Sandboxes: 1, GPUs: 1, Quota: OwnerQuota{MaxSandboxes: -1, MaxGPUs: gpus}}
+	}
+	for name, err := range map[string]error{
+		"role cap":            checkQuota(record(nil), "capped", record(nil).Spec.Roles["capped"], huge),
+		"grant cap":           checkQuota(record(&eight), "open", record(nil).Spec.Roles["open"], huge),
+		"role without a cap":  checkQuota(record(nil), "open", record(nil).Spec.Roles["open"], huge),
+		"account quota":       checkAccountQuota(record(nil), account(8), huge),
+		"account usage total": checkAccountQuota(record(nil), &AccountUsage{GPUs: math.MaxInt32, Quota: OwnerQuota{MaxSandboxes: -1, MaxGPUs: 8}}, 1),
+	} {
+		if !IsReason(err, "grant_quota_exceeded") {
+			t.Errorf("%s: err = %v, want grant_quota_exceeded", name, err)
+		}
+	}
+	if err := checkQuota(record(&eight), "capped", record(nil).Spec.Roles["capped"], 1); err != nil {
+		t.Errorf("a create within the caps: %v", err)
+	}
+	if err := checkAccountQuota(record(nil), account(8), 1); err != nil {
+		t.Errorf("a create within the quota of the account: %v", err)
+	}
+	g := record(nil)
+	err := beginOne(g, BeginRequest{SandboxID: "sbx-1", Role: "open", TemplateID: "tpl", UserTemplate: true, GPUs: -1}, time.Now())
+	if !IsReason(err, "invalid_sandbox") || len(g.Status.Sandboxes) != 0 || g.Status.Usage["open"].GPUs != 1 {
+		t.Errorf("a negative GPU count: err = %v, usage = %+v", err, g.Status.Usage)
+	}
+}
+
 func TestBudgetExhausted(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	svc, priv, _, _ := testService(t, now)
@@ -970,6 +1012,15 @@ func TestCompactEndedRefsBoundsStatus(t *testing.T) {
 		ID: "old", State: runtimev1alpha1.SandboxEnded,
 		EndedAt: metav1.NewTime(now.Add(-retention - time.Second)),
 	})
+	g.Status.Sandboxes = append(g.Status.Sandboxes, runtimev1alpha1.GrantSandboxRef{
+		ID: "held", State: runtimev1alpha1.SandboxEnded,
+		EndedAt:      metav1.NewTime(now.Add(-retention - time.Second)),
+		PlacingUntil: metav1.NewTime(now.Add(time.Second)),
+	}, runtimev1alpha1.GrantSandboxRef{
+		ID: "lapsed", State: runtimev1alpha1.SandboxEnded,
+		EndedAt:      metav1.NewTime(now.Add(-retention - time.Second)),
+		PlacingUntil: metav1.NewTime(now),
+	})
 	for i := 0; i < maxEndedSandboxRefs+2; i++ {
 		g.Status.Sandboxes = append(g.Status.Sandboxes, runtimev1alpha1.GrantSandboxRef{
 			ID:      idOf(i),
@@ -980,11 +1031,11 @@ func TestCompactEndedRefsBoundsStatus(t *testing.T) {
 	if !compactEndedRefs(g, now) {
 		t.Fatal("refs were not compacted")
 	}
-	if len(g.Status.Sandboxes) != maxEndedSandboxRefs+1 || g.Status.Sandboxes[0].ID != "live" {
-		t.Fatalf("refs=%d first=%s", len(g.Status.Sandboxes), g.Status.Sandboxes[0].ID)
+	if len(g.Status.Sandboxes) != maxEndedSandboxRefs+2 || g.Status.Sandboxes[0].ID != "live" || g.Status.Sandboxes[1].ID != "held" {
+		t.Fatalf("refs=%d first=%s second=%s", len(g.Status.Sandboxes), g.Status.Sandboxes[0].ID, g.Status.Sandboxes[1].ID)
 	}
-	if g.Status.Sandboxes[1].ID != idOf(2) {
-		t.Fatalf("oldest retained=%s", g.Status.Sandboxes[1].ID)
+	if g.Status.Sandboxes[2].ID != idOf(2) {
+		t.Fatalf("oldest retained=%s", g.Status.Sandboxes[2].ID)
 	}
 }
 
@@ -1019,19 +1070,22 @@ func TestTimeoutCannotOutliveGrant(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 100); !IsReason(err, "sandbox_not_found") {
+	if _, err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 100); !IsReason(err, "sandbox_not_found") {
 		t.Fatalf("pending sandbox timeout err=%v", err)
 	}
 	if err := svc.MarkRunning(context.Background(), req.GrantID, "sbx-1", RunningUpdate{SandboxName: "sbx-1"}); err != nil {
 		t.Fatal(err)
 	}
 	clock = now.Add(500 * time.Second)
-	err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 101)
-	if !IsReason(err, "timeout_not_allowed") {
-		t.Fatalf("err=%v", err)
+	for _, c := range []struct{ ask, want int64 }{{101, 100}, {100, 100}, {60, 60}} {
+		set, err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", c.ask)
+		if err != nil || set != c.want {
+			t.Fatalf("timeout %d set as %d, %v, want %d", c.ask, set, err, c.want)
+		}
 	}
-	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 100); err != nil {
-		t.Fatal(err)
+	clock = now.Add(600 * time.Second)
+	if _, err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 60); !IsReason(err, "timeout_not_allowed") {
+		t.Fatalf("timeout at the end of the lifetime err=%v", err)
 	}
 }
 
@@ -1058,11 +1112,10 @@ func TestTimeoutCapCountsFromRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock = now.Add(500 * time.Second)
-	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 500); err != nil {
-		t.Fatalf("timeout within the cap from running: %v", err)
-	}
-	if err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", 501); !IsReason(err, "timeout_not_allowed") {
-		t.Fatalf("err=%v", err)
+	for _, ask := range []int64{500, 501} {
+		if set, err := svc.SetSandboxTimeout(context.Background(), req.GrantID, "measurement", "sbx-1", ask); err != nil || set != 500 {
+			t.Fatalf("timeout %d set as %d, %v, want 500 from running", ask, set, err)
+		}
 	}
 }
 

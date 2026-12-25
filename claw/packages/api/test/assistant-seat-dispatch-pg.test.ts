@@ -2163,18 +2163,26 @@ describe("seat dispatch", { skip }, () => {
     const waiting = await create(await userTurn(alice, "发布 B"), `seat:${seatId}`, "任务 B", "做 B");
     assert.deepEqual([waiting.dispatch, waiting.queued_reason], ["queued", "seat_busy"], JSON.stringify(waiting));
     // Its reason still reads "terminal" (the terminal had been busy a moment ago and no drain has looked since): the seat itself is busy now.
-    await holdingSeat(seatId, async () => {
+    // (a drain that found the seat's lock held looks again a second later and corrects the reason: then it is set, and asked, once more)
+    const waitsForTerminal = () => holdingSeat(seatId, async () => {
       await w.q("UPDATE claw_work_items SET params = params || '{\"queued\": \"in_terminal\"}'::jsonb WHERE item_id = $1", [waiting.item_id]);
     });
+    await waitsForTerminal();
     const before = (await prompted(cid)).length;
     // Its status says the seat is busy (not that text can be typed into the terminal now), as the tool then refuses.
     const status = prompts.formatManifestLine((await role.routerManifest("alice")).find((m) => m.itemId === waiting.item_id)!);
     assert.match(status, /status: queued [^:]*: its seat is busy; it goes when the seat is free/, status);
     assert.doesNotMatch(status, /send_now/, status);
-    const code = (await refusal(tools.workSend(await userTurn(alice, "不用等了，现在发"), { item_id: String(waiting.item_id), send_now: true }))).code;
+    const sendNow = async () => (await refusal(tools.workSend(await userTurn(alice, "不用等了，现在发"), { item_id: String(waiting.item_id), send_now: true }))).code;
+    let code = await sendNow();
+    for (let i = 0; i < 5 && code === "not_waiting_for_terminal"; i++) {
+      assert.equal((await item(waiting.item_id)).params.queued, "seat_busy", "only a drain's correction makes it say so");
+      await waitsForTerminal();
+      code = await sendNow();
+    }
     assert.equal(code, "seat_busy");
     assert.equal((await prompted(cid)).length, before, "nothing was typed");
-    assert.equal((await item(waiting.item_id)).params.queued, "in_terminal", "and it still waits");
+    assert.ok(["in_terminal", "seat_busy"].includes(String((await item(waiting.item_id)).params.queued)), "and it still waits");
   });
   test("D44e a stuck task for a terminal that can only be watched is told so, never as waiting for its turn to end", async () => {
     const alice = await w.user("alice");

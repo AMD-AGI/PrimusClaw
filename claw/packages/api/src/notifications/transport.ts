@@ -3,8 +3,8 @@
 
 /**
  * One webhook POST: pinned address, no redirects, short timeout. The response body is neither read nor kept, except
- * that a request which asks for it (`readStatus`) has a 2xx body of at most `STATUS_BODY_MAX_BYTES` read, within the
- * same deadline, for the one word it may carry (`{"status": "held"}`).
+ * that a request which asks for it (`readStatus`) has a 2xx or 410 body of at most `STATUS_BODY_MAX_BYTES` read, within
+ * the same deadline, for the one word it may carry (`{"status": "held"}`).
  */
 import http from "node:http";
 import https from "node:https";
@@ -23,7 +23,7 @@ export interface OutboundRequest {
   headers: Record<string, string>;
   body: string;
   timeoutMs?: number;
-  /** Read the `status` of a small 2xx JSON body (`TransportAnswer.status`). */
+  /** Read the `status` of a small 2xx or 410 JSON body (`TransportAnswer.status`). */
   readStatus?: boolean;
 }
 
@@ -77,7 +77,8 @@ export const httpTransport: Transport = ({ target, headers, body, timeoutMs, rea
     }, (res) => {
       const code = res.statusCode ?? 0;
       const declared = Number(res.headers["content-length"]);
-      if (!readStatus || code < 200 || code >= 300 || !(declared > 0 && declared <= STATUS_BODY_MAX_BYTES)) {
+      const worded = (code >= 200 && code < 300) || code === 410;
+      if (!readStatus || !worded || !(declared > 0 && declared <= STATUS_BODY_MAX_BYTES)) {
         // Only the status matters; drop the body unread, and the connection with it.
         res.destroy();
         finish(readStatus ? { code } : code);
@@ -95,7 +96,7 @@ export const httpTransport: Transport = ({ target, headers, body, timeoutMs, rea
         const status = statusWordOf(Buffer.concat(chunks).toString("utf8"));
         finish(status === undefined ? { code } : { code, status });
       });
-      // The status line has come: a body that breaks off is a 2xx without a word, not a failed send.
+      // The status line has come: a body that breaks off is an answer without a word, not a failed send.
       res.on("error", () => finish({ code }));
       res.on("aborted", () => finish({ code }));
     });

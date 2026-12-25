@@ -6,15 +6,17 @@
 #
 # One command. It does not call install.sh.
 #
-#   1. Once: stop the sandbox control plane, apply the SandboxPolicy CRD, and
+#   1. Apply the sandbox-pod-guardrails admission policy of this branch when the
+#      cluster has that policy. Its parameter ConfigMap and binding are kept.
+#   2. Once: stop the sandbox control plane, apply the SandboxPolicy CRD, and
 #      copy Redis session:* policies. A ConfigMap records that this finished.
 #      Later runs skip it, including after Redis has been removed. The
 #      following helm upgrade restores the control-plane replica count from
 #      the release values.
-#   2. helm upgrade the sandbox chart with the control-plane image and the
+#   3. helm upgrade the sandbox chart with the control-plane image and the
 #      envd injector image. The chart no longer ships Redis, so this upgrade
 #      deletes the Redis objects that belonged to the release.
-#   3. helm upgrade the Claw chart with the Claw image.
+#   4. helm upgrade the Claw chart with the Claw image.
 #
 # Usage:
 #   deploy/upgrade.sh \
@@ -47,6 +49,7 @@ MIGRATION_CONFIGMAP="sandbox-policy-migration"
 SANDBOX_CHART="${REPO_ROOT}/sandbox/deploy/helm"
 CLAW_CHART="${REPO_ROOT}/claw/deploy/charts/claw"
 MIGRATE="${REPO_ROOT}/sandbox/deploy/scripts/migrate-sandbox-policy.sh"
+GUARDRAILS_POLICY="${REPO_ROOT}/sandbox/deploy/k8s/admission/sandbox-pod-guardrails.yaml"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -59,7 +62,7 @@ while [ $# -gt 0 ]; do
         --claw-release)      CLAW_RELEASE="${2:?}"; shift 2 ;;
         --dry-run)           DRY_RUN=true; shift ;;
         -h|--help)
-            sed -n '2,32p' "$0"
+            sed -n '2,34p' "$0"
             exit 0
             ;;
         *)
@@ -182,6 +185,28 @@ mark_migration_done() {
         --dry-run=client -o yaml | kubectl apply -f -
 }
 
+# Apply the guardrails policy of this branch where the cluster already has it.
+# A cluster without the policy stays without it.
+apply_guardrails_policy() {
+    local api found
+    api="$(kubectl get --raw /apis/admissionregistration.k8s.io/v1)"
+    if [[ "${api}" != *'"name":"validatingadmissionpolicies"'* ]]; then
+        log "the cluster serves no ValidatingAdmissionPolicy; sandbox-pod-guardrails skipped"
+        return 0
+    fi
+    found="$(kubectl get validatingadmissionpolicy sandbox-pod-guardrails --ignore-not-found -o name)"
+    if [[ -z "${found}" ]]; then
+        log "sandbox-pod-guardrails is not installed; skipped"
+        return 0
+    fi
+    log "applying the sandbox-pod-guardrails policy"
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        kubectl apply --dry-run=server -f "${GUARDRAILS_POLICY}"
+    else
+        kubectl apply -f "${GUARDRAILS_POLICY}"
+    fi
+}
+
 upgrade_sandbox() {
     local name tag values
     mapfile -t parts < <(split_name_tag "${SANDBOX_IMAGE}")
@@ -236,6 +261,7 @@ main() {
     require_helm
     command -v python3 >/dev/null 2>&1 || die "python3 not found"
     [[ -x "${MIGRATE}" ]] || die "missing ${MIGRATE}"
+    [[ -f "${GUARDRAILS_POLICY}" ]] || die "missing ${GUARDRAILS_POLICY}"
     [[ -d "${SANDBOX_CHART}" && -d "${CLAW_CHART}" ]] || die "helm charts not found"
     kubectl cluster-info >/dev/null 2>&1 || die "kubectl cannot reach the cluster"
     require_release "${SANDBOX_RELEASE}" "${SANDBOX_NAMESPACE}"
@@ -244,6 +270,8 @@ main() {
     log "context $(kubectl config current-context 2>/dev/null || echo unknown)"
     log "sandbox ${SANDBOX_NAMESPACE}/${SANDBOX_RELEASE}"
     log "claw ${CLAW_NAMESPACE}/${CLAW_RELEASE}"
+
+    apply_guardrails_policy
 
     if migration_done; then
         log "SandboxPolicy migration already recorded; skipping Redis"

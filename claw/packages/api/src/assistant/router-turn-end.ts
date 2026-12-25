@@ -25,6 +25,7 @@
  * one message, so neither the turn's plain text nor a notice that it failed is said beside it.
  */
 import pino from "pino";
+import { MODEL_REFUSED } from "@claw/protocol";
 import { db } from "../infra/db.js";
 import { CLAW_ASSISTANT_KEY_BINDING_URL } from "../config.js";
 import { detectLanguage } from "./language.js";
@@ -57,6 +58,8 @@ export interface RouterTurnEnd {
   fromSweeper?: boolean;
   /** What the model wrote outside any tool. */
   finalText?: string;
+  /** `finalText` without the model's working notes, when Brain sent one: what is said to the user as the answer. */
+  answerText?: string;
   /** Why the turn failed, when it did: Brain's code for it (`model_key_invalid`, ...). */
   failureReason?: string;
 }
@@ -154,7 +157,9 @@ export type TurnLostWhy = "failed" | "declined" | "stopped" | "key_missing" | "k
  * What Brain ends a run with when its model answered nothing twice in a row (or on its last turn): no text and no tool call
  * (`EmptyAgentTurnError` in `brain/src/agent/agent-loop.ts`, whose words are the run's final text). On a router turn that is the
  * model declining the request (a refusal comes back empty), not a fault: asking again gets the same, so the user is told it was
- * declined instead of being asked to say it again (a baseline run).
+ * declined instead of being asked to say it again (a baseline run). A Brain that recognises the refusal itself (`ModelRefusedError`)
+ * ends the run with the code `MODEL_REFUSED` instead, and `lostWhy` reads that first; these words are what an older Brain, or an empty
+ * turn that was not a refusal, still ends with.
  */
 export const EMPTY_TURN_TEXT_RE = /\bended (?:its|its last allowed) turn without any text or tool call\b/i;
 
@@ -166,7 +171,7 @@ export const EMPTY_TURN_TEXT_RE = /\bended (?:its|its last allowed) turn without
 export function lostWhy(end: Pick<RouterTurnEnd, "failed" | "interrupted" | "fromSweeper" | "finalText" | "failureReason">): TurnLostWhy {
   if (end.interrupted && !end.fromSweeper) return "stopped";
   if (!end.failed || end.interrupted || end.fromSweeper) return "failed";
-  if (EMPTY_TURN_TEXT_RE.test(end.finalText ?? "")) return "declined";
+  if (end.failureReason === MODEL_REFUSED || EMPTY_TURN_TEXT_RE.test(end.finalText ?? "")) return "declined";
   const key = keyRefusalOfEnd(end);
   return key ? `key_${key}` : "failed";
 }
@@ -388,7 +393,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   if (!runs.length) return "skipped";
   const prompts = runs.map((r) => r.prompt);
   const why = lostWhy(end);
-  let text = lost ? turnLostNotice(prompts, why) : answerToDeliver(end.finalText, prompts);
+  let text = lost ? turnLostNotice(prompts, why) : answerToDeliver(end.answerText ?? end.finalText, prompts);
   if (lost) await takeBack(why === "failed" || why === "key_missing" || why === "key_invalid" ? "turn_lost" : why);
   if (!text) {
     if (lost) return "skipped";

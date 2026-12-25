@@ -826,8 +826,8 @@ describe("mode=app task creation", { skip }, () => {
       assert.deepEqual(seen[1].request.resources.grant, GOOD_RES.grant);
       assert.deepEqual(seen[1].request.templates, [{
         name: "runner", provider: "safe-pytorchjob", gpus: 1, data_plane: { mode: "open" },
-        image: GOOD_RES.image, workspace: "ws-ok",
-      }], "a template that sets no image or workspace inherits the run's");
+        image: GOOD_RES.image, fromImage: GOOD_RES.image, workspace: "ws-ok",
+      }], "a template that sets no image or workspace inherits the run's, the image as the key Agent Sandbox reads");
       assert.equal(seen[1].run.taskId, b.json().task_id);
 
       const r = (await q("SELECT * FROM claw_app_runs")).rows[0] as any;

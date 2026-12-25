@@ -50,6 +50,56 @@ func TestGrantExistsDropsFinishedOrMissingWorkload(t *testing.T) {
 	}
 }
 
+// TestGrantLiveIsAWorkloadThatIsNotBeingDeleted checks that Live reports a
+// Workload that runs or is pending, and none that is being deleted, finished
+// or missing, nor a ref without a session id.
+func TestGrantLiveIsAWorkloadThatIsNotBeingDeleted(t *testing.T) {
+	const id = "sbx-7a9b9b693452f613877992145c818d29"
+	ctx := context.Background()
+	ref := grant.SandboxRef{ID: id, SessionID: id}
+	for phase, want := range map[string]bool{"": true, "Pending": true, "Running": true, "Failed": false, "Succeeded": false, "Stopped": false} {
+		exists := NewGrantExists(store.NewMemoryStore(), NewSafeWorkloadCreator(workloadClient(t, id, phase), nil))
+		if live, err := exists.Live(ctx, ref); err != nil || live != want {
+			t.Fatalf("phase %q: live = %v, err = %v, want %v", phase, live, err, want)
+		}
+	}
+	dc := workloadClient(t, "", "")
+	deleting := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "amd.com/v1", "kind": "Workload",
+		"metadata": map[string]any{"name": id, "finalizers": []any{"workload.amd.com/finalizer"}},
+		"status":   map[string]any{"phase": "Running"},
+	}}
+	deleted := metav1.Now()
+	deleting.SetDeletionTimestamp(&deleted)
+	if _, err := dc.Resource(workloadGVR).Create(ctx, deleting, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	exists := NewGrantExists(store.NewMemoryStore(), NewSafeWorkloadCreator(dc, nil))
+	if live, err := exists.Live(ctx, ref); err != nil || live {
+		t.Fatalf("a Workload that is being deleted: live = %v, err = %v", live, err)
+	}
+	if present, err := exists.Exists(ctx, ref); err != nil || !present {
+		t.Fatalf("a Workload that is being deleted: present = %v, err = %v", present, err)
+	}
+	missing := NewGrantExists(store.NewMemoryStore(), NewSafeWorkloadCreator(workloadClient(t, "", ""), nil))
+	if live, err := missing.Live(ctx, ref); err != nil || live {
+		t.Fatalf("a missing Workload: live = %v, err = %v", live, err)
+	}
+	if live, err := exists.Live(ctx, grant.SandboxRef{ID: id}); err != nil || live {
+		t.Fatalf("a ref without a session id: live = %v, err = %v", live, err)
+	}
+	sessions := store.NewMemoryStore()
+	if err := sessions.StoreSandbox(ctx, &store.SandboxInfo{SessionID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if live, err := NewGrantExists(sessions, nil).Live(ctx, ref); err != nil || !live {
+		t.Fatalf("a session record: live = %v, err = %v", live, err)
+	}
+	if live, err := NewGrantExists(store.NewMemoryStore(), nil).Live(ctx, ref); err != nil || live {
+		t.Fatalf("no session record and no Workload client: live = %v, err = %v", live, err)
+	}
+}
+
 func TestReapKeepsE2BWorkloadAbsentFromSessionStore(t *testing.T) {
 	const (
 		id        = "sbx-7a9b9b693452f613877992145c818d29"

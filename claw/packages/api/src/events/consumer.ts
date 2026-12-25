@@ -20,6 +20,8 @@ import {
   WORKSPACE_SAVE_EVENT, WORKSPACE_SAVE_ID_FIELD, WORKSPACE_SAVE_PENDING, WORKSPACE_SAVE_PENDING_FIELD,
 } from "@claw/protocol";
 import { WORK_EVENT_PREFIX } from "../assistant/prompts.js";
+import { promptImagesOf, workerFilesNote } from "../assistant/files.js";
+import { parseChannelContext } from "../assistant/inbound.js";
 import { memoryAccess } from "../memory/service.js";
 import {
   recordSkillFeedback,
@@ -1649,6 +1651,7 @@ async function handleComplete(
       interrupted: Boolean(interrupted),
       fromSweeper: (event as any).completion_source === "sweeper",
       finalText: typeof (event as any).final_text === "string" ? (event as any).final_text : undefined,
+      answerText: typeof (event as any).answer_text === "string" ? (event as any).answer_text : undefined,
       failureReason: failed && typeof failure_reason === "string" ? failure_reason : undefined,
     };
     for (let attempt = 1; ; attempt += 1) {
@@ -1755,7 +1758,7 @@ async function drainNextPendingMessage(sessionId: string, userId: string): Promi
   // A worker's report queued for the assistant waits behind what its user sent: the user is waiting for an answer,
   // and the report is on the board already, where the turn answering the user reads it.
   const pending = (await db.query(
-  "SELECT id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist, (SELECT model FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_model, (SELECT effort FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_effort, (SELECT config->'repo' FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_repo, (SELECT config->'placement' FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_placement FROM claw_pending_messages WHERE session_id = $1 ORDER BY starts_with(content, $2), created_at LIMIT 1",
+  "SELECT id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist, files, (SELECT model FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_model, (SELECT effort FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_effort, (SELECT config->'repo' FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_repo, (SELECT config->'placement' FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_placement FROM claw_pending_messages WHERE session_id = $1 ORDER BY starts_with(content, $2), created_at LIMIT 1",
   [sessionId, WORK_EVENT_PREFIX],
 )).rows[0];
 
@@ -1788,7 +1791,10 @@ async function dispatchQueuedRow(
   // turn budget has room; otherwise it is halted here and nothing is sent (`gateRequestedReviewTurn`).
   if (!(await (await import("../assistant/review-items.js")).gateRequestedReviewTurn(sessionId))) return;
   const pendingUserId = pending.user_id || userId;
-  const history = await buildMessages(sessionId, pending.content, pendingUserId);
+  // As the immediate path composes it (sessions/dispatch.ts): the sender's words, then where the files sent with them are.
+  const files = parseChannelContext({ files: pending.files }).files;
+  const prompt = pending.content + workerFilesNote(files);
+  const history = await buildMessages(sessionId, prompt, pendingUserId);
 
   // Asked now, as the immediate path asks it: whose session it is and what the user's skills are when the turn is sent on.
   const pendingUserSkills = await userSkillsForTurn(sessionId, pendingUserId);
@@ -1850,7 +1856,7 @@ async function dispatchQueuedRow(
   const task: Record<string, unknown> = {
     session_id: sessionId,
     message_id: pendingMessageId,
-    prompt: pending.content,
+    prompt,
     history,
     memory_enabled: (await memoryAccess(sessionId, pendingUserId)).serves,
     skill_evolution_enabled: CLAW_SKILL_AUTO_EVOLUTION_ENABLED,
@@ -1870,6 +1876,8 @@ async function dispatchQueuedRow(
     ...(Array.isArray(pending.tools_allowlist) && pending.tools_allowlist.length ? { tools_allowlist: pending.tools_allowlist } : {}),
   };
   applyTurnUserSkills(task, pendingUserSkills);
+  const promptImages = promptImagesOf(files);
+  if (promptImages.length) task.prompt_images = promptImages;
   // Same rule as the immediate path in sessions/dispatch.ts: no field at all for
   // a session with no choice, so Brain falls back on its own default.
   const pendingModel = sessionModelFromRow({ model: pending.session_model });
@@ -1894,7 +1902,7 @@ async function dispatchQueuedRow(
     pendingId: pending.id,
     userId: pendingUserId,
     messageId: pendingMessageId,
-    prompt: pending.content,
+    prompt,
     workspaceId,
     pluginId: pluginId !== undefined && Number.isFinite(pluginId) ? pluginId : undefined,
     sandboxImage: finalSandboxImage,

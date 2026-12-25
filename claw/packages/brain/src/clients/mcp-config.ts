@@ -35,11 +35,9 @@ function replaceEnvPlaceholders(
   }
   if (Array.isArray(obj)) return obj.map((v) => replaceEnvPlaceholders(v, overrides, envAllow));
   if (obj && typeof obj === "object") {
-    const result: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj)) {
-      result[k] = replaceEnvPlaceholders(v, overrides, envAllow);
-    }
-    return result;
+    // Own keys only, `__proto__` included: assigning one would set the result's prototype, and a field read through it
+    // (`audience`, `pinned_address`) would pass a guard that looks at own keys.
+    return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, replaceEnvPlaceholders(v, overrides, envAllow)]));
   }
   return obj;
 }

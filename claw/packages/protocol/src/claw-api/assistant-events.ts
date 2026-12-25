@@ -58,14 +58,14 @@ export interface AssistantConfirmAction {
 
 /**
  * A source the message cites (`assistant/citations.ts`): `n` is the number its text writes as `[n]`. Each comes from a lookup the turn
- * made (a web page it found or read, an object of the user's GitHub), never from the model's own words. `title` is a plain line,
+ * made (a web page it found or read, an object of the user's GitHub, a documentation page of a knowledge skill it read), never from the model's own words. `title` is a plain line,
  * already cut and stripped of markup, but what someone else wrote: shown as text only.
  */
 export interface AssistantSaySource {
   n: number;
   url: string;
   title: string;
-  kind: "web" | "github_pr" | "github_issue" | "github_repo" | "github_check" | "github_file" | "board";
+  kind: "web" | "github_pr" | "github_issue" | "github_repo" | "github_check" | "github_file" | "board" | "doc";
 }
 
 /**
@@ -290,9 +290,12 @@ export interface AssistantRemoteAsk {
    * A terminal's request: when the terminal asks it too, as its connector said (`terminal_asks` on the request). Absent: alongside
    * the card, and the first answer counts (Claude Code). `after_card`: only once the card is answered or its time is up, and the
    * card offers only to decline or to hand it back to the terminal (Cursor). `on_input`: only once someone types in that terminal,
-   * which withdraws the card (Codex).
+   * which withdraws the card (Codex). `after_answer`: only once the card is answered or its time is up, and the card offers its full
+   * options (a subagent of Claude Code's whose request the connector could not release to the terminal).
    */
   terminal_asks?: TerminalAsks;
+  /** A terminal's request a subagent raised: its type, one line (`asked_by` on the request). Absent: the main conversation asked. */
+  asked_by?: string;
   /**
    * The request outlived its first wait and the connector keeps waiting (a task the assistant handed to a seat): `expires_at` is then
    * when that longer wait ends. The one reminder Claw sends for it carries this.
@@ -301,9 +304,9 @@ export interface AssistantRemoteAsk {
 }
 
 /** When a terminal asks a request that is also on a card, besides alongside it: see {@link AssistantRemoteAsk.terminal_asks}. */
-export type TerminalAsks = "after_card" | "on_input";
+export type TerminalAsks = "after_card" | "on_input" | "after_answer";
 /** The values of `terminal_asks` a channel knows; any other is read as absent. */
-export const TERMINAL_ASKS: readonly TerminalAsks[] = ["after_card", "on_input"];
+export const TERMINAL_ASKS: readonly TerminalAsks[] = ["after_card", "on_input", "after_answer"];
 
 /** A choice a say puts to the person: from 2 to 10 options, one plain line each; `multiple` when several may be picked. */
 export interface AssistantSayChoice {

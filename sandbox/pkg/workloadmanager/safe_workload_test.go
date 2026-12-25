@@ -5,6 +5,7 @@ package workloadmanager
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -98,8 +100,8 @@ func TestWorkloadObjectUsesTemplateResources(t *testing.T) {
 	if len(images) != 1 || images[0] != "example@sha256:aa" {
 		t.Fatalf("images=%v", images)
 	}
-	if _, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "timeout"); found {
-		t.Fatal("timeout must wait until the workload is running")
+	if timeout, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout"); timeout != 60 {
+		t.Fatalf("timeout=%d, want the sandbox timeout", timeout)
 	}
 	labels, _, _ := unstructured.NestedMap(obj.Object, "spec", "customerLabels")
 	if labels["excluded-nodes"] != "node-a node-b" {
@@ -138,6 +140,8 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 	dc := dynfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
 		workloadGVR: "WorkloadList",
 	})
+	// The Workload started before it was running.
+	started := time.Now().UTC().Add(-90 * time.Second)
 	dc.PrependReactor("get", "workloads", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		get := action.(k8stesting.GetAction)
 		stored, err := dc.Tracker().Get(workloadGVR, get.GetNamespace(), get.GetName())
@@ -146,6 +150,7 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 		}
 		obj := stored.(*unstructured.Unstructured).DeepCopy()
 		_ = unstructured.SetNestedField(obj.Object, "Running", "status", "phase")
+		_ = unstructured.SetNestedField(obj.Object, started.Format(time.RFC3339), "status", "startTime")
 		return true, obj, nil
 	})
 	creator := NewSafeWorkloadCreator(dc, cl)
@@ -181,6 +186,11 @@ func TestCreateWorkloadWaitsForPod(t *testing.T) {
 	timeout, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout")
 	if timeout != 60 {
 		t.Fatalf("timeout=%d", timeout)
+	}
+	for _, action := range dc.Actions() {
+		if verb := action.GetVerb(); verb == "update" || verb == "patch" {
+			t.Fatalf("the create sends a %s, want the timeout on the created Workload", verb)
+		}
 	}
 	if obj.GetAnnotations()[identityAttestationAnnotation] != "eyJ.identity" || obj.GetAnnotations()[grantAttestationAnnotation] != "eyJ.test" {
 		t.Fatalf("annotations=%v", obj.GetAnnotations())
@@ -524,6 +534,51 @@ func TestOwnerKeyCreateNeedsTheCallerKey(t *testing.T) {
 	}
 }
 
+// TestCreateHoldsATemplateToItsAdmittedVersion checks that a create that
+// carries the UID and generation of the template it was admitted with submits
+// no Workload and is refused once the template has another UID or generation,
+// and runs while the template has both, and that a create that carries none
+// runs.
+func TestCreateHoldsATemplateToItsAdmittedVersion(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	for name, tc := range map[string]struct {
+		uid        types.UID
+		generation int64
+		refused    bool
+	}{
+		"the admitted template":  {uid: "uid-1", generation: 4},
+		"another generation":     {uid: "uid-1", generation: 3, refused: true},
+		"another UID":            {uid: "uid-0", generation: 4, refused: true},
+		"no template is carried": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			creator, dc := signingWorkloadCreator(t, sandboxID, "Running")
+			ci := &runtimev1alpha1.CodeInterpreter{}
+			if err := creator.client.Get(ctx, types.NamespacedName{Namespace: "agent-sandbox-system", Name: "ar-run-dev-g2"}, ci); err != nil {
+				t.Fatal(err)
+			}
+			ci.UID, ci.Generation = "uid-1", 4
+			if err := creator.client.Update(ctx, ci); err != nil {
+				t.Fatal(err)
+			}
+			req := ownerCreateRequest(sandboxID)
+			req.TemplateUID, req.TemplateGeneration = tc.uid, tc.generation
+			_, err := creator.Create(ctx, req)
+			_, getErr := dc.Tracker().Get(workloadGVR, "", sandboxID)
+			if !tc.refused {
+				if err != nil || getErr != nil {
+					t.Fatalf("create = %v, workload = %v", err, getErr)
+				}
+				return
+			}
+			if !errors.Is(err, e2b.ErrCreateRefused) || !strings.Contains(err.Error(), "changed") || getErr == nil {
+				t.Fatalf("create = %v, workload lookup = %v, want a refused create and no Workload", err, getErr)
+			}
+		})
+	}
+}
+
 func TestWorkloadNameMatchesSandboxID(t *testing.T) {
 	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
 	if len(sandboxID) > safeGeneratedNameLength {
@@ -602,6 +657,64 @@ func TestAlignTimeoutAddsElapsed(t *testing.T) {
 	}
 	if got.GetLabels()[safeUserIDLabel] != "u-123" || got.GetLabels()[grantIDLabel] != "gr-01jb7m9k2x" || got.GetAnnotations()[grantAttestationAnnotation] != "eyJ.test" {
 		t.Fatalf("metadata=%v %v", got.GetLabels(), got.GetAnnotations())
+	}
+}
+
+// TestCapDeadlineOnlyShortens checks a Workload is shortened to end at the given
+// time and not after it, that one that ends earlier is not written, and that a
+// timeout shortened between the read and the write is kept.
+func TestCapDeadlineOnlyShortens(t *testing.T) {
+	started := time.Date(2026, 10, 23, 9, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		timeout int64
+		until   time.Duration
+		// other is a timeout another writer sets after the first read.
+		other, want int64
+		updates     int
+	}{
+		"ends later":                         {timeout: 3600, until: 20 * time.Minute, want: 1200, updates: 1},
+		"a part of a second":                 {timeout: 3600, until: 1200*time.Second + 900*time.Millisecond, want: 1200, updates: 1},
+		"ends at the time":                   {timeout: 1200, until: 20 * time.Minute, want: 1200},
+		"ends earlier":                       {timeout: 60, until: 20 * time.Minute, want: 60},
+		"no timeout":                         {until: 20 * time.Minute, want: 1200, updates: 1},
+		"less than a second after the start": {timeout: 3600, until: 500 * time.Millisecond, want: 1, updates: 1},
+		"shortened by another writer":        {timeout: 3600, until: 20 * time.Minute, other: 60, want: 60, updates: 1},
+		"extended by another writer":         {timeout: 3600, until: 20 * time.Minute, other: 7200, want: 1200, updates: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			obj := e2bWorkload(e2bWorkloadID, "Running", e2bLabels())
+			_ = unstructured.SetNestedField(obj.Object, started.Format(time.RFC3339), "status", "startTime")
+			_ = unstructured.SetNestedField(obj.Object, tc.timeout, "spec", "timeout")
+			dc := workloadStoreClient(obj)
+			updates := 0
+			dc.PrependReactor("update", "workloads", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+				updates++
+				if tc.other == 0 || updates > 1 {
+					return false, nil, nil
+				}
+				_ = unstructured.SetNestedField(obj.Object, tc.other, "spec", "timeout")
+				if err := dc.Tracker().Update(workloadGVR, obj, ""); err != nil {
+					t.Fatal(err)
+				}
+				return true, nil, apierrors.NewConflict(workloadGVR.GroupResource(), e2bWorkloadID, errors.New("changed"))
+			})
+			deadline, err := NewSafeWorkloadCreator(dc, nil).CapDeadline(ctx, e2bWorkloadID, started.Add(tc.until))
+			if want := started.Add(time.Duration(tc.want) * time.Second); err != nil || !deadline.Equal(want) {
+				t.Fatalf("deadline = %s, %v, want %s", deadline, err, want)
+			}
+			got, err := dc.Resource(workloadGVR).Get(ctx, e2bWorkloadID, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seconds, _, _ := unstructured.NestedInt64(got.Object, "spec", "timeout"); seconds != tc.want || updates != tc.updates {
+				t.Fatalf("spec.timeout = %d after %d updates, want %d after %d", seconds, updates, tc.want, tc.updates)
+			}
+		})
+	}
+	unstarted := e2bWorkload(e2bWorkloadID, "", e2bLabels())
+	if _, err := NewSafeWorkloadCreator(workloadStoreClient(unstarted), nil).CapDeadline(context.Background(), e2bWorkloadID, started); err == nil {
+		t.Fatal("a Workload without a start time was shortened")
 	}
 }
 
@@ -684,6 +797,189 @@ func TestWorkloadObjectCarriesTheWorkspaceStorageMode(t *testing.T) {
 	ci.Spec.Template.WorkspaceStorage = "readonly"
 	if _, err := workloadObject(sandboxID, req, ci); err == nil || !strings.Contains(err.Error(), "none of on, off and readOnly") {
 		t.Fatalf("misspelt mode: err=%v", err)
+	}
+}
+
+// The mounts of a create become the Workload's host paths, and the read-write
+// ones are listed in SaFE's annotation. A create with read-only mounts only
+// sets no annotation, and mounts on a template whose workspace storage is not
+// off, or that has hostPath volumes of its own, are refused.
+func TestWorkloadObjectCarriesTheMountsOfACreate(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "dc-dev-cpu", Role: "e2b", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "gr-1", OwnerKey: true,
+		Mounts: []e2b.Mount{{Path: "/shared/models"}, {Path: "/shared/tickets/t-1", ReadWrite: true}}}
+	storageOff := func() *runtimev1alpha1.CodeInterpreter {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+		return ci
+	}
+	obj, err := workloadObject(sandboxID, req, storageOff())
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "hostpath")
+	if !reflect.DeepEqual(paths, []string{"/shared/models", "/shared/tickets/t-1"}) {
+		t.Fatalf("hostpath = %v", paths)
+	}
+	annotations := obj.GetAnnotations()
+	if annotations[hostPathReadWriteAnnotation] != `["/shared/tickets/t-1"]` || annotations[useWorkspaceStorageAnnotation] != "false" {
+		t.Fatalf("annotations = %v", annotations)
+	}
+	if hostPathReadWriteAnnotation != "primus-safe.workload.hostpath.readwrite" {
+		t.Fatalf("the read-write annotation is SaFE's name and must match it: %s", hostPathReadWriteAnnotation)
+	}
+
+	readOnly := req
+	readOnly.Mounts = []e2b.Mount{{Path: "/shared/models"}}
+	obj, err = workloadObject(sandboxID, readOnly, storageOff())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := obj.GetAnnotations()[hostPathReadWriteAnnotation]; found {
+		t.Fatalf("read-only mounts set %s", hostPathReadWriteAnnotation)
+	}
+
+	for _, mode := range []runtimev1alpha1.WorkspaceStorageMode{"", runtimev1alpha1.WorkspaceStorageOn, runtimev1alpha1.WorkspaceStorageReadOnly} {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = mode
+		if _, err := workloadObject(sandboxID, req, ci); err == nil || !strings.Contains(err.Error(), "mounts need a template with workspaceStorage off") {
+			t.Fatalf("storage %q: err=%v", mode, err)
+		}
+	}
+	withVolume := storageOff()
+	withVolume.Spec.Template.Volumes = []corev1.Volume{{Name: "template-mount-0",
+		VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/shared/team/jit-cache"}}}}
+	if _, err := workloadObject(sandboxID, req, withVolume); err == nil || !strings.Contains(err.Error(), "no hostPath volumes") {
+		t.Fatalf("template with a hostPath volume: err=%v", err)
+	}
+
+	withMount := storageOff()
+	withMount.Spec.Template.Volumes = []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	withMount.Spec.Template.VolumeMounts = []runtimev1alpha1.CodeInterpreterVolumeMount{{Name: "scratch", MountPath: "shared/models/cache"}}
+	if _, err := workloadObject(sandboxID, req, withMount); err == nil || !strings.Contains(err.Error(), "mount /shared/models overlaps the template's mount shared/models/cache") {
+		t.Fatalf("template with a volume mount under a mount of the create: err=%v", err)
+	}
+	withLayer := storageOff()
+	withLayer.Spec.Template.Layers = []runtimev1alpha1.SandboxLayer{{Image: "example@sha256:" + strings.Repeat("0", 64), From: "/opt/tools", Mount: "/data/tools"}}
+	underLayer := req
+	underLayer.Mounts = []e2b.Mount{{Path: "/data/tools/bin"}}
+	if _, err := workloadObject(sandboxID, underLayer, withLayer); err == nil || !strings.Contains(err.Error(), "mount /data/tools/bin overlaps the template's mount /data/tools") {
+		t.Fatalf("template with a layer above a mount of the create: err=%v", err)
+	}
+	if _, err := workloadObject(sandboxID, req, withLayer); err != nil {
+		t.Fatalf("template with a layer beside the mounts of the create: %v", err)
+	}
+}
+
+// A create with a sandbox key builds a Workload only on a template with
+// workspaceStorage off and without hostPath volumes, also when it has no mounts.
+func TestWorkloadObjectHoldsASandboxKeyToItsTemplateRule(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	req := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "dc-dev-cpu", Role: "e2b", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "key-1", OwnerKey: true, SandboxKey: true}
+	storageOff := testCodeInterpreter()
+	storageOff.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+	obj, err := workloadObject(sandboxID, req, storageOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "hostpath"); found || obj.GetAnnotations()[useWorkspaceStorageAnnotation] != "false" {
+		t.Fatalf("spec = %v, annotations = %v", obj.Object["spec"], obj.GetAnnotations())
+	}
+	for _, mode := range []runtimev1alpha1.WorkspaceStorageMode{"", runtimev1alpha1.WorkspaceStorageOn, runtimev1alpha1.WorkspaceStorageReadOnly} {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = mode
+		if _, err := workloadObject(sandboxID, req, ci); err == nil || !strings.Contains(err.Error(), "a sandbox key needs a template with workspaceStorage off") {
+			t.Fatalf("storage %q: err=%v", mode, err)
+		}
+	}
+	withVolume := testCodeInterpreter()
+	withVolume.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+	withVolume.Spec.Template.Volumes = []corev1.Volume{{Name: "template-mount-0",
+		VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/shared/team/jit-cache"}}}}
+	if _, err := workloadObject(sandboxID, req, withVolume); err == nil || !strings.Contains(err.Error(), "a sandbox key needs a template with workspaceStorage off and no hostPath volumes") {
+		t.Fatalf("template with a hostPath volume: err=%v", err)
+	}
+	account := req
+	account.SandboxKey = false
+	obj, err = workloadObject(sandboxID, account, withVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "hostpath"); !reflect.DeepEqual(paths, []string{"/shared/team/jit-cache"}) {
+		t.Fatalf("hostpath of a create of the account = %v", paths)
+	}
+}
+
+// The image, cpu, memory, ephemeral storage and GPU count a create sets
+// replace the template's in the Workload, next to the mounts of the create. A
+// template without a gpu section takes the GPU count of the create and no
+// shared memory; a create without them keeps the template's values; a GPU
+// count of zero removes the template's GPUs.
+func TestWorkloadObjectCarriesTheOverridesOfACreate(t *testing.T) {
+	const sandboxID = "sbx-7a9b9b693452f613877992145c818d29"
+	userTemplate := func(gpu *runtimev1alpha1.GPUConfig) *runtimev1alpha1.CodeInterpreter {
+		ci := testCodeInterpreter()
+		ci.Spec.Template.WorkspaceStorage = runtimev1alpha1.WorkspaceStorageOff
+		ci.Spec.GPU = gpu
+		ci.Spec.Overrides = &runtimev1alpha1.TemplateOverrides{
+			Image:     &runtimev1alpha1.ImageOverride{Allowed: true, Registries: []string{"harbor.example.com/team"}},
+			Resources: &runtimev1alpha1.ResourceOverride{GPUCounts: []int32{0, 1, 4}},
+		}
+		return ci
+	}
+	base := e2b.CreateRequest{SandboxID: sandboxID, TemplateID: "ar-run-dev-g2", Role: "e2b", SessionID: "s-8f2a",
+		Workspace: "pool-gpu-2", GrantID: "gr-1", OwnerKey: true}
+	four, zero := 4, 0
+	overridden := base
+	overridden.Image = "harbor.example.com/team/img:1"
+	overridden.CPU, overridden.Memory = "4", "16Gi"
+	overridden.EphemeralStorage, overridden.EphemeralStorageLimit = "10Gi", "20Gi"
+	overridden.GPUs = &four
+	overridden.Mounts = []e2b.Mount{{Path: "/shared/tickets/t-1", ReadWrite: true}}
+	noGPUs := base
+	noGPUs.GPUs = &zero
+
+	for _, tc := range []struct {
+		name      string
+		req       e2b.CreateRequest
+		gpu       *runtimev1alpha1.GPUConfig
+		image     string
+		resources map[string]any
+		devices   any
+	}{
+		{"overrides on a template without a gpu section", overridden, nil, "harbor.example.com/team/img:1",
+			map[string]any{"replica": int64(1), "cpu": "4", "memory": "16Gi", "ephemeralStorage": "10Gi", "ephemeralStorageLimit": "20Gi", "gpu": "4"}, "0,1,2,3"},
+		{"overrides on a template with a gpu section", overridden, &runtimev1alpha1.GPUConfig{Count: 2, SharedMemory: "250Gi", ResourceName: "amd.com/gpu"}, "harbor.example.com/team/img:1",
+			map[string]any{"replica": int64(1), "cpu": "4", "memory": "16Gi", "ephemeralStorage": "10Gi", "ephemeralStorageLimit": "20Gi", "gpu": "4", "sharedMemory": "250Gi"}, "0,1,2,3"},
+		{"no overrides", base, &runtimev1alpha1.GPUConfig{Count: 2, ResourceName: "amd.com/gpu"}, "example@sha256:aa",
+			map[string]any{"replica": int64(1), "cpu": "54", "memory": "500Gi", "ephemeralStorage": "50Gi", "gpu": "2"}, "0,1"},
+		{"a GPU count of zero", noGPUs, &runtimev1alpha1.GPUConfig{Count: 2, SharedMemory: "250Gi", ResourceName: "amd.com/gpu"}, "example@sha256:aa",
+			map[string]any{"replica": int64(1), "cpu": "54", "memory": "500Gi", "ephemeralStorage": "50Gi"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj, err := workloadObject(sandboxID, tc.req, userTemplate(tc.gpu))
+			if err != nil {
+				t.Fatal(err)
+			}
+			images, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "images")
+			if !reflect.DeepEqual(images, []string{tc.image}) {
+				t.Fatalf("images = %v", images)
+			}
+			resources, _, _ := unstructured.NestedSlice(obj.Object, "spec", "resources")
+			if len(resources) != 1 || !reflect.DeepEqual(resources[0], tc.resources) {
+				t.Fatalf("resources = %v, want %v", resources, tc.resources)
+			}
+			env, _, _ := unstructured.NestedMap(obj.Object, "spec", "env")
+			if env["ROCR_VISIBLE_DEVICES"] != tc.devices {
+				t.Fatalf("ROCR_VISIBLE_DEVICES = %v, want %v", env["ROCR_VISIBLE_DEVICES"], tc.devices)
+			}
+			paths, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "hostpath")
+			if len(paths) != len(tc.req.Mounts) || obj.GetAnnotations()[useWorkspaceStorageAnnotation] != "false" {
+				t.Fatalf("hostpath = %v, annotations = %v", paths, obj.GetAnnotations())
+			}
+		})
 	}
 }
 

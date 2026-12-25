@@ -148,6 +148,12 @@ session stream carries the same code as `failure_reason`, so a chat client can s
 not tried again, neither by the agent loop nor by a redelivery. A refusal of the deployment's own key (a run whose request
 carries no key of the user's), which is not the user's to cure, is `agent_error` as before.
 
+A run whose model declined the request (the upstream ended a turn with `stop_reason: "refusal"` and nothing to show or run) records
+`model_refused`. Its `failure_message` is the sentence the user was told, in their language: that the model declined this request.
+The failed turn's `ResultMessage` on the session stream carries the same code as `failure_reason`. Such a run is not asked again
+(the same conversation meets the same refusal) and not redelivered. A turn that ends with no text and no tool call without a refusal
+is still `agent_error`, after one nudge.
+
 `exit_code` is `null` when no exit code was ever reported -- most often because the
 run's worker went away with its node. Null means unknown; it is not a success and not
 a failure, and callers must not read it as `0`. `signal` is `""` unless the exit code
@@ -296,8 +302,9 @@ read.
 until the run has ended (also while it is finishing). Then it is `confirmed` only when
 the run's worker stopped every live sandbox of the run, which is also the case for a run
 that never got one. It is `unconfirmed` for every other ended run: the stop was given up
-on after its retries, or the run's record does not say, as for a run ended by a worker
-from before this field existed or closed without its finishing steps. It does not change
+on after its retries, or the run's record does not say, as for a run ended (or taken over
+while finishing) by a worker from before this field existed, or closed without its
+finishing steps. It does not change
 `outcome`. A caller that lost a cancel's answer reads it again from either route.
 
 An app run's time limit is the smaller of the manifest's `limits.max_runtime_sec` and

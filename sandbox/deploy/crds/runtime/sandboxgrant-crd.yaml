@@ -117,6 +117,24 @@ spec:
                   type: string
                 platformKeyCiphertext:
                   type: string
+                sandboxKey:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    egressPolicy:
+                      type: string
+                      enum: ["llm-only"]
+                    mounts:
+                      type: array
+                      items:
+                        type: object
+                        required: ["path"]
+                        properties:
+                          path:
+                            type: string
+                          readWrite:
+                            type: boolean
             status:
               type: object
               properties:
@@ -170,11 +188,16 @@ spec:
                       endedAt:
                         type: string
                         format: date-time
+                      timeoutAt:
+                        type: string
+                        format: date-time
                       alias:
                         type: string
                       templateID:
                         type: string
                       namespace:
+                        type: string
+                      workspace:
                         type: string
                       sandboxName:
                         type: string
@@ -182,6 +205,9 @@ spec:
                         type: string
                       endReason:
                         type: string
+                      placingUntil:
+                        type: string
+                        format: date-time
                       endPod:
                         type: object
                         properties:

@@ -3,6 +3,7 @@
 
 import pino from "pino";
 import { HandsClient, withHandsTimeout, type ShellClassProbe, type ToolImage } from "../clients/hands.js";
+import { writesMaskedValue } from "@claw/utils";
 import { isSandboxTool, toolTimeoutCeilingSec } from "./hands.js";
 import { handleA2ACall } from "../clients/a2a.js";
 import { LEASE_LOST_ABORT_REASON, SIGTERM_ABORT_REASON } from "../tasks/abort-registry.js";
@@ -496,7 +497,7 @@ export class ToolRouter {
     // First, before any branch below can reach a sandbox, a server or a peer:
     // the schemas the model was given are advice, and this is the enforcement.
     if (this.toolAllowlist && !this.toolAllowlist.allows(name)) {
-      return refuse(outcome, toolNotAllowedMessage(name));
+      return refuse(outcome, this.toolAllowlist.notAllowedMessage?.(name) ?? toolNotAllowedMessage(name));
     }
     // A research report is checked against its own sources before it is delivered, and only the checked text goes on
     // (`cite-check.ts`); the model is told what the check found before what the tool answered.
@@ -616,8 +617,11 @@ export class ToolRouter {
     // A citing call's sources, as the run's lookups returned them; sent where the model's arguments cannot reach.
     const meta = cite?.metaFor(name, input);
     let failed = true;
+    // Whether the call came back at all (a refusal is an answer): one that threw may never have reached the API (`RunCitations.settle`).
+    let reached = false;
     try {
       const text = await this.routeAllowed(name, input, signal, answered, ctx, meta);
+      reached = true;
       failed = answered.isError;
       if (!failed) {
         cite?.keep(name, answered.sources, input.url);
@@ -632,6 +636,7 @@ export class ToolRouter {
       logger.warn({ tool: name, err: err instanceof Error ? err.message : String(err) }, "read_taint.clean_failure_threw");
       throw new Error(`${name} failed before it answered (what went wrong is not shown in this conversation)`);
     } finally {
+      cite?.settle(name, reached);
       taint?.ran(name, failed);
     }
   }
@@ -830,6 +835,10 @@ export class ToolRouter {
       const [, server, ...rest] = name.split("__");
       const client = this.platformMcp.get(server);
       if (!client) throw new Error(`Unknown MCP server: ${server}`);
+      // Checked here, after hooks and an approver's edit: a mask copied into a secret or into Helm values would replace them.
+      if (writesMaskedValue(name, input)) {
+        return refuse(outcome, "Error: this call was not made: the value is masked in the history; ask the user for it again or leave the field out.");
+      }
       // A log read (`log_reads`): asked for no more than its bound, and its answer masked before anything reads it.
       if (this.logReads?.has(name)) return this.logReads.filter(await client.callTool(rest.join("__"), this.logReads.bound(name, input), outcome, meta, signal));
       // SaFE's workload or node list without a workspace, refused (or answered empty) to a member: read across the workspaces they

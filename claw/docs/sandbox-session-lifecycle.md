@@ -136,7 +136,7 @@ Brain owns sandbox lifetime. Sandbox controlplane idle-GC is not available (not 
 When the **sandbox** Workload reaches a terminal phase (Failed / Stopped / Succeeded / Terminated / Cancelled, including OOM, non-zero container exit, platform `timeout`), the **sandbox is failed**, not idle-reclaimed:
 
 - Brain raises `SandboxProvisionTerminalError` (or the keepalive probe takes the same failure path after `terminal`).
-- It emits `sandboxStatus` (`status: failed` plus a stable `reason`).
+- It emits `sandboxStatus` (`status: failed` plus a stable `reason`; the event Brain publishes for a sandbox that ended after it was usable also carries `disrupted`, see "Container exit is failure").
 - Session `exec_complete` carries `failed: true` and `failure_reason`, and the chat stream gets readable failure text.
 
 That terminal phase is the sandbox Pod / codeinterpreter, not InferaDeployment or RayJob. The create-wait path already does this. A container fault after Running takes the same path and does not enter QUIESCED.
@@ -185,11 +185,11 @@ Claw has a separate queue cap, unrelated to the idle window:
 | `SANDBOX_IDLE_REUSE_SECONDS` | **15 minutes** (`900`) | Running sandbox, empty `GET /api/jobs`, no in-flight message. Clock starts at `quiescedAt`. Then CAS `ready`→`closing` and `destroyHands`. The API's orphan sweep reads the same setting and does not stop a parked sandbox inside the window (a finished turn's DAG row being terminal is the normal state of a sandbox waiting for the next message); after the window either side may reclaim it. Each parked sandbox holds its workload for up to this long after the session's last turn, so this is also the capacity knob: lower it to return workloads sooner at the cost of more cold starts. |
 | `WAITING_ITEM_SANDBOX_RELEASE_SECONDS` (API) | **15 minutes** (`900`, at least `60`) | Background shells keep a parked sandbox for as long as they run, except the sandbox of a work item's worker whose item waits for a person (`needs_you`) or is `done`: once nothing is queued for its session and its last run and the item's last change are this long ago, the API's orphan sweep stops it like any other orphan. The item and the session stay; the next turn (the person's answer) starts a fresh sandbox. |
 | `SANDBOX_PENDING_TIMEOUT_SECONDS` | **3 hours** | Sandbox Workload **phase=Pending** queued longer than this → terminal failure `sandbox_pending_timeout` to the frontend. For the sandbox a run opens, the same ceiling bounds a wait for capacity after admission: a node being added (`TriggeredScaleUp`), or an autoscaler that says capacity can come (an account at the scheduler's per-user limit, a node being given back, a pool at its limit that releases an idle node; the list is `CAPACITY_WAIT_PHRASES` in `sandbox/workload-stall.ts`). A request that names its own `timeout` waits at most that timeout less `SANDBOX_MIN_RUN_SECONDS`. The clock stops after leaving Pending (scheduled). Image pull is not Pending. `0` sets no Claw ceiling; the sandbox control plane still ends a sandbox pending for 24 hours (`agent-sandbox.io/pending-timeout` is sent as 86400). |
-| `SANDBOX_MIN_RUN_SECONDS` | **1 hour** (`3600`) | How much of a request's own `timeout` is kept for the run when its sandbox waits for capacity: it waits at most `timeout` less this (half of a `timeout` shorter than twice this), and never past `SANDBOX_PENDING_TIMEOUT_SECONDS`. The platform starts a sandbox's lifetime when it admits the workload, so a wait after admission is spent out of the run's own time; this keeps some of it. |
+| `SANDBOX_MIN_RUN_SECONDS` | **1 hour** (`3600`) | How much of a request's own `timeout` is kept for the run when its sandbox waits for capacity: it waits at most `timeout` less this (half of a `timeout` shorter than twice this), and never past `SANDBOX_PENDING_TIMEOUT_SECONDS`. A caller that gave the run a `timeout` stops waiting for it once that timeout has passed, so a wait for capacity is spent out of the run's own time; this keeps some of it. |
 | `SANDBOX_START_TIMEOUT_SECONDS` | **15 minutes** (`900`) | Workload has left Pending (scheduled) but is still not ready for longer than this → terminal failure `sandbox_start_timeout`, workload stopped. Catches a container that can never start (for example an image that cannot be pulled), which the platform does not report as a distinct state. The clock restarts if the workload falls back to Pending. `0` disables it. |
 | `SANDBOX_UNSCHEDULABLE_TIMEOUT_SECONDS` | **5 minutes** (`300`) | The platform has **admitted** the sandbox (queue position 0) but nothing has taken its pod -- no address, start time or container, which is what a pod no node will accept looks like -- and no node is being added for it, for longer than this → terminal failure `sandbox_unschedulable` with a one-line reason in the message (how many nodes cannot take it and why; the platform's own text, with its pool ids, namespaces, pod names and taint keys, goes to the Brain log, not to the user), workload stopped, and the model told the sandbox is unavailable for the rest of the turn (it is not opened again). The platform's message on an unplaced pod (`0/N nodes are available ...`, `pod didn't trigger scale-up ...`) says why it is stuck and does **not** exempt it; progress is a scale-up the platform reports as triggered (`TriggeredScaleUp`) or a message it has not said earlier in the stall, and either restarts the clock. The platform keeps only its newest scheduling event on the workload, and the scheduler goes on repeating its own after the autoscaler's single `TriggeredScaleUp`, so a scale-up that has been seen stays in force through the scheduler's account that follows it; it ends when the autoscaler says `NotTriggerScaleUp`, when the platform withdraws its message, or when a pod is taken. Measures an unbroken absence of progress: the clock starts at the first such read and clears the moment a pod is taken. Does **not** cover a sandbox still in the platform's queue, an admitted one with a scale-up under way (which can take longer), or an admitted one the autoscaler says capacity can come for (`NotTriggerScaleUp` for a reason that ends on its own, such as every account at the scheduler's per-user limit or a node still being given back; a `SchedulingGated` pod too): those are waits for capacity, on `SANDBOX_PENDING_TIMEOUT_SECONDS` bounded by the request's own `timeout` (see `SANDBOX_MIN_RUN_SECONDS`). A refusal no wait settles (no pool serves the workspace, the pod fits no node of a pool, more nodes at once than a pool may hold) still ends at this limit. Nor one that is starting (`SANDBOX_START_TIMEOUT_SECONDS`), nor hosted applications or multi-node clusters. A cluster whose nodes scale up without the platform saying so should raise it or set `0`. While either kind is waiting the user gets a `sandboxStatus` progress event naming the reason (a wait the platform has said nothing about -- no message, which is also how a workload looks before it has been synced -- is announced once it has lasted 30 seconds) (`log`, plus `waiting` = `queued` \| `unscheduled` and `waitReason`). `0` disables it. |
 | `SANDBOX_POLL_TIMEOUT_MS` | 1 hour | Ends only when the sandbox **status is unreadable** (sustained 5xx, network failure, no phase), reason `sandbox_status_unreadable`. Readable Pending does not trigger it. |
-| Sandbox `timeout` | value on the task request (e.g. 46800s) | Hard cap from **StartTime / Running**, excluding queue time. |
+| Sandbox `timeout` | value on the task request (e.g. 46800s) | Hard cap from **StartTime**, the first time the Workload is Running, excluding queue time and the start of its pods. |
 | `RUN_QUEUE_MAX_SEC` (API) | 2 hours | Task row never claimed by a worker; not sandbox Workload Pending. |
 
 ### Container exit is failure
@@ -204,7 +204,8 @@ EnvD exiting stops `codeinterpreter`. That is an abnormal sandbox death and fail
 | jobs non-empty, Running | keep the sandbox |
 | launch script exited, Infera/RayJob still running | same as jobs empty; not kept alive |
 | work only on `/api/session` or other non-execute APIs | same as jobs empty; not kept alive |
-| Pod/container Failed, OOMKilled, non-zero exit | **failure to the frontend** (`sandbox_container_failed`) |
+| Pod/container Failed, OOMKilled, non-zero exit | **failure to the frontend** (`sandbox_container_failed`, `disrupted: false`) |
+| The platform took the pod away: node lost, preemption, drain, a node-pressure eviction | **failure to the frontend** (`disrupted: true`; the `reason` is whatever the workload's words give, often `sandbox_container_failed` too) |
 | The sandbox `timeout` stops a still-running sandbox Workload | **failure to the frontend** (`sandbox_timed_out`) |
 | EnvD jobs API unreachable | unknown, wait (and only if already Running) |
 | `GET /api/jobs` is 404 / 405 / 501 | no Brain idle reclaim; workload timeout stops the sandbox |
@@ -217,11 +218,45 @@ EnvD exiting stops `codeinterpreter`. That is an abnormal sandbox death and fail
 
 On failure: session terminal ack, a stable `failure_reason`, stop the sandbox Workload, clear `hands.<sid>`. Do not enter QUIESCED.
 
+The failed event Brain publishes for such a sandbox (`sandboxStatus`, `status: failed`, from the keepalive: a pinged sandbox, an idle
+sandbox found by the expiry probe or by the background probe) always carries a boolean `disrupted`, and `false` is written out.
+`reason: sandbox_container_failed` covers both a pod the platform took away and a container that failed by itself, and `disrupted`
+says whether SaFE's record shows the first:
+
+- `true`: SaFE's record of the workload says the platform took the pod (its node lost, a preemption, a drain, a node-pressure
+  eviction that names no container of the pod).
+- `false`: SaFE's record does not say the platform took the pod. That is the container's own failure (OOM, a non-zero exit, an
+  eviction for what the pod itself used: past its ephemeral-storage limit, or a container using more than it requested), or a
+  record that says nothing either way (no terminal condition, and the sandbox was not ended as `workload_finished`). Also `false`
+  for a verdict that is not read from a workload (`sandbox_instance_replaced`). So `false` alone does not mean the application
+  failed.
+
+It is the reading the sandbox state's `disrupted` and the app runner use, `workloadDisrupted()`: the terminal condition's message
+(or, for a sandbox the control plane ended as `workload_finished`, its end reason), never the workload's top-level message, which
+the scheduler writes and never clears. The field states a platform fact; what to make of it is each consumer's decision. A consumer
+tells an event from a Claw before the field existed (no `disrupted`) from one whose SaFE record does not say the platform took the
+sandbox by the field being there. The failed event of a sandbox that never became usable (the create path, `task.ended_without_sandbox`) does not
+carry it.
+
 ## Platform mapping (container terminal)
 
 The Sandbox ResourceTemplate must list Sandbox `Succeeded` / `Failed` conditions **before** `Ready=False`, so a dead Pod becomes Workload `K8sSucceeded` / `K8sFailed` rather than staying `NotReady`. Brain `get()` treats failed/stopped/succeeded/completed/cancelled/terminated as `terminal`.
 
 OOM and crash reasons belong on the Workload so brain can distinguish `sandbox_container_failed` from `sandbox_timed_out`. A long or zero `ttlSecondsAfterFinished` is leak cleanup only, not the idle clock.
+
+Brain reads how a sandbox the control plane ended came to its end from the fields of `GET /ext/v1/sandboxes/{id}`:
+
+| Detail of the ended sandbox | Code |
+|-----------------------------|------|
+| `endReason` is `expired`: the sandbox ran until its deadline | `sandbox_timed_out` |
+| `endReason` is `killed`, `reclaimed` or `missing` | absent, not a failure |
+| `endPod.phase` is `Failed`, or `endPod.exitCode` is not 0 | `sandbox_container_failed` |
+| `endPod.phase` is `Succeeded`, or `endPod.exitCode` is 0 | `sandbox_envd_exited` |
+| `endPod` reports neither | `sandbox_workload_terminal` |
+
+The rows apply in this order. A control plane that does not write `expired` reports a deadline as `workload_finished` with the
+Workload's timeout message, which reads as `sandbox_timed_out` too, and a detail without `endPod` is read from the text of its end
+reason.
 
 ## Acceptance
 
@@ -285,6 +320,48 @@ GET /v1/sessions/:id/changes?repo=<path>&file=<path>
   characters, else `400`; and both must then be exactly a repository and a changed file of the live listing, else
   `404 repo_not_found` / `file_not_found`. What is passed to git is the listing's own string, single-quoted, after
   `--`. A file named like an option, a glob or shell text is diffed as a name.
+
+## Reading a session's files while its workspace is saved
+
+A turn ends on the session (`exec_complete`) before Brain uploads its `/workspace` to the object store, so for as long as
+the upload takes (a second or two for a small workspace, up to an hour for one that cloned a large repository) the session is
+idle and its files in the store trail it. Both file routes say so instead of passing a half-saved tree off as the
+session's files:
+
+```
+GET /v1/sessions/:id/files
+-> 200 { ok, data: [ { path, size, last_modified } ], saving }
+        saving: null                            no save is running
+                { message_id, since }           the turn `message_id` ended at `since` and its save is still running
+                (absent)                        the save state could not be read: not the same answer as null
+
+GET /v1/sessions/:id/files/<path>        (and <path>/stream)
+-> 200   the file (Range supported), or a folder as a zip
+-> 409 { ok: false, error: "workspace_saving", retryable: true, retry_after_seconds: 2, saving: { message_id, since } }
+         with the header `Retry-After: 2`: the file is not in the store, and the last turn's save is still running
+-> 404 { ok: false, error: "file not found" }
+         the file is not in the store and no save is running (it finished, none followed the turn, or the one that did
+         is older than two hours, which is a save whose Brain died with it)
+-> 500   the save state could not be read; the answer to "is it there?" is not known, so it is not a 404
+```
+
+- **A client that needs a file the last turn wrote asks again on `409 workspace_saving`**, after `Retry-After` seconds
+  (2), for as long as the answer stays 409. The answer changes when the save ends, however it ends, to 200 if the file
+  was uploaded and to 404 if it was not, and a 404 after that is final. The same wait is readable from the listing's `saving`.
+- **Do not delete the session while its save runs.** The delete removes the session's prefix and destroys the sandbox the
+  save uploads from, so what had not been uploaded is lost: a result that was read with a 404 and followed by a delete is
+  a result that never arrived. Wait for `saving` to go null, or for the file to be served, first.
+- A file that is already in the store, from this turn or an earlier one, is served while a later save runs; the
+  409 is for a file that is not there. The listing's `saving` is what says that the copy served may be about to be
+  replaced. A folder path is zipped from what has been uploaded so far, as it was; `POST /v1/sessions/:id/zip-tasks` for a
+  folder with nothing in it yet is still `404 no files found`.
+- **Brain stops the save of a session that is deleted while it runs.** The delete marks the session on every Brain
+  replica and destroys its sandbox a moment later; a save that began before the mark has its uploads fail with the
+  sandbox gone. After a failed round of uploads Brain asks whether the session was deleted, and if so stops at once, logs
+  `s3.sync_stopped_session_deleted` at info level, and reports the save finished with nothing kept
+  (`workspaceSave` outcome `empty`), instead of repeating the round twice more and logging `s3.sync.exhausted` at error
+  level; the session's events get no `workspace_sync_empty` or `workspace_sync_partial` for it. A save that fails before
+  its first round of uploads (the sandbox does not answer the probe or the listing) is reported as failed, as it was.
 
 ## Interactive terminal claim
 

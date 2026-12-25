@@ -251,7 +251,7 @@ const IDENTIFIER_KEYS = new Set(
 function splitWords(key: string): string[] {
   return key
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ")
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean)
     .map((word) => word.toLowerCase());
@@ -368,9 +368,17 @@ function isShortCredentialSpelling(form: string): boolean {
  * the start or the middle of a word (`TOKENVALUE`) is not found: the rule goes by the name.
  */
 export function isCredentialName(name: string): boolean {
-  if (isSensitiveKey(name) || endsInSensitiveWord(name) || /keys?$/i.test(name)) return true;
-  const words = splitWords(name);
   // A PIN, as the last word only: `MFA_PIN` is one, `PIN_MEMORY` and `SPIN_LOCK` are not.
-  if (words.at(-1) === "pin") return true;
+  return hasCredentialWord(name) || /keys?$/i.test(name) || splitWords(name).at(-1) === "pin";
+}
+
+/**
+ * Whether one of the words of `text` is a credential's by the rules above ({@link isSensitiveKey}, {@link endsInSensitiveWord}, the
+ * short spellings of a password): {@link isCredentialName} without the two endings, `key` and `pin`, that ordinary words of a
+ * sentence have too (`monkey`, `pin the image`). Linear in the text, so a whole line of any length can be asked about.
+ */
+export function hasCredentialWord(text: string): boolean {
+  if (isSensitiveKey(text) || endsInSensitiveWord(text)) return true;
+  const words = splitWords(text);
   return [...words, words.join("")].some(isShortCredentialSpelling);
 }

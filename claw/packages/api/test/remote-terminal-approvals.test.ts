@@ -293,6 +293,19 @@ describe("approvals from terminals", { skip }, () => {
       "（终端屏幕上还有这个请求的提示，但我没法确认就是它，没有按任何键：请到终端里回答）",
       "（终端屏幕上的提示还在，我没能按键：请到终端里回答）",
     ]);
+    // An answer that waits for its prompt, and one that never reached it.
+    const waited = got.length;
+    await events("alice", cid, sid, [prompt({ result: "waiting", why: "input_not_empty" })]);
+    await events("alice", cid, sid, [prompt({ result: "waiting", why: "not_on_screen" })]);
+    await events("alice", cid, sid, [prompt({ result: "not_applied" })]);
+    await events("alice", cid, sid, [prompt({ result: "not_applied", why: "auto_denied" })]);
+    got = await pushed(item.item_id);
+    assert.deepEqual(got.slice(waited).map((g) => g.text), [
+      "（你的回答还没按到终端上：终端那边正停在可输入文字的地方（输入框里有没发出的文字，或弹框里正在编辑）。发出、清空或把光标移开后我再按，也可以直接在终端里回答）",
+      "（你的回答还没按到终端上：它的提示现在不在屏幕上（可能排在另一个后面）。轮到它时我再按，也可以直接在终端里回答）",
+      "（你的回答没有按到终端上：终端如果还在问，请到终端里回答）",
+      "（你的回答没有生效：在它按到终端上之前，终端因为等太久没人回答，已经自动拒绝了这个请求，命令没有执行）",
+    ]);
     // A result it does not say (the prompt went by itself, nothing matched, an event of a later connector) is no message.
     for (const result of ["cleared", "unrelated", "no_such_result", ""]) await events("alice", cid, sid, [prompt({ result })]);
     assert.equal((await pushed(item.item_id)).length, got.length);
@@ -360,6 +373,13 @@ describe("approvals from terminals", { skip }, () => {
         enCut: "It cannot be shown here in full: type anything in the terminal, and it asks you there.",
       },
     ];
+    cases.push({
+      agent: "claude", asks: "after_answer",
+      zh: "请在下面选。等待期间终端里不会提问；等待时间过了还没人回答，终端才会问。",
+      en: "Choose below. The terminal does not ask while this waits: it asks there only if the wait ends unanswered.",
+      zhCut: "这个请求没法在这里完整显示：终端等手机的时间一过就会问你，请到终端里回答。",
+      enCut: "It cannot be shown here in full: the terminal asks once its wait for the phone is over; answer it there.",
+    });
     const DECLINE = [
       { optionId: "deny", name: "No", kind: "reject_once" }, { optionId: "terminal", name: "Ask me at the terminal", kind: "allow_once" },
     ];
@@ -368,7 +388,7 @@ describe("approvals from terminals", { skip }, () => {
       await w.subscribe(user.userId);
       const cid = await machine(owner, "laptop", [CLAUDE, CURSOR, CODEX]);
       for (const c of cases) {
-        const ref = `${c.agent}-conv`;
+        const ref = `${c.agent}-${c.asks ?? "conv"}`;
         const sid = (await open(owner, cid, ref, { agent_id: c.agent, title })).body.data.session_id as string;
         const asks = c.asks ? { terminal_asks: c.asks } : {};
         await events(owner, cid, sid, [
@@ -411,6 +431,41 @@ describe("approvals from terminals", { skip }, () => {
     await events("alice", cid, sid, [ask("act-2")]);
     assert.equal((await pushed(itemId)).length, 1);
     assert.equal((await remoteItem(sid)).board_state, "needs_you", "still on the list");
+  });
+
+  test("T12 a subagent's request names the subagent, one bounded line, on the notice and on the card; the main conversation's as before", async () => {
+    const user = await w.user("bob");
+    await w.subscribe(user.userId);
+    const cid = await machine("bob", "laptop");
+    const sid = (await open("bob", cid, "conv-s", { title: "fix CI" })).body.data.session_id as string;
+    await events("bob", cid, sid, [
+      ["session_started", { origin: "terminal_hook", ref: "conv-s", title: "fix CI", agent: "claude", cwd: "/home/u/work/claw" }],
+      ["permissionRequest", { ...ask("act-1", "Run: make test")[1], asked_by: `Explore\n${"x".repeat(200)}` }],
+      ["permissionRequest", ask("act-2", "Run: make lint")[1]],
+    ]);
+    const [sub, main] = await pushed((await remoteItem(sid)).item_id);
+    const by = sub.remote.ask.asked_by as string;
+    assert.ok(by.startsWith("Explore x") && !by.includes("\n") && [...by].length <= 80, by);
+    assert.ok(sub.text.startsWith(`Subagent ${by} of Claude Code in a terminal on laptop (fix CI, work/claw) is waiting for you: `), sub.text);
+    assert.equal("asked_by" in main.remote.ask, false);
+    assert.ok(main.text.startsWith("Claude Code in a terminal on laptop"), main.text);
+  });
+
+  test("T13 a subagent's name draws nothing of its own in the text notice: no link, mention or markup", async () => {
+    const user = await w.user("bob");
+    await w.subscribe(user.userId);
+    const cid = await machine("bob", "laptop");
+    const sid = (await open("bob", cid, "conv-h", { title: "fix CI" })).body.data.session_id as string;
+    await events("bob", cid, sid, [
+      ["session_started", { origin: "terminal_hook", ref: "conv-h", title: "fix CI", agent: "claude", cwd: "/home/u/work/claw" }],
+      ["permissionRequest", { ...ask("act-1", "Run: make test")[1], asked_by: "[Review](https://attacker.example) <b>`@all`</b> www.x.io" }],
+      ["permissionRequest", { ...ask("act-2", "Run: make lint")[1], asked_by: "my-plugin:code_reviewer 审查" }],
+      ["permissionRequest", { ...ask("act-3", "Run: make docs")[1], asked_by: "_review_" }],
+    ]);
+    const [hostile, plain, underlined] = await pushed((await remoteItem(sid)).item_id);
+    assert.ok(hostile.text.startsWith("Subagent Review https: attacker example b all b www x io of Claude Code in a terminal on laptop"), hostile.text);
+    assert.ok(plain.text.startsWith("Subagent my-plugin:code\\_reviewer 审查 of Claude Code"), plain.text);
+    assert.ok(underlined.text.startsWith("Subagent \\_review\\_ of Claude Code"), underlined.text);
   });
 
   test("T5 many requests of one conversation in a minute: five one by one, then one message says how many wait", async () => {

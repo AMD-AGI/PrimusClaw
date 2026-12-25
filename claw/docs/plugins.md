@@ -788,10 +788,16 @@ checked.
 
 - At most 8 mounts per template, no path twice, no other key.
 - `workspaceStorage`, wherever a template sets it, is `"on"`, `"off"` or
-  `"readOnly"` (anything else is refused: "must be one of ...").
+  `"readOnly"` (anything else is refused: "must be one of ..."). Set it where
+  Agent Sandbox reads the template (see the next item): beside a nested
+  `template` that it reads instead, `"off"` and `"readOnly"` have no effect.
+  Without `host_mounts` that is not refused, and the storage is mounted as the
+  nested `template` sets it (`"on"` when unset).
 - A template with `host_mounts` sets `workspaceStorage` to `"off"` or
   `"readOnly"` where Agent Sandbox reads the template: in the nested
-  `template` when that carries the `fromImage`, else at the template's top.
+  `template`, unless only the template's top carries the `fromImage`. A
+  template that names no `fromImage` inherits the run's image, in the nested
+  `template` when it has one.
   Every path a mount may name lies under a directory the workspace mounts into
   its sandboxes, read-write where it allows writes; with that mount in the
   sandbox the directory would stay writable through its parent, and a

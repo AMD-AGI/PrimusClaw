@@ -5,7 +5,9 @@ package workloadmanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +63,14 @@ const (
 	sandboxWorkloadKind = "Sandbox"
 	// privilegedWorkloadAnnotation "true" asks SaFE for a privileged sandbox container.
 	privilegedWorkloadAnnotation = "primus-safe.workload.privileged"
+	// hostPathReadWriteAnnotation lists, as a JSON array, the host paths SaFE mounts read-write.
+	hostPathReadWriteAnnotation = "primus-safe.workload.hostpath.readwrite"
+	// dockerInPodAnnotation "true" asks SaFE for a Docker endpoint in the sandbox.
+	dockerInPodAnnotation = "primus-safe.workload.docker.in.pod"
+	// dockerInPodAuthorizedAnnotation "true" marks a Workload whose owner holds the
+	// privileged verb, which the Docker daemon of Docker in Pod takes. SaFE admission
+	// checks the verb for the asserted user.
+	dockerInPodAuthorizedAnnotation = "primus-safe.workload.docker.in.pod.authorized"
 	// excludedNodesLabel and specifiedNodesLabel are the SaFE customer labels
 	// naming the nodes a Workload avoids and prefers, space-separated.
 	excludedNodesLabel  = "excluded-nodes"
@@ -207,11 +217,18 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 		}
 		return nil, fmt.Errorf("get CodeInterpreter: %w", err)
 	}
+	if err := checkTemplateVersion(ci, req); err != nil {
+		return nil, err
+	}
+	if req.DockerInPod && ci.Spec.Template != nil && ci.Spec.Template.EgressControl {
+		return nil, fmt.Errorf("%w: template %s has egress control, which Docker in Pod is not available with", e2b.ErrCreateRefused, req.TemplateID)
+	}
 	// SaFE copies the Workload name into the session-id annotation. EnvD accepts
 	// a token only when that annotation equals the E2B sandbox id.
 	name := req.SandboxID
-	// SaFE admits a privileged Workload only on the claims of an identity assertion.
-	if c.attestWorkloads || req.OwnerKey || req.Privileged {
+	// SaFE admits a privileged Workload, and one marked for the Docker daemon, only on
+	// the claims of an identity assertion.
+	if c.attestWorkloads || req.OwnerKey || req.Privileged || req.DockerDaemonAllowed {
 		gpus := effectiveGPUs(req, ci)
 		if req.Cluster != nil {
 			gpus = int(req.Cluster.TotalGPUs())
@@ -237,6 +254,9 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	if err != nil {
 		if secretName != "" {
 			_ = c.deleteSigningSecret(context.WithoutCancel(ctx), secretName)
+		}
+		if deniedByAdmission(err) {
+			return nil, fmt.Errorf("%w: workload %s: %v", e2b.ErrCreateRefused, name, err)
 		}
 		return nil, fmt.Errorf("create workload: %w", err)
 	}
@@ -264,14 +284,6 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	if waitErr != nil {
 		return nil, waitErr
 	}
-	// The Workload timeout is measured from dispatch. Set it only after Running
-	// so the E2B lifetime starts once the sandbox is up.
-	if req.Timeout > 0 {
-		waitErr = c.AlignTimeout(ctx, name, req.Timeout, time.Now())
-		if waitErr != nil {
-			return nil, waitErr
-		}
-	}
 	result := &SandboxResult{
 		SandboxName:          name,
 		Namespace:            req.Workspace,
@@ -292,10 +304,17 @@ func (c *SafeWorkloadCreator) Create(ctx context.Context, req e2b.CreateRequest)
 	return result, nil
 }
 
-// AlignTimeout stores the sandbox timeout on the Workload.
-// The sandbox timeout is a duration from now. The Workload timeout is a
-// duration from status.startTime, so the stored value is the time already
-// running plus the sandbox timeout.
+// StartTimeout stores the timeout of a create on the Workload of an adopted
+// sandbox. The Workload timeout is a duration from status.startTime, and so is
+// the timeout of a create: the stored value is the sandbox timeout.
+func (c *SafeWorkloadCreator) StartTimeout(ctx context.Context, name string, timeout time.Duration) error {
+	return c.AlignTimeout(ctx, name, timeout, time.Time{})
+}
+
+// AlignTimeout stores a sandbox timeout that counts from now on the Workload.
+// The Workload timeout is a duration from status.startTime, so the stored
+// value is the time already running plus the sandbox timeout. A zero now
+// stores the sandbox timeout.
 func (c *SafeWorkloadCreator) AlignTimeout(ctx context.Context, name string, timeout time.Duration, now time.Time) error {
 	if c == nil || c.dynamic == nil || name == "" {
 		return fmt.Errorf("safe workload client is not configured")
@@ -315,6 +334,44 @@ func (c *SafeWorkloadCreator) AlignTimeout(ctx context.Context, name string, tim
 		_, err = c.dynamic.Resource(workloadGVR).Update(ctx, obj, metav1.UpdateOptions{})
 		return err
 	})
+}
+
+// CapDeadline shortens the timeout of a started Workload so that it ends at
+// until at the latest, and returns the deadline the Workload then has. The
+// deadline is compared in the write that shortens it, so a Workload that ends
+// earlier by then keeps its timeout.
+func (c *SafeWorkloadCreator) CapDeadline(ctx context.Context, name string, until time.Time) (time.Time, error) {
+	if c == nil || c.dynamic == nil || name == "" {
+		return time.Time{}, fmt.Errorf("safe workload client is not configured")
+	}
+	deadline := time.Time{}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj, err := c.dynamic.Resource(workloadGVR).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		started := workloadStartTime(obj)
+		if started.IsZero() {
+			return fmt.Errorf("workload %s has no start time", name)
+		}
+		seconds, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout")
+		deadline = started.Add(time.Duration(seconds) * time.Second)
+		if seconds > 0 && !deadline.After(until) {
+			return nil
+		}
+		// Whole seconds from the start, rounded down so that the Workload does not outlast until.
+		seconds = max(int64(until.Sub(started)/time.Second), 1)
+		deadline = started.Add(time.Duration(seconds) * time.Second)
+		if err := unstructured.SetNestedField(obj.Object, seconds, "spec", "timeout"); err != nil {
+			return err
+		}
+		_, err = c.dynamic.Resource(workloadGVR).Update(ctx, obj, metav1.UpdateOptions{})
+		return err
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	return deadline, nil
 }
 
 // workloadTimeoutSeconds converts a sandbox timeout into a Workload timeout.
@@ -337,7 +394,12 @@ func workloadTimeoutSeconds(started, now time.Time, timeout time.Duration) int64
 }
 
 func workloadStartTime(obj *unstructured.Unstructured) time.Time {
-	raw, _, _ := unstructured.NestedString(obj.Object, "status", "startTime")
+	return workloadStatusTime(obj, "startTime")
+}
+
+// workloadStatusTime reads the time in status field of a Workload, zero when it has none.
+func workloadStatusTime(obj *unstructured.Unstructured, field string) time.Time {
+	raw, _, _ := unstructured.NestedString(obj.Object, "status", field)
 	if raw == "" {
 		return time.Time{}
 	}
@@ -374,6 +436,7 @@ func (c *SafeWorkloadCreator) Present(ctx context.Context, name string) (bool, e
 
 // Observe reports whether a sandbox Workload is running, still pending, finished, or gone.
 // A pending result carries status.queuePosition and the Workload status text.
+// Every result of a Workload that exists carries its times (see withWorkloadTimes).
 func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2b.CreateResult, string, error) {
 	if c == nil || c.dynamic == nil || !strings.HasPrefix(sandboxID, e2bSandboxPrefix) {
 		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
@@ -385,21 +448,27 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 	if err != nil {
 		return e2b.CreateResult{}, "", err
 	}
+	result, observed := c.observe(ctx, obj, sandboxID)
+	return withWorkloadTimes(result, obj), observed, nil
+}
+
+// observe is Observe for a Workload that exists, without its times.
+func (c *SafeWorkloadCreator) observe(ctx context.Context, obj *unstructured.Unstructured, sandboxID string) (e2b.CreateResult, string) {
 	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
 	if obj.GetDeletionTimestamp() != nil {
 		failure := pendingWorkloadError(fmt.Sprintf("workload %s is being deleted", sandboxID), phase, workloadFailureText(obj))
 		deleting := phase != "Failed" && phase != "Succeeded" && phase != "Stopped"
-		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj), Deleting: deleting}, e2b.WorkloadFinished, nil
+		return e2b.CreateResult{Failure: failure.Error(), Pods: workloadPods(obj), Deleting: deleting}, e2b.WorkloadFinished
 	}
 	switch phase {
 	case "Failed", "Succeeded", "Stopped":
-		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished, nil
+		return e2b.CreateResult{Failure: terminalWorkloadError(sandboxID, phase, obj).Error(), Pods: workloadPods(obj)}, e2b.WorkloadFinished
 	case "Running":
 		workspace, _, _ := unstructured.NestedString(obj.Object, "spec", "workspace")
 		cluster := obj.GetLabels()[safeClusterIDLabel]
 		if _, remote := c.remoteClusters[cluster]; remote && cluster != "" {
 			if !clusterPodsReady(obj) {
-				return pendingResult(obj, phase), e2b.WorkloadPending, nil
+				return pendingResult(obj, phase), e2b.WorkloadPending
 			}
 			return e2b.CreateResult{
 				SandboxName:    sandboxID,
@@ -410,11 +479,11 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 				PreferredNodes: workloadPreferredNodes(obj),
 				WorkloadPhase:  phase,
 				Pods:           workloadPods(obj),
-			}, e2b.WorkloadRunning, nil
+			}, e2b.WorkloadRunning
 		}
 		ip, node, ok := c.address(ctx, obj, workspace, sandboxID)
 		if !ok {
-			return pendingResult(obj, phase), e2b.WorkloadPending, nil
+			return pendingResult(obj, phase), e2b.WorkloadPending
 		}
 		return e2b.CreateResult{
 			SandboxName:    sandboxID,
@@ -426,10 +495,22 @@ func (c *SafeWorkloadCreator) Observe(ctx context.Context, sandboxID string) (e2
 			PreferredNodes: workloadPreferredNodes(obj),
 			WorkloadPhase:  phase,
 			Pods:           workloadPods(obj),
-		}, e2b.WorkloadRunning, nil
+		}, e2b.WorkloadRunning
 	default:
-		return pendingResult(obj, phase), e2b.WorkloadPending, nil
+		return pendingResult(obj, phase), e2b.WorkloadPending
 	}
+}
+
+// withWorkloadTimes is result with the times of the Workload:
+// status.startTime, the deadline (the start time plus spec.timeout, when the
+// Workload has both) and status.endTime.
+func withWorkloadTimes(result e2b.CreateResult, obj *unstructured.Unstructured) e2b.CreateResult {
+	result.StartedAt = workloadStartTime(obj)
+	result.EndedAt = workloadStatusTime(obj, "endTime")
+	if seconds, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeout"); seconds > 0 && !result.StartedAt.IsZero() {
+		result.TimeoutAt = result.StartedAt.Add(time.Duration(seconds) * time.Second)
+	}
+	return result
 }
 
 // pendingStatusLimit bounds the pending status text. It is larger than
@@ -834,6 +915,23 @@ func (c *SafeWorkloadCreator) waitRunning(ctx context.Context, name, workspace s
 
 // workloadRefusalLimit bounds the refusal text returned to the caller.
 const workloadRefusalLimit = 1024
+
+// deniedByAdmission reports whether err is an admission webhook of the cluster
+// denying the Workload with 400, 403 or 422. The same Workload is denied the
+// same way on every create. A webhook that answers with another code (429, or
+// a 5xx) is saying try again.
+func deniedByAdmission(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	switch status.Status().Code {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity:
+		message := status.Status().Message
+		return strings.Contains(message, "admission webhook") && strings.Contains(message, "denied the request")
+	}
+	return false
+}
 
 // workloadRefusal is the API server's refusal of the sandbox Pod, as the
 // sandbox controller published it (SandboxPodCreateRefusedPrefix) and SaFE
@@ -1321,6 +1419,16 @@ func workloadObjectAnnotations(req e2b.CreateRequest, ci *runtimev1alpha1.CodeIn
 	if req.Privileged {
 		annotations[privilegedWorkloadAnnotation] = "true"
 	}
+	if readWrite := readWriteMounts(req.Mounts); len(readWrite) > 0 {
+		encoded, _ := json.Marshal(readWrite)
+		annotations[hostPathReadWriteAnnotation] = string(encoded)
+	}
+	if req.DockerInPod {
+		annotations[dockerInPodAnnotation] = "true"
+		if req.DockerDaemonAllowed {
+			annotations[dockerInPodAuthorizedAnnotation] = "true"
+		}
+	}
 	// A preferred node list never leaves a sandbox pending when the nodes are
 	// full or not in the workspace.
 	if placed {
@@ -1335,16 +1443,40 @@ func workloadObjectAnnotations(req e2b.CreateRequest, ci *runtimev1alpha1.CodeIn
 	return annotations
 }
 
-// finishWorkloadObject adds the template host paths, workspace storage mode,
-// node placement, secrets, labels and annotations to spec and wraps it in a Workload.
+// finishWorkloadObject adds the template host paths, the mounts of the create,
+// workspace storage mode, node placement, secrets, labels and annotations to
+// spec and wraps it in a Workload.
 func finishWorkloadObject(name string, req e2b.CreateRequest, ci *runtimev1alpha1.CodeInterpreter, spec map[string]any) (*unstructured.Unstructured, error) {
 	paths := templateHostPaths(ci.Spec.Template)
-	if len(paths) > 0 {
-		spec["hostpath"] = paths
-	}
 	storage := ci.Spec.Template.WorkspaceStorageMode()
 	if !storage.Valid() {
 		return nil, fmt.Errorf("template %s: workspaceStorage %q is none of on, off and readOnly", req.TemplateID, storage)
+	}
+	// The mounts of a create are the only host paths of its sandbox: SaFE
+	// admits a read-write host path only with the workspace's storage off.
+	// A sandbox key has the same template rule with and without mounts.
+	if (len(req.Mounts) > 0 || req.SandboxKey) && (len(paths) > 0 || storage != runtimev1alpha1.WorkspaceStorageOff) {
+		subject := "mounts need"
+		if req.SandboxKey {
+			subject = "a sandbox key needs"
+		}
+		return nil, fmt.Errorf("template %s: %s a template with workspaceStorage off and no hostPath volumes", req.TemplateID, subject)
+	}
+	if len(req.Mounts) > 0 {
+		if m, taken := e2b.MountOverlapping(req.Mounts, grant.TemplateMountPaths(ci.Spec.Template)); m != "" {
+			return nil, fmt.Errorf("template %s: mount %s overlaps the template's mount %s", req.TemplateID, m, taken)
+		}
+		for _, m := range req.Mounts {
+			paths = append(paths, m.Path)
+		}
+	}
+	if len(paths) > 0 {
+		spec["hostpath"] = paths
+	}
+	// SaFE counts the Workload timeout from status.startTime, the first time
+	// the Workload is Running, and so does the timeout of a create.
+	if req.Timeout > 0 {
+		spec["timeout"] = workloadTimeoutSeconds(time.Time{}, time.Time{}, req.Timeout)
 	}
 	// A grant template's hostPath volumes are read-only views of the
 	// workspace's storage, which the grant service accepts only with the
@@ -1555,6 +1687,17 @@ func grantTemplate(ci *runtimev1alpha1.CodeInterpreter) bool {
 		id = ci.Annotations[grantIDLabel]
 	}
 	return id != "" && id != grant.OwnerTemplatesID
+}
+
+// readWriteMounts returns the paths of the mounts a create asks for read-write.
+func readWriteMounts(mounts []e2b.Mount) []string {
+	var out []string
+	for _, m := range mounts {
+		if m.ReadWrite {
+			out = append(out, m.Path)
+		}
+	}
+	return out
 }
 
 // templateHostPaths returns host paths SaFE mounts at the same path.

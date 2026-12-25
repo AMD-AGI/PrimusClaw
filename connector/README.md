@@ -49,7 +49,8 @@ when the machine is disconnected. Pair again (a new code) to connect it again.
 
 ## Quick start (about 5 minutes)
 
-You need Node.js 22 or newer, a coding agent that already works on this machine (Claude Code, Codex or the Cursor CLI), and the
+You need Node.js 22 or newer (on Node.js 26, 26.15.1 or newer: earlier 26.x releases have a memory-corruption flaw in `JSON.parse`,
+CVE-2026-143945; Node.js 22 and 24 are not affected), a coding agent that already works on this machine (Claude Code, Codex or the Cursor CLI), and the
 two addresses the people who run your Claw give you: the Claw API URL and the identity service URL. The addresses below are
 placeholders. The Claude and Codex adapters are fetched by `npx` the first time a session starts, so the machine needs
 access to the npm registry.
@@ -396,7 +397,9 @@ Each entry also says, for a conversation a terminal holds open, what Claude Code
 `working`, `waiting` for the person at it, or `idle`; with `waiting`, `waiting_for` in its words, such as "input needed" or
 "permission prompt", and `waiting_on`, the tool calls it has no result for as a phone card would say them, such as
 `Run: rm -rf $VICTIM/*` (several are joined by `; `), read from the end of that conversation's transcript with credentials masked,
-and absent when no call is unanswered). What a terminal is doing
+and absent when no call is unanswered). A conversation whose row does not say it waits, but whose tmux pane shows a question that no card
+waits on (a subagent's dialog, a process whose row cannot be read), is reported as waiting from the screen
+([A question left on the screen](#questions-asked-in-a-terminal-answered-from-the-chat)). What a terminal is doing
 is read from the registry rows of the processes of this machine whenever one of them has the conversation open (a row that can be
 checked: its process is there). The Claude config directory may be on a disk several machines or pods mount, and a pod that is deleted
 leaves the rows of its Claude Code processes behind, so a row of another pid domain, which cannot be checked, never says `working` or `waiting`
@@ -532,9 +535,12 @@ watch. Nothing else writes to the conversation, so its history never forks, and 
 conversation. `session_started` then says `live_terminal: true` and `input: "terminal"` instead of `read_only`, and a prompt is
 accepted and typed at once, whatever Claude Code is doing there: one submitted while a turn runs is queued by Claude Code
 itself and taken in at that turn's next step or once it ends, as one typed by the person at the terminal is (no registry status, no
-transcript reading and no footer decides when it may be typed). When the busy terminal draws the paste late, and once Claude Code
-has queued it (its `queue-operation` enqueue in the transcript), the phone is told, each at most once (`terminal_input_queued`,
-`reason` `terminal_working`; `held: "terminal"` once it is in Claude Code's queue, where only the terminal can take it back, with ↑). It waits (one notice, `terminal_input_queued`, with `reason`
+transcript reading and no footer decides when it may be typed). That holds for the turns the phone's own messages start too:
+each message is typed as soon as the one before it is recorded (submitted, or in Claude Code's queue), not when its turn ends,
+and at most 5 wait behind the first. Each gets its own `turn_end`, in the order the messages were sent; several that one turn
+took in end together when it does, the reply going with the first of them. When the busy terminal draws the paste late, and once Claude Code has queued it (its `queue-operation` enqueue in the transcript), the phone is told, each at most once (`terminal_input_queued`,
+`reason` `terminal_working`; `held: "terminal"` once it is in Claude Code's queue, where only the terminal can take it back, with ↑;
+said of the first of them only, not of one sent behind another of the phone's). It waits (one notice, `terminal_input_queued`, with `reason`
 `terminal_typing`, `terminal_dialog`, `terminal_screen` or `terminal_scrolled`) only while it could not be typed safely: the input
 box holds someone's half-typed text, a question or a menu is on the screen (an Enter there would answer it: on a permission
 question it would approve a tool call), or the pane is scrolled back. A `terminal_dialog` notice also says what the question asks
@@ -560,14 +566,25 @@ that neither appears in the transcript nor is queued there (`queue-operation` en
 unwrapped, line breaks and every run of white space as one, one Unicode form); when none matches in those 20 seconds but the
 terminal recorded a prompt after the message's Enter (and did not queue the message), that prompt is taken as the message's and its
 turn ends as any other, with `input_unconfirmed: true` on its `turn_end`. One Claude Code queued whose queue went back into the box (`popAll`, to be edited there) as
-`terminal_input_withdrawn`. A
-`cancel` presses Esc in the terminal only for a turn the phone's message started itself (submitted straight at a prompt, not
-through Claude Code's queue), which stops it there; Claude Code puts a prompt whose turn Esc stopped before any answer back into its box, and the connector
+`terminal_input_withdrawn`. A message that went into the turn of an earlier message of the phone's says `folded: true` on its
+`turn_end`: the reply is the earlier one's, and a client shows nothing for it rather than "no output". The `turn_end` of
+the message whose turn took others in, or of a message taken into a turn already running, says `whole_reply: true`: an
+answer to a message put in midway may be text written before a later tool call, so a client shows all of that turn's text,
+not only its last piece. A
+`cancel` presses Esc in the terminal, once, only for a turn of the phone's own: one its message started (submitted straight at a
+prompt), or one that took in from Claude Code's queue a message sent while such a turn ran (with nothing the person at the
+terminal queued in between). That stops the turn and ends the messages it had taken in as `cancelled`; what the agent had written
+of its answer is sent first (the connector waits up to 2 seconds for the transcript's mark of the stop). A message still in Claude
+Code's queue is not dropped: Claude Code starts it at once after the Esc, it is followed to its own `turn_end`, and a second
+`cancel` stops it. A message not submitted yet is not sent: it is refused by name (`command_rejected`, `cancelled`), except the
+first, whose `turn_end` `cancelled` says so. With no turn of the phone's own running (the person at the terminal is using it), no
+key is sent: every submitted message is followed to its own end, as the terminal still handles it, and the connector says so
+(`command_rejected`, `type` `cancel`, reason `terminal_not_interrupted`). Claude Code puts a prompt whose turn Esc stopped before any answer back into its box, and the connector
 takes it out again before the next message goes in; a message whose Enters did not submit it is taken out when it is refused. Either
-only while the box holds exactly that text and no question shows; anything else in the box is waited for. While the message is still being put in, waiting on a question, or
-held in Claude Code's queue or taken into a turn the person started, no key is sent: the phone stops following it (the question
-stays the person's to answer; a message Claude Code already queued is still Claude Code's to run, and text already in the box stays
-there). A mode change is refused (`terminal_session`): the terminal keeps
+only while the box holds exactly that text and no question shows; anything else in the box is waited for. After a restart of
+the connector every message typed and not ended yet ends by name (`connector_restarted`), none typed again; the terminal may
+still be running those it has, so look at it before sending one again. Every end after the first says `folded: true`, so a chat
+says this once. A mode change is refused (`terminal_session`): the terminal keeps
 its own mode.
 
 **The terminal's own permission mode applies to what is typed.** The terminal's owner chose that mode, and a message from the phone
@@ -632,24 +649,44 @@ claw-connector hooks uninstall --approvals    # "hooks install --approvals" puts
 The card names the tool that asked and the machine, as in "Claude Code in a terminal on dev-pod (fix CI, work/claw) is waiting
 for you" (or Codex, or Cursor, for their hooks below).
 
-This adds a `PermissionRequest` hook, plus `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `StopFailure`,
-`SubagentStop` (all run in the background) and `SessionEnd`, to the Claude config directory's user-level `settings.json`, merged the same way as the session
+This adds a `PermissionRequest` hook, plus `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `UserPromptSubmit`,
+`Stop`, `StopFailure`, `SubagentStop` (all run in the background) and `SessionEnd`, to the Claude config directory's user-level `settings.json`, merged the same way as the session
 hooks above (marked `--managed-by claw-connector`, nothing else in the file is touched). They run `approval-hook.js` from this
 installation, which talks to the running connector over a socket in its state directory (`approvals.sock`, 0600, in a
 directory only you can enter).
 
-- **The terminal keeps asking.** Claude Code shows its own dialog while the hook waits (measured on 2.1.322). The first answer,
+- **The terminal keeps asking.** For the main conversation's request Claude Code shows its own dialog while the hook waits
+  (measured on 2.1.322 and 2.1.354; a workflow agent's request is the same, an Agent tool subagent's differs, see **Subagents**). The first answer,
   in the terminal or in the chat, decides; the other is withdrawn. The card says it was answered in the terminal only when
-  the connector saw the call's own result (or Claude Code stopping the hook); when the agent's turn merely went on (a new prompt,
-  the turn's end) or the conversation ended, it says the request is no longer waiting. A
+  the connector saw the call run (its own result). When the call failed (it may have been allowed and then failed, or never asked about:
+  the event does not say), the hook went away (Claude Code stops it when the person interrupts the turn and when its time is up, Codex's
+  gives the question back to the terminal when someone types), the agent's turn merely went on (a new prompt, the turn's end), the
+  time ran out or the conversation ended, it says the request is no longer waiting. The hook may wait a minute longer than the card
+  does, so the connector's own timer ends the card (a hook that Claude Code stops when its time is up answers nothing, and the dialog
+  stays on the screen); one that goes away at the end of the card's time all the same, by an older entry in `settings.json` that the
+  connector has not rewritten yet, is a time-out as well. A
   connector that is not running, not connected, paused, or a question no card can carry (a multi-select question, more than
   four answers) leaves the question to the terminal at once.
-- **Subagents.** A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
-  subagent in its hooks (`agent_id`), and a subagent running in the background keeps its dialog on screen across the main
-  conversation's turns. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
+- **Subagents.** In bypass mode a subagent's request is refused at once and goes nowhere else (see **Subagents in bypass mode**);
+  what follows is for the other modes. A request a subagent (the Task tool, a background agent) raises is the subagent's: Claude Code names the
+  subagent in its hooks (`agent_id`), the card's notice names its type, and a subagent running in the background keeps its dialog
+  on screen across the main conversation's turns. For a workflow's agent Claude Code draws that dialog while the approval hook waits, as
+  for the main conversation (measured on 2.1.354 and 2.1.355), so its request is handled the same way: every option on the card,
+  and the card's answer goes to the hook. For a subagent the Agent tool started (foreground or background) it draws the dialog only
+  once the hook has exited. The connector knows one by its record, `subagents/agent-<id>.meta.json` beside the conversation's
+  transcript; one it cannot tell is treated as a workflow's. So an Agent tool subagent's `Bash` request from a terminal that is a
+  tmux pane, with `terminal_answer` on, whose dialog that pane can show whole (tall enough for the command, wide enough for the
+  title on one row), is *released*: the card goes out with *Yes* and *No* only (a key cannot give a session rule or "No, and
+  stop"), and the hook is let go at once, so the question is in both places. The first answer counts; an answer on the card is one
+  key pressed on the dialog (below). Elsewhere (no tmux pane, `terminal_answer = false`, another tool, a pane too small for that
+  dialog, or another subagent's request for the same command still open on that pane, since a key could not tell the two dialogs
+  apart) the hook waits, the card keeps all its options and says the terminal asks only once it is answered or its time is up, and
+  the audit log says why (`approval_held`). A held request is not released later. So a new prompt (a message from another session, a scheduled task, a background agent reporting back)
   or the end of the main conversation's turn withdraws only the main conversation's own cards, never a subagent's. A
-  subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, by the end of the conversation, or
-  after the hour. A connector that installed the approval hooks earlier adds the `SubagentStop` hook itself on its next start.
+  subagent's card is withdrawn by that call's own result, by the subagent's `SubagentStop`, when the conversation stops the subagent
+  (`TaskStop`, after which Claude Code runs no `SubagentStop`), by the end of the conversation, when Claude Code denies the call
+  itself (see **Bypass mode**), or after the hour. A connector that installed the approval hooks earlier adds the hooks it lacks
+  (`SubagentStop`, `PostToolBatch`) itself on its next start.
 - **What a card offers.** A command, an edit or another tool: *Yes*, *No*, *No, and stop*, and, when Claude Code suggests an
   allow rule for it, *Always allow this session: <rule>* (never written to a settings file; a rule too long to name is not offered).
   A plan: *Approve (ask before each edit)*, which also sets the session back to the mode that asks, or *Keep planning*. A
@@ -657,29 +694,92 @@ directory only you can enter).
   asking (auto, accept edits, bypass).
 - **Bypass mode.** `claude --dangerously-skip-permissions` (or shift+tab into `bypassPermissions`) asks about nothing except the few
   prompts that stay and block the session until someone answers: a safety check (an `rm -rf` on a variable that may be empty, for
-  one) and a multiple-choice question. Those are carded like any other (measured on 2.1.332: Claude Code raises
+  one) and a multiple-choice question. Those of the main conversation, and any question, are carded like any other (measured on 2.1.332: Claude Code raises
   `PermissionRequest` for both, with `permission_mode: "bypassPermissions"`, and honours the hook's yes, no or chosen answer), so a
   session nobody watches that stopped at one is not left waiting for a terminal nobody looks at. Claude Code blocks a safety-check
-  dialog itself after about two minutes ("to avoid holding up an unattended session"), so that card is worth answering at once;
-  it is withdrawn when the turn ends. Codex's bypass mode (approval policy `never`) is still left alone.
+  dialog itself after about two minutes ("to avoid holding up an unattended session"; measured on 2.1.354 and 2.1.355 for the
+  agents of a workflow, seen for a main conversation, not for a background agent), so that card is worth answering at once; when Claude Code does so, the card
+  is withdrawn as no longer waiting (the call's result in the agent's transcript, or the `PostToolBatch` hook, carries the denial). Codex's bypass mode (approval policy `never`) is still left alone.
+- **Subagents in bypass mode.** When the request is a subagent's (its hook carries an `agent_id`: an agent the Agent tool
+  started, or a workflow's) and the session is in `bypassPermissions`, the hook answers it itself with a refusal, at once:
+  no card, nothing sent to your chat, no dialog left in the terminal. A subagent has nobody to ask, and a dialog of an agent
+  the Agent tool started waits until somebody answers it. The agent is told that none of the call ran and that the step that
+  needs a person stays undone and is reported, so that a person can decide it. It may send again the other parts of the
+  call, each as a call of its own (each is checked again), a script file the call was only writing, with the `Write` tool,
+  and a removal of nothing but what it created itself in this task, in a call of its own with every path written out in full
+  (no variables, command substitutions or wildcards, no `bash -c`). It is told never to do what was refused in another way.
+  This is an instruction to the agent, not a lock: in bypass mode Claude Code runs a removal whose paths are written out
+  without asking anybody. (Measured on 2.1.355 for both kinds of agent: each got the refusal at once and went on; the dialog
+  can flash on the screen for the moment the hook takes to start.) A question to a person (`AskUserQuestion`, leaving plan
+  mode) is not refused; every other request is, also one an `ask` rule of your own raises. A running connector records each
+  refusal in `audit.jsonl` as `approval_refused_subagent` (conversation, tool and agent, not the command), so they can be
+  counted; without one the refusal is the same. The approval hooks do this, so it stops with them (`hooks uninstall
+  --approvals`, or `CLAW_APPROVAL_HOOKS=off`); `/approvals off` in the chat does not change it.
+- **A call that is over.** `PostToolBatch` comes only when every call of its batch is over, so while a Claude Code request
+  is pending, or was allowed on its card and has no result yet, the connector also reads what was appended to the asking
+  agent's transcript, at most every 10 seconds (read only; a file under the config directory's `projects`). Once the call's
+  result is there the card is withdrawn (answered in the terminal when the call ran; no longer waiting otherwise, also when
+  Claude Code denied it itself), and an *allow* that Claude Code had already denied, or that you had already refused at the
+  terminal when you tapped it, is said not to have taken effect (the record is also read the moment a card is allowed). A
+  refusal at the terminal is told by the `toolDenialKind` Claude Code writes beside the result (measured on 2.1.351, 2.1.354
+  and 2.1.355); with a version that does not write it, nothing is said. The same command asked twice is told apart by the
+  order asked. A transcript that is missing or cannot be read changes nothing.
+- **An answer given at the terminal.** While a `Bash` request with a known tmux pane is pending, the pane is read every 2
+  seconds (several times a second for the first ten after a card goes out or ends, until its dialog is seen). Once its dialog has
+  been seen and the pane then shows the empty input box with no dialog, the card is withdrawn as no longer
+  waiting, without waiting for the call to finish. So it is when its dialog was one of a queue and the next place of that queue
+  shows another request's (`1 of 2`, then another at `2 of 2`); when Claude Code shows no such count, or the count was not read
+  while its dialog was up, the card stays until the call's own events. A released request whose dialog was never seen, only
+  another's while it waited (its subagent was stopped by a key before its turn came), is withdrawn once the empty input box has shown
+  for 8 seconds.
+  A screen that cannot be read, another view or any other
+  dialog changes nothing; nor does a box that holds text, since what is typed there can open a menu over a dialog that still waits,
+  nor a `!` command that runs in the foreground, since Claude Code keeps its dialogs back until it is done.
+  A dialog too tall for its pane is not recognised, so its card ends only with the call's own events.
 - **The prompt still on the terminal's screen.** Claude Code takes the hook's decision and closes its own dialog. When a card is answered
-  on the phone and the dialog is still on the screen a moment later (a subagent's prompt, a hard prompt bypass mode keeps), and the
+  on the phone and the dialog is still on the screen a moment later (a hard prompt bypass mode keeps, for one), and the
   terminal is a tmux pane, the connector presses the one key of the option you chose, then reads the screen again to see that the prompt
-  went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure). It
+  went, and the chat says what it did beside the card (`terminal_prompt`: pressed and gone, pressed and still there, or unsure; or that
+  the answer did not take effect, when Claude Code denied the request by itself before the key was in). It
   does so only for a `Bash` command, only for *Yes* (once, also when you chose *Always allow this session*) or *No*, only in a pane that
   tmux proves runs the process that asked (found through the hook's own process, not the session registry), and only when the screen
-  shows the permission prompt for exactly that request: its title (a subagent's names its agent), the whole command and nothing else of
-  its own, the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number.
+  shows the permission prompt for exactly that request: its title (a subagent's names its agent, by its type or by the name it was given), its description, the whole command and
+  nothing else of its own (what stands under the command, between it and the question, is Claude Code's reason for asking), the same on two reads a moment apart, with an option whose words are exactly `Yes`, or start with `No`, pressed by its number
+  (an option a narrow pane wraps onto a second row is read whole).
+  A released request (an Agent tool subagent's, above) has no hook to take the answer, so the key is the only way it is applied, and it waits
+  for its turn: while its dialog is queued behind another's or another view is open, while the input box holds unsent text,
+  a `!` command or a draft too long to show whole (Claude Code then draws the dialog above the box, where a digit goes into the
+  box), while words are being added to an answer on the dialog (Tab to amend), while the highlight is on *don't ask again for: ...*
+  (its rule is a text field that would take the digit), while the pane is in tmux copy mode (the mouse
+  wheel is enough; it takes the key, so tmux checks the mode again in the command that sends it), or while the screen cannot be matched (a window made small), the pane is looked at again,
+  about every 2 seconds and every 5 after half a minute, until the dialog can be answered, the request ends or the hour is up.
+  Only a dialog that cannot be told from another request's ends the wait before that (and nothing is said of a subagent's answer
+  that its hook took when the dialog left on the screen reads the same as another open request's: it is that one's). The chat says
+  once, after 10 seconds, that the answer waits and why, and says so if it was never pressed: the hour ran out, or, after it said
+  that the answer waits, the request ended or its dialog went (Esc, or an answer in the terminal) while the session stayed open. A newer request in the pane
+  does not hold it back when the two dialogs can be told apart by command and agent. A connector that restarts meanwhile loses the
+  waiting answer (it says so when stopped in order); a card still unanswered then is withdrawn by the next run.
   Competing requests are counted by the pane the key would go to, not by conversation (after `/clear` or `/resume` a different session
   shows its prompts in the same pane): a newer ask that may run in that pane, another conversation being the last to have asked there,
   or an identical command pending, opening, just answered, or dropped (timed out, hook gone, session closed, or answered here with its
   prompt left on the screen) with no sign yet that its prompt is gone (its call's result, its agent's stop or next prompt, the session's end, or a read of the pane with no dialog on it) for
   any conversation that may be in it, presses nothing. Known limit: what the connector remembers of dropped requests lives in its memory, so
   a connector restart forgets it, and a prompt left on a screen across a restart is not counted as a competitor afterwards.
-  Any doubt presses nothing and says so (answer it at the terminal); a prompt that went by itself is not mentioned. Every key pressed is
+  Any doubt presses nothing and says so (answer it at the terminal; for a released request, once it is clear it cannot be
+  pressed, as above); a prompt that went by itself is not mentioned. Every key pressed is
   in the audit log (`terminal_answer_send` before it, `terminal_answer` after, with the request, the answer and the result, never the
-  command). It types nothing else, ever. On by default; `terminal_answer = false` at the top of `agents.toml` turns it off, and so does
+  command; `terminal_answer_not_sent` when tmux held the key back). It types nothing else, ever. On by default; `terminal_answer = false` at the top of `agents.toml` turns it off, and so does
   `terminal_input = false` on the agent that reads that Claude config directory.
+- **A question left on the screen.** When a card ends and Claude Code's own dialog is still on the terminal's screen (the hour is up, the
+  agent's turn went on, the hook was stopped, also a dialog drawn above an input box that holds text), nothing in the chat says that the terminal still waits for you, and Claude Code does
+  not say it either for a subagent's dialog or for a process whose registry row cannot be read. For a conversation open in a tmux pane
+  (the same condition as typing into it, so `terminal_input = false` turns this off too) the connector reads the pane every few seconds
+  (`tmux capture-pane`, read only, never a key; at most eight panes in one pass, the ones read longest ago first) and, once a question
+  has stood on the screen for 10 seconds with no card of that conversation waiting on the phone (nor the end of one still on its way to
+  Claw: until Claw has it, it counts the card as unanswered and would skip the wait for good), reports the conversation as waiting (`activity: "waiting"`, `waiting_for` "permission prompt" or
+  "input needed", and as `waiting_on` the question in one line with credentials masked and paths cut to their last part, as when a
+  message is queued behind it), until the question is gone. Claw then tells you once, after a minute, that the terminal waits for you.
+  A registry row that already says it waits is Claude Code's own word, and its pane is not read.
 - **Nothing is approved unseen.** A card carries the request whole (credentials masked). One too long for that (over 12 KB
   as JSON) is shown cut and offers only the options that turn it down; it is approved at the terminal.
 - **Which conversations.** Only sessions with a person at the terminal. The folder must be inside the roots of the agent that

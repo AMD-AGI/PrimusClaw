@@ -197,6 +197,19 @@ export interface SyncWorkspaceResult {
    * Absent otherwise.
    */
   withheld?: number;
+  /**
+   * True when the sync stopped because its session was deleted, before it began
+   * or after a round of uploads failed: there is nothing to keep and nothing went
+   * wrong, so it is neither `exhausted` nor a failure to tell the user about.
+   * `empty` is true beside it, for a caller that does not read this field and
+   * already takes an empty result to mean no snapshot was left; absent otherwise.
+   */
+  sessionDeleted?: true;
+}
+
+/** What a sync reports when its session was deleted: the one shape the entry check and the upload loop share. */
+function sessionDeletedResult(): SyncWorkspaceResult {
+  return { uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true, sessionDeleted: true };
 }
 
 /**
@@ -704,7 +717,9 @@ async function logUploadManifestToHandsLog(
  * `sandboxStatus` `workspace_sync_failed` event. Returns a structured result on
  * a happy path (including partial / exhausted / empty cases) so the caller can
  * decide whether to surface a `workspace_sync_partial` / `workspace_sync_empty`
- * event to the user.
+ * event to the user. A session deleted before the sync begins, or while its
+ * uploads are failing, ends it at once with `sessionDeleted` set, which is not a
+ * failure and says nothing to the user.
  */
 export async function syncWorkspaceToS3(
   hands: HandsClient,
@@ -715,11 +730,12 @@ export async function syncWorkspaceToS3(
   // A run being torn down still has a final flush on its way, and the delete
   // that stopped it has already listed the prefix. Landing now would re-create
   // objects belonging to a session that no longer exists, which nothing
-  // downstream would ever notice. Reported as empty because that is what it is
-  // from the caller's side: a tear-down in progress, nothing to keep.
+  // downstream would ever notice. Reported as empty, and as deleted, because
+  // that is what it is from the caller's side: a tear-down in progress, nothing
+  // to keep.
   if (isSessionDeletedLocally(sessionId)) {
     logger.info({ sessionId }, "s3.sync_skipped_session_deleted");
-    return { uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true };
+    return sessionDeletedResult();
   }
 
   const s3Prefix = options?.s3PrefixOverride
@@ -914,6 +930,19 @@ export async function syncWorkspaceToS3(
     uploaded += result.ok.length;
     lastFailures = result.failed;
     if (result.failed.length === 0) return finishSynced(round);
+    // A delete marks the session and, a moment later, destroys its sandbox. A sync
+    // that began before the mark is mid-upload: its round fails because the sandbox
+    // is gone, and every later round would fail the same way and end in
+    // `s3.sync.exhausted`, at error level, for a session whose files nobody wants.
+    // The entry check cannot see a delete that comes after it, so the mark is asked
+    // again here, after a failed round.
+    if (isSessionDeletedLocally(sessionId)) {
+      logger.info(
+        { sessionId, round, uploaded, failed: result.failed.length, s3Prefix },
+        "s3.sync_stopped_session_deleted",
+      );
+      return sessionDeletedResult();
+    }
     logger.warn(
       { sessionId, round, ok: result.ok.length, failed: result.failed.length, sample: result.failed.slice(0, 3) },
       "s3.sync.round_failed",

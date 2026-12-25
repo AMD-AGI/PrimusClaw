@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"sort"
@@ -18,6 +19,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
@@ -26,8 +28,7 @@ import (
 )
 
 const (
-	defaultTimeoutSec  int64 = 300
-	defaultPendingWait       = 15 * time.Minute
+	defaultPendingWait = 15 * time.Minute
 	// maxPendingTimeoutSec is the largest caller pending wait, one day.
 	maxPendingTimeoutSec int64 = 24 * 60 * 60
 	defaultListLimit           = 100
@@ -68,10 +69,21 @@ const avoidNodesMetadata = metadataPrefix + "avoid-nodes"
 const pendingTimeoutMetadata = metadataPrefix + "pending-timeout"
 
 // workspaceMetadata selects the SaFE workspace of an identity-key sandbox.
-const workspaceMetadata = metadataPrefix + "workspace"
+const workspaceMetadata = grant.WorkspaceMetadataKey
 
 // privilegedMetadata "true" requests a privileged sandbox for an identity-key create.
 const privilegedMetadata = metadataPrefix + "privileged"
+
+// dockerInPodMetadata "true" requests a Docker endpoint in the sandbox.
+const dockerInPodMetadata = metadataPrefix + "docker-in-pod"
+
+// imageMetadata is the image that replaces the template image. It has the
+// effect of the body field image.
+const imageMetadata = metadataPrefix + "image"
+
+// resourcesMetadata lists the resources that replace the template's, as
+// name=value entries separated by commas. It has the effect of the body field resources.
+const resourcesMetadata = metadataPrefix + "resources"
 
 // ownerUserMetadata is the owner user id shown to a system-admin listing.
 const ownerUserMetadata = metadataPrefix + "owner-user-id"
@@ -96,8 +108,8 @@ const asyncMetadata = grant.AsyncMetadataKey
 
 // Workload priority range SaFE admits, and the priority of a template that sets none.
 const (
-	minWorkloadPriority     int64 = 0
-	maxWorkloadPriority     int64 = 2
+	minWorkloadPriority           = grant.MinWorkloadPriority
+	maxWorkloadPriority           = grant.MaxWorkloadPriority
 	defaultWorkloadPriority int64 = 1
 )
 
@@ -308,6 +320,60 @@ func (o overrideValues) resources() *runtimev1alpha1.SandboxResources {
 	return &runtimev1alpha1.SandboxResources{CPU: o.cpu, Memory: o.memory, EphemeralStorage: o.ephemeralStorage}
 }
 
+// resourceNames are the names of a resourcesMetadata entry, each with its
+// field of CreateResources.
+var resourceNames = []struct {
+	name  string
+	field func(*CreateResources) *string
+}{
+	{"cpu", func(r *CreateResources) *string { return &r.CPU }},
+	{"memory", func(r *CreateResources) *string { return &r.Memory }},
+	{"gpu", func(r *CreateResources) *string { return &r.GPU }},
+	{"ephemeralStorage", func(r *CreateResources) *string { return &r.EphemeralStorage }},
+	{"ephemeralStorageLimit", func(r *CreateResources) *string { return &r.EphemeralStorageLimit }},
+}
+
+// createOverrides returns the image and resources a create asks for, from the
+// body fields image and resources or the imageMetadata and resourcesMetadata
+// keys. Empty resources count as absent. It answers 400 invalid_sandbox when
+// one of the two is set in both forms, and when an entry of resourcesMetadata
+// is not name=value, has an empty value, or has a name that is unknown or repeated.
+func createOverrides(body CreateBody) (string, *CreateResources, error) {
+	image, resources := body.Image, body.Resources
+	if resources != nil && *resources == (CreateResources{}) {
+		resources = nil
+	}
+	if raw := body.Metadata[imageMetadata]; raw != "" {
+		if image != "" {
+			return "", nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "set image in the body or in metadata "+imageMetadata+", not both")
+		}
+		image = raw
+	}
+	raw := body.Metadata[resourcesMetadata]
+	if raw == "" {
+		return image, resources, nil
+	}
+	if resources != nil {
+		return "", nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "set resources in the body or in metadata "+resourcesMetadata+", not both")
+	}
+	resources = &CreateResources{}
+	for _, entry := range strings.Split(raw, ",") {
+		name, value, _ := strings.Cut(strings.TrimSpace(entry), "=")
+		var dst *string
+		for _, known := range resourceNames {
+			if known.name == name {
+				dst = known.field(resources)
+			}
+		}
+		if dst == nil || value == "" || *dst != "" {
+			return "", nil, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources entry "+strconv.Quote(entry)+
+				" in metadata "+resourcesMetadata+" must be name=value, with each of cpu, memory, gpu, ephemeralStorage and ephemeralStorageLimit at most once")
+		}
+		*dst = value
+	}
+	return image, resources, nil
+}
+
 // checkOverrides validates the image and resources of a create against the
 // template overrides. A malformed value is 400 invalid_sandbox; an override
 // the template does not allow is 403 override_not_allowed.
@@ -384,8 +450,9 @@ func checkOverrides(tpl resolvedTemplate, body CreateBody) (overrideValues, erro
 	}
 	if res.GPU != "" {
 		parsed, err := strconv.ParseInt(res.GPU, 10, 32)
-		if err != nil || parsed < 0 {
-			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox", "resources gpu must be a whole number")
+		if err != nil || parsed < 0 || parsed > grant.MaxClusterPodGPUs {
+			return out, grant.Op(http.StatusBadRequest, "invalid_sandbox",
+				"resources gpu must be a whole number from 0 to "+strconv.Itoa(grant.MaxClusterPodGPUs))
 		}
 		n := int(parsed)
 		if limits == nil || !containsGPUCount(limits.GPUCounts, n) {
@@ -399,7 +466,13 @@ func checkOverrides(tpl resolvedTemplate, body CreateBody) (overrideValues, erro
 // registryAllowed reports whether image is one of registries or lies under one.
 // An entry that is a registry host admits only images followed by '/'; an entry
 // that names a repository path also admits its tags and digests (':' or '@').
+// An image with a ".." path segment lies under no entry.
 func registryAllowed(image string, registries []string) bool {
+	for _, segment := range strings.Split(image, "/") {
+		if segment == ".." {
+			return false
+		}
+	}
 	for _, reg := range registries {
 		reg = strings.TrimSuffix(strings.TrimSpace(reg), "/")
 		if reg == "" {
@@ -423,6 +496,46 @@ func registryAllowed(image string, registries []string) bool {
 	return false
 }
 
+// canonicalResources returns res with every quantity and the GPU count in a
+// form that depends on its value alone: "4000m" and "4e0" read "4",
+// "1073741824" reads "1Gi" and "+1" reads "1". A value that does not parse is
+// kept as it is.
+func canonicalResources(res *CreateResources) *CreateResources {
+	if res == nil {
+		return nil
+	}
+	out := *res
+	for _, value := range []*string{&out.CPU, &out.Memory, &out.EphemeralStorage, &out.EphemeralStorageLimit} {
+		if q, err := resource.ParseQuantity(*value); err == nil {
+			*value = canonicalQuantity(q)
+		}
+	}
+	if n, err := strconv.ParseInt(out.GPU, 10, 32); err == nil {
+		out.GPU = strconv.FormatInt(n, 10)
+	}
+	return &out
+}
+
+// canonicalQuantity writes q in the form its value alone decides: with a
+// binary suffix when the value is a whole multiple of 1024 that fits in an
+// int64 ("16Gi"), with a decimal exponent when the value is past the largest
+// decimal suffix ("1e30"), and with a decimal suffix otherwise ("4", "500m",
+// "1G").
+func canonicalQuantity(q resource.Quantity) string {
+	q.Format = resource.DecimalSI
+	mantissa, exponent := q.AsCanonicalBytes(nil)
+	if exponent > 18 {
+		q.Format = resource.DecimalExponent
+	} else if value, err := strconv.ParseInt(string(mantissa), 10, 64); err == nil && value != 0 && exponent >= 0 {
+		whole := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exponent)), nil)
+		if whole.Mul(whole, big.NewInt(value)).IsInt64() && whole.Int64()%1024 == 0 {
+			q.Format = resource.BinarySI
+		}
+	}
+	number, suffix := q.CanonicalizeBytes(nil)
+	return string(number) + string(suffix)
+}
+
 // containsGPUCount reports whether n is one of counts.
 func containsGPUCount(counts []int32, n int) bool {
 	for _, c := range counts {
@@ -441,6 +554,10 @@ var callerMetadataKeys = map[string]struct{}{
 	"priority":        {},
 	"workspace":       {},
 	"privileged":      {},
+	"mounts":          {},
+	"docker-in-pod":   {},
+	"image":           {},
+	"resources":       {},
 }
 
 // reservedMetadataKeys are assigned by the platform under agent-sandbox.io/.
@@ -453,6 +570,7 @@ var reservedMetadataKeys = map[string]struct{}{
 	"owner-user-id":      {},
 	"cluster-kind":       {},
 	"ssh-key-sealed":     {},
+	"egress-policy":      {},
 }
 
 // checkCallerMetadata refuses md with 403 metadata_reserved when it sets a
@@ -488,6 +606,18 @@ type resolvedTemplate struct {
 	Workspace string
 	// User marks a user template from the template API rather than the grant list.
 	User bool
+	// UID and Generation are those of the user template that was read, and of
+	// any other template whose size checkSize read.
+	UID        types.UID
+	Generation int64
+	// StorageOff marks a user template that sets workspaceStorage off.
+	StorageOff bool
+	// HostPaths marks a user template with a hostPath volume.
+	HostPaths bool
+	// EgressControl marks a user template that sets egressControl.
+	EgressControl bool
+	// MountPaths are the paths a user template mounts into the sandbox.
+	MountPaths []string
 	// Overrides is what a create may replace; nil allows nothing.
 	Overrides *grant.TemplateOverrides
 	// Cluster is the multi-pod layout of a cluster template; nil for one pod.
@@ -789,13 +919,28 @@ func metadataMatch(md, want map[string]string) bool {
 
 // requestDigest is a digest of the create inputs a replay must repeat: the
 // image, resources and topology, the workload labels, node labels, priority
-// and async mode, privileged, and the env names. Empty resources and topology
-// count as absent.
+// and async mode, privileged, Docker in Pod, the mounts, and the env names. Empty resources
+// and topology count as absent. The image, resources and mounts count the same
+// in the body and in metadata, and resources that are the same quantity count
+// the same however they are written.
 func requestDigest(body CreateBody, extras workloadExtras) string {
-	resources, topology := body.Resources, body.Topology
-	if resources != nil && *resources == (CreateResources{}) {
-		resources = nil
+	return digestRequest(body, extras, true)
+}
+
+// writtenRequestDigest is requestDigest with the resources as the create
+// wrote them, the digest an earlier control plane recorded.
+func writtenRequestDigest(body CreateBody, extras workloadExtras) string {
+	return digestRequest(body, extras, false)
+}
+
+// digestRequest is the digest of requestDigest, with the resources in
+// canonical form when canonical is set and as written otherwise.
+func digestRequest(body CreateBody, extras workloadExtras, canonical bool) string {
+	image, resources, _ := createOverrides(body)
+	if canonical {
+		resources = canonicalResources(resources)
 	}
+	topology := body.Topology
 	if topology != nil && len(topology.Roles) == 0 && len(topology.Options) == 0 && len(topology.Env) == 0 {
 		topology = nil
 	}
@@ -804,6 +949,7 @@ func requestDigest(body CreateBody, extras workloadExtras) string {
 		envNames = append(envNames, name)
 	}
 	sort.Strings(envNames)
+	mounts, _ := createMounts(body)
 	raw, _ := json.Marshal(struct {
 		Image      string            `json:"image,omitempty"`
 		Resources  *CreateResources  `json:"resources,omitempty"`
@@ -814,7 +960,11 @@ func requestDigest(body CreateBody, extras workloadExtras) string {
 		Async      bool              `json:"async,omitempty"`
 		Privileged bool              `json:"privileged,omitempty"`
 		EnvNames   []string          `json:"envNames,omitempty"`
-	}{body.Image, resources, topology, extras.labels, extras.nodeLabels, extras.priority, extras.async, body.wantsPrivileged(), envNames})
+		// After the fields above, so a create without them keeps the digest it had.
+		DockerInPod bool    `json:"dockerInPod,omitempty"`
+		Mounts      []Mount `json:"mounts,omitempty"`
+	}{image, resources, topology, extras.labels, extras.nodeLabels, extras.priority, extras.async, body.wantsPrivileged(), envNames,
+		body.wantsDockerInPod(), mounts})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }

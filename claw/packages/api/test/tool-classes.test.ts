@@ -57,6 +57,13 @@ const SAFE_HAND_LIST = [
   "workload_update", "workspace_create", "workspace_delete", "workspace_manage_nodes", "workspace_scale", "workspace_update",
 ];
 
+/** The writes SaFE added with its addon, fault, secret, user and member tools, which that list does not know. */
+const SAFE_LATER_WRITES = [
+  "addon_create", "addon_delete", "addon_update", "fault_delete", "fault_stop", "node_batch_delete", "node_retry",
+  "secret_create", "secret_delete", "secret_update", "user_settings_update", "user_update", "workspace_batch_member_policies",
+  "workspace_set_important_user", "workspace_set_member_policy", "workspace_set_tiers", "workspace_update_teams",
+];
+
 describe("MCP tool classes", () => {
   test("TC1 every catalogued tool has exactly one class", () => {
     assert.deepEqual(catalogProblems(), []);
@@ -90,33 +97,37 @@ describe("MCP tool classes", () => {
     // each server's tools/list as the live servers answered it: written out here, not computed from the catalog,
     // so a tool the catalog dropped would show.
     const before: Record<string, string[]> = {
-      autopilot: ["get_allocation_marker", "get_audit", "get_events", "get_gpupools", "get_host_exclusions", "get_metrics", "get_pods", "get_status",
+      autopilot: ["get_allocation_marker", "get_audit", "get_events", "get_gpupools", "get_host_exclusions", "get_metrics", "get_nodeclasses", "get_pods", "get_status",
         "get_submit_account_exclusions", "get_whoami"],
       // And a failure's diagnosis, which the router reads itself (logs bounded and masked by Brain, `ROUTER_LOG_READS`):
       // cluster_logs, flavor_avail, node_pod_logs, node_reboot_logs and the workload_events/logs/pod_containers/pod_logs reads.
-      safe: ["cluster_get", "cluster_list", "cluster_logs", "flavor_avail", "flavor_get", "flavor_list", "node_get", "node_list", "node_pod_logs",
-        "node_reboot_logs", "node_status", "opsjob_get", "opsjob_list", "user_self", "workload_events", "workload_get", "workload_list",
-        "workload_logs", "workload_pod_containers", "workload_pod_logs", "workspace_get", "workspace_list"],
+      // Also of SaFE: its addon, fault, storage-node, access-catalog and own-limit reads.
+      safe: ["addon_list", "cluster_get", "cluster_list", "cluster_logs", "cluster_storage_nodes", "fault_list", "flavor_avail", "flavor_get", "flavor_list", "node_get", "node_list", "node_pod_logs",
+        "node_reboot_logs", "node_status", "opsjob_get", "opsjob_list", "user_self", "user_settings_get", "user_workspaces", "workload_arc_logs", "workload_events", "workload_get", "workload_list",
+        "workload_log_context", "workload_logs", "workload_pending_reason", "workload_pod_containers", "workload_pod_logs", "workload_service", "workspace_catalog", "workspace_effective_policy", "workspace_get",
+        "workspace_list"],
       dispatron: ["get_alerts", "get_changes", "get_configs", "get_configs_config_id", "get_events", "get_facade_defaults", "get_findings", "get_follow_history",
         "get_follow_policy_plan_id", "get_follow_status", "get_ka_runs_run_artifacts_name", "get_me", "get_people", "get_plans", "get_plans_plan_id",
         "get_plans_plan_id_commits", "get_plans_plan_id_day0", "get_plans_plan_id_latest", "get_plans_plan_id_stats", "get_plans_plan_id_trend",
         "get_problems_problem_id", "get_releases", "get_runs", "get_runs_task_id", "get_runs_task_id_health", "get_runs_task_id_issue",
         "get_source_commits_sha", "get_source_versions", "get_sources"],
-      pulse: ["cost_overview", "leaderboard_history", "leaderboard_list", "leaderboard_show", "leaderboard_summary", "leaderboard_top", "upstream_issue",
-        "upstream_issues", "upstream_pr", "upstream_prs"],
+      // `today_summary` and `running_sessions` too: Pulse answers the spend in them to its administrators only.
+      pulse: ["cost_overview", "leaderboard_history", "leaderboard_list", "leaderboard_show", "leaderboard_summary", "leaderboard_top",
+        "running_sessions", "today_summary", "token_usage", "top_model_ci", "upstream_issue", "upstream_issues", "upstream_pr", "upstream_prs"],
       // And the board's notifications and milestones.
       "agent-board": ["get_me", "get_repository_tree", "get_user_orgs", "issue_read", "label_read", "list_issues", "list_my_repos", "list_org_repos",
         "milestone_read", "notification_read"],
     };
     assert.deepEqual(ROUTER_READ_TOOLS, before, "the router is offered exactly what it was offered before, server by server");
     // Kept back, each for a reason the catalog states.
-    for (const t of ["apikey_current", "apikey_list", "secret_list", "node_export"]) {
+    for (const t of ["apikey_current", "apikey_list", "secret_list", "node_export", "addon_get", "cluster_gpu_stats", "secret_get", "service_logs",
+      "user_get", "user_list", "workspace_member_policies", "workspace_members"]) {
       assert.ok(!allows(readToolPatterns("safe"), `mcp__safe__${t}`), t);
       assert.ok(TOOL_CATALOG.safe!.notForRouter?.[t], t);
     }
   });
 
-  test("TC3 the derived approval spec, read by Brain, holds every write and runs every read", () => {
+  test("TC3 the derived approval spec, read by Brain, holds every write and runs every read but those to ask first", () => {
     for (const server of Object.keys(TOOL_CATALOG)) {
       const spec = approvalSpec(server);
       const b = brain(server, spec);
@@ -125,7 +136,9 @@ describe("MCP tool classes", () => {
         assert.ok(b.held(w), `${server}: ${w} is held`);
         assert.equal(b.released(w), releasable.has(w), `${server}: ${w} is released only when releasable`);
       }
-      for (const r of toolsOfClass(server, "read")) assert.ok(b.released(r), `${server}: ${r} runs without a decision`);
+      const askFirst = TOOL_CATALOG[server]!.askFirst ?? {};
+      for (const r of toolsOfClass(server, "read")) assert.equal(b.released(r), !(r in askFirst), `${server}: ${r} runs without a decision unless it is to ask first`);
+      for (const r of Object.keys(askFirst)) assert.ok(toolsOfClass(server, "read").includes(r) && b.held(r), `${server}: ${r} is a read and held`);
       // A tool the server adds later is held until it is classified.
       assert.ok(b.held("tool_added_tomorrow") && !b.released("tool_added_tomorrow"), server);
       assert.deepEqual(specProblems(server, spec, b.held), [], server);
@@ -133,18 +146,22 @@ describe("MCP tool classes", () => {
     const safe = brain("safe", approvalSpec("safe"));
     assert.ok(safe.held("workload_resume") && !safe.released("workload_resume"), "workload_resume waits for the person");
     assert.ok(safe.released("workload_get"));
+    assert.ok(safe.held("addon_get") && !safe.released("addon_get"), "Helm values may hold credentials: addon_get waits for the person");
     assert.throws(() => approvalSpec("no-such-server"), /no catalog/);
   });
 
   test("TC4 specProblems finds a write a spec lets run, and passes specs that hold every write", () => {
     const check = (server: string, spec: Record<string, unknown>) => specProblems(server, spec, brain(server, spec).held);
     // The site's hand list: everything SaFE annotates as a read runs, and so do workload_resume and workload_logs_download.
-    assert.deepEqual(check("safe", { requires_approval: SAFE_HAND_LIST }), [
+    assert.deepEqual(check("safe", { requires_approval: [...SAFE_HAND_LIST, ...SAFE_LATER_WRITES] }), [
       { server: "safe", tool: "workload_logs_download", problem: "a write the spec does not hold for approval" },
       { server: "safe", tool: "workload_resume", problem: "a write the spec does not hold for approval" },
     ]);
-    assert.deepEqual(check("safe", { requires_approval: [...SAFE_HAND_LIST, "workload_resume", "workload_logs_download"] }), [],
+    assert.deepEqual(check("safe", { requires_approval: [...SAFE_HAND_LIST, ...SAFE_LATER_WRITES, "workload_resume", "workload_logs_download"] }), [],
       "the same list with both is whole");
+    // Without the later writes, each of them is found too.
+    assert.deepEqual(check("safe", { requires_approval: SAFE_HAND_LIST }).map((p) => p.tool),
+      [...SAFE_LATER_WRITES, "workload_logs_download", "workload_resume"].sort());
     // `false` holds nothing: every write is reported.
     assert.deepEqual(check("pulse", { requires_approval: false }), [], "pulse has no write");
     assert.equal(check("agent-board", { requires_approval: false }).length, toolsOfClass("agent-board", "write").length);

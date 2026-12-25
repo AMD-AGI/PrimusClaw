@@ -16,6 +16,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { __test__ } from "../src/tasks/runner.js";
+import { EmptyAgentTurnError, ModelRefusedError } from "../src/agent/agent-loop.js";
 
 const { classifyTaskFailure, classifyRetryableReason, checkpointKey, checkpointS3Prefix } = __test__;
 
@@ -89,6 +90,35 @@ test("classification order puts overload ahead of the generic timeout rule", () 
   // out" -- so it has to win regardless of what else the body mentions.
   const raw = '{"error":{"type":"overloaded_error"},"detail":"request timeout"}';
   assert.equal(classifyTaskFailure(raw).reason, "upstream_overloaded");
+});
+
+test("the model declining is its own reason, told in the user's language and not as the loop's English error", () => {
+  const en = classifyTaskFailure(new ModelRefusedError().message, new ModelRefusedError(), { prompt: "star the vllm repo" });
+  assert.equal(en.reason, "model_refused");
+  assert.match(en.userText, /^The model declined this request/);
+  assertPresentable(en.userText);
+
+  const zh = classifyTaskFailure(new ModelRefusedError().message, new ModelRefusedError(), { prompt: "帮我给 vllm 仓库点 star" });
+  assert.equal(zh.reason, "model_refused");
+  assert.match(zh.userText, /^模型拒绝了这个请求/);
+
+  const midCall = new ModelRefusedError(true);
+  for (const [prompt, said] of [["star the vllm repo", /and did not complete it\./], ["帮我点个 star", /任务没有完成/]] as const) {
+    const told = classifyTaskFailure(midCall.message, midCall, { prompt });
+    assert.equal(told.reason, "model_refused");
+    assert.match(told.userText, said);
+    assertPresentable(told.userText);
+  }
+
+  assert.equal(classifyTaskFailure(new ModelRefusedError().message).reason, "agent_error",
+    "the class is what says it: the text alone is an ordinary error");
+});
+
+test("an empty turn that was not a refusal keeps the loop's error and agent_error", () => {
+  const err = new EmptyAgentTurnError();
+  const { reason, userText } = classifyTaskFailure(err.message, err, { prompt: "帮我看看" });
+  assert.equal(reason, "agent_error");
+  assert.equal(userText, err.message);
 });
 
 // ── classifyRetryableReason ──────────────────────────────────────────────────

@@ -7,8 +7,8 @@ import { defineCatalog } from "./catalog.js";
 export const terminalApprovalText = defineCatalog({
   en: {
     title: "A terminal is waiting for you",
-    who: (p: { agent: string; host: string; project: string }) =>
-      p.project ? `${p.agent} in a terminal on ${p.host} (${p.project})` : `${p.agent} in a terminal on ${p.host}`,
+    who: (p: { agent: string; host: string; project: string; subagent: string }) =>
+      `${p.subagent ? `subagent ${p.subagent} of ` : ""}${p.agent} in a terminal on ${p.host}${p.project ? ` (${p.project})` : ""}`,
     asksRun: "wants to run:",
     asksEdit: (p: { path: string }) => `wants to change ${p.path}:`,
     asksPlan: "has a plan and asks whether to start:",
@@ -22,11 +22,15 @@ export const terminalApprovalText = defineCatalog({
       "The terminal asks only after this card is answered or its wait is over: decline it here, or hand it back to the terminal and approve it there.",
     onInput:
       "To answer at the terminal instead, type anything there: the question goes back to it and this card is withdrawn.",
+    afterAnswer:
+      "The terminal does not ask while this card waits: answer here, or answer there once this card's wait is over.",
     tooLong: "Too long to show in full here: it can only be turned down from the phone; approve it at the terminal.",
     tooLongAfterCard:
       "Too long to show in full here: it can only be declined from the phone; the terminal asks once this card's wait is over.",
     tooLongOnInput:
       "Too long to show in full here: it can only be turned down from the phone; to approve it, type anything at the terminal and answer it there.",
+    tooLongAfterAnswer:
+      "Too long to show in full here: it can only be turned down from the phone; the terminal asks once this card's wait is over.",
     questionOf: (p: { n: number; of: number }) => `Question ${String(p.n)} of ${String(p.of)}`,
     optionYes: "Yes",
     optionSession: "Always allow (this session)",
@@ -92,7 +96,8 @@ export const terminalApprovalText = defineCatalog({
   },
   zh: {
     title: "终端在等你回答",
-    who: (p) => (p.project ? `${p.host} 终端里的 ${p.agent}（${p.project}）` : `${p.host} 终端里的 ${p.agent}`),
+    who: (p) =>
+      `${p.host} 终端里的 ${p.agent}${p.project ? `（${p.project}）` : ""}${p.subagent ? `的子 agent ${p.subagent}` : ""}`,
     asksRun: "想运行：",
     asksEdit: (p) => `想修改 ${p.path}：`,
     asksPlan: "写好了计划，问你要不要开始：",
@@ -104,9 +109,11 @@ export const terminalApprovalText = defineCatalog({
     firstAnswerWins: "终端里也在等你回答，先答的算数。",
     afterCard: "终端要等这张卡片答完或等待时间到了才会问：在这里拒绝，或交回终端、到终端里批准。",
     onInput: "想改在终端里回答，就在终端里随便输入点什么：问题回到终端，这张卡片随之撤回。",
+    afterAnswer: "这张卡片等待期间终端不会提问：在这里回答，或等它的等待时间过了到终端里回答。",
     tooLong: "内容过长，这里显示不全：手机上只能拒绝，请到终端批准。",
     tooLongAfterCard: "内容过长，这里显示不全：手机上只能拒绝；这张卡片的等待时间一过，终端就会问你。",
     tooLongOnInput: "内容过长，这里显示不全：手机上只能拒绝；要批准，在终端里随便输入点什么，到终端里回答。",
+    tooLongAfterAnswer: "内容过长，这里显示不全：手机上只能拒绝；这张卡片的等待时间一过，终端就会问你。",
     questionOf: (p) => `第 ${String(p.n)} 题，共 ${String(p.of)} 题`,
     optionYes: "允许",
     optionSession: "本会话始终允许",

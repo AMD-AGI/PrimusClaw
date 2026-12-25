@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { ClawTaskRow } from "../tasks/types.js";
-import { isSensitiveKey, redactSecrets } from "@claw/utils";
+import { isSensitiveKey, maskToolInput, redactSecrets } from "@claw/utils";
 
 /**
  * Deep-copy a JSON-compatible value while masking credential-bearing fields. A value with
@@ -32,13 +32,25 @@ export function redactPublicJson(value: unknown): unknown {
   }
 
   const safe: Record<string, unknown> = {};
-  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+  for (const [key, child] of Object.entries(withToolSecretsMasked(value as Record<string, unknown>))) {
     // An absent value has nothing to leak, and replacing it would turn a null
     // a client tests for into a string. Matches brain's redactValue.
     const empty = child === null || child === undefined || child === "";
     safe[key] = isSensitiveKey(key, child) && !empty ? "[REDACTED]" : redactPublicJson(child);
   }
   return safe;
+}
+
+/** An event that names a tool call (`tool` with `input`, or `argumentsDetail`), with that tool's secret arguments masked. */
+function withToolSecretsMasked(record: Record<string, unknown>): Record<string, unknown> {
+  const { tool, input, argumentsDetail: detail } = record;
+  let out = record;
+  if (typeof tool === "string" && input !== undefined) out = { ...out, input: maskToolInput(tool, input) };
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const masked = Object.fromEntries(Object.entries(detail).map(([name, args]) => [name, maskToolInput(name, args)]));
+    out = { ...out, argumentsDetail: masked };
+  }
+  return out;
 }
 
 export function publicSessionRow(row: Record<string, unknown>): Record<string, unknown> {

@@ -6,6 +6,7 @@ package v1alpha1
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -84,6 +85,45 @@ type CodeInterpreterSpec struct {
 	// is allowed to access (bypasses SSRF blocking). CIDR mask must be >= /16.
 	// +optional
 	AllowedInternalHosts []string `json:"allowedInternalHosts,omitempty"`
+
+	// Overrides is the image and resources an E2B sandbox create may replace.
+	// Left out, a create replaces neither.
+	// +optional
+	Overrides *TemplateOverrides `json:"overrides,omitempty"`
+}
+
+// TemplateOverrides is the "overrides" object of a template: the image and
+// resources a sandbox create may replace.
+type TemplateOverrides struct {
+	// Image allows a create to replace the template image.
+	// +optional
+	Image *ImageOverride `json:"image,omitempty"`
+	// Resources bounds the resources a create may ask for.
+	// +optional
+	Resources *ResourceOverride `json:"resources,omitempty"`
+}
+
+// ImageOverride allows a create to replace the template image with one from
+// the listed registries.
+type ImageOverride struct {
+	// Allowed lets a create set an image.
+	Allowed bool `json:"allowed"`
+	// Registries are the registries and repository paths an image may come from.
+	// +optional
+	Registries []string `json:"registries,omitempty"`
+}
+
+// ResourceOverride bounds the cpu, memory and ephemeral-storage a create may
+// ask for, and lists the GPU counts it may choose.
+type ResourceOverride struct {
+	// Max is the upper bound of cpu, memory and ephemeral-storage.
+	// +optional
+	Max map[corev1.ResourceName]resource.Quantity `json:"max,omitempty"`
+	// GPUCounts are the GPU counts a create may choose, each from 0 to 64.
+	// +optional
+	// +kubebuilder:validation:items:Minimum=0
+	// +kubebuilder:validation:items:Maximum=64
+	GPUCounts []int32 `json:"gpuCounts,omitempty"`
 }
 
 // SandboxBuildStep defines a single initialization step executed at Pod startup.
@@ -277,8 +317,10 @@ type GPUConfig struct {
 	// +optional
 	Product string `json:"product,omitempty"`
 
-	// Count is the number of GPUs to allocate per sandbox.
+	// Count is the number of GPUs to allocate per sandbox, from 0 to 64.
 	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=64
 	Count int `json:"count"`
 
 	// ResourceName is the K8s extended resource name.

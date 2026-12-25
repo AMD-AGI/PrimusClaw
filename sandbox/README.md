@@ -340,6 +340,10 @@ See [Production hardening](#production-hardening) for the rest of the checklist
 4. Delete the sandbox  DELETE /sandboxes/{sandboxID}
 ```
 
+An agent or a job that creates sandboxes itself gets a [sandbox key](./docs/API.md#sandbox-keys)
+(`POST /ext/v1/keys`) instead of the account's API key: a short-lived key for one workspace,
+listed directories and a number of sandboxes and GPUs, which reaches only the sandboxes it created.
+
 ## Service Endpoints
 
 | Access     | Base URL                                                                    | Use case                        |
@@ -349,4 +353,6 @@ See [Production hardening](#production-hardening) for the rest of the checklist
 
 ## API Reference
 
-See [docs/API.md](./docs/API.md) for the full HTTP API (management plane + sandbox data plane).
+- [docs/API.md](./docs/API.md): the HTTP API (management plane, sandbox keys and sandbox data plane).
+- [docs/E2B.md](./docs/E2B.md): the E2B API that creates sandboxes, with templates, mounts, quotas and the complete rules of sandbox keys.
+- [docs/egress-control.md](./docs/egress-control.md): restricting the outbound traffic of a sandbox.

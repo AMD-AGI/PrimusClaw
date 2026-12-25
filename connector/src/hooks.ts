@@ -290,6 +290,19 @@ export { TERMINALS_DIR };
 
 // --- the approval hooks (approvals.ts) --------------------------------------------------
 
+/** How long a card waits on the phone before the connector withdraws it and lets the waiting hook go (the connector's `approvalTtlMs`). */
+export const APPROVAL_TTL_MS = 60 * 60_000;
+/**
+ * How much longer than {@link APPROVAL_TTL_MS} Claude Code (or Codex) may wait for the hook that holds a card. They stop a hook at its
+ * `timeout` and take what it prints as nothing, so a hook given exactly the card's time is stopped at the very moment the connector's
+ * own timer ends the card, a little earlier than it, since the hook started first (seen in use: stopped 3599.8 s after the card was
+ * made, twice): the card is then ended by the hook's death and not by the timer that knows why. The connector's timer must always
+ * come first; this is the room it is given.
+ */
+export const APPROVAL_HOOK_MARGIN_S = 60;
+/** The `timeout`, in seconds, of the approval hook that waits for a card. */
+export const APPROVAL_HOOK_TIMEOUT_S = APPROVAL_TTL_MS / 1000 + APPROVAL_HOOK_MARGIN_S;
+
 /**
  * The approval hooks, installed only when asked for (`hooks install --approvals`): `PermissionRequest` hands a question the
  * terminal is asking to the connector and waits for the owner's answer (Claude Code shows its own dialog meanwhile, so the hook
@@ -297,9 +310,11 @@ export { TERMINALS_DIR };
  * terminal did since (an answer, a new prompt, the end of a turn, of a subagent). `SessionEnd` cannot run in the background and has about a second, which is plenty for one local write.
  */
 export const APPROVAL_HOOKED = [
-  { event: "PermissionRequest", arg: "ask", timeout: 3600, async: false },
+  { event: "PermissionRequest", arg: "ask", timeout: APPROVAL_HOOK_TIMEOUT_S, async: false },
   { event: "PostToolUse", arg: "settled", timeout: 5, async: true },
   { event: "PostToolUseFailure", arg: "settled", timeout: 5, async: true },
+  // A call Claude Code denied by itself, its safety-check dialog unanswered, has neither of those: only its batch says so.
+  { event: "PostToolBatch", arg: "settled", timeout: 5, async: true },
   { event: "UserPromptSubmit", arg: "settled", timeout: 5, async: true },
   { event: "Stop", arg: "settled", timeout: 5, async: true },
   // A turn that ended on an API error (Claude Code runs it instead of `Stop`): told to the owner like a finished one.
@@ -427,7 +442,7 @@ export const CODEX_IDLE_S = 30;
  * person has trusted them (it asks at its next start, or under /hooks).
  */
 export const CODEX_APPROVAL_HOOKED = [
-  { event: "PermissionRequest", arg: "ask", timeout: 3600, statusMessage: "Asked on your phone (Claw); type anything here to answer in this terminal" },
+  { event: "PermissionRequest", arg: "ask", timeout: APPROVAL_HOOK_TIMEOUT_S, statusMessage: "Asked on your phone (Claw); type anything here to answer in this terminal" },
   { event: "Stop", arg: "settled", timeout: 5 },
   { event: "SessionEnd", arg: "settled", timeout: 1 },
 ] as const;

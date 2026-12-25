@@ -191,6 +191,8 @@ spec:
                     count:
                       type: integer
                       default: 1
+                      minimum: 0
+                      maximum: 64
                     resourceName:
                       type: string
                       default: "amd.com/gpu"
@@ -241,6 +243,37 @@ spec:
                   type: array
                   items:
                     type: string
+                overrides:
+                  description: The image and resources an E2B sandbox create may replace. Left out, a create replaces neither.
+                  type: object
+                  properties:
+                    image:
+                      type: object
+                      properties:
+                        allowed:
+                          description: Lets a create name its own image.
+                          type: boolean
+                        registries:
+                          description: Registry hosts or repository paths the image must lie under.
+                          type: array
+                          items:
+                            type: string
+                    resources:
+                      type: object
+                      properties:
+                        max:
+                          description: Largest cpu, memory and ephemeral-storage a create may ask for. A resource without a max cannot be replaced.
+                          type: object
+                          additionalProperties:
+                            x-kubernetes-int-or-string: true
+                        gpuCounts:
+                          description: GPU counts a create may ask for, each from 0 to 64.
+                          type: array
+                          items:
+                            type: integer
+                            format: int32
+                            minimum: 0
+                            maximum: 64
             status:
               type: object
               properties:

@@ -21,7 +21,7 @@
  * budget, or fails a call: on a timeout, an error or a disabled setting the
  * fields are simply absent and the request goes out as it always did.
  */
-import { isSensitiveKey, redactSecrets, safePreview } from "@claw/utils";
+import { isSensitiveKey, redactSecrets, safePreview, hasSecretArguments } from "@claw/utils";
 import type { Message } from "@claw/protocol";
 import pino from "pino";
 import { HITL_SUMMARY_ENABLED, HITL_SUMMARY_TIMEOUT_MS } from "../config.js";
@@ -279,6 +279,9 @@ export async function explainApproval(
     const out: ApprovalExplanation = {};
     const description = firstSentence(ctx.toolDescription);
     if (description) out.tool_description = description;
+    // What the agent said, the person's message and so a model's summary of them can each repeat a value of these
+    // calls, under no name a rule knows: the card shows the call's masked arguments instead.
+    if (hasSecretArguments(tool)) return out;
     const intent = clipIntent(ctx.intent, credentialValues(input));
     if (intent) out.intent = intent;
     if (opts.enabled ?? HITL_SUMMARY_ENABLED) {

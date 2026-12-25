@@ -12,6 +12,7 @@ import { parseWorkItem } from "../assistant/item-of.js";
 import { assistantDeliveries } from "../turn/deliveries.js";
 import { messageWords } from "../assistant/receipt.js";
 import { workEventText } from "../assistant/work-items.js";
+import { thumbsMessage } from "../feedback/thumbs.js";
 import { QUESTION_TOOL } from "../approvals/questions.js";
 import type { JsonObject } from "../json.js";
 import { answerLang, pickLang } from "../language/detect.js";
@@ -98,6 +99,13 @@ function str(value: unknown): string {
  * of the assistant said it), so it is never the reply to the message a receipt stands under.
  */
 const NEEDS_YOU = "work_item.needs_you";
+
+/** How the messages of one say are planned. */
+interface SaidOptions {
+  readonly head: string;
+  readonly replies: readonly (readonly [string, string])[];
+  readonly ownThumbs: boolean;
+}
 
 /** How many turns this process remembers that a say of theirs was delivered for (`Deliveries.answered`). */
 export const ANSWERED_TURNS_MAX = 512;
@@ -281,24 +289,55 @@ export class Deliveries {
     }
     const card = await this.remoteCard(userId, conversation, event);
     if (card !== undefined) return card;
+    const cardFor = this.cardDue(conversation, event); // (before the receipt is taken)
     let words = workEventText(parseWorkItem(event["item"]) ?? null, event["text"]);
     if (!words && assistantDeliveries(event).length === 0) return false;
     const lang = answerLang(this.deps.store.prefs.getPrefs(userId).lang, this.clientLocale(), words);
     const reader = { remoteState: (u: string) => this.attached(u) };
     const { head, replies } = this.deps.directChat.botExtras(reader, userId, lang);
     if (words && head) words = `${head}\n\n${words}`;
+    const ownThumbs = cardFor !== undefined || this.deps.receipts.ratings.onPhone(conversation.ref.id);
+    const options = { head, replies, ownThumbs };
     // (in a chat that is an agent's window, attached to its session, nothing said earlier is edited: an addition comes as a
     // message of its own; a chat that is not attached edits as any other)
-    if (!this.agentsWindow(userId)) {
-      const options = { head, replies };
-      if (
-        (await this.amend(userId, conversation, event, options)) ||
-        (await this.replace(userId, conversation, event, options))
-      )
-        return true;
-    }
-    await this.closeReceiptWith(userId, conversation, event, { words, head, replies });
+    const edited = this.agentsWindow(userId)
+      ? undefined
+      : ((await this.amend(userId, conversation, event, options)) ??
+        (await this.replace(userId, conversation, event, options)));
+    const sent = edited ? [edited] : await this.closeReceiptWith(userId, conversation, event, { words, ...options });
+    if (cardFor !== undefined) await this.rate(conversation, cardFor, sent);
     return true;
+  }
+
+  /**
+   * The turn `event` is said in, when it answers a message sent from a phone and has had no rating card yet. Undefined for anything
+   * else: Claw's "on it" line, a notice, another turn's say while a receipt waits for the message's own.
+   */
+  private cardDue(conversation: Conversation, event: JsonObject): string | undefined {
+    const turn = event["type"] === "assistant.say" ? str(event["turn_message_id"]) : "";
+    const waits = this.deps.receipts.ratings.waits(conversation.ref.id, turn);
+    if (waits === undefined || turnAckOf(event)) return undefined;
+    if (waits === "maybe" && this.deps.receipts.openOf(conversation.ref.id)?.answeredBy(turn) === false)
+      return undefined;
+    return turn;
+  }
+
+  /**
+   * The worker's own thumbs under an answer just sent, once for the message it answers; none under one that carries a card asking
+   * the person for something.
+   */
+  private async rate(conversation: Conversation, turn: string, sent: readonly OutMessage[]): Promise<void> {
+    const asks = sent.some((m) => m.body.type === "view" && m.body.view.name !== "delivery");
+    if (!asks && !sent.some((m) => m.body.type === "rich")) return;
+    if (asks || !this.deps.receipts.ratings.claim(conversation.ref.id, turn)) return;
+    try {
+      await conversation.send(thumbsMessage());
+    } catch (error) {
+      // (the answer is out: the card must not make Claw send it again)
+      this.deps.logger.warn("the thumbs card could not be sent", {
+        error: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 
   /** The client locale of the message being handled ("" for a push or a sweep: Python CLIENT_LOCALE's default). */
@@ -326,8 +365,8 @@ export class Deliveries {
     userId: string,
     conversation: Conversation,
     event: JsonObject,
-    said: { words: string; head: string; replies: readonly (readonly [string, string])[] },
-  ): Promise<void> {
+    said: { words: string; head: string; replies: readonly (readonly [string, string])[]; ownThumbs: boolean },
+  ): Promise<readonly OutMessage[]> {
     // Only the reply of the message's own turn closes its receipt: another turn's (a task's report woke the assistant while the
     // message waited) and a task's own notice (Claw's `work_item.needs_you`, said by no turn) are messages of their own.
     const turn = event["turn_message_id"];
@@ -341,10 +380,11 @@ export class Deliveries {
       shown,
       head: said.head,
       replies: said.replies,
+      ownThumbs: said.ownThumbs,
       limits: conversation.caps,
     });
     const [first, ...rest] = messages;
-    if (first === undefined) return;
+    if (first === undefined) return messages;
     const words = said.words ? (replyParts(said.words, shown)[0] ?? "") : said.words;
     if (receipt !== undefined && (await receipt.deliver(first, words))) {
       this.deps.said.remember(event, receipt.stream.streamId);
@@ -354,15 +394,11 @@ export class Deliveries {
       await conversation.send(first);
     }
     for (const message of rest) await conversation.send(message);
+    return messages;
   }
 
   /** The one text message of `event` as an edit can carry it; undefined when it is more than that (several, or a card). */
-  private oneText(
-    userId: string,
-    conversation: Conversation,
-    event: JsonObject,
-    options: { head: string; replies: readonly (readonly [string, string])[] },
-  ) {
+  private oneText(userId: string, conversation: Conversation, event: JsonObject, options: SaidOptions) {
     const said = this.deps.say.messages(userId, event, {
       linkFor: this.deps.deliveryLink,
       ...options,
@@ -373,20 +409,15 @@ export class Deliveries {
   }
 
   /**
-   * A say that adds to an earlier one of the same turn (`amends`): that message is edited to hold both. False when it is not
+   * A say that adds to an earlier one of the same turn (`amends`): that message is edited to hold both. Undefined when it is not
    * one, this process no longer has that message, or the edit was not taken: it is then sent as a message of its own.
    */
-  private async amend(
-    userId: string,
-    conversation: Conversation,
-    event: JsonObject,
-    options: { head: string; replies: readonly (readonly [string, string])[] },
-  ) {
+  private async amend(userId: string, conversation: Conversation, event: JsonObject, options: SaidOptions) {
     const amends = event["amends"];
-    if (event["type"] !== "assistant.say" || typeof amends !== "string" || !amends) return false;
+    if (event["type"] !== "assistant.say" || typeof amends !== "string" || !amends) return undefined;
     const earlier = this.deps.said.get(amends);
     const text = pyStrip(str(event["text"]));
-    if (earlier === undefined || !text) return false;
+    if (earlier === undefined || !text) return undefined;
     const both = { ...earlier.event, text: `${pyRstrip(str(earlier.event["text"]))}\n\n${text}` };
     const message = this.oneText(userId, conversation, both, options);
     if (
@@ -398,23 +429,18 @@ export class Deliveries {
         "an assistant message could not be added to the one it amends; sent as its own",
       ))
     ) {
-      return false;
+      return undefined;
     }
     this.deps.said.remember(both, earlier.messageId);
-    return true;
+    return message;
   }
 
   /** A say that takes the place of the first one of its turn (`replaces`): that message is edited into this one. */
-  private async replace(
-    userId: string,
-    conversation: Conversation,
-    event: JsonObject,
-    options: { head: string; replies: readonly (readonly [string, string])[] },
-  ) {
+  private async replace(userId: string, conversation: Conversation, event: JsonObject, options: SaidOptions) {
     const replaces = event["replaces"];
-    if (event["type"] !== "assistant.say" || typeof replaces !== "string" || !replaces) return false;
+    if (event["type"] !== "assistant.say" || typeof replaces !== "string" || !replaces) return undefined;
     const earlier = this.deps.said.get(replaces);
-    if (earlier === undefined || !pyStrip(str(event["text"]))) return false;
+    if (earlier === undefined || !pyStrip(str(event["text"]))) return undefined;
     const message = this.oneText(userId, conversation, event, options);
     if (
       message === undefined ||
@@ -425,10 +451,10 @@ export class Deliveries {
         "an assistant message could not take the place of its turn's first one; sent as its own",
       ))
     ) {
-      return false;
+      return undefined;
     }
     this.deps.said.set(replaces, { messageId: earlier.messageId, event: { ...event, event_id: replaces } });
-    return true;
+    return message;
   }
 
   private async edit(conversation: Conversation, id: string, message: OutMessage, failure: string): Promise<boolean> {
@@ -439,6 +465,37 @@ export class Deliveries {
       this.deps.logger.warn(failure, { error: error instanceof Error ? error.name : typeof error });
       return false;
     }
+  }
+
+  /**
+   * What a pushed permission request names and offers when it is drawn as a card; undefined when it offers nothing that can be
+   * answered, or names its request by an id a button cannot carry (its words go as they are).
+   */
+  private cardOf(
+    remote: RemoteNotice,
+  ): { readonly actionId: string; readonly offered: readonly unknown[] } | undefined {
+    const ask = remote.ask ?? {};
+    const actionId = str(ask["action_id"]);
+    const offered = this.deps.remote.options(ask["options"]);
+    if (!actionId || offered.length === 0 || !cardableIds(ask, actionId, remote.sessionId)) return undefined;
+    return { actionId, offered };
+  }
+
+  /**
+   * The permission request an agent pushed (`event`) that would be drawn as a card, has run out, as it does while it is held through
+   * quiet hours or a pause, and has no card in a chat; undefined for anything else. `sendRemoteAsk` sends no card for it: a release
+   * says so instead. (One with a card already was shown to the person, and the end of the request edits that card.)
+   */
+  expiredAsk(event: JsonObject): RemoteNotice | undefined {
+    const remote = remoteNoticeOf(event);
+    const ask = remote?.kind === "needs_you" ? remote.ask : undefined;
+    const named = remote === undefined || ask === undefined ? undefined : this.cardOf(remote);
+    if (remote === undefined || ask === undefined || named === undefined) return undefined;
+    const now = this.deps.store.now();
+    if (remoteAskExpiry(ask, now) > now) return undefined;
+    return this.deps.store.remotePermissions.getRemotePermission(remote.sessionId, named.actionId) === null
+      ? remote
+      : undefined;
   }
 
   /**
@@ -453,10 +510,9 @@ export class Deliveries {
   ): Promise<boolean | undefined> {
     const { store } = this.deps;
     const ask = remote.ask ?? {};
-    const actionId = str(ask["action_id"]);
-    const offered = this.deps.remote.options(ask["options"]);
-    if (!actionId || offered.length === 0) return undefined;
-    if (!cardableIds(ask, actionId, remote.sessionId)) return undefined;
+    const named = this.cardOf(remote);
+    if (named === undefined) return undefined;
+    const { actionId, offered } = named;
     const now = store.now();
     const expiresAt = remoteAskExpiry(ask, now);
     if (expiresAt <= now) return false;

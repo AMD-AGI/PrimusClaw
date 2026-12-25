@@ -20,7 +20,7 @@ import type { Message, ToolSchema } from "@claw/protocol";
 import type { LlmSession, LlmTurnResult, LlmContentBlock } from "../src/llm/provider.js";
 import type { ToolRouter } from "../src/tools/router.js";
 import type { CheckpointState } from "../src/agent/index.js";
-import { agentLoop, INTERRUPTED_TOOL_RESULT, type LoopOptions } from "../src/agent/agent-loop.js";
+import { agentLoop, INTERRUPTED_TOOL_RESULT, type LoopOptions, ModelRefusedError } from "../src/agent/agent-loop.js";
 
 interface Scripted {
   session: LlmSession;
@@ -251,4 +251,30 @@ test("J3: a turn of reads only writes no journal, and a completed turn leaves no
   assert.deepEqual(journals[0].pending_turn?.started, ["c1"]);
   assert.deepEqual(journals[1].pending_turn?.results, { c1: "ok" });
   assert.equal(kv.latest?.pending_turn, undefined, "the boundary checkpoint after the turn carries no journal");
+});
+
+test("J4: a refused turn that an earlier brain journaled with its calls makes none of them on resume, and fails as declined", async () => {
+  for (const stop_reason of ["refusal", "content_filter"]) {
+    const kv = store();
+    const ac = new AbortController();
+    await agentLoop([{ role: "user", content: "review it" }], TOOLS, baseOpts({
+      signal: ac.signal,
+      llmSession: scriptedSession([
+        { content: [toolUse("c1", "post_comment", { body: "LGTM" }), toolUse("s1", "say", { text: "done" })], stopReason: "tool_use" },
+      ]).session,
+      onCheckpoint: kv.onCheckpoint,
+      onTurnJournal: kv.onTurnJournal,
+      router: { route: async () => { ac.abort(); return "ok"; }, setHands: () => {} } as unknown as ToolRouter,
+    }));
+    const journaled = structuredClone(kv.latest!);
+    assert.equal(journaled.pending_turn?.stop_reason, "tool_use");
+    journaled.pending_turn!.stop_reason = stop_reason;
+    const effects = sideEffects();
+    await assert.rejects(agentLoop([{ role: "user", content: "review it" }], TOOLS, baseOpts({
+      resumeFrom: journaled,
+      llmSession: scriptedSession([]).session,
+      router: { route: async (name: string) => { effects.done.push(name); return "ok"; }, setHands: () => {} } as unknown as ToolRouter,
+    })), (err: unknown) => err instanceof ModelRefusedError && err.duringToolCall, stop_reason);
+    assert.deepEqual(effects.done, [], stop_reason);
+  }
 });

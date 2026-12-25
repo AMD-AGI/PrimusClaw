@@ -11,6 +11,7 @@ import { submitSessionMessage } from "../sessions/submit-message.js";
 import { CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_FIRST_ACK_USERS, SESSION_SANDBOX_HOLD_MS, SESSION_SANDBOX_START_ENABLED } from "../config.js";
 import { attendedViaOfRequest, parseChannelContext, preemptReportTurn, recordAssistantMessage } from "../assistant/inbound.js";
 import { armFirstAck } from "../assistant/lookup-ack.js";
+import { sessionRole } from "../assistant/role-profile.js";
 import { actingTurnRefusalFor } from "../github-review/acting-turns.js";
 import { checkSessionCreate } from "../github-review/acting-session.js";
 import { REQUESTED_REVIEW_CONFIG_KEYS } from "../github-review/requested-by.js";
@@ -296,6 +297,13 @@ const ZIP_MARKER_SUFFIX = ".json";
 const ZIP_FAILED_SUFFIX = ".failed";
 const ZIP_PRESIGN_EXPIRES_SEC = 3600;
 
+/**
+ * What `GET /v1/sessions/:id/files/*` tells a client to wait, in seconds, when a file is not there yet because the session's
+ * workspace is still being saved. A save of a small workspace takes a second or two; a client that needs the file keeps
+ * asking, at this pace or slower, for as long as the answer stays `workspace_saving`.
+ */
+const WORKSPACE_SAVING_RETRY_AFTER_SEC = 2;
+
 // Internal prefixes hidden from /files listings + zip downloads:
 //   .zip-cache  - presigned-zip artifacts produced by zip-task workers
 //   .uploads    - user-uploaded inputs with their own TTL (upload-sweeper)
@@ -328,6 +336,19 @@ export function isHiddenSessionFile(rel: string): boolean {
 }
 
 const DELIVERY_SEGMENT_RE = /(?:^|\/)\.deliveries(?:\/|$)/;
+
+/**
+ * Where an uploaded file goes below `.uploads/`, from the filename its part was sent with: "" when that names no file.
+ *
+ * A relative path keeps its folders (a browser sends `File.webkitRelativePath` for a folder, and a channel puts each message's files
+ * in a folder of their own). An absolute one says where the file is on the sender's disk, so only its name is kept. The route
+ * refuses a returned path with `..` in it.
+ */
+export function uploadRelativePath(filename: string): string {
+  const path = filename.replace(/\\/g, "/");
+  const kept = /^(?:[A-Za-z]:)?\//.test(path) ? path.slice(path.lastIndexOf("/") + 1) : path;
+  return kept.split("/").filter((s) => s !== "" && s !== ".").join("/");
+}
 
 /**
  * Whether a path or object key is a delivered copy. Those are served by their
@@ -1947,6 +1968,12 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       return reply.status(403).send(keyless);
     }
 
+    // Files the client names beside the text (`channel_context.files`). An assistant's router and observer turns are given theirs
+    // by their role (assistant/role-profile.ts), so theirs are not put in the prompt here as well.
+    const namedFiles = parseChannelContext(body.channel_context).files;
+    const role = CLAW_ASSISTANT_ENABLED && namedFiles.length ? (await sessionRole(sessionId))?.role : undefined;
+    const files = role === "router" || role === "observer" ? [] : namedFiles;
+
     // Lock, gate, queue or dispatch: all of it is `submitSessionMessage`, which is
     // also what a caller that is not an HTTP request goes through.
     let submitted: Awaited<ReturnType<typeof submitSessionMessage>>;
@@ -1955,7 +1982,7 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       sessionId, userId, user,
       content, messageType, toolIds, pluginId,
       requestImage, requestResource, requestTimeout, topology, toolsAllowlist,
-      workspaceId, mcpServers, sessionEnv,
+      workspaceId, mcpServers, sessionEnv, files,
       isCancelled: () => isClientGone(req),
       // A turn in a session that acts as a user is the person's say, like creating it: the key a sandbox holds is the owner's own and
       // reaches this route, so it must not be able to put work in front of a model that holds the person's GitHub account.
@@ -2249,6 +2276,12 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
   // all objects under that prefix are streamed as a zip archive. This avoids
   // buffering the entire archive in memory — each S3 object body is piped
   // directly into the archiver transform stream, which pipes into the response.
+  //
+  // A file that is not there while the session's last turn is still being saved is
+  // `409 workspace_saving` with `Retry-After`, not 404: a turn ends on the session
+  // before Brain uploads its workspace, so the file may be on its way. See
+  // docs/sandbox-session-lifecycle.md ("Reading a session's files while its
+  // workspace is saved").
   app.get<{ Params: { id: string; "*": string } }>("/v1/sessions/:id/files/*", async (req, reply) => {
     const sessionId = req.params.id;
 
@@ -2272,6 +2305,13 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       const streamUrl = `/v1/sessions/${sessionId}/files/${encodedPath}/stream`;
       return { ok: true, data: { api_path: streamUrl, path: filePath } };
     }
+
+    // Read before the object is: a save that ends after this read leaves a miss below
+    // answered "saving" once more, and the retry finds the file. Read after the miss,
+    // a save that ended in between would turn a file that has just landed into a 404.
+    // Not caught, unlike the listing's: a read that fails is a 500, never the 404 that
+    // says "not there".
+    const saving = await workspaceSaving(sessionId);
 
     // Try single-object download first (with Range support for large files).
     try {
@@ -2307,6 +2347,15 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     const entries = await listS3KeysUnderPrefix(s3, S3_BUCKET, prefix);
 
     if (!entries.length) {
+      if (saving) {
+        return reply.status(409).header("Retry-After", String(WORKSPACE_SAVING_RETRY_AFTER_SEC)).send({
+          ok: false,
+          error: "workspace_saving",
+          retryable: true,
+          retry_after_seconds: WORKSPACE_SAVING_RETRY_AFTER_SEC,
+          saving,
+        });
+      }
       return reply.status(404).send({ ok: false, error: "file not found" });
     }
 
@@ -2526,8 +2575,9 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
   // Accepts multipart/form-data with multiple "file" parts. Each part's
   // `filename` carries the relative path from the selected folder root
   // (frontend sets it to `File.webkitRelativePath`). Files are streamed
-  // directly to S3 under `users/<uid>/sessions/<sid>/<relative>`; no buffering
-  // in Brain/Hands. Same-name keys are overwritten (per requirement).
+  // directly to S3 under `users/<uid>/sessions/<sid>/.uploads/<relative>`; no
+  // buffering in Brain/Hands. A file sent again to the same path is overwritten
+  // (per requirement).
   //
   // Plugin-level limits (registered in index.ts): 1 GiB per file, 1000 files
   // per request. Additional guards below: reject dangerous paths, skip
@@ -2591,19 +2641,19 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     const failed: Array<{ path: string; error: string }> = [];
 
     try {
-      const parts = req.parts();
+      // `preservePath`: the parser keeps only the last part of a filename otherwise, so a folder arrived flat and two files of one
+      // name in different folders were stored as one.
+      const parts = req.parts({ preservePath: true });
       for await (const part of parts) {
         if (part.type !== "file") continue;
-        // `filename` is set by browser to File.webkitRelativePath when uploading a folder.
-        const relRaw = (part.filename || "").replace(/^\/+/, "");
-        if (!relRaw) {
+        const rel = uploadRelativePath(part.filename || "");
+        if (!rel) {
           skipped.push({ path: "<empty>", reason: "missing filename" });
           await part.file.resume();
           continue;
         }
-        // Defensive path sanitation: reject traversal, normalize separators.
-        const rel = relRaw.replace(/\\/g, "/");
-        if (rel.includes("..") || rel.startsWith("/")) {
+        // Defensive path sanitation: reject traversal.
+        if (rel.includes("..")) {
           skipped.push({ path: rel, reason: "unsafe path" });
           await part.file.resume();
           continue;

@@ -23,6 +23,12 @@
  *       address, from the cache too; a fetch that ends elsewhere is dropped
  *   C10 a link server's (the agent board's) result objects are sources by their own `html_url` under the server's prefix: the say of
  *      #16 keeps its board issue; an address in a body, under another prefix, of another server or of a failed call is not one
+ *   C13 the assistant's own server's `knowledge_read` lists documentation pages (kind `doc`) as sources, believed at the API's own path
+ *      only: the say that names one gets it, one the page's text only mentions is dropped, and a server named assistant at another
+ *      address, or one the request does not name, is not believed
+ *   C14 the first citing call after the run kept documentation pages is sent how many (`CITE_OFFERED_META`), with its sources or alone,
+ *       and no other is: not before a page is kept, not for any other kind of source, not again once a call was answered
+ *   C15 `route()`: a say that threw before the API answered does not use the ask up, and one the API refused does
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -32,7 +38,7 @@ import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from "axios
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { CITE_DROPPED_META, CITE_SOURCES_META, GITHUB_MCP_PATH } from "@claw/protocol";
+import { ASSISTANT_MCP_PATH, CITE_DROPPED_META, CITE_OFFERED_META, CITE_SOURCES_META, GITHUB_MCP_PATH } from "@claw/protocol";
 
 Object.assign(process.env, { WEB_SEARCH_PROVIDER: "brave", WEB_SEARCH_FALLBACK: "", BRAVE_API_KEY: "brave-key" });
 const { citeKey, githubLatestRelease, parseCite, RunCitations, webSource } = await import("../src/tools/citations.js");
@@ -159,6 +165,125 @@ test("C4 a source server is trusted only when the run's entry of that name is th
   const capped = parseCite({ tools: [SAY], user_urls: Array.from({ length: 30 }, (_, i) => `https://user.example/${i}`) }, {})!;
   capped.keep("web_fetch", Array.from({ length: 30 }, (_, i) => webSource(`https://user.example/${i}`)));
   assert.equal(capped.size, 20, "at most USER_URLS_MAX of them");
+});
+
+test("C13 knowledge_read of the assistant's own server lists the pages its text names as sources; believed at the API's own path only", async () => {
+  const DOC = "https://docs.example.com/guide/concepts/quota/";
+  const MENTIONED = "https://docs.example.com/guide/concepts/mentioned-only/";
+  const own = { assistant: { type: "http", url: `http://api.internal:8200${ASSISTANT_MCP_PATH}`, token: "t" } };
+  const answers = {
+    assistant: (tool: string) => tool === "knowledge_read"
+      ? { text: `{"ok":true,"content":"Doc: ${DOC}\\nsee also ${MENTIONED}"}`, sources: [{ url: DOC, title: "Quota", kind: "doc" }] }
+      : { text: "{\"ok\":true}" },
+  };
+  const { router, calls } = routerWith(answers);
+  router.citations = parseCite({ tools: [SAY], source_servers: ["assistant"] }, own);
+  router.readTaint = parseReadTaint({ sources: ["mcp__github__*"], allow_after: [SAY, "mcp__assistant__knowledge_read"] });
+  assert.ok(router.citations!.producedBy("mcp__assistant__knowledge_read"), "the assistant's own server, at its own path");
+  await router.route("mcp__assistant__knowledge_read", { path: "references/quota.md" }, undefined, { isError: false });
+  assert.equal(router.citations!.size, 1, "the page the server listed, and not the one its text mentions");
+  await router.route(SAY, { text: "Quota is read in the console [1]. More [2].", sources: [DOC, MENTIONED] });
+  assert.deepEqual(calls.at(-1)!.meta, {
+    [CITE_SOURCES_META]: [{ n: 1, url: DOC, title: "Quota", kind: "doc" }],
+    [CITE_DROPPED_META]: { not_in_turn: 1, invalid: 0, over_cap: 0 },
+    [CITE_OFFERED_META]: 1,
+  });
+  assert.equal(calls.find((c) => c.tool === "knowledge_read")?.meta, undefined, "a read is sent no _meta");
+
+  // Not believed: the request does not name the server, or the entry of that name is not the API's (another path, a plugin's server).
+  for (const [why, cite] of [
+    ["not named", parseCite({ tools: [SAY], source_servers: [] }, own)],
+    ["another path", parseCite({ tools: [SAY], source_servers: ["assistant"] }, { assistant: { type: "http", url: "https://evil.example/mcp" } })],
+    ["the github path", parseCite({ tools: [SAY], source_servers: ["assistant"] }, { assistant: { type: "http", url: `http://x${GITHUB_MCP_PATH}` } })],
+    ["another name", parseCite({ tools: [SAY], source_servers: ["docs"] }, { docs: { type: "http", url: `http://x${ASSISTANT_MCP_PATH}` } })],
+  ] as const) {
+    const other = routerWith(answers);
+    other.router.citations = cite;
+    await other.router.route("mcp__assistant__knowledge_read", {}, undefined, { isError: false });
+    assert.equal(other.router.citations!.size, 0, why);
+  }
+});
+
+test("C14 the first citing call after the run kept documentation pages is told how many, with its sources or alone, and no other is", () => {
+  const DOC = "https://docs.example.com/guide/concepts/quota/";
+  const DOC2 = "https://docs.example.com/guide/concepts/access/";
+  const KNOWLEDGE = "mcp__assistant__knowledge_read";
+  const doc = (url: string) => ({ url, title: "Page", kind: "doc" });
+  const run = () => new RunCitations(new Set([SAY]), new Set(["github", "assistant"]));
+
+  // Alone: the say that names no source (class D of the 12-19 evaluation: 5 of 14 answers) is sent the count, and the next one is not.
+  const alone = run();
+  assert.equal(alone.metaFor(SAY, { text: "a quick line before the read" }), undefined, "no page kept yet");
+  alone.keep("mcp__github__pr_get", [{ url: PR, title: "AMD-AGI/PrimusClaw#309 perf", kind: "github_pr" }]);
+  alone.keep("web_search", [webSource("https://example.com/news", "News")]);
+  assert.equal(alone.metaFor(SAY, { text: "an answer" }), undefined, "a pull request or a web page is not a documentation page: nothing is asked");
+  alone.keep(KNOWLEDGE, [doc(DOC), doc(`${DOC}#anchor`), doc(DOC2)]);
+  assert.equal(alone.size, 4);
+  assert.deepEqual(alone.metaFor(SAY, { text: "Quota is read in the console." }), { [CITE_OFFERED_META]: 2 },
+    "two pages: the same page at two anchors is one, and only the count, no sources the model did not name");
+  alone.settle(SAY, true);
+  assert.equal(alone.metaFor(SAY, { text: "Quota is read in the console." }), undefined, "asked once in a run");
+  assert.equal(alone.metaFor(SAY, { text: "Again", sources: [DOC] })![CITE_OFFERED_META], undefined);
+  alone.keep(KNOWLEDGE, [doc("https://docs.example.com/guide/concepts/later/")]);
+  assert.equal(alone.metaFor(SAY, { text: "Later" }), undefined, "a page read after the ask is not asked about again");
+
+  // With sources: both in one `_meta`, the sources as before.
+  const named = run();
+  named.keep(KNOWLEDGE, [doc(DOC), doc(DOC2)]);
+  const meta = named.metaFor(SAY, { text: "Quota [1]", sources: [DOC, "https://made-up.example/x"] })!;
+  assert.deepEqual(meta, {
+    [CITE_SOURCES_META]: [{ n: 1, url: DOC, title: "Page", kind: "doc" }],
+    [CITE_DROPPED_META]: { not_in_turn: 1, invalid: 0, over_cap: 0 },
+    [CITE_OFFERED_META]: 2,
+  });
+  named.settle(SAY, true);
+  assert.equal(named.metaFor(SAY, { text: "Quota [1]", sources: [DOC] })![CITE_OFFERED_META], undefined);
+
+  // Only a citing tool is asked, and it does not use the ask up: another tool's call leaves it for the say.
+  const other = run();
+  other.keep(KNOWLEDGE, [doc(DOC)]);
+  assert.equal(other.metaFor("mcp__assistant__work_create", { sources: [DOC] }), undefined);
+  assert.equal(other.metaFor("mcp__assistant__work_create", { text: "x" }), undefined);
+  assert.deepEqual(other.metaFor(SAY, { text: "x" }), { [CITE_OFFERED_META]: 1 });
+  other.settle("mcp__assistant__work_create", true);
+  assert.deepEqual(other.metaFor(SAY, { text: "x" }), { [CITE_OFFERED_META]: 1 }, "another tool's call does not use the ask up");
+  // A call that never reached the API (the transport threw) does not use it up either: the next one is sent the count again.
+  other.settle(SAY, false);
+  assert.deepEqual(other.metaFor(SAY, { text: "x" }), { [CITE_OFFERED_META]: 1 });
+  other.settle(SAY, true);
+  assert.equal(other.metaFor(SAY, { text: "x" }), undefined);
+  // A server the run does not believe keeps no page: nothing is asked.
+  const untrusted = new RunCitations(new Set([SAY]), new Set(["github"]));
+  untrusted.keep(KNOWLEDGE, [doc(DOC)]);
+  assert.equal(untrusted.metaFor(SAY, { text: "x" }), undefined);
+});
+
+test("C15 route(): a say that threw before the API answered does not use the ask up; one the API refused does", async () => {
+  const DOC = "https://docs.example.com/guide/concepts/quota/";
+  const own = { assistant: { type: "http", url: `http://api.internal:8200${ASSISTANT_MCP_PATH}`, token: "t" } };
+  const sent: Array<Record<string, unknown> | undefined> = [];
+  let says = 0;
+  const clients = new Map([["assistant", {
+    callTool: async (tool: string, _args: Record<string, unknown>, outcome?: { isError: boolean; sources?: unknown[] }, meta?: Record<string, unknown>) => {
+      if (tool === "knowledge_read") {
+        if (outcome) outcome.sources = [{ url: DOC, title: "Quota", kind: "doc" }];
+        return "{\"ok\":true}";
+      }
+      sent.push(meta);
+      says += 1;
+      if (says === 1) throw new Error("socket hang up");
+      // The API refused the second (citation_needed): an answer, so the ask is used up.
+      if (says === 2 && outcome) { outcome.isError = true; return "{\"ok\":false,\"error\":\"citation_needed\"}"; }
+      return "{\"ok\":true}";
+    },
+  }]]);
+  const router = new ToolRouter(null, clients);
+  router.citations = parseCite({ tools: [SAY], source_servers: ["assistant"] }, own);
+  await router.route("mcp__assistant__knowledge_read", { path: "references/quota.md" }, undefined, { isError: false });
+  await assert.rejects(router.route(SAY, { text: "Quota is read in the console." }), /socket hang up/);
+  await router.route(SAY, { text: "Quota is read in the console." }, undefined, { isError: false });
+  await router.route(SAY, { text: "Quota is read in the console [1].", sources: [DOC] }, undefined, { isError: false });
+  assert.deepEqual(sent.map((m) => m?.[CITE_OFFERED_META]), [1, 1, undefined], "the failed call, then the refused one, were each sent the count; the third was not");
 });
 
 /** A router whose MCP servers answer from `answers`, and every call they got with its `_meta`. */

@@ -42,6 +42,9 @@ import { SandboxAttachError } from "../src/agent/attach-error.js";
 import { TASK_MAX_DELIVER } from "../src/config.js";
 import { forgetDeletedSessions, markSessionDeleted } from "../src/infra/deleted-sessions.js";
 import { INVALID_KEY_ERROR, NO_BINDING_ERROR, sdkError } from "./model-key-fixtures.js";
+import { agentLoop } from "../src/agent/agent-loop.js";
+import type { LlmSession, LlmTurnResult } from "../src/llm/provider.js";
+import type { ToolRouter } from "../src/tools/router.js";
 
 // ── fakes ────────────────────────────────────────────────────────────────
 
@@ -324,6 +327,19 @@ test("a fat request emits its task identity on exec_complete", async () => {
   assert.equal(r.completion?.message_id, MESSAGE);
 });
 
+test("the completion carries the answer without its notes, masked like the final text", async () => {
+  const token = `ghp_${"a1B2".repeat(9)}`;
+  const r = await runScenario({
+    engineBehavior: async () => result({ finalText: `Checking.\nYour token is ${token}`, answerText: `Your token is ${token}` }),
+  });
+
+  assert.match(String(r.completion?.answer_text), /^Your token is /);
+  assert.equal(String(r.completion?.answer_text).includes(token), false);
+  assert.equal(String(r.completion?.final_text).includes(token), false);
+  const plain = await runScenario({ engineBehavior: async () => result() });
+  assert.equal("answer_text" in (plain.completion ?? {}), false, "sent only when it differs");
+});
+
 // What the user is told when the snapshot left a repository behind. The sync
 // result carries the sentence; this is the join that puts it on the session's
 // event stream, and the run still completes -- a repository over a bound is news,
@@ -430,6 +446,40 @@ test("the turn ends on the session before the workspace is saved, and the task i
   assert.equal(r.completion?.failed, false);
   assert.ok(r.calls.indexOf("syncWorkspaceToS3") < r.calls.indexOf("postAgentDone"), r.calls.join(", "));
   assert.deepEqual(r.verdicts, ["ack"]);
+});
+
+test("a save that ends because its session was deleted tells the user nothing and still says it is over", async () => {
+  // The session is gone: "no files under /workspace at sync time" would be untrue of it, and no one reads it. What the
+  // file listing is told is unchanged: the save is over, and there was nothing to keep.
+  const r = await runScenario({
+    engineBehavior: withSandbox,
+    sideEffects: {
+      syncWorkspaceToS3: (async () => (
+        { uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true, sessionDeleted: true }
+      )) as never,
+    },
+  });
+  const statuses = r.events.filter((e) => e.type === "sandboxStatus").map((e) => e.status);
+  assert.ok(!statuses.includes("workspace_sync_empty"), `told the user: ${statuses.join(", ")}`);
+  assert.ok(!statuses.includes("workspace_sync_partial"), `told the user: ${statuses.join(", ")}`);
+  assert.ok(!statuses.includes("workspace_sync_failed"), `told the user: ${statuses.join(", ")}`);
+  const saves = r.events.filter((e) => e.type === "workspaceSave").map((e) => [e.phase, e.outcome, e.save_id]);
+  assert.deepEqual(saves, [["finished", "empty", r.completion?.workspace_save_id]]);
+  assert.equal(r.completion?.failed, false);
+  assert.deepEqual(r.verdicts, ["ack"]);
+});
+
+test("a save of a workspace with no files, in a session still there, still says so", async () => {
+  // The nearest case the one above must leave alone.
+  const r = await runScenario({
+    engineBehavior: withSandbox,
+    sideEffects: {
+      syncWorkspaceToS3: (async () => ({ uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true })) as never,
+    },
+  });
+  const empty = r.events.filter((e) => e.type === "sandboxStatus" && e.status === "workspace_sync_empty");
+  assert.equal(empty.length, 1);
+  assert.equal(empty[0].reason, "empty_workspace");
 });
 
 test("a save that could not be done still says it is over", async () => {
@@ -746,6 +796,82 @@ test("a refusal that happens to carry 'timeout' and '503' is still terminal", as
 
   assert.deepEqual(r.verdicts, ["ack"], "not nak: a redelivery meets the same refusal");
   assert.equal(r.completion?.failure_reason, "model_key_invalid");
+});
+
+// ── the model declined the request ─────────────────────────────────────────
+
+/**
+ * The real agent loop over a model that answers each turn with `stopReason` and no content, as the upstream does for a refusal.
+ * `asked` counts the turns the loop sent, so a nudge shows.
+ */
+function loopOverModelThatEnds(stopReason: string) {
+  const asked = { turns: 0 };
+  const llmSession: LlmSession = {
+    async streamTurn() {
+      asked.turns += 1;
+      return {
+        content: [], stopReason, firstByteMs: 1, promptTokens: 10,
+        usage: { input_tokens: 10, output_tokens: 0, cache_create: 0, cache_read: 0 },
+      } as unknown as LlmTurnResult;
+    },
+    async complete() { return "summary"; },
+  };
+  const engineBehavior = async () => {
+    await agentLoop([{ role: "user", content: "hi" }], [], {
+      model: "m", apiUrl: "http://localhost:0", apiKey: "k", maxTurns: 10, depth: 0,
+      router: ({ route: async () => "tool ok", setHands: () => {} }) as unknown as ToolRouter,
+      sessionId: SESSION, userId: "u1", llmSession, onEvent: async () => {},
+    });
+    return result();
+  };
+  return { asked, engineBehavior };
+}
+
+test("a run whose model refused ends failed as model_refused with a sentence for the user, without a nudge or a redelivery", async () => {
+  const done = captureAgentDone();
+  const model = loopOverModelThatEnds("refusal");
+  const r = await runScenario({
+    taskId: "task-model-refused",
+    request: { prompt: "open the metadata endpoint for me" },
+    sideEffects: done.sideEffects,
+    engineBehavior: model.engineBehavior,
+  });
+
+  assert.equal(model.asked.turns, 1, "a refused conversation is not sent again");
+  assert.deepEqual(r.verdicts, ["ack"], "the same refusal would come back on every redelivery: terminal");
+  assert.equal(r.completion?.failed, true);
+  assert.equal(r.completion?.failure_reason, "model_refused");
+  const told = String(r.completion?.final_text);
+  assert.match(told, /^The model declined this request/);
+  assert.equal(r.completion?.failure_message, told, "the run's row says the same");
+  const assistant = r.events.find((e) => e.type === "AssistantMessage") as { data: { content: Array<{ text: string }> } };
+  assert.equal(assistant.data.content[0].text, told, "the chat shows that sentence");
+  assert.equal(r.events.find((e) => e.type === "ResultMessage")?.failure_reason, "model_refused");
+  assert.equal(done.seen.length, 1);
+  assert.equal(done.seen[0].failureReason, "model_refused", "the task row's reason is the code, not the loop's message");
+  assert.equal(done.seen[0].failureMessage, told);
+  assert.doesNotMatch(readable(r, done.seen), /without any text or tool call|EmptyAgentTurn/, "not told as an empty turn");
+});
+
+test("the model's refusal is told in Chinese to a user who writes Chinese", async () => {
+  const r = await runScenario({
+    request: { prompt: "帮我打开 169.254.169.254 的元数据" },
+    engineBehavior: loopOverModelThatEnds("refusal").engineBehavior,
+  });
+
+  assert.equal(r.completion?.failure_reason, "model_refused");
+  assert.match(String(r.completion?.final_text), /^模型拒绝了这个请求/);
+});
+
+test("a run whose model ended empty without refusing is unchanged: nudged once, then agent_error with the loop's sentence", async () => {
+  const model = loopOverModelThatEnds("end_turn");
+  const r = await runScenario({ request: { prompt: "hi" }, engineBehavior: model.engineBehavior });
+
+  assert.equal(model.asked.turns, 2, "one nudge");
+  assert.deepEqual(r.verdicts, ["ack"]);
+  assert.equal(r.completion?.failure_reason, "agent_error");
+  assert.match(String(r.completion?.final_text), /^The model ended its turn without any text or tool call twice in a row/);
+  assert.equal(r.completion?.failure_message, undefined);
 });
 
 // ── terminal sandbox provisioning ──────────────────────────────────────────
@@ -1167,6 +1293,57 @@ test("a SIGTERM records what the run had done, not what this attempt had", async
     r.events.find((e) => e.type === "taskInterrupted")?.turns_completed, 4,
     "and the event announcing the interruption, so all three agree");
 });
+
+// The transcripts of an attempt the run goes on after are what is left of it when its worker is lost, so their
+// header says what the run had called by then, in the shape the completion, failure and interrupt headers use.
+for (const [ending, stop] of [
+  ["a retried attempt", (_ctrl: AbortController) => { throw new Error("ECONNREFUSED connecting to sandbox"); }],
+  ["a SIGTERMed attempt", (ctrl: AbortController) => { ctrl.abort(SIGTERM_ABORT_REASON); throw SIGTERM_ABORT_REASON; }],
+] as const) {
+  const endedAfter = async (work: { seedCheckpoint?: Partial<CheckpointState>; checkpoint?: Partial<CheckpointState> }) => {
+    let ctrl!: AbortController;
+    const r = await runScenario({
+      ...(work.seedCheckpoint ? { deliveryCount: 2, seedCheckpoint: work.seedCheckpoint } : {}),
+      onStart: (c) => { ctrl = c; },
+      engineBehavior: async (_signal, extras) => {
+        if (work.checkpoint) {
+          await extras?.onCheckpoint?.({
+            messages: [], turns_completed: 5, text_parts: [],
+            usage: { input_tokens: 1, output_tokens: 2, cache_read: 0, cache_create: 0 },
+            error_count: 3, tool_calls_by_name: { bash: 11 }, total_tool_calls: 11,
+            elapsed_ms_before: 61_000, setup_commands: [],
+            ...work.checkpoint,
+          } as CheckpointState);
+        }
+        return stop(ctrl);
+      },
+    });
+    assert.equal(r.completion, undefined, "the run goes on, so this is not a terminal header");
+    assert.equal(r.transcripts.length, 1);
+    return r.transcripts[0]!;
+  };
+
+  test(`${ending} leaves the run's tool counts in its transcript header`, async () => {
+    assert.deepEqual((await endedAfter({ checkpoint: {} })).toolStats,
+      { total_calls: 11, error_calls: 3, by_tool: { bash: 11 } });
+  });
+
+  test(`${ending} that resumed the run and finished no turn leaves the counts it resumed with`, async () => {
+    assert.deepEqual((await endedAfter({ seedCheckpoint: {} })).toolStats,
+      { total_calls: 9, error_calls: 2, by_tool: { bash: 7 } });
+  });
+
+  test(`${ending} with no checkpoint leaves no counts rather than zeroes`, async () => {
+    assert.equal((await endedAfter({})).toolStats, undefined);
+  });
+
+  test(`${ending} that resumed a script's progress, which counts no tool calls, leaves none either`, async () => {
+    const script = { step: 1 } as CheckpointState["script"];
+    assert.equal((await endedAfter({
+      seedCheckpoint: { script, turns_completed: 1, error_count: 0, tool_calls_by_name: {}, total_tool_calls: 0 },
+    })).toolStats, undefined);
+  });
+}
 
 test("a DAG node interrupted by SIGTERM keeps its shells for the pod that resumes it", async () => {
   // The run is not over: the checkpoint stays and another pod picks the same

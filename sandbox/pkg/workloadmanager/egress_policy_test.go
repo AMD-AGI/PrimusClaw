@@ -10,7 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
 
@@ -43,6 +49,8 @@ func TestWorkloadRecordsEgressModeWithRisingVersion(t *testing.T) {
 
 // fakeEgressSwitcher records egress switches.
 type fakeEgressSwitcher struct{ sets []string }
+
+func (f *fakeEgressSwitcher) SwitchesTo(string) bool { return true }
 
 func (f *fakeEgressSwitcher) QueryEgress(context.Context, string) (e2b.EgressState, error) {
 	return e2b.EgressState{Policy: e2b.EgressLLMOnly, Version: 4, Supported: true}, nil
@@ -94,5 +102,62 @@ func TestRuntimePolicyIsSetByOwnerOrSystemAdmin(t *testing.T) {
 	}
 	if w := serveOwnerPolicy(s, http.MethodGet, "/v1/sandbox/sessions/claw-1-sandbox-other/policy", "user", "", nil); w.Code != http.StatusForbidden {
 		t.Fatalf("get other=%d %s", w.Code, w.Body.String())
+	}
+}
+
+// TestPolicyRoutesHideASandboxOfASandboxKey checks that the policy routes
+// answer 404 for a sandbox a sandbox key record holds to the account that
+// owns it and to a read-only system-admin, read and switch alike, that a
+// system-admin is served, and that the account keeps the policy of a sandbox
+// of its own record.
+func TestPolicyRoutesHideASandboxOfASandboxKey(t *testing.T) {
+	const namespace = "agent-sandbox-system"
+	s := newOwnerPolicyServer(t, true)
+	sw := &fakeEgressSwitcher{}
+	s.WithEgress(sw, func(context.Context, string) (string, string, string, error) {
+		return "cluster-a", "ws-a", "u-user", nil
+	})
+	scheme := k8sruntime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cl := ctrlfake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&runtimev1alpha1.SandboxGrant{}).Build()
+	for name, key := range map[string]*runtimev1alpha1.GrantSandboxKey{"key-1": {}, "owner-1": nil} {
+		g := &runtimev1alpha1.SandboxGrant{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Spec:       runtimev1alpha1.SandboxGrantSpec{Owner: runtimev1alpha1.GrantOwner{UserID: "u-user"}, SandboxKey: key},
+		}
+		if err := cl.Create(context.Background(), g); err != nil {
+			t.Fatal(err)
+		}
+		g.Status.Sandboxes = []runtimev1alpha1.GrantSandboxRef{{ID: "sbx-of-" + name, SessionID: "sbx-of-" + name, State: runtimev1alpha1.SandboxRunning}}
+		if err := cl.Status().Update(context.Background(), g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.WithGrants(grant.New(grant.Options{Client: cl, Namespace: namespace}))
+
+	for _, tc := range []struct {
+		id, token, method string
+		want              int
+	}{
+		{"sbx-of-key-1", "user", http.MethodGet, http.StatusNotFound},
+		{"sbx-of-key-1", "user", http.MethodPatch, http.StatusNotFound},
+		{"sbx-of-key-1", "readonly", http.MethodGet, http.StatusNotFound},
+		{"sbx-of-key-1", "admin", http.MethodGet, http.StatusOK},
+		{"sbx-of-key-1", "admin", http.MethodPatch, http.StatusOK},
+		{"sbx-of-owner-1", "user", http.MethodGet, http.StatusOK},
+		{"sbx-of-owner-1", "user", http.MethodPatch, http.StatusOK},
+	} {
+		body := ""
+		if tc.method == http.MethodPatch {
+			body = `{"runtimePolicy":"default"}`
+		}
+		if w := serveOwnerPolicy(s, tc.method, "/v1/sandbox/sessions/"+tc.id+"/policy", tc.token, body, nil); w.Code != tc.want {
+			t.Errorf("%s %s by %s: status=%d want %d: %s", tc.method, tc.id, tc.token, w.Code, tc.want, w.Body.String())
+		}
+	}
+	if strings.Join(sw.sets, ",") != "sbx-of-key-1=default,sbx-of-owner-1=default" {
+		t.Fatalf("sets=%v", sw.sets)
 	}
 }

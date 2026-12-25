@@ -11,6 +11,7 @@ import type { Clock } from "../ports/clock.js";
 import type { Logger } from "../ports/logger.js";
 import type { Conversation, Envelope, MessageId, OutMessage, UpdateOptions } from "../ports/surface.js";
 import { pyRstrip, pyStrip } from "../text/py-text.js";
+import { PhoneRatings } from "./phone-ratings.js";
 import { Receipt, messageWords, type ReceiptStream } from "./receipt.js";
 
 /** Opens a live stream under the message being answered with `status` as its first update; undefined where none can be. */
@@ -18,6 +19,8 @@ export type ReceiptOpener = (status: string) => Promise<ReceiptStream | undefine
 
 export class Receipts {
   private readonly open = new Map<string, Receipt>();
+  /** Kept here beside the receipts: both are what a reply needs to know of the message it answers. */
+  readonly ratings = new PhoneRatings();
 
   constructor(
     private readonly clock: Clock,

@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-import { isCredentialName, isSensitiveKey } from "./sensitive-keys.js";
+import { hasCredentialWord, isCredentialName, isSensitiveKey } from "./sensitive-keys.js";
 
 // Secret redaction utilities used across Brain / API before any out-bound
 // write. redactSecrets() overwrites secret-shaped literals with
@@ -17,6 +17,43 @@ const X_API_KEY_RE = /(x-api-key\s*[:=]\s*["']?)([^\s"',;]{20,})/gi;
 // alone catches stray tokens that lost their CLAW_INTERNAL_TOKEN prefix
 // during transformation (e.g. logged "token=<hex>").
 const HEX_TOKEN_32B_RE = /\b[A-Fa-f0-9]{64}\b/g;
+// A sha256 has the same shape, so one is kept where the text says it is a digest: a label right before it (`sha256:`,
+// `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, `SHA-256 hash: `, a table's cell, markdown or quotes around either), or a
+// `sha256sum` output line, `<hex>  <file>` (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to),
+// whose own line or the line that introduces it (the nearest one before it that is not blank, a code fence or another such line) says
+// it is a digest.
+// A credential's word on the line, or on the line that introduces it, wins. `tokenizer`, `keyboard` and `monkey` are not such words.
+// What may stand between a label and its hash: what was hashed, markdown or quotes, and a colon, an equals sign, a cell's bar or "is".
+const AFTER_LABEL = /(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/.source;
+const DIGEST_LABEL_RE = new RegExp(
+  /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?(?:[ \t]+(?:hash|value))?|checksum|digest)/.source + AFTER_LABEL, "i");
+// A Chinese label says less: anything can stand before it (`验证码摘要：`), and no list of words knows every credential. So it counts only
+// where the line, or the one that introduces it, names sha256 as well.
+const CHINESE_DIGEST_LABEL_RE = new RegExp(/(?:校验[和值码]|(?:摘要|哈希|散列)值?)/.source + AFTER_LABEL);
+const SHA256_WORD_RE = /(?<![A-Za-z0-9])sha-?256(?:sum)?(?![A-Za-z0-9])/i;
+const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
+const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
+// Also inside a longer name (`tokenValue`, `TOKENSHA`, `keystore`): only the words listed after it are known to be something else.
+const CREDENTIAL_WORD_RE =
+  /token(?!i[sz])|(?<!mon|don|tur|hoc|joc|whis)key(?!board|stroke|frame|note|word)|secret(?!ar|ion|iv)|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据|签名|[加验]签|[认验]证码|[鉴鑒鑑][别別][码碼]|[鉴鑒鑑][权權]|授权码|金[钥鑰]|[密秘私]鑰|密碼|權杖|憑[證據]|簽名|[加驗]簽|[認驗]證碼|授權碼/i;
+/** `sig` as a word or a part of a camel case name (`?sig=`, `sigValue`, `hubSig`), not in `SIGTERM`, `sign` or `design`. */
+const SIG_WORD_RE = /(?<![A-Za-z])(?:sig(?![a-z])|SIG(?![A-Za-z]))|(?<=[a-z0-9])Sig(?![a-z])/;
+/** The longest line that is searched for a credential's word. Splitting one into words takes about half a second per million characters. */
+const MAX_SEARCHED_LINE = 32_768;
+/**
+ * The words above, and every other one this package takes for a credential's in a variable's name (`jwt`, `dsn`, `auth`, `DB_PASS`).
+ * A line too long to search (a file of data on one line) is taken for one that has such a word, so its hashes are masked.
+ */
+const namesCredential = (line: string): boolean =>
+  line.length > MAX_SEARCHED_LINE || CREDENTIAL_WORD_RE.test(line) || SIG_WORD_RE.test(line) || hasCredentialWord(line);
+const DIGEST_WORD_RE = /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)s?(?![A-Za-z0-9])|校验和|摘要/i;
+/** A line that says nothing of the hashes around it: blank, a code fence, or a hash with a name. */
+const NEUTRAL_LINE_RE = /^[ \t]*(?:(?:```|~~~)[A-Za-z0-9]{0,20}[ \t]*|[A-Fa-f0-9]{64}(?:  | \*)[^\s]{1,300}[ \t]*)?$/;
+/**
+ * A real line end, or a JSON string's `\n` / `\r`: a transcript is redacted as serialized JSON. Not one in a Windows path (`C:\new\cfg`,
+ * or `C:\\new` in JSON): the line would seem to start in the middle of it, and what it says before the path would not be read.
+ */
+const LINE_BREAK_RE = /[\r\n]|(?<!\\|(?<![A-Za-z0-9])[A-Za-z]:[^\s"]{0,200})\\[rn]/g;
 // Vendor token shapes. These are matched by what the value looks like, not by
 // the name of the field holding it, which is the only thing that works when a
 // credential is stored somewhere unremarkable -- `CONFIG=ghp_...`, a token
@@ -424,7 +461,9 @@ export function isCredentialFreeLocator(value: string): boolean {
 function locatorIsCredentialFree(value: string, depth: number): boolean {
   if (!value || /\s/.test(value)) return false;
   // A vendor-shaped token anywhere in it: part of this string is a key.
-  if (redactSecrets(value).hits > 0) return false;
+  // 64 hex characters are one here whatever stands before them: `redactSecrets` keeps those its text calls a sha256, and a URL kept
+  // as a credential's value (`WEBHOOK_SECRET=https://host/hook?sig=sha256:<hex>`) must still be masked by its exact value.
+  if (redactSecrets(value).hits > 0 || value.search(HEX_TOKEN_32B_RE) >= 0) return false;
   const uri = URI_RE.exec(value);
   if (uri) {
     const [, , authority = "", path = "", query, fragment] = uri;
@@ -462,6 +501,53 @@ export function isCredentialBearingUri(value: string): boolean {
 
 /** `scheme:other://...`: a URI inside another scheme, as a JDBC URL is. Group 1 is the inner URI. */
 const WRAPPED_URI_RE = /^[A-Za-z][A-Za-z0-9+.\-]*:(?=[A-Za-z][A-Za-z0-9+.\-]*:\/\/)(.*)$/;
+
+/**
+ * Whether the 64 hex characters at an offset of `text` are written as a digest, asked at offsets that only grow: each line
+ * is found and searched a fixed number of times, so many hashes on one long line cost its length.
+ */
+function digestFinder(text: string): (at: number) => boolean {
+  let start = 0;
+  let end = -1;
+  let next = 0;
+  let credential = false;
+  let digest = false;
+  let named = false;
+  // The line that introduces the current one, and what it names.
+  let introducer = "";
+  let introduced = false;
+  let introducedByName = false;
+  let underCredential = false;
+  return (at) => {
+    if (at > end) {
+      const known = introducer;
+      while (at > end) {
+        const last = text.slice(start, Math.max(start, end));
+        if (!NEUTRAL_LINE_RE.test(last)) introducer = last;
+        start = next;
+        LINE_BREAK_RE.lastIndex = start;
+        const m = LINE_BREAK_RE.exec(text);
+        end = m ? m.index : text.length;
+        next = m ? m.index + m[0].length : text.length;
+      }
+      if (introducer !== known) {
+        introduced = DIGEST_WORD_RE.test(introducer);
+        introducedByName = SHA256_WORD_RE.test(introducer);
+        underCredential = namesCredential(introducer);
+      }
+      const line = text.slice(start, end);
+      credential = namesCredential(line);
+      digest = DIGEST_WORD_RE.test(line);
+      named = introducedByName || SHA256_WORD_RE.test(line);
+    }
+    if (credential || underCredential) return false;
+    const before = text.slice(Math.max(start, at - 300), at);
+    if (DIGEST_LABEL_RE.test(before) || (named && CHINESE_DIGEST_LABEL_RE.test(before))) return true;
+    if (!digest && !introduced) return false;
+    SUM_LINE_AFTER_RE.lastIndex = at + 64;
+    return SUM_LINE_BEFORE_RE.test(before) && SUM_LINE_AFTER_RE.test(text);
+  };
+}
 
 export interface RedactResult {
   text: string;
@@ -506,7 +592,9 @@ export function redactSecrets(text: string, extraSecrets: string[] = []): Redact
     hits += 1;
     return `${prefix}<redacted>`;
   });
-  out = out.replace(HEX_TOKEN_32B_RE, () => {
+  const isDigest = digestFinder(out);
+  out = out.replace(HEX_TOKEN_32B_RE, (hex: string, at: number) => {
+    if (isDigest(at)) return hex;
     hits += 1;
     return "<redacted>";
   });

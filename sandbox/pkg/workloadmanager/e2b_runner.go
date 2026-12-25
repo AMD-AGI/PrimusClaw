@@ -13,6 +13,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/e2b"
 	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	log "sigs.k8s.io/agent-sandbox/pkg/logx"
@@ -163,16 +164,37 @@ func (s *Server) Create(ctx context.Context, req e2b.CreateRequest) (e2b.CreateR
 	}, nil
 }
 
+// RunsSidecars reports whether a sandbox pod runs the sidecars of its template:
+// the direct backend runs them, a SaFE Workload does not.
+func (s *Server) RunsSidecars() bool {
+	return s.workloads == nil && s.k8s != nil
+}
+
+// checkTemplateVersion refuses the create req when it carries the UID of its
+// template and ci has another UID or generation.
+func checkTemplateVersion(ci *runtimev1alpha1.CodeInterpreter, req e2b.CreateRequest) error {
+	if req.TemplateUID != "" && (ci.UID != req.TemplateUID || ci.Generation != req.TemplateGeneration) {
+		return fmt.Errorf("%w: template %s changed after the create was admitted", e2b.ErrCreateRefused, req.TemplateID)
+	}
+	return nil
+}
+
 // safeOnlyField names the first field of req only the SaFE Workload backend
 // serves, or returns "" when req has none.
 func safeOnlyField(req e2b.CreateRequest) string {
 	switch {
+	case req.SandboxKey:
+		return "a sandbox key"
 	case req.Cluster != nil:
 		return "topology"
 	case req.SigningKeyPEM != "":
 		return "a sealed template"
 	case req.Privileged:
 		return "a privileged sandbox"
+	case len(req.Mounts) > 0:
+		return "mounts"
+	case req.DockerInPod:
+		return "Docker in Pod"
 	case req.Image != "":
 		return "image"
 	case req.CPU != "" || req.Memory != "" || req.EphemeralStorage != "" ||
@@ -207,7 +229,11 @@ func (s *Server) createDirect(ctx context.Context, req e2b.CreateRequest, ttl ti
 		MaxSessionDuration: ttl.String(),
 	}
 	user := &UserIdentity{UserID: req.UserID, UserName: req.UserName}
-	result, err := s.k8s.CreateSandboxIn(ctx, req.TemplateID, req.Namespace, req.Workspace, req.SandboxID, user, overrides)
+	use := templateUse{
+		accept:       func(ci *runtimev1alpha1.CodeInterpreter) error { return checkTemplateVersion(ci, req) },
+		skipWarmPool: req.TemplateSized,
+	}
+	result, err := s.k8s.CreateSandboxIn(ctx, req.TemplateID, req.Namespace, req.Workspace, req.SandboxID, user, overrides, use)
 	status := "success"
 	if err != nil {
 		status = "failed"
@@ -244,6 +270,49 @@ func (s *Server) Observe(ctx context.Context, sandboxID string) (e2b.CreateResul
 	}, e2b.WorkloadRunning, nil
 }
 
+// ConfirmPlaced confirms a sandbox that place just returned when Observe
+// reported it missing. On the direct backend it reads the Sandbox from the API
+// server by the placement namespace and name, so a warm-pool session
+// annotation that is not in the cache yet does not fail the create; a read
+// that fails is pending. With the SaFE Workload client it re-reads the
+// Workload by name; a missing Workload stays missing.
+func (s *Server) ConfirmPlaced(ctx context.Context, placed e2b.CreateResult) (e2b.CreateResult, string, error) {
+	if s == nil {
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	}
+	name := placed.SandboxName
+	if name == "" {
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	}
+	if s.workloads != nil {
+		return s.workloads.Observe(ctx, name)
+	}
+	if s.k8s == nil || placed.Namespace == "" {
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	}
+	sb, err := s.k8s.getSandboxLive(ctx, placed.Namespace, name)
+	switch {
+	case apierrors.IsNotFound(err):
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	case err != nil:
+		return e2b.CreateResult{}, e2b.WorkloadPending, nil
+	case sb.GetDeletionTimestamp() != nil:
+		return e2b.CreateResult{}, e2b.WorkloadMissing, nil
+	}
+	port := placed.PodPort
+	if port == 0 {
+		port = 8080
+	}
+	return e2b.CreateResult{
+		SandboxName: name,
+		Namespace:   placed.Namespace,
+		PodIP:       placed.PodIP,
+		PodPort:     port,
+		NodeName:    placed.NodeName,
+		Cluster:     placed.Cluster,
+	}, e2b.WorkloadRunning, nil
+}
+
 // Cluster reads the role pods of a running cluster sandbox.
 func (s *Server) Cluster(ctx context.Context, sandboxID string) (*e2b.ClusterInfo, error) {
 	if s == nil || s.workloads == nil {
@@ -254,7 +323,7 @@ func (s *Server) Cluster(ctx context.Context, sandboxID string) (*e2b.ClusterInf
 
 // Adopt finishes a running sandbox whose create call no longer runs, such as
 // after a control-plane restart. It stores the timeout on the Workload,
-// measured from now, and writes the running session record.
+// counted from the start time of the Workload, and writes the running session record.
 // Without the SaFE Workload client the Sandbox CR is the record and only its
 // shutdown time is set.
 func (s *Server) Adopt(ctx context.Context, sandboxID string, result e2b.CreateResult, timeout time.Duration) error {
@@ -273,7 +342,7 @@ func (s *Server) Adopt(ctx context.Context, sandboxID string, result e2b.CreateR
 	}
 	now := time.Now()
 	if timeout > 0 {
-		if err := s.workloads.AlignTimeout(ctx, name, timeout, now); err != nil {
+		if err := s.workloads.StartTimeout(ctx, name, timeout); err != nil {
 			return err
 		}
 	}
@@ -326,11 +395,22 @@ func (s *Server) MarkStopped(ctx context.Context, sandboxID, reason string) erro
 	return nil
 }
 
+// CapDeadline shortens the timeout of the SaFE Workload of a sandbox so that it
+// ends at until at the latest, and returns the deadline the Workload then has.
+func (s *Server) CapDeadline(ctx context.Context, sandboxID string, until time.Time) (time.Time, error) {
+	if s.workloads == nil {
+		return time.Time{}, fmt.Errorf("safe workload client is not configured")
+	}
+	return s.workloads.CapDeadline(ctx, sandboxID, until)
+}
+
 // SetTimeout moves the session expiry to now plus timeout.
 // The caller only reaches this after the grant accepts the new duration.
 // A SaFE Workload stores that same lifetime as a duration from its start time.
 // A Workload without a session record, such as one on a remote cluster, is
-// updated by its sandbox id.
+// updated by its sandbox id. A session that resolves to the Sandbox of a SaFE
+// Workload updates the Workload, and the shutdown time of the Sandbox when it
+// has one.
 func (s *Server) SetTimeout(ctx context.Context, sandboxID string, timeout time.Duration) error {
 	if timeout <= 0 {
 		return fmt.Errorf("timeout must be > 0")
@@ -358,6 +438,14 @@ func (s *Server) SetTimeout(ctx context.Context, sandboxID string, timeout time.
 			return err
 		}
 	case s.k8s != nil && (info.Kind == store.SandboxKind || info.Kind == store.SandboxClaimKind):
+		if s.workloads != nil {
+			switch err := s.workloads.AlignTimeout(ctx, sandboxID, timeout, now); {
+			case err == nil:
+				return s.k8s.MoveShutdownTime(ctx, info.Namespace, info.SandboxName, now.Add(timeout))
+			case !apierrors.IsNotFound(err):
+				return err
+			}
+		}
 		if err := s.k8s.SetShutdownTime(ctx, info.Namespace, info.SandboxName, now.Add(timeout)); err != nil {
 			return err
 		}

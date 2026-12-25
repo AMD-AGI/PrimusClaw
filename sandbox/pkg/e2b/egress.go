@@ -36,11 +36,16 @@ type EgressState struct {
 	Policy    string `json:"policy"`
 	Version   int64  `json:"version"`
 	Supported bool   `json:"supported"`
+	// Applied reports that a policy is recorded for the sandbox and that envd reports that
+	// policy at its version or a later one. Only QueryEgress sets it.
+	Applied bool `json:"-"`
 }
 
 // EgressSwitcher reads and changes the egress policy of a running sandbox.
 // A sandbox that is not a live Workload is store.ErrNotFound.
 type EgressSwitcher interface {
+	// SwitchesTo reports whether this deployment can switch a sandbox to mode.
+	SwitchesTo(mode string) bool
 	QueryEgress(ctx context.Context, sandboxID string) (EgressState, error)
 	SetEgress(ctx context.Context, sandboxID, mode string) (EgressState, error)
 }

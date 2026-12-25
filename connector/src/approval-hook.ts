@@ -10,17 +10,25 @@
  *   `approval-hook.js ask|settled --agent cursor --hold <seconds> --dir <Cursor config dir> --socket <connector socket> --managed-by claw-connector`
  *
  * `ask` (the `PermissionRequest` hook) hands the request to the running connector and prints the owner's decision, if one
- * comes; `settled` (the events that follow an answer: a call's result, a new prompt, the end of a turn, of a subagent or of the
- * session; run in the background) only tells the connector, event as Claude Code sent it, `agent_id` of a subagent included. On the end of a turn
+ * comes; `settled` (the events that follow an answer: a call's result, a batch with a call Claude Code denied by itself, a new prompt,
+ * the end of a turn, of a subagent or of the session; run in the background) only tells the connector, event as Claude Code sent it, `agent_id` of a subagent included. On the end of a turn
  * (`Stop`, `StopFailure`) it also names the terminal the session runs in (`tty`), whose last input tells the connector whether
  * anyone is at it. Only a session with a
  * person at its terminal is handed on (approval-skip.ts): not `claude -p`, not one the connector itself runs (it already asks
  * through its own cards), not a session in `dontAsk` mode (it asks nothing), and nothing at all with `CLAW_APPROVAL_HOOKS=off`
  * (the opt-out holds for Codex too, and so does the bypass mode: for Claude Code the hard prompts that bypass mode still raises, a
- * safety check or a question, are handed on).
+ * safety check or a question, are handed on, except a subagent's, below).
  *
- * Claude Code (the default): Claude Code shows its own dialog while this waits, and stops this with SIGTERM when the person at
- * the terminal interrupts the turn.
+ * A subagent's request in a Claude Code session in bypass mode is not handed on at all (approval-skip.ts, `refusedAtOnce`): this
+ * prints a `deny` that tells the agent what to do instead, so no card is made and no dialog is left waiting (one can show for the
+ * moment this program takes to start), and then sends the connector `refused` (which session, tool and agent, not the call) for its
+ * audit, if one is listening.
+ *
+ * Claude Code (the default): for the main conversation's request Claude Code shows its own dialog while this waits, and stops this
+ * with SIGTERM when the person at the terminal interrupts the turn; so it does for a workflow agent's. For the request of a
+ * subagent the Agent tool started it shows the dialog only once this has exited without a decision (measured on 2.1.354), so the
+ * connector, where it can answer that dialog on the screen, replies at once with no decision (approvals.ts, a released request);
+ * where it cannot, this waits and the terminal shows the dialog only afterwards.
  *
  * Codex (`--agent codex`, measured on 0.153.4): Codex runs this before it shows its own prompt, and shows that prompt only once
  * this has exited without a decision. So the question goes to the phone only when the session is the `codex` TUI (the
@@ -41,22 +49,24 @@
  * the terminal) the connector sees the socket close and withdraws the card.
  */
 import net from "node:net";
-import { optedOut, skipReason } from "./approval-skip.js";
+import { autoDeniedCalls, optedOut, refusedAtOnce, skipReason, SUBAGENT_REFUSAL } from "./approval-skip.js";
 import { codexTuiTranscript, lastInputMs, terminalOf } from "./codex-terminal.js";
 
 const CONNECT_MS = 300;
 const STDIN_MS = 2000;
 const MAX_STDIN = 2 * 1024 * 1024;
+/** A finished batch carries the whole output of every call in it, of which only a denial is sent on. */
+const MAX_BATCH_STDIN = 64 * 1024 * 1024;
 const DEFAULT_IDLE_S = 30;
 const WATCH_MS = 1000;
 
-function readStdin(): Promise<string> {
+function readStdin(max: number): Promise<string> {
   return new Promise((resolve) => {
     let buf = "";
     const done = () => { clearTimeout(timer); resolve(buf); };
     const timer = setTimeout(done, STDIN_MS);
     process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (c: string) => { if (buf.length < MAX_STDIN) buf += c; });
+    process.stdin.on("data", (c: string) => { if (buf.length < max) buf += c; });
     process.stdin.on("end", done);
     process.stdin.on("error", done);
   });
@@ -65,6 +75,17 @@ function readStdin(): Promise<string> {
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name);
   return i > 0 ? process.argv[i + 1] : undefined;
+}
+
+/** Tell the connector something it only records: nothing is waited for past the write, and no connector is no error. */
+function note(socket: string, msg: Record<string, unknown>): Promise<void> {
+  return new Promise((resolve) => {
+    const sock = net.createConnection(socket);
+    const done = () => { clearTimeout(timer); sock.destroy(); resolve(); };
+    const timer = setTimeout(done, CONNECT_MS);
+    sock.on("error", done);
+    sock.on("connect", () => sock.end(`${JSON.stringify(msg)}\n`, done));
+  });
 }
 
 async function main(): Promise<void> {
@@ -81,12 +102,28 @@ async function main(): Promise<void> {
   if (agent !== "cursor" && skipReason(process.env, null, mode, agent) !== null) return;
   if (agent === "cursor" && (optedOut(process.env) || !process.env.CURSOR_INVOKED_AS || process.env.CLAW_CONNECTOR_AGENT)) return;
   const holdS = Number(arg("--hold"));
-  const text = await readStdin();
-  if (text.length >= MAX_STDIN) return;
+  const max = mode === "settled" && agent === "claude" ? MAX_BATCH_STDIN : MAX_STDIN;
+  const text = await readStdin(max);
+  if (text.length >= max) return;
   let event: unknown;
   try { event = JSON.parse(text); } catch { return; }
   if (typeof event !== "object" || event === null || Array.isArray(event)) return;
   if (agent !== "cursor" && skipReason(process.env, event as Record<string, unknown>, mode, agent) !== null) return;
+
+  if (agent === "claude" && mode === "ask" && refusedAtOnce(event as Record<string, unknown>)) {
+    const out = JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: SUBAGENT_REFUSAL } } });
+    await new Promise<void>((resolve) => process.stdout.write(out, () => resolve()));
+    const { session_id, tool_name, agent_id, agent_type } = event as Record<string, unknown>;
+    await note(socket, { v: 1, type: "refused", dir, event: { session_id, tool_name, agent_id, agent_type } });
+    return;
+  }
+
+  // Of a finished batch of calls only those Claude Code denied by itself say anything: any other batch is not sent at all.
+  if (mode === "settled" && (event as { hook_event_name?: unknown }).hook_event_name === "PostToolBatch") {
+    const denied = autoDeniedCalls((event as { tool_calls?: unknown }).tool_calls);
+    if (!denied.length) return;
+    event = { ...event, tool_calls: denied };
+  } else if (text.length >= MAX_STDIN) return;
 
   // Codex: only the TUI, only a terminal nobody is typing in, and only until someone does.
   let tty: string | null = null;

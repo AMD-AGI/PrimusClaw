@@ -290,7 +290,7 @@ func (s *Server) setupRoutes() {
 	// Workload Manager resolves the key. A missing key is rejected here.
 	// An upstream-only Router refuses these routes.
 	// SDK 2.51+ uses POST /v2/sandboxes and POST /v2/sandboxes/{id}/connect.
-	// /ext/v1/sandboxes holds the extension routes.
+	// /ext/v1/sandboxes holds the extension routes and /ext/v1/keys the sandbox keys.
 	s.engine.POST("/sandboxes", s.proxyE2B)
 	s.engine.GET("/sandboxes", s.proxyE2B)
 	s.engine.GET("/sandboxes/:sandboxID", s.proxyE2B)
@@ -315,6 +315,11 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID", s.proxyE2B)
 	s.engine.GET("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
 	s.engine.PUT("/ext/v1/sandboxes/:sandboxID/network", s.proxyE2B)
+	s.engine.POST("/ext/v1/keys", s.proxyE2B)
+	s.engine.GET("/ext/v1/keys", s.proxyE2B)
+	s.engine.DELETE("/ext/v1/keys/:keyID", s.proxyE2B)
+	s.engine.GET("/ext/v1/keys/:keyID/sandboxes", s.proxyE2B)
+	s.engine.DELETE("/ext/v1/keys/:keyID/sandboxes/:sandboxID", s.proxyE2B)
 	// Data-plane ticket for the cluster Router of a sandbox. The caller holds
 	// the sandbox access token, not an API key.
 	s.engine.POST(dataPlaneTicketRoute, s.handleDataPlaneTicket)
@@ -566,10 +571,13 @@ func (s *Server) handleCodeInterpreterInvoke(c *gin.Context) {
 }
 
 // checkInvokePolicy reads the grant policy of an invocation session and answers
-// a refused request. A sealed grant sandbox is
-// served only by the E2B data plane, which applies the sealed allow-list. Exec,
-// terminal, files, port proxy and tunnel on this route do not. ok is false when
-// the request has been answered.
+// a refused request. A sandbox a sandbox key record holds is served only by
+// the E2B routes with that key: with caller authentication this route answers
+// 404, as for a session that does not exist, to every caller that passed the
+// session owner check but a system-admin. A sealed grant sandbox is served
+// only by the E2B data plane, which applies the sealed allow-list. Exec,
+// terminal, files, port proxy and tunnel on this route do not. ok is false
+// when the request has been answered.
 func (s *Server) checkInvokePolicy(c *gin.Context, sessionID string) (invokePolicy, bool) {
 	var policy invokePolicy
 	read, err := s.requestPolicy(c, sessionID)
@@ -580,6 +588,10 @@ func (s *Server) checkInvokePolicy(c *gin.Context, sessionID string) (invokePoli
 	if err != nil {
 		log.Error("invoke: failed to read sealed policy", "error", err, "session_id", sessionID)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sandbox authentication unavailable"})
+		return policy, false
+	}
+	if s.cfg.EnableAuth && read.SandboxKey && c.GetString("userRole") != "system-admin" {
+		c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("session %q not found", sessionID)})
 		return policy, false
 	}
 	policy.Sealed = read.Sealed

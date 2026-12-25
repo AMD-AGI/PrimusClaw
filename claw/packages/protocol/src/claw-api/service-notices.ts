@@ -70,7 +70,8 @@ export interface ServiceNoticeRequest {
  *  - `delivered`: the person's chat app posted it to them.
  *  - `held`: the chat app took it and holds it (quiet hours, a pause). Not final.
  *  - `muted`: the person muted this source or event type in their chat app.
- *  - `unreachable`: nothing can carry it to them (`reason`: `no_subscription`, `subscription_disabled`, `no_chat`).
+ *  - `unreachable`: nothing can carry it to them (`reason`: `no_subscription`, `subscription_disabled`, `no_chat`,
+ *    `blocked`: the person blocked the chat app's bot).
  *  - `rate_limited`: over the person's own limit (`reason`: `per_source`, `all_sources`); never sent.
  *  - `failed`: given up (`reason`: `expired`, `quarantined`).
  */
@@ -118,8 +119,11 @@ export interface ServiceNoticePayload {
 export const SERVICE_NOTICE_RECEIVER_STATUSES = ["delivered", "held", "muted", "dropped", "duplicate"] as const;
 export type ServiceNoticeReceiverStatus = (typeof SERVICE_NOTICE_RECEIVER_STATUSES)[number];
 
-/** What a person's chat app may report about a notice it held, once it has sent it from its own store or muted it. */
-export const SERVICE_NOTICE_RELEASE_STATES = ["delivered", "muted"] as const;
+/**
+ * What a person's chat app may report about a notice it held: it sent it from its own store, muted it, or could not send it
+ * because the person blocked it (`blocked`, recorded as `unreachable` with that reason).
+ */
+export const SERVICE_NOTICE_RELEASE_STATES = ["delivered", "muted", "blocked"] as const;
 export type ServiceNoticeReleaseState = (typeof SERVICE_NOTICE_RELEASE_STATES)[number];
 
 /** Where the person's chat app reports it, with the person's own Claw credential: `POST` with `{"state": ...}`. */

@@ -7,7 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import { HandsClient } from "../clients/hands.js";
 import { fitShellSchemas, ToolRouter } from "../tools/router.js";
-import { filterToolSchemas, forgetEarlierReads, parseReadTaint, parseToolAllowlist, readTaintSources } from "../tools/allowlist.js";
+import {
+  filterToolSchemas, forgetEarlierReads, parseReadTaint, parseToolAllowlist, parseToolsDenied, readTaintSources, withDeniedTools,
+} from "../tools/allowlist.js";
 import { parseCite } from "../tools/citations.js";
 import { parseCiteCheck } from "../tools/cite-check.js";
 import { bindCiteRevise, parseCiteRevise } from "../tools/cite-revise.js";
@@ -22,6 +24,7 @@ import { collectCodeChange, prepareCodeChange, renderCodeChangeBlock, type CodeC
 import { sandboxUnavailableOf } from "../sandbox/errors.js";
 import { repoSkillsToList } from "../workspace/repo-skills.js";
 import { normalizeMcpConfigs, originsSendingPlaceholder } from "../clients/mcp-config.js";
+import { withoutMcpIdentity } from "../clients/mcp-identity.js";
 import { DEFAULT_BASH_APPROVAL_RULES } from "./bash-approval-defaults.js";
 import { approvalPolicyFromMcp } from "./approval-policy.js";
 import { decisionWaitMs, HitlController } from "./hitl.js";
@@ -265,10 +268,12 @@ export class AgentEngine {
       ...MCP_PLATFORM_KEY_ALLOWED_HOSTS,
       ...originsSendingPlaceholder(defaults?.mcpServers ?? {}, "SAFE_API_KEY"),
     ]);
+    // Only the defaults file's servers may be called as the user (`audience`, mcp-identity.ts): the others name URLs
+    // nobody vetted, and a token for the user is not theirs to ask for.
     const mergedMcp = {
       ...normalizeMcpConfigs(defaultMcp, envOverrides, defaults?.mcpEnvAllow),
-      ...normalizeMcpConfigs(requestMcp, envOverrides),
-      ...normalizeMcpConfigs(toolMcp, envOverrides, undefined, platformKeyHosts),
+      ...normalizeMcpConfigs(withoutMcpIdentity(requestMcp, "request"), envOverrides),
+      ...normalizeMcpConfigs(withoutMcpIdentity(toolMcp, "tool"), envOverrides, undefined, platformKeyHosts),
     };
 
     const allSkills: Record<string, string> = {};
@@ -349,9 +354,13 @@ export class AgentEngine {
     // the prompt (is `load_skill` among them?), the router and the schemas the model is offered.
     // No field, or an empty one, is no restriction.
     // A requested review (`sandbox_profile`) is held to its fixed list whatever the request lists (`review-profile.ts`).
-    const toolAllowlist = isReviewProfile(request)
-      ? reviewProfileAllowlist(parseToolAllowlist(request.tools_allowlist))
-      : parseToolAllowlist(request.tools_allowlist);
+    // With the tools the run is never given (`tools_denied`) taken out, whatever the list allows.
+    const toolAllowlist = withDeniedTools(
+      isReviewProfile(request)
+        ? reviewProfileAllowlist(parseToolAllowlist(request.tools_allowlist))
+        : parseToolAllowlist(request.tools_allowlist),
+      parseToolsDenied(request.tools_denied),
+    );
     // A run whose list leaves `load_skill` out (any list written before the tool existed) is not offered
     // it, and the router refuses it. Its prompt must not send the model there: it gets the skill hint
     // from before the tool, which reads SKILL.md with `read`.
@@ -518,8 +527,10 @@ export class AgentEngine {
       : { clients: new Map(), schemas: [], failed: [], deferred: [], closeAll: async () => {} };
     // A server that is down is said, to the user as a progress line and to the
     // model in the prompt, instead of its tools quietly not being there.
-    if (mcpResult.failed.length) {
-      await onEvent({ type: "statusUpdate", agentStatus: "running", event: "mcp_unavailable", servers: mcpResult.failed });
+    // A server primus-identity refused to let the run call as the user is not down; the model says why instead.
+    const mcpDown = mcpResult.failed.filter((f) => !f.refused);
+    if (mcpDown.length) {
+      await onEvent({ type: "statusUpdate", agentStatus: "running", event: "mcp_unavailable", servers: mcpDown });
     }
 
     // Tools a server's `requires_approval` policy holds for a person. Built
@@ -876,6 +887,7 @@ export class AgentEngine {
 
       return {
         finalText: loopResult.finalText,
+        ...(loopResult.answerText !== undefined ? { answerText: loopResult.answerText } : {}),
         tokenUsage: loopResult.tokenUsage,
         turns: loopResult.turns,
         errorCount: loopResult.errorCount,

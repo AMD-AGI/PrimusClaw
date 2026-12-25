@@ -74,13 +74,28 @@ export function routerReadsByServer(catalog: Catalog = TOOL_CATALOG): Record<str
 }
 
 /**
- * The approval fields a server's spec should carry: hold every tool, and release the reads and the releasable writes. A tool
- * the server adds later is held until the catalog classifies it, so a write can never run unheld because a list fell behind.
+ * Per server, the reads the catalog keeps from a router turn (`notForRouter`), sorted: they are read by a worker, and the router is
+ * told so (`renderRouterAbilities`), because a read it has no tool for was answered "I cannot read it". Servers with none are left out.
+ */
+export function routerExcludedReads(catalog: Catalog = TOOL_CATALOG): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [server, c] of Object.entries(catalog)) {
+    const kept = Object.keys(c.notForRouter ?? {}).filter((t) => classOf(server, t, catalog) === "read").sort();
+    if (kept.length) out[server] = kept;
+  }
+  return out;
+}
+
+/**
+ * The approval fields a server's spec should carry: hold every tool, and release the reads (but those of `askFirst`) and the
+ * releasable writes. A tool the server adds later is held until the catalog classifies it, so a write can never run unheld
+ * because a list fell behind.
  */
 export function approvalSpec(server: string, catalog: Catalog = TOOL_CATALOG): { requires_approval: true; auto_approve: string[] } {
   const c = own(catalog, server);
   if (!c) throw new Error(`no catalog for MCP server ${server}`);
-  return { requires_approval: true, auto_approve: [...toolsOfClass(server, "read", catalog), ...Object.keys(c.releasable ?? {}).sort()] };
+  const reads = toolsOfClass(server, "read", catalog).filter((t) => own(c.askFirst, t) === undefined);
+  return { requires_approval: true, auto_approve: [...reads, ...Object.keys(c.releasable ?? {}).sort()] };
 }
 
 /**

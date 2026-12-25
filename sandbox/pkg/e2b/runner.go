@@ -9,6 +9,8 @@ import (
 	"errors"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 )
 
@@ -43,6 +45,11 @@ type CreateRequest struct {
 	IdentityAttestation string
 	// OwnerKey marks a sandbox charged to an identity-key owner record, which has no Claw attestation.
 	OwnerKey bool
+	// SandboxKey marks a create with a sandbox key.
+	SandboxKey bool
+	// EgressPolicy is the egress policy the sandbox is switched to once the runner
+	// placed it and before it is marked running; empty switches nothing.
+	EgressPolicy string
 	// SubjectKey is the identity key attested for the sandbox owner. An identity-key
 	// create uses the caller's key. A grant-key create uses the grant's platform key
 	// when the owner is rechecked, and is empty otherwise.
@@ -54,6 +61,12 @@ type CreateRequest struct {
 	AvoidNodes string
 	// Privileged asks SaFE for a privileged sandbox container.
 	Privileged bool
+	// DockerInPod asks SaFE for a Docker endpoint in the sandbox.
+	DockerInPod bool
+	// DockerDaemonAllowed marks the Workload for the Docker daemon SaFE runs for
+	// Docker in Pod in a workspace without external capacity. It is set when the
+	// caller holds the privileged verb on the workspace.
+	DockerDaemonAllowed bool
 	// Image replaces the template image when set.
 	Image string
 	// CPU, Memory and EphemeralStorage replace the template quantities when set.
@@ -64,6 +77,16 @@ type CreateRequest struct {
 	EphemeralStorageLimit string
 	// GPUs replaces the template GPU count when not nil.
 	GPUs *int
+	// TemplateUID and TemplateGeneration are the UID and generation of the user
+	// template the create was admitted with, or of the template whose size was
+	// compared with the max size of the account; the UID is empty for any other
+	// template. The sandbox is created only while the template has both.
+	TemplateUID        types.UID
+	TemplateGeneration int64
+	// TemplateSized is set when the template size was compared with the max size
+	// of the account. The sandbox pod is then built from that template and not
+	// taken from a warm pool, whose pods may be of an earlier generation.
+	TemplateSized bool
 	// Labels are added to the Workload labels. Platform labels win.
 	Labels map[string]string
 	// NodeLabels are required node labels merged into the Workload customerLabels.
@@ -74,6 +97,8 @@ type CreateRequest struct {
 	Cluster *ClusterPlan
 	// SSHAuthorizedKey is the authorized_keys line the cluster SSH roles trust.
 	SSHAuthorizedKey string
+	// Mounts are directories of the workspace mounted into the sandbox at the same path.
+	Mounts []Mount
 }
 
 // CreateResult is the running sandbox address.
@@ -103,6 +128,13 @@ type CreateResult struct {
 	Pods []WorkloadPod
 	// Deleting is true for a Workload with a deletionTimestamp whose phase is not terminal.
 	Deleting bool
+	// StartedAt is the start time of the Workload, zero when it reports none.
+	StartedAt time.Time
+	// TimeoutAt is the time the platform stops the Workload: its start time
+	// plus its timeout. Zero when it reports no start time or no timeout.
+	TimeoutAt time.Time
+	// EndedAt is the end time of a finished Workload, zero when it reports none.
+	EndedAt time.Time
 }
 
 // WorkloadPod is one pod of a sandbox Workload.
@@ -215,10 +247,33 @@ type WorkloadObserver interface {
 	Observe(ctx context.Context, sandboxID string) (CreateResult, string, error)
 }
 
+// PlacementConfirmer confirms a sandbox that place just returned when Observe
+// reported it missing. The direct backend can miss a warm-pool Sandbox whose
+// session annotation is not in the cache yet; a SaFE Workload is already
+// authoritative from Observe.
+type PlacementConfirmer interface {
+	ConfirmPlaced(ctx context.Context, placed CreateResult) (CreateResult, string, error)
+}
+
 // Adopter finishes a running sandbox whose create call no longer runs.
-// It stores the timeout, measured from now, and the running session record.
+// It stores the timeout, counted from the start time of the Workload, and the
+// running session record.
 type Adopter interface {
 	Adopt(ctx context.Context, sandboxID string, result CreateResult, timeout time.Duration) error
+}
+
+// SidecarRunner is implemented by a Runner that tells whether the pod of a
+// sandbox runs the sidecars of its template.
+type SidecarRunner interface {
+	RunsSidecars() bool
+}
+
+// DeadlineCapper shortens the timeout of the Workload of a sandbox so that it
+// ends at until at the latest, and returns the deadline the Workload then has. A
+// Workload that ends earlier keeps its timeout, also one that is changed at the
+// same moment.
+type DeadlineCapper interface {
+	CapDeadline(ctx context.Context, sandboxID string, until time.Time) (time.Time, error)
 }
 
 // TimeoutRunner updates the stored lifetime of a sandbox.

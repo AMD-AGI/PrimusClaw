@@ -479,9 +479,20 @@ export interface RosterMember {
   readonly userPrincipalName: string;
 }
 
+/**
+ * What a channel does with a person's own sign-in at its platform (Teams: Microsoft Graph, signed in through the Bot Framework
+ * token service). The channel keeps the sign-in at its token service and hands it out per use; core only revokes it.
+ */
+export interface DelegatedAccess {
+  /** Clear the person's sign-in. True: it is cleared (or there was none); false: it could not be reached just now. */
+  signOut(user: UserRef): Promise<boolean>;
+}
+
 /** The channel. */
 export interface Surface {
   readonly caps: SurfaceCaps;
+  /** Absent: this channel has no sign-in of its own for a person (and nothing says or clears one). */
+  readonly delegated?: DelegatedAccess | undefined;
   conversation(ref: ConversationRef): Conversation;
   fetchFile(file: InboundFile): Promise<Result<FetchedFile, FileRefused>>;
   /**
@@ -507,4 +518,12 @@ export function richMessage(markdown: string, options: { lead?: boolean; aiGener
     body: { type: "rich", markdown, lead: options.lead ?? false },
     ...(options.aiGenerated === undefined ? {} : { aiGenerated: options.aiGenerated }),
   };
+}
+
+/**
+ * Whether what a send threw says the person has blocked the bot: the channel's adapter sets `recipientBlocked` on its
+ * error. It is a definite answer about that message (another try gets the same one), not about later ones.
+ */
+export function isRecipientBlocked(error: unknown): boolean {
+  return error instanceof Error && "recipientBlocked" in error && error.recipientBlocked === true;
 }

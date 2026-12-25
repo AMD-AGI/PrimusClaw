@@ -4,10 +4,13 @@
 package router
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -112,17 +115,20 @@ func (f *fakeEgressStore) SetEgressMode(_ context.Context, id, mode string) (int
 // fakeEnvd answers GET /egress the way envd does: it applies a newer policy
 // carried by the token when it supports egress control.
 type fakeEnvd struct {
-	mu        sync.Mutex
-	supported bool
-	refuse    bool
-	mode      string
-	version   int64
-	hosts     []any
+	mu             sync.Mutex
+	supported      bool
+	refuse         bool
+	dropAfterApply int // apply the newer policy, then abort the connection this many times
+	mode           string
+	version        int64
+	hosts          []any
+	hits           int
 }
 
 func (f *fakeEnvd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.hits++
 	claims := map[string]any{}
 	if raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); raw != "" {
 		claims = decodeClaims(raw)
@@ -135,6 +141,19 @@ func (f *fakeEnvd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mode, f.version = mode, int64(v)
 		f.hosts, _ = claims["egress_hosts"].([]any)
+		if f.dropAfterApply > 0 {
+			f.dropAfterApply--
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+			return
+		}
 	}
 	if r.URL.Path != "/egress" {
 		http.NotFound(w, r)
@@ -145,6 +164,53 @@ func (f *fakeEnvd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		mode = e2b.EgressDefault
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"supported": f.supported, "mode": mode, "version": f.version})
+}
+
+// noRetryClient returns an HTTP client that does not reuse connections and does
+// not transparently retry a GET after the peer aborts.
+func noRetryClient() *http.Client {
+	return &http.Client{Transport: noRetryTransport{}}
+}
+
+type noRetryTransport struct{}
+
+func (noRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	addr := req.URL.Host
+	if !strings.Contains(addr, ":") {
+		if req.URL.Scheme == "https" {
+			addr += ":443"
+		} else {
+			addr += ":80"
+		}
+	}
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if err := req.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	resp.Body = &connBody{body: resp.Body, conn: conn}
+	return resp, nil
+}
+
+type connBody struct {
+	body io.ReadCloser
+	conn net.Conn
+}
+
+func (b *connBody) Read(p []byte) (int, error) { return b.body.Read(p) }
+
+func (b *connBody) Close() error {
+	err := b.body.Close()
+	_ = b.conn.Close()
+	return err
 }
 
 // egressRouter builds a Router that finds egressSession on envd in its own cluster.
@@ -166,6 +232,31 @@ func egressRouter(t *testing.T, envd *httptest.Server, st *fakeEgressStore) *Ser
 	return s
 }
 
+// TestSetEgressConfirmsAfterApplyCutsTheHop checks a confirm whose first hop
+// dies after envd has applied the policy still succeeds on the next request.
+func TestSetEgressConfirmsAfterApplyCutsTheHop(t *testing.T) {
+	prev := envdHTTPClient
+	envdHTTPClient = noRetryClient()
+	t.Cleanup(func() { envdHTTPClient = prev })
+
+	envd := &fakeEnvd{supported: true, dropAfterApply: 1}
+	srv := httptest.NewServer(envd)
+	t.Cleanup(srv.Close)
+	st := &fakeEgressStore{}
+	s := egressRouter(t, srv, st)
+
+	got, err := s.SetEgress(context.Background(), egressSession, e2b.EgressLLMOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (e2b.EgressState{Policy: e2b.EgressLLMOnly, Version: 1, Supported: true}) {
+		t.Fatalf("state=%+v", got)
+	}
+	if envd.hits < 3 {
+		t.Fatalf("hits=%d, want a query, a dropped confirm and a retry", envd.hits)
+	}
+}
+
 // TestSetEgressAppliesAndConfirms checks a switch records the next version,
 // envd applies it with the LLM hosts, and later tokens carry it.
 func TestSetEgressAppliesAndConfirms(t *testing.T) {
@@ -178,6 +269,9 @@ func TestSetEgressAppliesAndConfirms(t *testing.T) {
 
 	if p := s.egressPolicy(ctx, egressSession); p.Version != 0 {
 		t.Fatalf("before switch=%+v", p)
+	}
+	if q, err := s.QueryEgress(ctx, egressSession); err != nil || q.Applied {
+		t.Fatalf("query without a recorded policy=%+v err=%v", q, err)
 	}
 	got, err := s.SetEgress(ctx, egressSession, e2b.EgressLLMOnly)
 	if err != nil {
@@ -195,7 +289,7 @@ func TestSetEgressAppliesAndConfirms(t *testing.T) {
 	if got, err := s.SetEgress(ctx, egressSession, e2b.EgressDefault); err != nil || got.Policy != e2b.EgressDefault || got.Version != 2 {
 		t.Fatalf("restore=%+v err=%v", got, err)
 	}
-	if q, err := s.QueryEgress(ctx, egressSession); err != nil || q.Policy != e2b.EgressDefault || q.Version != 2 {
+	if q, err := s.QueryEgress(ctx, egressSession); err != nil || q.Policy != e2b.EgressDefault || q.Version != 2 || !q.Applied {
 		t.Fatalf("query=%+v err=%v", q, err)
 	}
 }
@@ -284,4 +378,44 @@ func decodeClaims(raw string) map[string]any {
 		_ = json.Unmarshal(payload, &out)
 	}
 	return out
+}
+
+// TestQueryEgressReportsOnlyTheRecordedPolicyAsApplied checks that a policy an
+// envd reports without a record, and an older version of a recorded one, are not
+// reported as applied.
+func TestQueryEgressReportsOnlyTheRecordedPolicyAsApplied(t *testing.T) {
+	for name, tc := range map[string]struct {
+		st      *fakeEgressStore
+		applied bool
+	}{
+		"no record":        {&fakeEgressStore{}, false},
+		"another mode":     {&fakeEgressStore{mode: e2b.EgressDefault, version: 5}, false},
+		"a later version":  {&fakeEgressStore{mode: e2b.EgressLLMOnly, version: 6}, false},
+		"the same version": {&fakeEgressStore{mode: e2b.EgressLLMOnly, version: 5}, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"supported": true, "mode": e2b.EgressLLMOnly, "version": 5})
+		}))
+		q, err := egressRouter(t, srv, tc.st).QueryEgress(context.Background(), egressSession)
+		srv.Close()
+		if err != nil || q.Policy != e2b.EgressLLMOnly || q.Applied != tc.applied {
+			t.Errorf("%s: state=%+v err=%v, want applied %v", name, q, err, tc.applied)
+		}
+	}
+}
+
+// TestSwitchesToNeedsHosts checks llm-only needs LLM hosts and default does not.
+func TestSwitchesToNeedsHosts(t *testing.T) {
+	s := &Server{}
+	if s.SwitchesTo(e2b.EgressDefault) {
+		t.Fatal("a Router without an egress store switches")
+	}
+	s.WithEgress(&fakeEgressStore{}, nil)
+	if s.SwitchesTo(e2b.EgressLLMOnly) || !s.SwitchesTo(e2b.EgressDefault) {
+		t.Fatal("a Router without LLM hosts must switch to default only")
+	}
+	s.WithEgress(&fakeEgressStore{}, []string{"llm.example.com"})
+	if !s.SwitchesTo(e2b.EgressLLMOnly) {
+		t.Fatal("a Router with LLM hosts does not switch to llm-only")
+	}
 }

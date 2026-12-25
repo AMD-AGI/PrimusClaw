@@ -127,9 +127,27 @@ test("max_runtime_sec is the smallest of the request, the manifest limit and the
 test("templates inherit the run's image and workspace unless they set their own; the rest passes through", () => {
   const r = ok({ ...GOOD, image: "img:9", sandbox_workspace: "ws-sbx" });
   const t = appGrantTemplates(MANIFEST, r);
-  assert.deepEqual(t[0], { name: "runner", per_gpu_count: [1, 2], provider: "p", image: "img:9", workspace: "ws-sbx" });
-  assert.deepEqual(t[1], { name: "pinned", image: "registry.example.invalid/own:1", workspace: "ws-own" });
+  // Agent Sandbox reads the image from `fromImage` only.
+  assert.deepEqual(t[0], { name: "runner", per_gpu_count: [1, 2], provider: "p", image: "img:9", fromImage: "img:9", workspace: "ws-sbx" });
+  assert.deepEqual(t[1], { name: "pinned", image: "registry.example.invalid/own:1", fromImage: "registry.example.invalid/own:1", workspace: "ws-own" });
   assert.deepEqual(MANIFEST.sandbox_templates?.[0], { name: "runner", per_gpu_count: [1, 2], provider: "p" }, "the manifest is not mutated");
+});
+
+test("an inherited image is written where Agent Sandbox reads it, and a template that names one keeps its spec", () => {
+  const of = (template: Record<string, unknown>) => {
+    const manifest = { ...MANIFEST, sandbox_templates: [{ name: "runner", ...template }] } as typeof MANIFEST;
+    return appGrantTemplates(manifest, { image: "img:run", sandboxWorkspace: "ws" })[0];
+  };
+  const run = { name: "runner", image: "img:run", workspace: "ws" };
+  // Named at the top or in the nested template: the spec is what it was, so a grant issued before can be issued again.
+  assert.deepEqual(of({ fromImage: "img:own" }), { ...run, fromImage: "img:own" });
+  assert.deepEqual(of({ template: { fromImage: "img:own", steps: [] } }), { ...run, template: { fromImage: "img:own", steps: [] } });
+  assert.deepEqual(of({ fromImage: "img:own", template: { steps: [] } }), { ...run, fromImage: "img:own", template: { steps: [] } });
+  // Named by neither: in the nested template when there is one, whose other fields Agent Sandbox would not read otherwise.
+  assert.deepEqual(of({ template: { steps: [] } }), { ...run, template: { steps: [], fromImage: "img:run" } });
+  // An empty one names nothing, as Agent Sandbox reads it.
+  assert.deepEqual(of({ fromImage: "" }), { ...run, fromImage: "img:run" });
+  assert.deepEqual(of({ template: { fromImage: "" } }), { ...run, template: { fromImage: "img:run" } });
 });
 
 test("APP_SANDBOX_CAPS parses the grant shape, and a bad value fails loudly", () => {

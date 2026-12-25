@@ -1754,6 +1754,10 @@ export async function initDb(): Promise<void> {
     await client.query(
       `ALTER TABLE claw_pending_messages ADD COLUMN IF NOT EXISTS tools_allowlist JSONB`,
     ).catch(() => {});
+    // The files sent with the message (`channel_context.files`), for the same reason.
+    await client.query(
+      `ALTER TABLE claw_pending_messages ADD COLUMN IF NOT EXISTS files JSONB`,
+    ).catch(() => {});
     // How many times replaying this message has been refused a workspace.
     //
     // The replay is driven by a redelivered completion event, which the consumer
@@ -3212,8 +3216,29 @@ export const MarketplaceDb = {
     }
     add("updated_at", new Date());
     vals.push(id);
+    // `plugins.tools` entries may carry a copy of the tool, read as stored by DAG admission, by script task dispatch (the
+    // scope of a step that names none) and by the Anthropic agent view. A session turn's dispatch and `GET /v1/plugins/{id}`
+    // read the tool row. One statement, so the row and the copies change together. Only keys an entry already has are rewritten.
     const r = await db.query(
-      `UPDATE tools SET ${sets.join(", ")} WHERE id = $${i} AND deleted_at IS NULL RETURNING *`,
+      `WITH t AS (
+         UPDATE tools SET ${sets.join(", ")} WHERE id = $${i} AND deleted_at IS NULL RETURNING *
+       ), copies AS (
+         UPDATE plugins p SET tools = (
+           SELECT jsonb_agg(
+             CASE WHEN e->>'id' = t.id::text THEN e || (
+               SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb)
+               FROM jsonb_each(jsonb_build_object(
+                 'name', t.name, 'type', t.type, 'description', t.description, 'config', t.config)) f
+               WHERE e ? f.key
+             ) ELSE e END ORDER BY n)
+           FROM jsonb_array_elements(p.tools) WITH ORDINALITY AS a(e, n)
+         )
+         FROM t
+         WHERE p.deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.tools) = 'array' THEN p.tools ELSE '[]'::jsonb END) e
+           WHERE e->>'id' = t.id::text)
+       )
+       SELECT * FROM t`,
       vals,
     );
     return (r.rows[0] as JsonObject) ?? null;

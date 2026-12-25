@@ -146,23 +146,25 @@ test("manifest_digest: the stored one; a row from before the column digests its 
   assert.equal(appRunStatusOf(row).manifest_digest, null);
 });
 
-test("cleanup: null until ended; confirmed only when stop_sandbox finished and the row records what was abandoned", () => {
+test("cleanup: null until ended; confirmed only when stop_sandbox is among the steps recorded as finished", () => {
   const steps = ["drain_events", "revoke_grant", "unregister_mcp", "stop_sandbox"];
   const ended = (over: Record<string, unknown>) => exit({ cause: "exit", final: true, returncode: 0, ...over });
-  assert.equal(appRunCleanupOf("finishing", ended({ finish_done: steps, finish_abandoned: [] })), null);
+  assert.equal(appRunCleanupOf("finishing", ended({ finish_done: steps, finish_confirmed: steps })), null);
   assert.equal(appRunCleanupOf("running", null), null);
-  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_abandoned: [] })), "confirmed");
-  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_abandoned: ["revoke_grant"] })), "confirmed",
-    "another step given up on does not unconfirm the stop");
-  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_abandoned: ["stop_sandbox"] })), "unconfirmed");
-  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps })), "unconfirmed", "an older Brain: abandoned steps not recorded");
-  assert.equal(appRunCleanupOf("ended", ended({ finish_done: ["drain_events"], finish_abandoned: [] })), "unconfirmed");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_confirmed: steps })), "confirmed");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_confirmed: ["drain_events", "unregister_mcp", "stop_sandbox"] })),
+    "confirmed", "another step given up on does not unconfirm the stop");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_confirmed: steps.slice(0, 3) })), "unconfirmed",
+    "the stop given up on, by this Brain or by an earlier one that took the run over and kept the list");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps })), "unconfirmed", "an earlier Brain: finished steps not recorded");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_abandoned: [] })), "unconfirmed",
+    "a list of the steps given up on says nothing about the stop");
   assert.equal(appRunCleanupOf("ended", exit({ cause: "start_failed", error: "no platform key" })), "unconfirmed", "closed without finishing");
   assert.equal(appRunCleanupOf("ended", null), "unconfirmed");
-  assert.equal(appRunCleanupOf("ended", ended({ finish_done: "stop_sandbox", finish_abandoned: [] })), "unconfirmed");
+  assert.equal(appRunCleanupOf("ended", ended({ finish_done: steps, finish_confirmed: "stop_sandbox" })), "unconfirmed");
   const row = { task_id: "t", restarts: 0, sandbox_workload_id: "w", sandbox_state: "ended", sandbox_since: AT };
-  assert.equal(appRunStatusOf({ ...row, state: "ended", last_exit: ended({ finish_done: steps, finish_abandoned: [] }) }).cleanup, "confirmed");
-  assert.equal(appRunStatusOf({ ...row, state: "ended", last_exit: ended({ finish_done: steps, finish_abandoned: ["stop_sandbox"] }) }).outcome?.cause,
+  assert.equal(appRunStatusOf({ ...row, state: "ended", last_exit: ended({ finish_done: steps, finish_confirmed: steps }) }).cleanup, "confirmed");
+  assert.equal(appRunStatusOf({ ...row, state: "ended", last_exit: ended({ finish_done: steps, finish_confirmed: [] }) }).outcome?.cause,
     "exited", "the outcome does not depend on it");
 });
 

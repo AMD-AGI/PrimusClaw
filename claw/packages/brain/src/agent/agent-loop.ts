@@ -28,9 +28,12 @@ import {
   type RecreateHandsResult,
 } from "./index.js";
 import type { Message, ReasoningEffort, ToolSchema, TokenUsage, EventCallback } from "@claw/protocol";
-import { GITHUB_LIST_MAX_CHARS, GITHUB_LIST_TOOLS, GITHUB_MCP_SERVER, modelKeyRefusalOf } from "@claw/protocol";
+import {
+  ASSISTANT_MCP_SERVER, GITHUB_LIST_MAX_CHARS, GITHUB_LIST_TOOLS, GITHUB_MCP_SERVER, KNOWLEDGE_ENVELOPE_MAX_CHARS, KNOWLEDGE_PAGE_CHARS,
+  KNOWLEDGE_READ_TOOL, modelKeyRefusalOf,
+} from "@claw/protocol";
 import type { RunIdentity } from "../tasks/run-identity.js";
-import { safePreview } from "@claw/utils";
+import { safePreview, maskToolInput } from "@claw/utils";
 import {
   HandsClient, isHandsNetworkError, isHandsToolTimeout, explainHandsError, handsNetworkErrorReason, type ToolImage,
 } from "../clients/hands.js";
@@ -45,6 +48,7 @@ import type { HookRunner } from "./hooks.js";
 import { refusalMessage, type HitlController } from "./hitl.js";
 import { latestUserText, type Completer } from "./approval-explain.js";
 import { summaryCompleter, summarySessionId } from "./summary-completer.js";
+import { answerWithoutNotes } from "./answer-text.js";
 import { metrics } from "../infra/metrics.js";
 import { isTrackedRun, whileRecovering, whileWaiting, type WaitMode } from "../tasks/run-phase.js";
 import pino from "pino";
@@ -297,6 +301,24 @@ export class EmptyAgentTurnError extends Error {
     this.name = "EmptyAgentTurnError";
   }
 }
+
+/**
+ * A run whose model declined: the upstream ended a turn with stop_reason "refusal" and either gave nothing to show or run in a
+ * top-level run that had said nothing, or was calling a tool (`LlmTurnResult.refusedToolCalls`), whatever had been said before:
+ * the work that call was for is not done, so the run is not a success. A sub-agent's run fails on the second only.
+ *
+ * That is the model's answer, not silence. The same conversation sent again gets the same refusal (measured: the nudge after an
+ * empty refusal was refused again, in under 0.6 s), so it is not nudged and not redelivered, and the task is told to the user as
+ * the model declining rather than as an empty turn (the failure code is `MODEL_REFUSED`, `@claw/protocol`). Like `EmptyAgentTurnError`,
+ * the message avoids every phrase `isRetryable` reads.
+ */
+export class ModelRefusedError extends Error {
+  constructor(readonly duringToolCall = false) {
+    super("The model declined this request: its turn ended with stop_reason=refusal "
+      + (duringToolCall ? "while it was calling a tool." : "and no output."));
+    this.name = "ModelRefusedError";
+  }
+}
 const RESUME_NOTICE_KEEP_RECENT = 3;
 
 export function filterResumeNotices(messages: Message[]): Message[] {
@@ -392,6 +414,8 @@ export interface ToolStats {
 
 export interface LoopResult {
   finalText: string;
+  /** `finalText` without the working notes written ahead of tool calls; only when it differs. */
+  answerText?: string;
   tokenUsage: TokenUsage;
   turns: number;
   errorCount: number;
@@ -628,16 +652,27 @@ const GITHUB_LIST_READS = new Set(GITHUB_LIST_TOOLS.map((t) => `mcp__${GITHUB_MC
 export const GITHUB_LIST_READ_MAX_CHARS = GITHUB_LIST_MAX_CHARS + 1_000;
 
 /**
+ * `knowledge_read` of the assistant's own server pages a knowledge skill's file itself (`KNOWLEDGE_PAGE_CHARS` counted as the JSON of
+ * the answer spells them, the next page named in its answer), so a page is kept whole, with room for the rest of the answer
+ * (`KNOWLEDGE_ENVELOPE_MAX_CHARS`: the file list, the addresses it may cite and the rest, each part bounded by the API). Under the generic
+ * cap, head and tail, a reference file lost its middle: the entry the question was about, with nothing to say what was missing.
+ */
+export const KNOWLEDGE_READ = `mcp__${ASSISTANT_MCP_SERVER}__${KNOWLEDGE_READ_TOOL}`;
+export const KNOWLEDGE_READ_MAX_CHARS = KNOWLEDGE_PAGE_CHARS + KNOWLEDGE_ENVELOPE_MAX_CHARS;
+
+/**
  * The MCP tools whose JSON lists are fitted (`list-fit.ts`) instead of cut head and tail: every server's but the API's GitHub lists and
  * review read, which fit their own answers (above).
  */
 export function fitsAsList(toolName: string | undefined): boolean {
-  return toolName !== undefined && toolName.startsWith("mcp__") && !GITHUB_LIST_READS.has(toolName) && toolName !== GITHUB_REVIEW_READ_TOOL;
+  return toolName !== undefined && toolName.startsWith("mcp__") && !GITHUB_LIST_READS.has(toolName)
+    && toolName !== GITHUB_REVIEW_READ_TOOL && toolName !== KNOWLEDGE_READ;
 }
 
 /** The generic cap, or a tool's own when it pages its answers itself. */
 export function resultCapFor(toolName: string | undefined): number {
   if (toolName === GITHUB_REVIEW_READ_TOOL) return GITHUB_REVIEW_READ_MAX_CHARS;
+  if (toolName === KNOWLEDGE_READ) return KNOWLEDGE_READ_MAX_CHARS;
   return toolName !== undefined && GITHUB_LIST_READS.has(toolName) ? GITHUB_LIST_READ_MAX_CHARS : TOOL_RESULT_MAX_CHARS;
 }
 
@@ -1010,6 +1045,10 @@ class AgentLoopRunner {
   // --- Resume: pre-populated from checkpoint in the constructor ---
   private workingMessages: Message[];
   private textParts: string[];
+  /** Which `textParts` (by index) came from a model turn that also called a tool; see `answer-text.ts`. */
+  private readonly toolTurnParts: Set<number>;
+  /** What the turn that ended the run wrote, when it ended with `end_turn` and no tool call; otherwise "". */
+  private closingText = "";
   /** The visible text of the latest model response: what the agent said it was about to do, which an
    *  approval card shows next to the call that response issued. Never hidden reasoning. */
   private turnText = "";
@@ -1192,6 +1231,8 @@ class AgentLoopRunner {
       : [...messages];
 
     this.textParts = resumeFrom ? [...resumeFrom.text_parts] : [];
+    // Absent on an older checkpoint: what it carried is then all kept in the answer.
+    this.toolTurnParts = new Set(resumeFrom?.tool_turn_parts);
     this.usage = resumeFrom
       ? { ...resumeFrom.usage }
       : { input_tokens: 0, output_tokens: 0, cache_read: 0, cache_create: 0, turns: 0 };
@@ -1312,8 +1353,10 @@ class AgentLoopRunner {
       finalTextLen: this.textParts.join("").length,
     }, "agent-loop.finished");
 
+    const answerText = answerWithoutNotes(this.textParts, this.toolTurnParts, this.closingText);
     return {
       finalText: this.textParts.join("\n").trim(),
+      ...(answerText !== undefined ? { answerText } : {}),
       tokenUsage: this.usage,
       // Under a pool the run's turns are every turn taken from it, its sub-agents' included (`TurnPool`).
       turns: this.opts.turnPool && this.depth === 0 ? this.opts.turnPool.used : this.turnsExecuted,
@@ -1333,7 +1376,7 @@ class AgentLoopRunner {
    */
   private async reportAtTurnCap(turn: number): Promise<void> {
     this.workingMessages.push({ role: "user", content: TURN_CAP_NOTICE });
-    const { content, usage } = await this.streamTurnWithRetry(turn, Date.now());
+    const { content, usage, refusedToolCalls } = await this.streamTurnWithRetry(turn, Date.now());
     this.usage.input_tokens += usage.input_tokens;
     this.usage.output_tokens += usage.output_tokens;
     this.usage.cache_read += usage.cache_read;
@@ -1346,10 +1389,13 @@ class AgentLoopRunner {
       .trim();
     const ignoredToolCalls = content.filter((b: any) => b.type === "tool_use").length;
     logger.info({ turn, sessionId: this.sessionId, depth: this.depth, textLen: text.length, ignoredToolCalls }, "agent-loop.turn_cap_report");
-    if (!text) return;
-    this.textParts.push(text);
-    this.workingMessages.push({ role: "assistant", content: [{ type: "text", text }] });
-    await this.onEvent({ type: "AssistantMessage", data: { content: [{ type: "text", text }] } });
+    if (text) {
+      this.textParts.push(text);
+      this.workingMessages.push({ role: "assistant", content: [{ type: "text", text }] });
+      await this.onEvent({ type: "AssistantMessage", data: { content: [{ type: "text", text }] } });
+    }
+    // As for any other turn: what was said before a refused call is shown, and is not a report.
+    if (refusedToolCalls) throw new ModelRefusedError(true);
   }
 
   private buildEffectiveTools(): ToolSchema[] {
@@ -1684,6 +1730,7 @@ class AgentLoopRunner {
       turns_completed: turnsCompleted,
       usage: { ...this.usage },
       text_parts: [...this.textParts],
+      tool_turn_parts: [...this.toolTurnParts],
       error_count: this.errorCount,
       tool_calls_by_name: { ...this.toolCallsByName },
       tool_ok_by_name: { ...this.toolOkByName },
@@ -1809,6 +1856,8 @@ class AgentLoopRunner {
         stopReason: replay.stop_reason as Awaited<ReturnType<LlmSession["streamTurn"]>>["stopReason"],
         usage: { input_tokens: 0, output_tokens: 0, cache_read: 0, cache_create: 0 },
         firstByteMs: 0,
+        // Journaled by a brain that still ran the calls of a refused turn: the ones not made yet are not made here.
+        ...(replay.stop_reason === "refusal" || replay.stop_reason === "content_filter" ? { refusedToolCalls: true } : {}),
       } as Awaited<ReturnType<LlmSession["streamTurn"]>>
       : await this.streamTurnWithRetry(turn, turnStart);
     if (replay) {
@@ -2024,9 +2073,12 @@ class AgentLoopRunner {
     this.turnText = content.filter((b: any) => b.type === "text").map((b: any) => String(b.text ?? "")).join(" ");
     // A replayed turn's text was published, and kept, by the attempt that
     // received it.
+    const toolTurn = content.some((b: any) => b.type === "tool_use");
+    const firstPart = this.textParts.length;
     for (const b of replay ? [] : content) {
       if ((b as any).type === "text") {
         const text = (b as any).text as string;
+        if (toolTurn) this.toolTurnParts.add(this.textParts.length);
         this.textParts.push(text);
         // The model reproduces whatever it was shown, so its output can carry a
         // credential the agent read out of a file moments earlier.
@@ -2049,6 +2101,13 @@ class AgentLoopRunner {
     // event shape reaching a client that has never seen one is not worth it
     // for information the next turn with text carries anyway.
 
+    // The refusal took a tool call with it. Thrown here, after the turn's text was published, and ahead of the endings below,
+    // which would read what is left as a finished answer.
+    if (streamResult.refusedToolCalls) {
+      logger.warn({ turn, sessionId: this.sessionId, stopReason, routedModel, depth: this.depth }, "agent-loop.model_refused");
+      throw new ModelRefusedError(true);
+    }
+
     const toolUses = content.filter((b: any) => b.type === "tool_use");
     // A short name for an offered MCP tool (`say` for `mcp__assistant__say`) is that tool: renamed in place, before anything
     // reads the call, so the checks below, the router and the history all see the name the model was given (`offered-name.ts`).
@@ -2063,6 +2122,13 @@ class AgentLoopRunner {
       // back to the agent that asked, which can judge it; a run that reported
       // something before keeps ending the way it always did.
       const failsWhenSilent = this.depth === 0 && !this.textParts.some((t) => t.trim() !== "");
+      // A refusal is the model's answer, and asking again gets the same one: it is neither nudged nor an empty turn. Where silence fails
+      // the run, this does too, under its own code; a sub-agent, or a run that already reported something, ends as a second silence did.
+      const refused = stopReason === "refusal";
+      if (refused && failsWhenSilent) {
+        logger.warn({ turn, sessionId: this.sessionId, stopReason, routedModel }, "agent-loop.model_refused");
+        throw new ModelRefusedError();
+      }
       // The nudge is only an answer if the model is asked again. On the last
       // allowed turn it never is: the loop would end on the cap with the same
       // empty result the nudge exists to prevent.
@@ -2072,7 +2138,7 @@ class AgentLoopRunner {
         logger.warn({ turn, sessionId: this.sessionId, stopReason }, "agent-loop.empty_turn_failed");
         throw new EmptyAgentTurnError(true);
       }
-      if (!this.emptyTurnNudged) {
+      if (!this.emptyTurnNudged && !refused) {
         this.emptyTurnNudged = true;
         logger.warn({ turn, sessionId: this.sessionId, stopReason, depth: this.depth }, "agent-loop.empty_turn_nudge");
         // The empty assistant turn itself is not kept: an assistant message
@@ -2090,6 +2156,7 @@ class AgentLoopRunner {
     }
     if (!toolUses.length || stopReason === "end_turn") {
       logger.info({ turn, sessionId: this.sessionId, stopReason, textPartsCount: this.textParts.length }, "agent-loop.end_turn");
+      if (!toolUses.length && stopReason === "end_turn") this.closingText = this.textParts.slice(firstPart).join("\n").trim();
       // Stop: fires once per loop completion. Only the top-level loop runs
       // this — sub-agents finishing their own loop get SubagentStop-like
       // semantics from the engine layer (not emitted here to keep the event
@@ -2534,16 +2601,19 @@ class AgentLoopRunner {
       // Inputs routinely carry credentials: a `write` of a config file, or a
       // `bash` command with a token on its argument list.
       const logInput: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(toolInput)) {
+      for (const [k, v] of Object.entries(maskToolInput(toolName, toolInput) as Record<string, unknown> ?? {})) {
         logInput[k] = typeof v === "string" ? safePreview(v, 300) : v;
       }
     logger.info({ turn, sessionId: this.sessionId, toolName, input: logInput }, "tool.call");
 
+      // Outside the run's tool allowlist: answered here, before a hook, an
+      // approver or a sandbox probe can be reached on its behalf. Asked before
+      // the journal is: a tool the run has not got (or is denied) is not given
+      // back by a result an earlier attempt, made before the run had that rule,
+      // recorded for it.
+      if (await this.refuseUnlisted(toolName, toolId, resultByToolId)) return;
       // A call of a turn being finished from its journal (`PendingTurn`).
       if (this.answerFromJournal(toolId, toolName, resultByToolId)) return;
-      // Outside the run's tool allowlist: answered here, before a hook, an
-      // approver or a sandbox probe can be reached on its behalf.
-      if (await this.refuseUnlisted(toolName, toolId, resultByToolId)) return;
 
       // Emit `start` synchronously with full argumentsDetail. The web client's
       // event reducer only creates the tool card on
@@ -2982,7 +3052,7 @@ class AgentLoopRunner {
   ): Promise<boolean> {
     const allowlist = this.opts.toolAllowlist;
     if (!allowlist || allowlist.allows(toolName)) return false;
-    const reason = toolNotAllowedMessage(toolName);
+    const reason = allowlist.notAllowedMessage?.(toolName) ?? toolNotAllowedMessage(toolName);
     this.totalToolCalls++;
     this.errorCount++;
     this.toolCallsByName[toolName] = (this.toolCallsByName[toolName] || 0) + 1;
@@ -3001,8 +3071,8 @@ class AgentLoopRunner {
     // open a sandbox for the sub-agent before anything else could object. It
     // counts as no started call, so it is turned away ahead of the increment
     // below, which only a call that really begins may make.
-    if (this.answerFromJournal(tc.id as string, "task", resultByToolId)) return;
     if (await this.refuseUnlisted("task", tc.id as string, resultByToolId)) return;
+    if (this.answerFromJournal(tc.id as string, "task", resultByToolId)) return;
     // FIRST, before any await. A sibling in the same `Promise.all` batch must
     // be visible to a check made while this one is still suspended -- see
     // `toolsStarted`.
