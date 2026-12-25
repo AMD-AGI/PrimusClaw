@@ -24,6 +24,8 @@ export const ANSWER_TEXT_MAX_CHARS = 64 * 1024;
 
 const EAST_ASIAN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
 const LATIN_WORD = /[A-Za-z][A-Za-z'’]+/g;
+/** Four words in a row with nothing else between them: English prose, not a name or a command inside a sentence of another language. */
+const LATIN_PHRASE = /[A-Za-z][A-Za-z'’]*(?:[ ,;:]+[A-Za-z][A-Za-z'’]*){3}/;
 const count = (text: string, what: RegExp): number => text.match(what)?.length ?? 0;
 
 /**
@@ -31,15 +33,15 @@ const count = (text: string, what: RegExp): number => text.match(what)?.length ?
  *
  * A part is a note only when all of these hold: its model turn also called a tool (`toolTurnParts`, by index); it is one line of at
  * least WORKING_NOTE_MIN_WORDS words and at most WORKING_NOTE_MAX_CHARS characters, none of them Chinese, Japanese or Korean; and
- * `closing`, what the turn that ended the run wrote, is longer and mostly in one of those languages. With no closing text there is
- * nothing to compare with and nothing is left out: the earlier text may be the answer itself.
+ * `closing`, what the turn that ended the run wrote, is longer and written in one of those languages throughout, with no English phrase
+ * in it. With no closing text there is nothing to compare with and nothing is left out: the earlier text may be the answer itself.
  */
 export function answerWithoutNotes(
   textParts: readonly string[], toolTurnParts: ReadonlySet<number>, closing: string,
 ): string | undefined {
   // Names, commands and units stay Latin in such an answer, so it is compared by characters against words.
   const written = count(closing, EAST_ASIAN);
-  if (written === 0 || written < count(closing, LATIN_WORD)) return undefined;
+  if (written === 0 || written < count(closing, LATIN_WORD) || LATIN_PHRASE.test(closing)) return undefined;
   const kept = textParts.filter((part, i) => {
     const note = part.trim();
     return !(toolTurnParts.has(i) && !/[\r\n]/.test(note)

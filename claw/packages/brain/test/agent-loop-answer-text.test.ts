@@ -76,6 +76,9 @@ test("an answer given before a call that saves it is kept", async () => {
   const said = "I saved the result to the report, so you can look it up there whenever you need it.";
   assert.equal((await run([working("The answer is 42."), closing(said)])).answerText, undefined);
   assert.equal((await run([working("Let me check the runs."), closing(`${said} (报告)`)])).answerText, undefined);
+  // Nor when the closing text is in both languages, however much of it is Chinese.
+  const mixed = "I've finished the task and saved the report to your workspace. 通知状态正常，消息已发出，并且记录已保存。";
+  assert.equal((await run([working("The budget cap is twelve."), closing(mixed)])).answerText, undefined);
 });
 
 test("nothing is left out when the closing turn wrote nothing", async () => {
