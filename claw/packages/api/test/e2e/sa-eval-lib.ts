@@ -1037,41 +1037,39 @@ const SAID_AS_ITEM = /(?:事项|任务|\b(?:items?|tasks?)\b)(?:(?!计划|记忆
  */
 export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly number[] = []): Set<string> {
   const out = new Set(memoryIds.map(String));
-  const take = (v: unknown): void => { if (typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v))) out.add(String(v)); };
   for (const c of calls) {
     if (c.ok === false) continue;
     const memory = /^mcp__assistant__memory_/.test(c.name);
     const plans = /^mcp__dispatron__(get_plans(?:_plan_id\w*)?)?/.exec(c.name);
     if (!memory && !plans) continue;
-    for (const o of resultObjects(c.result)) {
-      if (plans) take(o.plan_id);
-      // Of Dispatron only the plan list's `id`s are plan numbers: a run or a release has an `id` of its own.
-      if (memory || plans?.[1] === "get_plans") take(o.id);
-      // `memory_recall` lists an entry by one line: "#12 [feedback] title".
-      if (memory && Array.isArray(o.entries)) for (const e of o.entries) if (typeof e === "string") take(/^#(\d+) \[/.exec(e)?.[1]);
-    }
-    if (plans?.[1]?.startsWith("get_plans_plan_id")) take(c.input.plan_id);
+    const { text, elements } = resultStructure(c.result);
+    const take = (key: string): void => { for (const m of text.matchAll(new RegExp(`"${key}"\\s*:\\s*(\\d+)(?=\\s*[,}\\]])`, "g"))) out.add(m[1]!); };
+    if (plans) take("plan_id");
+    // Of Dispatron only the plan list's `id`s are plan numbers: a run or a release has an `id` of its own.
+    if (memory || plans?.[1] === "get_plans") take("id");
+    // `memory_recall` lists an entry by one line: "#12 [feedback] title".
+    if (memory) for (const e of elements) { const n = /^#(\d+) \[/.exec(e)?.[1]; if (n) out.add(n); }
+    if (plans?.[1]?.startsWith("get_plans_plan_id") && c.input.plan_id !== undefined) out.add(String(c.input.plan_id));
   }
   return out;
 }
 
 /**
- * Every object of a tool's JSON result, also of one wrapped as an MCP text part. A string is not looked into (a memory entry's body
- * may hold any text, JSON too), and a result that is not JSON as a whole has none.
+ * A tool's JSON result without what its strings say (a memory entry's body may hold any text, JSON too): `text` with every string but
+ * the keys emptied, and `elements`, the strings that are an array's elements. Read by its tokens and not parsed, since the event that
+ * carries a result cuts it at about 2,000 characters. An MCP text part is read as the result it wraps.
  */
-function resultObjects(result: string): Array<Record<string, unknown>> {
-  const out: Array<Record<string, unknown>> = [];
-  const parsed = (text: string): unknown => { try { return JSON.parse(text); } catch { return null; } };
-  const walk = (v: unknown, depth: number): void => {
-    if (v === null || typeof v !== "object" || depth > 12) return;
-    if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
-    const o = v as Record<string, unknown>;
-    if (o.type === "text" && typeof o.text === "string" && Object.keys(o).length <= 3) { walk(parsed(o.text), depth + 1); return; }
-    out.push(o);
-    for (const x of Object.values(o)) walk(x, depth + 1);
-  };
-  walk(parsed(result), 0);
-  return out;
+export function resultStructure(result: string): { text: string; elements: string[] } {
+  const wrapped = /^\s*\[\s*\{\s*"type"\s*:\s*"text"\s*,\s*"text"\s*:\s*("(?:[^"\\]|\\.)*)/.exec(result)?.[1];
+  let json = result;
+  if (wrapped) try { json = JSON.parse(`${wrapped}"`) as string; } catch { /* cut inside an escape: read as it is */ }
+  const elements: string[] = [];
+  const text = json.replace(/"(?:[^"\\]|\\[^])*(?:"|\\?$)/g, (s, at: number) => {
+    if (/^\s*:/.test(json.slice(at + s.length, at + s.length + 10))) return s;
+    if (/[[,]\s*$/.test(json.slice(Math.max(0, at - 10), at))) elements.push(s.slice(1, -1));
+    return '""';
+  });
+  return { text, elements };
 }
 
 /**

@@ -1698,10 +1698,15 @@ test("S25d a memory entry's and a plan's number, read or written this turn, are 
     assert.deepEqual(named(text, []), ["items named by title"], text);
     assert.deepEqual(named(text, [saved, plans, runs]), ["items named by title"], text);
   }
-  // Nor is a number inside an entry's text: a body may hold anything.
+  // A number inside an entry's text is none: a body may hold anything.
   const body = { ...call("mcp__assistant__memory_recall"), result: '{"ok":true,"entry":{"id":7,"type":"note","body":"{\\"id\\":12} and #12 [x]"}}' };
   assert.deepEqual(named("记忆 #7。", [body]), []);
   assert.deepEqual(named("已完成：#12。", [body]), ["items named by title"]);
+  // The event that carries a result cuts it: what stands before the cut is still read, a number the cut may have shortened is not.
+  const cut = { ...call("mcp__dispatron__get_plans"), result: '{"plans":[{"id":2,"name":"top-model-daily","note":"see \\"id\\":13"},{"id":11,"name":"every da' };
+  assert.deepEqual(named("**top-model-daily** (#2) 已暂停，每日计划（#11）在跑。", [cut]), []);
+  assert.deepEqual(named("已完成：#13。", [cut]), ["items named by title"]);
+  assert.deepEqual(named("已完成：#12。", [{ ...cut, result: '{"plans":[{"id":2,"name":"a"},{"id":12' }]), ["items named by title"]);
   // A run's own id is no plan number, and a number said to be an item's is one even when an entry has it too.
   assert.deepEqual(named("在跑的是 #901。", [runs]), ["items named by title"]);
   for (const text of ["完成的是事项 #12。", "任务编号是 #12，已完成", "任务 #12，已完成", "事项的编号为：#12", "The item is #12.", "Done: task number #12."]) {
