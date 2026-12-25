@@ -18,12 +18,12 @@ const X_API_KEY_RE = /(x-api-key\s*[:=]\s*["']?)([^\s"',;]{20,})/gi;
 // during transformation (e.g. logged "token=<hex>").
 const HEX_TOKEN_32B_RE = /\b[A-Fa-f0-9]{64}\b/g;
 // A sha256 has the same shape, so one is kept where the text says it is a digest: a label right before it (`sha256:`,
-// `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, a table's cell, markdown or quotes around either), or a `sha256sum` output line, `<hex>  <file>`
+// `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, `SHA-256 hash: `, `摘要：`, `校验和为 `, `哈希值：`, a table's cell, markdown or quotes around either), or a `sha256sum` output line, `<hex>  <file>`
 // (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to), whose own line or the line
 // that introduces it (the nearest one before it that is not blank, a code fence or another such line) says it is a digest.
 // A credential's word on the line, or on the line that introduces it, wins. `tokenizer`, `keyboard` and `monkey` are not such words.
 const DIGEST_LABEL_RE =
-  /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/i;
+  /(?:(?<![A-Za-z0-9])(?:sha-?256(?:sum)?(?:[ \t]+(?:hash|value))?|checksum|digest)|校验[和值码]|(?:摘要|哈希|散列)值?)(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/i;
 const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
 const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
 // Also inside a longer name (`tokenValue`, `TOKENSHA`, `keystore`): only the words listed after it are known to be something else.

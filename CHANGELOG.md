@@ -1018,6 +1018,8 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- A sha256 is also kept when its label is Chinese (`摘要：`, `校验和：`, `哈希值：`) or says `SHA-256 hash`; an answer in Chinese showed
+  such a digest as `<redacted>`. Next to a credential's word it is still masked.
 - A sha256 is no longer shown as `<redacted>` when the text says it is one: a `sha256:` image or file digest, a value
   right after a `sha256`, `checksum` or `digest` label, or a `sha256sum` output line under a line that says `sha256sum`,
   `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right
