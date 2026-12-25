@@ -887,6 +887,7 @@ export class AgentEngine {
 
       return {
         finalText: loopResult.finalText,
+        ...(loopResult.answerText !== undefined ? { answerText: loopResult.answerText } : {}),
         tokenUsage: loopResult.tokenUsage,
         turns: loopResult.turns,
         errorCount: loopResult.errorCount,
