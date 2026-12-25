@@ -1662,6 +1662,15 @@ async function main(): Promise<void> {
     const issues = await closeSession(old, floorAtStart, leftOpen);
     cleanupFailed.push(...issues);
     if (issues.some((x) => !x.startsWith(TURNS_LEFT)) || (issues.length && left() > leftBefore)) return false;
+    if (issues.length) {
+      // The stuck turn could start an item after its session's items were closed and before the session was gone: looked for once more now
+      // that it is gone. Whose an open item is cannot be told here, so any above the run's first number stops the run; none is closed.
+      const open = (await boardWithin(30_000))?.filter((i) => i.seq > floorAtStart && i.board_state !== "done");
+      if (!open || open.length) {
+        cleanupFailed.push(open ? `items open after a stuck turn's session was deleted: ${open.map((i) => i.seq).join(",")}` : "the board could not be read after a stuck turn's session was deleted");
+        return false;
+      }
+    }
     try { session = await openAssistant(false); } catch (err) {
       cleanupFailed.push(`a new assistant session could not be had: ${err instanceof Error ? err.message : String(err)}`);
       return false;
