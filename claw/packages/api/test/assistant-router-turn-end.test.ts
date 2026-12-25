@@ -526,4 +526,39 @@ describe("assistant router turn end", { skip }, () => {
       await w.q("DELETE FROM claw_assistant_messages WHERE user_id = 'alice'");
     }
   });
+
+  test("T14 the answer without the model's notes is what is said, and it is stored masked like the final text", async () => {
+    const turn = await w.routerTurn(alice);
+    await w.q("UPDATE claw_tasks SET prompt = 'Is the build green?' WHERE task_id = $1", [turn.task_id]);
+    const { consumeEventDelivery, tombstoneReader } = w.mod.consumer;
+    const { sc } = await import("../src/infra/nats.js");
+    const { resetDeletedSessionCache } = await import("../src/sessions/deleted-cache.js");
+    const originalTombstone = { ...tombstoneReader };
+    Object.assign(tombstoneReader, { has: async () => false });
+    resetDeletedSessionCache();
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    try {
+      await consumeEventDelivery({
+        subject: `events.${alice.routerSid}`,
+        data: sc.encode(JSON.stringify({
+          type: "exec_complete", session_id: alice.routerSid, user_id: "alice", message_id: turn.mid,
+          task_id: turn.task_id, prompt: "Is the build green?", final_text: `Need the build status.\nYes, all green. ${token}`,
+          answer_text: `Yes, all green. ${token}`, failed: false, error_count: 0, skills_used: {},
+        })),
+        seq: 14,
+        ack: () => {}, nak: () => {},
+      });
+    } finally {
+      Object.assign(tombstoneReader, originalTombstone);
+      resetDeletedSessionCache();
+    }
+    const [said, ...more] = await says();
+    assert.equal(more.length, 0);
+    assert.ok(said.text.startsWith("Yes, all green."), said.text);
+    const [row] = await w.q("SELECT data FROM claw_session_events WHERE session_id = $1 AND event = 'exec_complete'", [alice.routerSid]);
+    const data = row.data as { answer_text: string; final_text: string };
+    assert.ok(data.answer_text.startsWith("Yes, all green."));
+    assert.equal(data.answer_text.includes(token), false);
+    assert.equal(data.final_text.includes(token), false);
+  });
 });

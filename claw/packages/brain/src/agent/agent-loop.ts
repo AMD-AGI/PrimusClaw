@@ -48,6 +48,7 @@ import type { HookRunner } from "./hooks.js";
 import { refusalMessage, type HitlController } from "./hitl.js";
 import { latestUserText, type Completer } from "./approval-explain.js";
 import { summaryCompleter, summarySessionId } from "./summary-completer.js";
+import { answerWithoutNotes } from "./answer-text.js";
 import { metrics } from "../infra/metrics.js";
 import { isTrackedRun, whileRecovering, whileWaiting, type WaitMode } from "../tasks/run-phase.js";
 import pino from "pino";
@@ -413,6 +414,8 @@ export interface ToolStats {
 
 export interface LoopResult {
   finalText: string;
+  /** `finalText` without the working notes written ahead of tool calls; only when it differs. */
+  answerText?: string;
   tokenUsage: TokenUsage;
   turns: number;
   errorCount: number;
@@ -1042,6 +1045,10 @@ class AgentLoopRunner {
   // --- Resume: pre-populated from checkpoint in the constructor ---
   private workingMessages: Message[];
   private textParts: string[];
+  /** Which `textParts` (by index) came from a model turn that also called a tool; see `answer-text.ts`. */
+  private readonly toolTurnParts: Set<number>;
+  /** What the turn that ended the run wrote, when it ended with `end_turn` and no tool call; otherwise "". */
+  private closingText = "";
   /** The visible text of the latest model response: what the agent said it was about to do, which an
    *  approval card shows next to the call that response issued. Never hidden reasoning. */
   private turnText = "";
@@ -1224,6 +1231,8 @@ class AgentLoopRunner {
       : [...messages];
 
     this.textParts = resumeFrom ? [...resumeFrom.text_parts] : [];
+    // Absent on an older checkpoint: what it carried is then all kept in the answer.
+    this.toolTurnParts = new Set(resumeFrom?.tool_turn_parts);
     this.usage = resumeFrom
       ? { ...resumeFrom.usage }
       : { input_tokens: 0, output_tokens: 0, cache_read: 0, cache_create: 0, turns: 0 };
@@ -1344,8 +1353,10 @@ class AgentLoopRunner {
       finalTextLen: this.textParts.join("").length,
     }, "agent-loop.finished");
 
+    const answerText = answerWithoutNotes(this.textParts, this.toolTurnParts, this.closingText);
     return {
       finalText: this.textParts.join("\n").trim(),
+      ...(answerText !== undefined ? { answerText } : {}),
       tokenUsage: this.usage,
       // Under a pool the run's turns are every turn taken from it, its sub-agents' included (`TurnPool`).
       turns: this.opts.turnPool && this.depth === 0 ? this.opts.turnPool.used : this.turnsExecuted,
@@ -1719,6 +1730,7 @@ class AgentLoopRunner {
       turns_completed: turnsCompleted,
       usage: { ...this.usage },
       text_parts: [...this.textParts],
+      tool_turn_parts: [...this.toolTurnParts],
       error_count: this.errorCount,
       tool_calls_by_name: { ...this.toolCallsByName },
       tool_ok_by_name: { ...this.toolOkByName },
@@ -2061,9 +2073,12 @@ class AgentLoopRunner {
     this.turnText = content.filter((b: any) => b.type === "text").map((b: any) => String(b.text ?? "")).join(" ");
     // A replayed turn's text was published, and kept, by the attempt that
     // received it.
+    const toolTurn = content.some((b: any) => b.type === "tool_use");
+    const firstPart = this.textParts.length;
     for (const b of replay ? [] : content) {
       if ((b as any).type === "text") {
         const text = (b as any).text as string;
+        if (toolTurn) this.toolTurnParts.add(this.textParts.length);
         this.textParts.push(text);
         // The model reproduces whatever it was shown, so its output can carry a
         // credential the agent read out of a file moments earlier.
@@ -2141,6 +2156,7 @@ class AgentLoopRunner {
     }
     if (!toolUses.length || stopReason === "end_turn") {
       logger.info({ turn, sessionId: this.sessionId, stopReason, textPartsCount: this.textParts.length }, "agent-loop.end_turn");
+      if (!toolUses.length && stopReason === "end_turn") this.closingText = this.textParts.slice(firstPart).join("\n").trim();
       // Stop: fires once per loop completion. Only the top-level loop runs
       // this — sub-agents finishing their own loop get SubagentStop-like
       // semantics from the engine layer (not emitted here to keep the event
