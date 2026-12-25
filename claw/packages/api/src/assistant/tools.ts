@@ -32,7 +32,7 @@ import { sayChoice } from "./choices.js";
 import { metrics } from "../infra/metrics.js";
 import { bareItemNumbers, internalTextIn, userWordsOf } from "./internal-text.js";
 import { parseItemRef } from "./item-ref.js";
-import { detectLanguage, replyLanguageFor, replyLanguageLine, replyLanguageMismatch, requestedTextLanguage } from "./language.js";
+import { detectLanguage, replyLanguageFor, replyLanguageLine, replyLanguageMismatch, requestedTextLanguage, writtenInEnglishOnly } from "./language.js";
 import { answerEventItemOf, earlierConversationItemOf, WORK_EVENT_PREFIX } from "./prompts.js";
 import { redactCommandSecrets } from "../notifications/approval-target.js";
 import { assistantPluginId } from "./read-tools.js";
@@ -228,8 +228,10 @@ async function assertSayReadable(
   }
   const { language: expected, chosen } = await turnLanguage(claims.sid, claims.mid, prompt);
   // A text the user asked for in a named language (a translation) is said in that language, and not refused for it.
-  const asked = prompt.startsWith(WORK_EVENT_PREFIX) ? null : requestedTextLanguage(prompt);
-  const found = expected ? replyLanguageMismatch(text, expected, items.map((i) => i.title), asked, chosen) : null;
+  const report = prompt.startsWith(WORK_EVENT_PREFIX);
+  const asked = report ? null : requestedTextLanguage(prompt);
+  const strictEnglish = chosen || (!report && writtenInEnglishOnly(prompt));
+  const found = expected ? replyLanguageMismatch(text, expected, items.map((i) => i.title), asked, strictEnglish) : null;
   if (expected && found) {
     throw new ToolRefused(
       "reply_language",

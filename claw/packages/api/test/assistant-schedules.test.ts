@@ -344,6 +344,9 @@ describe("assistant schedules", { skip }, () => {
     const router = await connect(await userTurn(alice, "hi"), false);
     const names = (await router.listTools()).tools.map((t) => t.name);
     for (const n of ["trigger_list", "trigger_create", "trigger_cancel", "confirmation_answer", "brief"]) assert.ok(names.includes(n), n);
+    const create = (await router.listTools()).tools.find((t) => t.name === "trigger_create")?.description ?? "";
+    assert.match(create, /It runs at most every 15 minutes: when the user asks for a shorter interval, propose 15 minutes and say first that this is the shortest\./);
+    assert.match(create, /What a run can find out itself \(which board, repository or item\) goes into prompt; do not ask the user for it first\./);
     await router.close();
     const item = await w.createItem(alice, "x");
     const worker = await connect(await w.workerTurn(item.itemId), false);

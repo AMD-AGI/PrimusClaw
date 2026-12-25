@@ -821,6 +821,15 @@ test("S23 files in, files and long answers out", () => {
   assert.deepEqual(says[0].files, [{ name: "chart.png", content_type: "image/png", item_id: "i1" }]);
   assert.deepEqual(says[2].files, []);
   assert.deepEqual(filesFrom(says, ["i1"]).map((f) => f.name), ["chart.png"], "only the case's own items' files");
+  // As the API publishes a deliver_text file: no item and no turn_message_id.
+  const written = saysOf([
+    say(1, "", "File: `early.md`", { files: [{ name: "early.md", content_type: "text/markdown" }] }),
+    say(5, "", "File: `notes.md`", { files: [{ name: "notes.md", content_type: "text/markdown" }] }),
+    say(6, "", "#4 delivered a file: other.csv", { files: [{ name: "other.csv", content_type: "text/csv", item_id: "i9" }] }),
+  ]);
+  assert.equal(written[1].turn, "");
+  assert.deepEqual(filesFrom(written, [], written[1].at).map((f) => f.name), ["notes.md"], "the assistant's own file since the graded message");
+  assert.deepEqual(filesFrom(written, []), [], "none without that time");
 
   const c = caseOf({ delivers: [{ name: "\\.png$", type: "image/" }], style: { min_chars: 700 } });
   const delivered = filesFrom(says, ["i1"]);
@@ -1668,4 +1677,56 @@ test("S-self self_knowledge: the final answer is held to the identity's capabili
   for (const asked of ["你能看图片吗", "盯 PR", "你有什么做不到的", "What can't you do", "检查它的结论"]) {
     assert.ok(shipped.some((x) => x.turns[0]!.user.includes(asked)), asked);
   }
+});
+
+test("S25d a memory entry's and a plan's number, read or written this turn, are no item numbers", () => {
+  const c = caseOf({ style: { no_ids: true } });
+  const named = (shown: string, calls: ToolCall[], over: Partial<Observed> = {}) =>
+    failed(c, observed({ shown: [shown], final: shown, calls, ...over })).filter((n) => n.startsWith("items"));
+  const saved = { ...call("mcp__assistant__memory_save"), result: '{"ok":true,"id":1719,"op":"create","undo":"undo #1719"}' };
+  const listed = { ...call("mcp__assistant__memory_recall"), result: '{"ok":true,"count":1,"entries":["#12 [feedback] reviews"]}' };
+  const escaped = { ...call("mcp__assistant__memory_update"), result: '[{"type":"text","text":"{\\"ok\\":true,\\"id\\":31}"}]' };
+  assert.deepEqual(named("记住了（#1719）。要撤销就说“撤销 #1719”。", [saved]), []);
+  assert.deepEqual(named("记忆 #12。", [listed]), []);
+  assert.deepEqual(named("改好了（#31）。", [escaped]), []);
+  const plans = { ...call("mcp__dispatron__get_plans"), result: '{"plans":[{"id":2,"name":"top-model-daily","status":"paused"}]}' };
+  const runs = { ...call("mcp__dispatron__get_runs"), result: '{"runs":[{"id":901,"plan_id":11,"state":"running"}]}' };
+  assert.deepEqual(named("**top-model-daily** (#2) 已暂停。", [plans]), []);
+  assert.deepEqual(named("每日计划（#11）在跑。", [runs]), []);
+  // Words alone excuse nothing: with no such number returned, an item's number stays one, whatever stands before it.
+  for (const text of ["#2687 已完成。撤销 #2687。", "事项 #2687 已完成，撤销 #2687。", "下一步计划 #2687。", "已记为 #2687，正在处理。"]) {
+    assert.deepEqual(named(text, []), ["items named by title"], text);
+    assert.deepEqual(named(text, [saved, plans, runs]), ["items named by title"], text);
+  }
+  // A number inside an entry's text is none: a body may hold anything.
+  const body = { ...call("mcp__assistant__memory_recall"), result: '{"ok":true,"entry":{"id":7,"type":"note","body":"{\\"id\\":12} and #12 [x]"}}' };
+  assert.deepEqual(named("记忆 #7。", [body]), []);
+  assert.deepEqual(named("已完成：#12。", [body]), ["items named by title"]);
+  // The event that carries a result cuts it: what stands before the cut is still read, a number the cut may have shortened is not.
+  const cut = { ...call("mcp__dispatron__get_plans"), result: '{"plans":[{"id":2,"name":"top-model-daily","note":"see \\"id\\":13"},{"id":11,"name":"every da' };
+  assert.deepEqual(named("**top-model-daily** (#2) 已暂停，每日计划（#11）在跑。", [cut]), []);
+  assert.deepEqual(named("已完成：#13。", [cut]), ["items named by title"]);
+  assert.deepEqual(named("已完成：#12。", [{ ...cut, result: '{"plans":[{"id":2,"name":"a"},{"id":12' }]), ["items named by title"]);
+  // A run's own id is no plan number, and a number said to be an item's is one even when an entry has it too.
+  assert.deepEqual(named("在跑的是 #901。", [runs]), ["items named by title"]);
+  for (const text of ["完成的是事项 #12。", "任务编号是 #12，已完成", "任务 #12，已完成", "事项的编号为：#12", "The item is #12.", "Done: task number #12."]) {
+    assert.deepEqual(named(text, [listed]), ["items named by title"], text);
+  }
+  // An item of the case has the number too: nothing says which is meant.
+  const item = { item_id: "i1", seq: 12, title: "t", kind: "task", board_state: "done", can_accept: false, result_version: 1, outcome: null };
+  assert.deepEqual(named("已完成：#12。", [listed], { items: [item] }), ["items named by title"]);
+  // The word of what else has a number stands nearer, or the item word is another clause's.
+  for (const text of ["任务计划 #12 已暂停。", "没有新建事项，撤销 #12 即可。", "The task's plan #12 is paused."]) assert.deepEqual(named(text, [listed]), [], text);
+});
+
+test("S25e a value written with thousands separators", () => {
+  assert.ok(names("一天是 86,400 秒", "86400"));
+  assert.ok(names("1,086,400", "1086400"));
+  for (const v of ["86400", "12345", "7000"]) assert.ok(names("共有 86,400, 12,345 和 7,000。", v), `${v} in a list of numbers`);
+  for (const other of ["1,086,400", "86,400,000", "86,4000", "8,6400", "86,400.5"]) assert.ok(!names(other, "86400"), other);
+});
+
+test("S39b a request for an id named in Latin letters asks", () => {
+  for (const final of ["给我 ID。", "要处理哪一个，发我 allocation id", "请给我 generation id"]) assert.ok(asksUser(final), final);
+  for (const final of ["给我 30 秒，我查一下 id。", "发我 identity 文档的事已经办了", "我会把 allocation id 发给你"]) assert.ok(!asksUser(final), final);
 });
