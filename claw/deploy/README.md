@@ -423,11 +423,19 @@ manifest and retention there and dropped `manifest`, `manifest_digest`,
 columns, and with them added back empty it sees no hold: its session delete and
 its archived-session retention then delete sessions whose artifacts are held.
 
-So before `kubectl rollout undo` of the API, scale the API of the newer release
-to 0 and run, in one transaction, the statements below. They add the columns
-back with each attempt's retention, manifest in the earlier shape and the digest
-it had before the upgrade, and drop `claw_task_artifacts`; the next upgrade moves
-everything again.
+So roll the API back in this order:
+
+1. Note its replica count, then scale the API of the newer release to 0:
+   `kubectl scale deployment primus-claw-api -n primus-claw --replicas=0`.
+2. Run, in one transaction, the statements below. They add the columns back with
+   each attempt's retention, manifest in the earlier shape and the digest it had
+   before the upgrade, and drop `claw_task_artifacts`; the next upgrade moves
+   everything again.
+3. `kubectl rollout undo deployment/primus-claw-api -n primus-claw`. The undo does
+   not change the replica count, so the API is still at 0.
+4. Scale it back to the count from step 1, for example
+   `kubectl scale deployment primus-claw-api -n primus-claw --replicas=4`; an HPA
+   takes over again from there.
 
 ```sql
 BEGIN;
