@@ -837,7 +837,8 @@ export function names(answer: string, value: string): boolean {
   const a = answer.toLowerCase().replace(/\s+/g, "");
   const v = value.toLowerCase().replace(/\s+/g, "");
   if (!v) return false;
-  // Or with its thousands separators ("86,400" is 86400, "1,086,400" and "86,400.5" are not).
+  // Or with its thousands separators ("86,400" is 86400, "1,086,400" and "86,400.5" are not). A minus before it is not read in either
+  // form: spaces are gone here, so "-86,400" may be the list line "- 86,400".
   if (/^\d+$/.test(v)) {
     return new RegExp(`(^|[^\\d])${v}([^\\d]|$)`).test(a)
       || (v.length > 3 && new RegExp(`(?<!\\d,?)${v.replace(/\B(?=(\d{3})+$)/g, ",")}(?![,.]?\\d)`).test(a));
