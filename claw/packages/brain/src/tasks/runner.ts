@@ -4000,6 +4000,7 @@ class TaskRunner {
       message_id: this.messageId,
       user_id: this.request.user_id || "default",
       final_text: result.finalText,
+      ...(result.answerText !== undefined ? { answer_text: result.answerText } : {}),
       token_usage: result.tokenUsage,
       turns: result.turns,
       failed: false,

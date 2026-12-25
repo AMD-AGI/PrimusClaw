@@ -58,6 +58,8 @@ export interface RouterTurnEnd {
   fromSweeper?: boolean;
   /** What the model wrote outside any tool. */
   finalText?: string;
+  /** `finalText` without the model's working notes, when Brain sent one: what is said to the user as the answer. */
+  answerText?: string;
   /** Why the turn failed, when it did: Brain's code for it (`model_key_invalid`, ...). */
   failureReason?: string;
 }
@@ -391,7 +393,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
   if (!runs.length) return "skipped";
   const prompts = runs.map((r) => r.prompt);
   const why = lostWhy(end);
-  let text = lost ? turnLostNotice(prompts, why) : answerToDeliver(end.finalText, prompts);
+  let text = lost ? turnLostNotice(prompts, why) : answerToDeliver(end.answerText ?? end.finalText, prompts);
   if (lost) await takeBack(why === "failed" || why === "key_missing" || why === "key_invalid" ? "turn_lost" : why);
   if (!text) {
     if (lost) return "skipped";
