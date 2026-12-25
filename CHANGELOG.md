@@ -642,7 +642,7 @@ release version, and its `appVersion` stays `latest`.
   of an allocation is asked about first. A release test reads its releases, a plan's settings are read from the plan, and
   tracked upstream pull requests from the board of results. On the agent board, "who mentioned me" searches every repository
   and an unknown name is looked for before it is said not found. "My pull requests" are the user's own, and `/github unbind`
-  is named for disconnecting GitHub. A reply all in Chinese to a message written in English is now
+  is named for disconnecting GitHub. A Chinese reply (no English sentence in it) to a message written in English is now
   refused, so it is written again, unless the message has a Chinese character or kana in it or names Chinese or Japanese.
 - Connector: in a Claude Code session in bypass mode, a subagent's request that would need a person (a safety check, for one
   an `rm` whose target cannot be worked out) is refused by the approval hook at once, with a message that tells the agent to
