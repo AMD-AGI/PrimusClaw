@@ -474,7 +474,7 @@ test("a 64-hex string the text calls a digest is kept", () => {
     `文件的 sha256：\n${DIGEST}  hello.txt`,
     `{"command":"sha256sum hello.txt","output":"${DIGEST}  hello.txt\\n"}`,
     `{"text":"sha256sum hello.txt\\n${DIGEST}  hello.txt"}`,
-    `the token was rotated\nsha256: ${DIGEST}`,
+    `the token was rotated\nthe image is\nsha256: ${DIGEST}`,
   ]) {
     const r = redactSecrets(text);
     assert.equal(r.text, text);
@@ -495,6 +495,9 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     `{"text":"${DIGEST}  hello.txt"}`,
     `openssl rand -hex 32:\n${DIGEST}  output.json`,
     `Generated credential with openssl rand -hex 32:\n${DIGEST}  output.json`,
+    `Access token:\nsha256: ${DIGEST}`,
+    `Access token:\n\n\`\`\`\nsha256:${DIGEST}\n\`\`\``,
+    `{"text":"密钥如下\\nsha256: ${DIGEST}"}`,
     `sha256 of the credential file:\n${DIGEST}  output.json`,
     `sha256sum a.txt\nnow the other one\n${DIGEST}  output.json`,
     `sha256 of the file, then ${DIGEST}`,

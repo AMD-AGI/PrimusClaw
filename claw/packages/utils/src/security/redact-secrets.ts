@@ -21,7 +21,7 @@ const HEX_TOKEN_32B_RE = /\b[A-Fa-f0-9]{64}\b/g;
 // `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, a table's cell, markdown or quotes around either), or a `sha256sum` output line, `<hex>  <file>`
 // (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to), whose own line or the line
 // that introduces it (the nearest one before it that is not blank, a code fence or another such line) says it is a digest.
-// A credential's word anywhere on the line wins. `tokenizer` and `keyboard` are not such words.
+// A credential's word on the line, or on the line that introduces it, wins. `tokenizer` and `keyboard` are not such words.
 const DIGEST_LABEL_RE =
   /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/i;
 const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
@@ -489,13 +489,17 @@ function digestFinder(text: string): (at: number) => boolean {
   let next = 0;
   let credential = false;
   let digest = false;
-  // Whether the line that introduces the current one names a digest, and no credential.
+  // What the line that introduces the current one names.
   let introduced = false;
+  let underCredential = false;
   return (at) => {
     if (at > end) {
       while (at > end) {
         const last = text.slice(start, Math.max(start, end));
-        if (!NEUTRAL_LINE_RE.test(last)) introduced = DIGEST_WORD_RE.test(last) && !CREDENTIAL_WORD_RE.test(last);
+        if (!NEUTRAL_LINE_RE.test(last)) {
+          introduced = DIGEST_WORD_RE.test(last);
+          underCredential = CREDENTIAL_WORD_RE.test(last);
+        }
         start = next;
         LINE_BREAK_RE.lastIndex = start;
         const m = LINE_BREAK_RE.exec(text);
@@ -506,7 +510,7 @@ function digestFinder(text: string): (at: number) => boolean {
       credential = CREDENTIAL_WORD_RE.test(line);
       digest = DIGEST_WORD_RE.test(line);
     }
-    if (credential) return false;
+    if (credential || underCredential) return false;
     const before = text.slice(Math.max(start, at - 300), at);
     if (DIGEST_LABEL_RE.test(before)) return true;
     if (!digest && !introduced) return false;

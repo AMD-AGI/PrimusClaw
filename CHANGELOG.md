@@ -1011,8 +1011,8 @@ release version, and its `appVersion` stays `latest`.
 
 - A sha256 is no longer shown as `<redacted>` when the text says it is one: a `sha256:` image or file digest, a value
   right after a `sha256`, `checksum` or `digest` label, or a `sha256sum` output line under a line that says `sha256sum`,
-  `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on a line that names a
-  token, key, password or other credential are still redacted.
+  `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right
+  under a line that names a token, key, password or other credential are still redacted.
 - Assistant: how a scheduled run is going (a daily CI, a nightly, a top-model or release plan) is read from the scheduler that runs it
   (`router-read-v21`), not only from a board of results. Since the assistant reads Pulse's daily figures itself, "how is the daily CI
   going" was answered "no data yet today" from Pulse, while Dispatron had today's run running and yesterday's failed. On eight such
