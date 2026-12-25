@@ -1031,8 +1031,8 @@ const SAID_AS_ITEM = /(?:事项|任务|\b(?:items?|tasks?)\b)(?:(?!计划|记忆
 
 /**
  * The numbers a reply may say bare because they number something else the turn read or wrote: the entries a memory tool returned
- * (and `memoryIds`, the entries the attempt made, where they were listed), and the plans a Dispatron call returned. Never by the
- * words around a number: "撤销 #12" or "计划 #2" is said of an item's number just as well.
+ * (and `memoryIds`, the entries the attempt made, where they were listed), the plans a Dispatron call returned, and a plan it read by
+ * its number. Never by the words around a number: "撤销 #12" or "计划 #2" is said of an item's number just as well.
  */
 export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly number[] = []): Set<string> {
   const out = new Set(memoryIds.map(String));
