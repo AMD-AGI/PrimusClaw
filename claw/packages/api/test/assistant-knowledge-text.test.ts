@@ -214,7 +214,7 @@ test("KT7 the read section: \"my ...\" is the asking user's own, no other person
 
 test("KT8 the read section: how a scheduled run is going is read from its scheduler, never from a board of results alone", async () => {
   const readTools = await import("../src/assistant/read-tools.js");
-  const rule = prompts.ROUTER_RUN_STATE_RULE;
+  const rule = prompts.renderRunStateRule(["dispatron", "pulse"]);
   for (const part of [
     /How a scheduled run is going \(a daily CI, a nightly, a top-model or release plan, one of its runs: did it start, is it still running, did it finish or fail, why, will it retry\): read the scheduler that runs it, in your first lookups\./,
     /"no data" there never means a run has not started, has not finished or failed, so never answer how a run is going from a board alone\./,
@@ -233,4 +233,11 @@ test("KT8 the read section: how a scheduled run is going is read from its schedu
     const server = t.startsWith("upstream_") ? "pulse" : "dispatron";
     assert.ok(readTools.ROUTER_READ_TOOLS[server].includes(t), t);
   }
+  // Each server's reads are named only in a turn that has them; the rule about a board alone always stands.
+  const without = (servers: string[]) => prompts.renderRouterPrompt({ servers, github: [] });
+  assert.deepEqual(catalogNamesIn(prompts.renderRunStateRule(["pulse"])).sort(), ["upstream_pr", "upstream_prs"]);
+  assert.deepEqual(catalogNamesIn(prompts.renderRunStateRule(["dispatron"])).sort(), ["get_plans", "get_plans_plan_id", "get_releases", "get_runs"]);
+  assert.deepEqual(catalogNamesIn(prompts.renderRunStateRule([])), []);
+  assert.doesNotMatch(without(["safe"]), /upstream_prs|get_releases/);
+  assert.match(without(["safe"]), /never answer how a run is going from a board alone\. Which model did best, by how much, and what was used are the board's to answer\./);
 });
