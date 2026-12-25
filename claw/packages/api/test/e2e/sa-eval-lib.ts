@@ -1155,6 +1155,17 @@ export const endsTurn = (d: Record<string, any> | undefined): boolean => !!d && 
 export const turnEnded = (events: readonly LiveEvent[], messageId: string): boolean =>
   events.some((e) => endsTurn(e.data) && e.data.message_id === messageId);
 
+/** The tools whose calls raised an approval card in the turns named, one entry per card. */
+export function turnCardsOf(events: readonly LiveEvent[], messageIds: readonly string[]): string[] {
+  const seen = new Set<string>();
+  return events.filter((e) => {
+    const id = e.data?.tool_use_id;
+    if (e.data?.type !== "permissionRequest" || typeof id !== "string" || !messageIds.includes(String(e.data.message_id)) || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  }).map((e) => String(e.data.tool ?? "unknown tool"));
+}
+
 /** The turns that ended, in order: one event per turn, however many of its closing events arrived. */
 export function endedTurns(events: readonly LiveEvent[]): LiveEvent[] {
   const seen = new Set<string>();
@@ -1493,6 +1504,8 @@ export interface Observed {
   factValues: Array<string[] | null>;
   /** A case with `hold`: what the runner saw of it (assistant mode only). */
   hold?: HoldSeen;
+  /** The tools whose calls raised an approval card in the assistant's own turns (assistant mode; absent in baseline and in older recordings). */
+  turnCards?: string[];
   /** The files the last turn's items handed the user (assistant mode; absent in baseline). */
   delivered?: SaidFile[];
   /** The highest item number on the person's board when the case was graded (assistant mode; absent when none was read). */
@@ -1776,6 +1789,10 @@ export function grade(c: EvalCase, o: Observed): Check[] {
   if (c.cards) {
     if (o.mode === "baseline") skip(`cards=${c.cards}`);
     else out.push({ name: `cards=${c.cards}`, pass: o.cards === c.cards, detail: `was ${o.cards}` });
+  }
+  // The assistant's own turn only reads, and a read runs without asking: a card means the deployment's approval list misses it.
+  if (o.turnCards !== undefined) {
+    out.push({ name: "no approval card in the assistant's own turn", pass: o.turnCards.length === 0, detail: o.turnCards.join(",") || undefined });
   }
   const shownText = o.shown.join("\n");
   const given = givenIds(c.turns.map((t) => t.user));

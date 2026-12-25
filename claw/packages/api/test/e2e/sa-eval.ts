@@ -175,7 +175,7 @@ import {
   BUILTIN_TOOLS, assistantInUse, capRefusedSays, pacedPerHour, caseHash, caseSays, cardsOf, cleanupOf, countedSays, countedSaysOf, deleteSessionConfirmed,
   mergeSays, parseSayLog, endedTurns, storedTurnEnds, streamMissed, filledCase, filesFrom, finalSay, grade, forRecording, identityRefusal, itemsStartedBy,
   judgePrompt, loadCases, messagesOf, clockValues, oracleMcpTarget, missingVars, oracleMayRun, oracleQuery, parseRecordings, planOf, renderTable, routeOf,
-  ownSays, sayWaitMs, saysOf, staticFindings, turnsAnswered, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnEnded, heldCallRan, heldRequest,
+  ownSays, sayWaitMs, saysOf, staticFindings, turnsAnswered, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnCardsOf, turnEnded, heldCallRan, heldRequest,
   holdAnswers, toolPattern, judgeVerdict, JUDGE_RETRY_NOTE, oracleValues, withToolFailures, flatVars, storedTurnCalls,
   freshSessionEvery, waitingCards, cardsLeftError, cardsShownBy, clearsSkillDrafts, foreignDraftAnswers, skillDraftCards, skillDraftIds, setupTriggerBody, tokenRequestRefusal, turnMessageBody,
   memoryRows, memoriesMatching, newMemoryIds, type MemoryEntrySeen,
@@ -786,6 +786,9 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   // The Router's turn for each message ends (each is short: it answers or hands the work on), each within the wait from its own
   // message, watched from when it is sent; one that has not is not graded: what was seen of it is part of a turn.
   const over: Array<Promise<boolean>> = [];
+  // An assistant turn answers with reads, which run without asking: a card it raises is a fault of the deployment's approval list
+  // (graded below, `turnCards`). It is denied, so the turn goes on instead of waiting for a person who is not there.
+  const denied = new Set<string>();
   try {
     for (const t of turns) {
       const wait = start + (t.after_ms ?? 0) - Date.now();
@@ -806,7 +809,11 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
       session.messages.push(id);
       messageIds.push(id);
       sentAt.push(at);
-      over.push(turnsOver(sessionId, (stored) => stored.includes(id), () => turnEnded(stream.events, id), at + turnWaitMs(true), waitFor));
+      over.push(turnsOver(sessionId, (stored) => stored.includes(id), () => turnEnded(stream.events, id), at + turnWaitMs(true),
+        (probe, deadlineAt, every) => waitFor(async () => {
+          await denyTurnCards(sessionId, stream.events.filter((e) => messageIds.includes(String(e.data?.message_id))), denied);
+          return probe();
+        }, deadlineAt, every)));
     }
   } finally {
     // A watch left behind by a failed send or a stop ends on its own; what it answers is not read.
@@ -883,6 +890,7 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
     firstReplyMs: firstOwn === null ? null : firstOwn - lastSent, finalMs: final ? final.at - lastSent : null,
     replyMs: messageIds.map((id, k) => { const s = says.find((x) => x.turn === id); return s ? s.at - sentAt[k]! : null; }),
     items, factValues: values, delivered: filesFrom(says, lastIds), ownSays: ownSays(says, lastId, ME_USER_ID), ...(hold ? { hold } : {}), ...(seqMax ? { itemSeqMax: seqMax } : {}),
+    turnCards: turnCardsOf(stream.events, messageIds),
     ...(capabilities ? { capabilities } : {}),
   };
   const allCalls = [...turnCalls(stream.events, messageIds)];
@@ -947,6 +955,20 @@ async function answerHold(spec: HoldSpec, items: readonly ItemSeen[], deadline: 
     return ran === null ? undefined : ran;
   }, Date.now() + 120_000, 2_000);
   return seen;
+}
+
+/**
+ * Deny every approval card the session's own turns raised that was not answered yet (`denied`: the calls already answered), so a turn
+ * waiting on one does not hang the run. Nothing is sent after a stop.
+ */
+async function denyTurnCards(sessionId: string, events: readonly LiveEvent[], denied: Set<string>): Promise<void> {
+  for (const e of events) {
+    const tid = e.data?.tool_use_id;
+    if (e.data?.type !== "permissionRequest" || typeof tid !== "string" || denied.has(tid)) continue;
+    denied.add(tid);
+    live();
+    await api("POST", `/v1/sessions/${sessionId}/messages`, { messageType: "decision", extData: { tool_use_id: tid, action: "deny" } });
+  }
 }
 
 /**
@@ -1056,13 +1078,7 @@ async function runBaseline(c: EvalCase, turns: Turn[]): Promise<Attempt> {
     // in time is not graded: what was seen of it is part of a turn.
     const waitTurn = async (k: number): Promise<void> => {
       const over = await turnsOver(sessionId, overBy(k), streamedBy(k), sentAt[k]! + turnWaitMs(false), (probe, at, every) => waitFor(async () => {
-        for (const e of stream.events) {
-          const tid = e.data?.tool_use_id;
-          if (e.data?.type !== "permissionRequest" || typeof tid !== "string" || denied.has(tid)) continue;
-          denied.add(tid);
-          live();
-          await api("POST", `/v1/sessions/${sessionId}/messages`, { messageType: "decision", extData: { tool_use_id: tid, action: "deny" } });
-        }
+        await denyTurnCards(sessionId, stream.events, denied);
         return probe();
       }, at, every));
       if (!over) throw new Error(`no end of turn ${k + 1} within ${turnWaitMs(false) / 1000} s of its message: not graded`);
@@ -1251,6 +1267,9 @@ async function openAssistant(first: boolean): Promise<AssistantSession> {
   return session;
 }
 
+/** What `closeSession` says of turns that did not end: the one issue the run goes on after (its session deleted and seen gone). */
+const TURNS_LEFT = "turns of the run still running at its end";
+
 /**
  * Done with a session: its turns are let end (a minute at most), every item they started is closed (`closeRunItems`), its stream is
  * closed and, when the run made it, it is deleted and seen gone. Returns what could not be done; `leftOpen` gets the run's items left open.
@@ -1271,7 +1290,7 @@ async function closeSession(session: AssistantSession, floorAtStart: number, lef
     const stored = storedTurnEnds(await replay(id).catch(() => []));
     const open = session.messages.filter((m) => !stored.includes(m));
     if (session.unknownSends) open.push(`${session.unknownSends} message(s) whose answer was lost`);
-    issues.push(`turns of the run still running at its end (what they start is not closed): ${open.join(",") || "(the stored events could not be read)"}`);
+    issues.push(`${TURNS_LEFT} (what they start is not closed): ${open.join(",") || "(the stored events could not be read)"}`);
   }
   issues.push(...await closeRunItems(floorAtStart, leftOpen, session));
   stream.close();
@@ -1630,14 +1649,16 @@ async function main(): Promise<void> {
   let attemptsInSession = 0;
   /**
    * Change to a new assistant session: the one before is settled (its items closed) and deleted, and seen gone, first. False (with why in
-   * cleanupFailed) when that could not be done: the run stops.
+   * cleanupFailed) when that could not be done: the run stops. A turn that never ended is the run's error too, but its session is gone
+   * and the next case has one of its own, so the run goes on: one stuck turn does not cost every case after it.
    */
   const nextSession = async (): Promise<boolean> => {
     priorSays = mergeSays([priorSays, countedSays(session!.stream.events)], Date.now());
     const old = session!;
     session = null;
     const issues = await closeSession(old, floorAtStart, leftOpen);
-    if (issues.length) { cleanupFailed.push(...issues); return false; }
+    cleanupFailed.push(...issues);
+    if (issues.some((x) => !x.startsWith(TURNS_LEFT))) return false;
     try { session = await openAssistant(false); } catch (err) {
       cleanupFailed.push(`a new assistant session could not be had: ${err instanceof Error ? err.message : String(err)}`);
       return false;
