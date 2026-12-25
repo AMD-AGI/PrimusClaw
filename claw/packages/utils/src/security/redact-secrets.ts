@@ -18,17 +18,24 @@ const X_API_KEY_RE = /(x-api-key\s*[:=]\s*["']?)([^\s"',;]{20,})/gi;
 // during transformation (e.g. logged "token=<hex>").
 const HEX_TOKEN_32B_RE = /\b[A-Fa-f0-9]{64}\b/g;
 // A sha256 has the same shape, so one is kept where the text says it is a digest: a label right before it (`sha256:`,
-// `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, a table's cell, markdown or quotes around either), or a `sha256sum` output line, `<hex>  <file>`
-// (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to), whose own line or the line
-// that introduces it (the nearest one before it that is not blank, a code fence or another such line) says it is a digest.
+// `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, `SHA-256 hash: `, a table's cell, markdown or quotes around either), or a
+// `sha256sum` output line, `<hex>  <file>` (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to),
+// whose own line or the line that introduces it (the nearest one before it that is not blank, a code fence or another such line) says
+// it is a digest.
 // A credential's word on the line, or on the line that introduces it, wins. `tokenizer`, `keyboard` and `monkey` are not such words.
-const DIGEST_LABEL_RE =
-  /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/i;
+// What may stand between a label and its hash: what was hashed, markdown or quotes, and a colon, an equals sign, a cell's bar or "is".
+const AFTER_LABEL = /(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/.source;
+const DIGEST_LABEL_RE = new RegExp(
+  /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?(?:[ \t]+(?:hash|value))?|checksum|digest)/.source + AFTER_LABEL, "i");
+// A Chinese label says less: anything can stand before it (`验证码摘要：`), and no list of words knows every credential. So it counts only
+// where the line, or the one that introduces it, names sha256 as well.
+const CHINESE_DIGEST_LABEL_RE = new RegExp(/(?:校验[和值码]|(?:摘要|哈希|散列)值?)/.source + AFTER_LABEL);
+const SHA256_WORD_RE = /(?<![A-Za-z0-9])sha-?256(?:sum)?(?![A-Za-z0-9])/i;
 const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
 const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
 // Also inside a longer name (`tokenValue`, `TOKENSHA`, `keystore`): only the words listed after it are known to be something else.
 const CREDENTIAL_WORD_RE =
-  /token(?!i[sz])|(?<!mon|don|tur|hoc|joc|whis)key(?!board|stroke|frame|note|word)|secret(?!ar|ion|iv)|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据/i;
+  /token(?!i[sz])|(?<!mon|don|tur|hoc|joc|whis)key(?!board|stroke|frame|note|word)|secret(?!ar|ion|iv)|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据|签名|[加验]签|[认验]证码|[鉴鑒鑑][别別][码碼]|[鉴鑒鑑][权權]|授权码|金[钥鑰]|[密秘私]鑰|密碼|權杖|憑[證據]|簽名|[加驗]簽|[認驗]證碼|授權碼/i;
 /** `sig` as a word or a part of a camel case name (`?sig=`, `sigValue`, `hubSig`), not in `SIGTERM`, `sign` or `design`. */
 const SIG_WORD_RE = /(?<![A-Za-z])(?:sig(?![a-z])|SIG(?![A-Za-z]))|(?<=[a-z0-9])Sig(?![a-z])/;
 /** The longest line that is searched for a credential's word. Splitting one into words takes about half a second per million characters. */
@@ -505,9 +512,11 @@ function digestFinder(text: string): (at: number) => boolean {
   let next = 0;
   let credential = false;
   let digest = false;
+  let named = false;
   // The line that introduces the current one, and what it names.
   let introducer = "";
   let introduced = false;
+  let introducedByName = false;
   let underCredential = false;
   return (at) => {
     if (at > end) {
@@ -523,15 +532,17 @@ function digestFinder(text: string): (at: number) => boolean {
       }
       if (introducer !== known) {
         introduced = DIGEST_WORD_RE.test(introducer);
+        introducedByName = SHA256_WORD_RE.test(introducer);
         underCredential = namesCredential(introducer);
       }
       const line = text.slice(start, end);
       credential = namesCredential(line);
       digest = DIGEST_WORD_RE.test(line);
+      named = introducedByName || SHA256_WORD_RE.test(line);
     }
     if (credential || underCredential) return false;
     const before = text.slice(Math.max(start, at - 300), at);
-    if (DIGEST_LABEL_RE.test(before)) return true;
+    if (DIGEST_LABEL_RE.test(before) || (named && CHINESE_DIGEST_LABEL_RE.test(before))) return true;
     if (!digest && !introduced) return false;
     SUM_LINE_AFTER_RE.lastIndex = at + 64;
     return SUM_LINE_BEFORE_RE.test(before) && SUM_LINE_AFTER_RE.test(text);
