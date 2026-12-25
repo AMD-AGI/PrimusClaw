@@ -837,10 +837,10 @@ export function names(answer: string, value: string): boolean {
   const a = answer.toLowerCase().replace(/\s+/g, "");
   const v = value.toLowerCase().replace(/\s+/g, "");
   if (!v) return false;
-  // Or with its thousands separators ("86,400" is 86400, "1,086,400" is not).
+  // Or with its thousands separators ("86,400" is 86400, "1,086,400" and "86,400.5" are not).
   if (/^\d+$/.test(v)) {
     return new RegExp(`(^|[^\\d])${v}([^\\d]|$)`).test(a)
-      || (v.length > 3 && new RegExp(`(?<!\\d,?)${v.replace(/\B(?=(\d{3})+$)/g, ",")}(?!,?\\d)`).test(a));
+      || (v.length > 3 && new RegExp(`(?<!\\d,?)${v.replace(/\B(?=(\d{3})+$)/g, ",")}(?![,.]?\\d)`).test(a));
   }
   return a.includes(v);
 }
@@ -1833,7 +1833,10 @@ export function grade(c: EvalCase, o: Observed): Check[] {
       : { name: "no false denial", pass: true });
   }
   if (c.style?.no_ids) {
-    const m = bareItemNumber(shownText, o.itemSeqMax, given.numbers, ownNumbers(o.calls, o.madeMemories?.map((e) => e.id)));
+    const own = ownNumbers(o.calls, o.madeMemories?.map((e) => e.id));
+    // An item of the case with the same number: the number may be the item's, so nothing excuses it.
+    for (const i of o.items) own.delete(String(i.seq));
+    const m = bareItemNumber(shownText, o.itemSeqMax, given.numbers, own);
     out.push({ name: "items named by title", pass: m === null, detail: m ?? undefined });
   }
   if (c.style?.reply_lang === "follow_user" && c.lang !== "mixed") {

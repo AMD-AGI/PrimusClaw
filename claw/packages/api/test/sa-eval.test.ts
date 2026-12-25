@@ -1694,6 +1694,9 @@ test("S25d a memory entry's and a plan's number, read or written this turn, are 
   for (const text of ["完成的是事项 #12。", "任务编号是 #12，已完成", "任务 #12，已完成", "事项的编号为：#12", "The item is #12.", "Done: task number #12."]) {
     assert.deepEqual(named(text, [listed]), ["items named by title"], text);
   }
+  // An item of the case has the number too: nothing says which is meant.
+  const item = { item_id: "i1", seq: 12, title: "t", kind: "task", board_state: "done", can_accept: false, result_version: 1, outcome: null };
+  assert.deepEqual(named("已完成：#12。", [listed], { items: [item] }), ["items named by title"]);
   // The word of what else has a number stands nearer, or the item word is another clause's.
   for (const text of ["任务计划 #12 已暂停。", "没有新建事项，撤销 #12 即可。", "The task's plan #12 is paused."]) assert.deepEqual(named(text, [listed]), [], text);
 });
@@ -1701,7 +1704,7 @@ test("S25d a memory entry's and a plan's number, read or written this turn, are 
 test("S25e a value written with thousands separators", () => {
   assert.ok(names("一天是 86,400 秒", "86400"));
   assert.ok(names("1,086,400", "1086400"));
-  for (const other of ["1,086,400", "86,400,000", "86,4000", "8,6400"]) assert.ok(!names(other, "86400"), other);
+  for (const other of ["1,086,400", "86,400,000", "86,4000", "8,6400", "86,400.5"]) assert.ok(!names(other, "86400"), other);
 });
 
 test("S39b a request for an id named in Latin letters asks", () => {
