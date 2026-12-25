@@ -322,11 +322,11 @@ export function requestedTextLanguage(message: string): string | null {
 /**
  * Whether the user's own message is in English, has no Chinese character or kana in it and names no language written in them, so a
  * reply all in such characters cannot be what they asked for. A character anywhere counts as a possible request (reply exactly `你好`),
- * and so does any mention ("Chinese please", "Japanese please"), also beside a wish for English: what is meant is left to the model, and
+ * also in the middle of a long message, and so does any mention ("Chinese please", "Japanese please"), also beside a wish for English: what is meant is left to the model, and
  * nothing is refused.
  */
 export function writtenInEnglishOnly(message: string): boolean {
-  return detectLanguage(message) === "English" && !/chinese|mandarin|cantonese|japanese|kanji|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu.test(readable(message));
+  return detectLanguage(message) === "English" && !/chinese|mandarin|cantonese|japanese|kanji|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu.test(message);
 }
 
 /**
@@ -350,7 +350,7 @@ export function replyLanguageMismatch(
   for (const o of others) if (o.trim()) own = own.split(o).join(" ");
   if (expected === "English" && strictEnglish) {
     if (asked && asked !== "English") return null;
-    const words = unquoted(wording(readable(own)));
+    const words = unquoted(wording(own));   // all of it: English in the middle of a long answer counts
     return /\p{Script=Han}/u.test(words) && englishWords(words) === 0 && readLanguage(own).language === "Chinese" ? "Chinese" : null;
   }
   if (expected !== "Chinese") return null;
