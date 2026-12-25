@@ -443,6 +443,8 @@ describe("router quality, pure", () => {
     assert.equal(writtenInEnglishOnly("Chinese please, what are my items?"), false, "names Chinese");
     assert.equal(writtenInEnglishOnly("Japanese please, did you get that?"), false, "names Japanese, whose short answers may be all kanji");
     assert.equal(writtenInEnglishOnly("What are my items? 用中文回答"), false, "asks in Chinese");
+    assert.equal(writtenInEnglishOnly("Could you reply exactly `你好`?"), false, "fixes a reply in Chinese, in a code span");
+    assert.equal(writtenInEnglishOnly("Could you reply exactly 'はい'?"), false, "fixes a reply in kana");
     assert.equal(writtenInEnglishOnly("Please answer in English: what did the Japanese build report?"), false, "names Japanese: left to the model");
     assert.equal(writtenInEnglishOnly("我的事项有哪些？"), false);
     assert.equal(writtenInEnglishOnly("ok"), false, "no words of its own");

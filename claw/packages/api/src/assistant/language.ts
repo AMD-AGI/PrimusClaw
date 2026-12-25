@@ -320,12 +320,13 @@ export function requestedTextLanguage(message: string): string | null {
 }
 
 /**
- * Whether the user's own message is in English and names no language written in Chinese characters, so a reply all in such characters
- * cannot be what they asked for. Any mention counts as a possible request ("Chinese please", "Japanese please"), also beside a wish for
- * English: which of the two is meant is left to the model, and nothing is refused.
+ * Whether the user's own message is in English, has no Chinese character or kana in it and names no language written in them, so a
+ * reply all in such characters cannot be what they asked for. A character anywhere counts as a possible request (reply exactly `你好`),
+ * and so does any mention ("Chinese please", "Japanese please"), also beside a wish for English: what is meant is left to the model, and
+ * nothing is refused.
  */
 export function writtenInEnglishOnly(message: string): boolean {
-  return detectLanguage(message) === "English" && !/chinese|mandarin|cantonese|japanese|kanji|中文|汉语|漢語|日语|日文|日本語/iu.test(readable(message));
+  return detectLanguage(message) === "English" && !/chinese|mandarin|cantonese|japanese|kanji|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu.test(readable(message));
 }
 
 /**
@@ -338,7 +339,7 @@ export function writtenInEnglishOnly(message: string): boolean {
  * quotes. The other way cannot be told safely from the answer alone: an English sentence may quote a Chinese title of anything (a pull
  * request, a page) at any length, and a short Japanese answer may be all kanji, so an answer due in English, Japanese or Korean is not
  * refused here (the prompt asks for it), with one exception, `strictEnglish`: English the user chose to be answered in (`/lang en`),
- * whatever they write in, or the English of their latest message when it names no language written in such characters (`writtenInEnglishOnly`). Then the model's pull is toward the language of the message, and an answer is refused when it is Chinese with not one
+ * whatever they write in, or the English of their latest message when it has no such character and names no language written in them (`writtenInEnglishOnly`). Then the model's pull is toward the language of the message, and an answer is refused when it is Chinese with not one
  * English word of its own: Chinese characters outside the item titles and quotations, and no English function word (`the`, `is`, `you`)
  * beside them, which every English sentence that only quotes a Chinese name has. Pure, for the tests.
  */
