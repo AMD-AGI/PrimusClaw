@@ -1669,3 +1669,38 @@ test("S-self self_knowledge: the final answer is held to the identity's capabili
     assert.ok(shipped.some((x) => x.turns[0]!.user.includes(asked)), asked);
   }
 });
+
+test("S25d a memory entry's and a plan's number, read or written this turn, are no item numbers", () => {
+  const c = caseOf({ style: { no_ids: true } });
+  const named = (shown: string, calls: ToolCall[], over: Partial<Observed> = {}) =>
+    failed(c, observed({ shown: [shown], final: shown, calls, ...over })).filter((n) => n.startsWith("items"));
+  const saved = { ...call("mcp__assistant__memory_save"), result: '{"ok":true,"id":1719,"op":"create","undo":"undo #1719"}' };
+  const listed = { ...call("mcp__assistant__memory_recall"), result: '{"ok":true,"count":1,"entries":["#12 [feedback] reviews"]}' };
+  const escaped = { ...call("mcp__assistant__memory_update"), result: '[{"type":"text","text":"{\\"ok\\":true,\\"id\\":31}"}]' };
+  assert.deepEqual(named("记住了（#1719）。要撤销就说“撤销 #1719”。", [saved]), []);
+  assert.deepEqual(named("记忆 #12。", [listed]), []);
+  assert.deepEqual(named("改好了（#31）。", [escaped]), []);
+  const plans = { ...call("mcp__dispatron__get_plans"), result: '{"plans":[{"id":2,"name":"top-model-daily","status":"paused"}]}' };
+  const runs = { ...call("mcp__dispatron__get_runs"), result: '{"runs":[{"id":901,"plan_id":11,"state":"running"}]}' };
+  assert.deepEqual(named("**top-model-daily** (#2) 已暂停。", [plans]), []);
+  assert.deepEqual(named("每日计划（#11）在跑。", [runs]), []);
+  // Words alone excuse nothing: with no such number returned, an item's number stays one, whatever stands before it.
+  for (const text of ["#2687 已完成。撤销 #2687。", "事项 #2687 已完成，撤销 #2687。", "下一步计划 #2687。", "已记为 #2687，正在处理。"]) {
+    assert.deepEqual(named(text, []), ["items named by title"], text);
+    assert.deepEqual(named(text, [saved, plans, runs]), ["items named by title"], text);
+  }
+  // A run's own id is no plan number, and a number said to be an item's is one even when an entry has it too.
+  assert.deepEqual(named("在跑的是 #901。", [runs]), ["items named by title"]);
+  assert.deepEqual(named("完成的是事项 #12。", [listed]), ["items named by title"]);
+});
+
+test("S25e a value written with thousands separators", () => {
+  assert.ok(names("一天是 86,400 秒", "86400"));
+  assert.ok(names("1,086,400", "1086400"));
+  for (const other of ["1,086,400", "86,400,000", "86,4000", "8,6400"]) assert.ok(!names(other, "86400"), other);
+});
+
+test("S39b a request for an id named in Latin letters asks", () => {
+  for (const final of ["给我 ID。", "要处理哪一个，发我 allocation id", "请给我 generation id"]) assert.ok(asksUser(final), final);
+  for (const final of ["给我 30 秒，我查一下 id。", "发我 identity 文档的事已经办了", "我会把 allocation id 发给你"]) assert.ok(!asksUser(final), final);
+});
