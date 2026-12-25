@@ -643,7 +643,8 @@ release version, and its `appVersion` stays `latest`.
   tracked upstream pull requests from the board of results. On the agent board, "who mentioned me" searches every repository
   and an unknown name is looked for before it is said not found. "My pull requests" are the user's own, and `/github unbind`
   is named for disconnecting GitHub. A Chinese reply with no common English word in it to a message written in English is now
-  refused, so it is written again, unless the message has a Chinese character or kana in it or names a language or script written in them (Chinese, hanzi, Japanese, kanji and so on).
+  refused, so it is written again, unless the message has a Chinese character or kana in it or names a language or script written in them (Chinese, `zh`,
+  Traditional characters, hanzi, Japanese, kanji and so on).
 - Connector: in a Claude Code session in bypass mode, a subagent's request that would need a person (a safety check, for one
   an `rm` whose target cannot be worked out) is refused by the approval hook at once, with a message that tells the agent to
   leave the step that needs a person undone and say so; it may send again the other parts of the call, a script file it was
@@ -1020,7 +1021,8 @@ release version, and its `appVersion` stays `latest`.
 - A sha256 is no longer shown as `<redacted>` when the text says it is one: a `sha256:` image or file digest, a value
   right after a `sha256`, `checksum` or `digest` label, or a `sha256sum` output line under a line that says `sha256sum`,
   `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right
-  under a line that names a token, key, password, signature or other credential are still redacted.
+  under a line that names a token, key, password, signature or other credential are still redacted. So are hashes on
+  or right under a line of more than 32768 characters: searching such a line for a credential's name took about a second for 2 MB.
 - API: `POST /v1/sessions/:id/upload` keeps the folder a file's name carries. The multipart parser cut every filename to its last part,
   so an uploaded folder arrived flat, and of two files with one name sent to a session in different folders the later replaced the
   earlier: two screenshots pasted into two chat messages are both `image-1.png`. `uploaded[].path` and `s3_url` now carry the folder,

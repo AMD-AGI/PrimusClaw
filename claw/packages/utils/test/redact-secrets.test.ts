@@ -548,6 +548,24 @@ test("a known secret is masked even when it is labelled a digest", () => {
   }
 });
 
+test("a hash on, or right under, a line too long to search stays redacted", () => {
+  const data = "the build of the cluster ".repeat(1400);
+  for (const text of [`${data}sha256: ${DIGEST}`, `sha256: ${DIGEST} ${data}`, `${data}\nsha256: ${DIGEST}`]) {
+    assert.equal(redactSecrets(text).text.includes(DIGEST), false, text.slice(0, 40));
+  }
+  // Long, and short enough to search; and a short line two lines under a long one.
+  assert.ok(redactSecrets(`${data.slice(0, 30_000)}sha256: ${DIGEST}`).text.includes(DIGEST));
+  assert.ok(redactSecrets(`${data}\nThe checksums:\nsha256: ${DIGEST}`).text.includes(DIGEST));
+});
+
+test("a very long line with a hash in it costs no search for a credential's word", () => {
+  const text = `${"the build of the cluster ".repeat(160_000)}sha256: ${DIGEST}`;
+  const t0 = Date.now();
+  redactSecrets(text);
+  const ms = Date.now() - t0;
+  assert.ok(ms < 1000, `${text.length} characters: ${ms} ms`);
+});
+
 test("the digest exemption keeps redaction linear on many hashes and long labels", () => {
   const N = 65536;
   for (const [label, text] of Object.entries({
