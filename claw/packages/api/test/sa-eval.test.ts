@@ -491,6 +491,11 @@ test("S15 runnable oracles, and what the judge is shown", () => {
   assert.match(withCalls, /Tools it has for this request: mcp__github__issue_search\n/);
   assert.match(withCalls, /Tool calls it made in this turn: mcp__github__issue_search \(failed\), web_search \(ok\)\n/);
   assert.doesNotMatch(withCalls, /secret-ish/, "no tool output");
+  // A cited answer writes [1] and carries the address beside its text: the judge is shown it, right after the reply.
+  const release = caseOf({ rubric: "names the release and links its page" });
+  const linked = judgePrompt(release, [{ user: "最新版？给链接" }], "v0.36.0 [1]", [], [], undefined, ["https://example.com/releases/v0.36.0"]);
+  assert.match(linked, /final reply:\nv0\.36\.0 \[1\]\n\nLinks the user sees under the reply[^\n]*\n- https:\/\/example\.com\/releases\/v0\.36\.0\n\nRubric:/);
+  assert.doesNotMatch(judgePrompt(release, [{ user: "q" }], "v0.36.0 [1]"), /Links the user sees/, "none carried, none told");
   // The values the run read are given as the truth, newer than the judge may know ("ROCm 10.x does not exist"), with what the
   // fact check means: every value of a fact is required, and a value's `a||b` alternatives are each enough (`names`). A fact with no
   // value is left out, and without values there is no such line.
