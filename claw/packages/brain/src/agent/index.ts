@@ -22,6 +22,8 @@ export interface CheckpointState {
   turns_completed: number;
   usage: TokenUsage;
   text_parts: string[];
+  /** Indices into `text_parts` of the text written in a turn that also called a tool. Absent means unknown. */
+  tool_turn_parts?: number[];
   error_count: number;
   tool_calls_by_name: Record<string, number>;
   total_tool_calls: number;

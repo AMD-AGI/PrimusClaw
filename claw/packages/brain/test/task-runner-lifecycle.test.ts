@@ -327,6 +327,19 @@ test("a fat request emits its task identity on exec_complete", async () => {
   assert.equal(r.completion?.message_id, MESSAGE);
 });
 
+test("the completion carries the answer without its notes, masked like the final text", async () => {
+  const token = `ghp_${"a1B2".repeat(9)}`;
+  const r = await runScenario({
+    engineBehavior: async () => result({ finalText: `Checking.\nYour token is ${token}`, answerText: `Your token is ${token}` }),
+  });
+
+  assert.match(String(r.completion?.answer_text), /^Your token is /);
+  assert.equal(String(r.completion?.answer_text).includes(token), false);
+  assert.equal(String(r.completion?.final_text).includes(token), false);
+  const plain = await runScenario({ engineBehavior: async () => result() });
+  assert.equal("answer_text" in (plain.completion ?? {}), false, "sent only when it differs");
+});
+
 // What the user is told when the snapshot left a repository behind. The sync
 // result carries the sentence; this is the join that puts it on the session's
 // event stream, and the run still completes -- a repository over a bound is news,

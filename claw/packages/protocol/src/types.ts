@@ -791,6 +791,11 @@ export interface ExecutePlatformFacts {
 
 export interface ExecuteResult {
   finalText: string;
+  /**
+   * `finalText` without the one-line working notes the model wrote ahead of its tool calls; absent when nothing was left out.
+   * Sent as `answer_text` on `exec_complete`, for a reader that shows the text to a person as the answer.
+   */
+  answerText?: string;
   /** Absent when nothing counted it: a run stopped before any turn anywhere
    *  finished has no usage to report, and a zero there is indistinguishable
    *  from a turn that really spent nothing. `applyAgentDone` stores this in

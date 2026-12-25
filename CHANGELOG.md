@@ -1018,6 +1018,9 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Assistant: a reply written as plain text no longer starts with the short note the model wrote to itself before using a
+  tool ("Need the policy first."). Brain also sends the answer without those one-line notes on the completion
+  (`answer_text`); multi-line text is always kept.
 - A sha256 is no longer shown as `<redacted>` when the text says it is one: a `sha256:` image or file digest, a value
   right after a `sha256`, `checksum` or `digest` label, or a `sha256sum` output line under a line that says `sha256sum`,
   `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right
