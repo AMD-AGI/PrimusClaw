@@ -13,6 +13,7 @@
 
 import { StringCodec, type JetStreamClient, type KV } from "nats";
 import { isRevisionConflict } from "@claw/utils";
+import { NATS_REPLICAS } from "../config.js";
 import pino from "pino";
 import type { BgRowStore } from "./bg-handle-rows.js";
 
@@ -23,7 +24,8 @@ const BUCKET = "BG_HANDLE_ROWS";
 let bucket: KV | null = null;
 
 export async function initBgHandleRows(js: JetStreamClient): Promise<void> {
-  bucket = await js.views.kv(BUCKET, { ttl: 0 });
+  // Read only when this call creates the bucket. One that is there keeps its count, and without the option that is one replica.
+  bucket = await js.views.kv(BUCKET, { ttl: 0, replicas: NATS_REPLICAS });
   logger.info({ bucket: BUCKET }, "bg-handle-rows.bound");
 }
 

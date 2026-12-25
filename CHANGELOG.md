@@ -1023,6 +1023,10 @@ release version, and its `appVersion` stays `latest`.
   `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right
   under a line that names a token, key, password, signature or other credential are still redacted. So are hashes on
   or right under a line of more than 32768 characters: searching such a line for a credential's name took about a second for 2 MB.
+- Brain: the bucket of the background commands' rows (`BG_HANDLE_ROWS`) is created with `NATS_REPLICAS` replicas (3 by default), as
+  the other buckets are. It was created with one, so the restart of one NATS server interrupted background commands. A bucket that
+  exists keeps its count: where `NATS_REPLICAS` is more than 1, raise it once with
+  `nats stream edit KV_BG_HANDLE_ROWS --replicas <NATS_REPLICAS>`. A single-node NATS (`NATS_REPLICAS=1`) needs nothing.
 - API: `POST /v1/sessions/:id/upload` keeps the folder a file's name carries. The multipart parser cut every filename to its last part,
   so an uploaded folder arrived flat, and of two files with one name sent to a session in different folders the later replaced the
   earlier: two screenshots pasted into two chat messages are both `image-1.png`. `uploaded[].path` and `s3_url` now carry the folder,
