@@ -838,7 +838,7 @@ export function names(answer: string, value: string): boolean {
   const v = value.toLowerCase().replace(/\s+/g, "");
   if (!v) return false;
   // Or with its thousands separators ("86,400" is 86400, "1,086,400" and "86,400.5" are not), looked for in the answer as written: a
-  // comma and a space after it start the next number of a list ("86,400, 12,345"). A minus before it is not read, as in the plain form.
+  // comma and a space after it start the next number of a list ("86,400, 12,345"). A minus before it is ignored, as in the plain form: "-86,400" names 86400.
   if (/^\d+$/.test(v)) {
     return new RegExp(`(^|[^\\d])${v}([^\\d]|$)`).test(a)
       || (v.length > 3 && new RegExp(`(?<!\\d,?)${v.replace(/\B(?=(\d{3})+$)/g, ",")}(?![,.]?\\d)`).test(answer));
