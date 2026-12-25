@@ -251,7 +251,7 @@ const IDENTIFIER_KEYS = new Set(
 function splitWords(key: string): string[] {
   return key
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ")
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean)
     .map((word) => word.toLowerCase());
@@ -375,7 +375,7 @@ export function isCredentialName(name: string): boolean {
 /**
  * Whether one of the words of `text` is a credential's by the rules above ({@link isSensitiveKey}, {@link endsInSensitiveWord}, the
  * short spellings of a password): {@link isCredentialName} without the two endings, `key` and `pin`, that ordinary words of a
- * sentence have too (`monkey`, `pin the image`). The cost grows with the square of a run of letters: cut long ones first.
+ * sentence have too (`monkey`, `pin the image`). Linear in the text, so a whole line of any length can be asked about.
  */
 export function hasCredentialWord(text: string): boolean {
   if (isSensitiveKey(text) || endsInSensitiveWord(text)) return true;

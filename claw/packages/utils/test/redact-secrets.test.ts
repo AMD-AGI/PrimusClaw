@@ -525,6 +525,8 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     // Every other word that names a credential in a variable's name.
     ...["JWT", "session jwt", "PAT", "DSN", "auth", "X-Auth", "DB_PASS", "salt", "PSK", "otp", "connection string", "DATABASE_URL"].map((name) => `${name} sha256: ${DIGEST}`),
     `JWT:\nsha256: ${DIGEST}`,
+    `${"service".repeat(9)}jwt sha256: ${DIGEST}`,
+    `${"Service".repeat(12)}JwtValue sha256: ${DIGEST}`,
     `https://h.example/hook?sig=sha256:${DIGEST}`,
     // A Windows path has no line end in it: what the line says before it counts.
     `API token stored in C:\\new\\cfg:\nsha256: ${DIGEST}`,
