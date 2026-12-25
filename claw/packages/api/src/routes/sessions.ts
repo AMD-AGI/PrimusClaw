@@ -341,7 +341,7 @@ const DELIVERY_SEGMENT_RE = /(?:^|\/)\.deliveries(?:\/|$)/;
  *
  * A relative path keeps its folders (a browser sends `File.webkitRelativePath` for a folder, and a channel puts each message's files
  * in a folder of their own). An absolute one says where the file is on the sender's disk, so only its name is kept. The route
- * refuses a path with `..` in it.
+ * refuses a returned path with `..` in it.
  */
 export function uploadRelativePath(filename: string): string {
   const path = filename.replace(/\\/g, "/");
