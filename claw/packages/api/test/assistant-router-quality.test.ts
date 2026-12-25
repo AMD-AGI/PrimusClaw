@@ -574,7 +574,7 @@ describe("router quality, the prompt", () => {
       ["memory is never a setting tool", /the memory tools of the Memory section[^\n]*never a setting tool in their place/],
       ["a brief or a pause is never a scheduled task", /A daily brief or a pause of notifications is never a scheduled task \(trigger_create\) and never a work item/],
       // router-v23 and router-read-v22 (nightly cases that failed every night).
-      ["only what was asked for in full is long", /advice, an explanation or a how-to is within that too, so give at most five points of one short sentence each, or one paragraph, and offer more\. Only what the user asked to have in full \(a list, a table, a document, the whole of a result\) is longer/],
+      ["only what was asked for in full is long", /advice, an explanation or a how-to is within that too, so give at most five points of one short sentence each, or one paragraph, and offer more\. Only what the user asked to have in full \(a list, a table, a document, the whole of a result\), or a rule below gives whole \(the list of their pull requests\), is longer/],
       ["a fixed form is all there is", /When the user fixes the form of the answer \(only the number, yes or no, one line\), text is that and nothing else/],
       ["only the number is allowed for how many", /never the number alone \(unless the user asked for only the number\)/],
       ["a resolve or release is asked about", /which allocation to resolve or release and whether they checked that nothing on it still runs/],
