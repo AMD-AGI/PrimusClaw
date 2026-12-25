@@ -31,9 +31,14 @@ const CREDENTIAL_WORD_RE =
   /token(?!i[sz])|(?<!mon|don|tur|hoc|joc|whis)key(?!board|stroke|frame|note|word)|secret(?!ar|ion|iv)|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据/i;
 /** `sig` as a word or a part of a camel case name (`?sig=`, `sigValue`, `hubSig`), not in `SIGTERM`, `sign` or `design`. */
 const SIG_WORD_RE = /(?<![A-Za-z])(?:sig(?![a-z])|SIG(?![A-Za-z]))|(?<=[a-z0-9])Sig(?![a-z])/;
-/** The words above, and every other one this package takes for a credential's in a variable's name (`jwt`, `dsn`, `auth`, `DB_PASS`). */
+/** The longest line that is searched for a credential's word. Splitting one into words takes about half a second per million characters. */
+const MAX_SEARCHED_LINE = 32_768;
+/**
+ * The words above, and every other one this package takes for a credential's in a variable's name (`jwt`, `dsn`, `auth`, `DB_PASS`).
+ * A line too long to search (a file of data on one line) is taken for one that has such a word, so its hashes are masked.
+ */
 const namesCredential = (line: string): boolean =>
-  CREDENTIAL_WORD_RE.test(line) || SIG_WORD_RE.test(line) || hasCredentialWord(line);
+  line.length > MAX_SEARCHED_LINE || CREDENTIAL_WORD_RE.test(line) || SIG_WORD_RE.test(line) || hasCredentialWord(line);
 const DIGEST_WORD_RE = /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)s?(?![A-Za-z0-9])|校验和|摘要/i;
 /** A line that says nothing of the hashes around it: blank, a code fence, or a hash with a name. */
 const NEUTRAL_LINE_RE = /^[ \t]*(?:(?:```|~~~)[A-Za-z0-9]{0,20}[ \t]*|[A-Fa-f0-9]{64}(?:  | \*)[^\s]{1,300}[ \t]*)?$/;
