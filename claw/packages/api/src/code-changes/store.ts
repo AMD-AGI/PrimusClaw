@@ -3,10 +3,12 @@
 
 /**
  * The rows of code changes and their attempts. Every read and write names the
- * owner: a change another user made is not found.
+ * owner: a change another user made is not found. An attempt's manifest and
+ * the retention of its artifacts are the row of its run's task in
+ * claw_task_artifacts, read with the attempt and written with it.
  */
-import type { CodeChangeManifest, CodeChangeSpec, CodeChangeVerdict } from "@claw/protocol";
-import { CODE_CHANGE_HOLD_DAYS } from "../config.js";
+import type { CodeChangeSpec, CodeChangeVerdict, TaskArtifactManifest } from "@claw/protocol";
+import { TASK_ARTIFACT_HOLD_DAYS } from "../config.js";
 import { db } from "../infra/db.js";
 
 export interface CodeChangeRunOptions {
@@ -33,7 +35,7 @@ export interface AttemptRow {
   outcome: CodeChangeVerdict["outcome"] | null;
   violations: string[] | null;
   detail: string | null;
-  manifest: CodeChangeManifest | null;
+  manifest: TaskArtifactManifest | null;
   manifest_digest: string | null;
   retention_state: "held" | "released" | "expired" | null;
   hold_until: string | null;
@@ -84,12 +86,22 @@ export async function getChange(owner: string, changeId: string): Promise<CodeCh
   return r.rows[0] ? changeOf(r.rows[0]) : null;
 }
 
+/** An attempt with its task's manifest and retention, which it has once its run is recorded. */
+const SELECT_ATTEMPTS = `SELECT a.*, t.manifest, t.manifest_digest, t.retention_state, t.hold_until, t.released_at, t.settled_at
+  FROM claw_code_change_attempts a LEFT JOIN claw_task_artifacts t ON t.task_id = a.run_id`;
+
 export async function listAttempts(owner: string, changeId: string): Promise<AttemptRow[]> {
   const r = await db.query(
-    "SELECT * FROM claw_code_change_attempts WHERE owner_user_id = $1 AND change_id = $2 ORDER BY attempt",
+    `${SELECT_ATTEMPTS} WHERE a.owner_user_id = $1 AND a.change_id = $2 ORDER BY a.attempt`,
     [owner, changeId],
   );
   return r.rows.map(attemptOf);
+}
+
+/** The attempt whose run is this task, under its owner. */
+export async function getAttemptByRun(owner: string, runId: string): Promise<AttemptRow | null> {
+  const r = await db.query(`${SELECT_ATTEMPTS} WHERE a.owner_user_id = $1 AND a.run_id = $2`, [owner, runId]);
+  return r.rows[0] ? attemptOf(r.rows[0]) : null;
 }
 
 /** Claim an attempt number for a session. False when another request has claimed it. */
@@ -107,16 +119,27 @@ export async function insertAttempt(
 /**
  * Record the attempt's run, on the attempt and in its session's config, where
  * it tells dispatch that a later turn of the session is not the attempt's.
- * False when the attempt is no longer this session's without a run: it was
- * taken back as abandoned (`reclaimAbandonedStart`) or already has its run.
+ * The same statement writes the row of the run's task in claw_task_artifacts,
+ * so an attempt never has a run without it: from then on its artifacts are to
+ * come, and its session is held. False when the attempt is no longer this
+ * session's without a run: it was taken back as abandoned
+ * (`reclaimAbandonedStart`) or already has its run.
  */
 export async function setAttemptRun(owner: string, changeId: string, attempt: number, sessionId: string, runId: string): Promise<boolean> {
   const r = await db.query(
-    `UPDATE claw_code_change_attempts SET run_id = $4
-      WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3 AND session_id = $5 AND run_id IS NULL`,
+    `WITH a AS (
+       UPDATE claw_code_change_attempts SET run_id = $4
+        WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3 AND session_id = $5 AND run_id IS NULL
+       RETURNING owner_user_id, session_id, run_id
+     ), t AS (
+       INSERT INTO claw_task_artifacts (task_id, owner_user_id, session_id)
+       SELECT run_id, owner_user_id, session_id FROM a
+       ON CONFLICT (task_id) DO NOTHING
+     )
+     SELECT COUNT(*)::int AS n FROM a`,
     [owner, changeId, attempt, runId, sessionId],
   );
-  if ((r.rowCount ?? 0) === 0) return false;
+  if (((r.rows[0] as { n?: number } | undefined)?.n ?? 0) === 0) return false;
   await db.query(
     "UPDATE claw_sessions SET config = jsonb_set(config, '{code_change,run_id}', to_jsonb($2::text)) WHERE session_id = $1 AND config ? 'code_change'",
     [sessionId, runId],
@@ -133,93 +156,41 @@ export async function deleteUnstartedAttempt(owner: string, changeId: string, at
 }
 
 /**
- * Record how an attempt ended and start holding its artifacts. Written once:
- * a second settle of the same attempt changes nothing, so two readers that
- * settle it at the same time agree on the first.
+ * Record how an attempt ended and start holding its artifacts, on the attempt
+ * and its task's row in one statement. Written once: a second settle of the
+ * same attempt changes nothing, so two readers that settle it at the same time
+ * agree on the first.
  */
 export async function settleAttempt(
-  row: AttemptRow, verdict: CodeChangeVerdict, manifest: CodeChangeManifest, digest: string,
+  row: AttemptRow, verdict: CodeChangeVerdict, manifest: TaskArtifactManifest, digest: string,
 ): Promise<AttemptRow> {
   await db.query(
-    `UPDATE claw_code_change_attempts
-        SET outcome = $4, violations = $5::jsonb, detail = $6, manifest = $7::jsonb, manifest_digest = $8,
-            retention_state = 'held', hold_until = NOW() + ($9::int * INTERVAL '1 day'), settled_at = NOW()
-      WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3 AND outcome IS NULL`,
+    `WITH t AS (
+       UPDATE claw_task_artifacts
+          SET manifest = $7::jsonb, manifest_digest = $8, retention_state = 'held',
+              hold_until = NOW() + ($9::int * INTERVAL '1 day'), settled_at = NOW()
+        WHERE task_id = $10 AND settled_at IS NULL
+        RETURNING task_id
+     )
+     UPDATE claw_code_change_attempts
+        SET outcome = $4, violations = $5::jsonb, detail = $6
+      WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3 AND outcome IS NULL AND EXISTS (SELECT 1 FROM t)`,
     [row.owner_user_id, row.change_id, row.attempt, verdict.outcome, JSON.stringify(verdict.violations),
-      verdict.detail, JSON.stringify(manifest), digest, CODE_CHANGE_HOLD_DAYS],
+      verdict.detail, JSON.stringify(manifest), digest, TASK_ARTIFACT_HOLD_DAYS, row.run_id],
   );
   const r = await db.query(
-    "SELECT * FROM claw_code_change_attempts WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3",
+    `${SELECT_ATTEMPTS} WHERE a.owner_user_id = $1 AND a.change_id = $2 AND a.attempt = $3`,
     [row.owner_user_id, row.change_id, row.attempt],
   );
   return attemptOf(r.rows[0]);
 }
 
-/**
- * Release the hold, if it is still held, has not run out, and is the hold of
- * the manifest the caller names. The same conditions as `decideRelease`, kept
- * in the statement so a release racing the expiry or a second release is
- * decided by the row.
- */
-export async function releaseAttempt(row: AttemptRow, digest: string): Promise<boolean> {
-  const r = await db.query(
-    `UPDATE claw_code_change_attempts SET retention_state = 'released', released_at = NOW()
-      WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3
-        AND retention_state = 'held' AND hold_until > NOW() AND manifest_digest = $4`,
-    [row.owner_user_id, row.change_id, row.attempt, digest],
-  );
-  return (r.rowCount ?? 0) > 0;
-}
-
-/**
- * Whether a session belongs to an attempt whose artifacts are still to be
- * held: running (its artifacts are still to come), or ended and held and not
- * run out. An attempt that never got a run has none to come.
- */
-export async function sessionHoldsArtifacts(sessionId: string): Promise<boolean> {
-  const r = await db.query(
-    `SELECT 1 FROM claw_code_change_attempts
-      WHERE session_id = $1
-        AND ((outcome IS NULL AND run_id IS NOT NULL) OR (retention_state = 'held' AND hold_until > NOW()))
-      LIMIT 1`,
-    [sessionId],
-  );
-  return r.rows.length > 0;
-}
-
 /** Attempts whose run is recorded and that are not settled, oldest first: what the expiry sweep settles if no caller does. */
 export async function listUnsettledAttempts(limit: number): Promise<AttemptRow[]> {
   const r = await db.query(
-    `SELECT * FROM claw_code_change_attempts
-      WHERE outcome IS NULL AND run_id IS NOT NULL
-      ORDER BY created_at LIMIT $1`,
+    `${SELECT_ATTEMPTS} WHERE a.outcome IS NULL AND t.task_id IS NOT NULL AND t.settled_at IS NULL
+      ORDER BY a.created_at LIMIT $1`,
     [limit],
   );
   return r.rows.map(attemptOf);
-}
-
-/** The held attempts whose hold ran out, oldest first: what the expiry sweep deletes the artifacts of. */
-export async function listExpiredHolds(limit: number): Promise<AttemptRow[]> {
-  const r = await db.query(
-    `SELECT * FROM claw_code_change_attempts
-      WHERE retention_state = 'held' AND hold_until <= NOW()
-      ORDER BY hold_until LIMIT $1`,
-    [limit],
-  );
-  return r.rows.map(attemptOf);
-}
-
-/**
- * Record that an expired hold's artifacts are deleted. Only a hold that is
- * still held and has run out moves: a release cannot reach one that ran out,
- * so the two never cross, and a second sweep of the same row changes nothing.
- */
-export async function markHoldExpired(row: AttemptRow): Promise<boolean> {
-  const r = await db.query(
-    `UPDATE claw_code_change_attempts SET retention_state = 'expired'
-      WHERE owner_user_id = $1 AND change_id = $2 AND attempt = $3
-        AND retention_state = 'held' AND hold_until <= NOW()`,
-    [row.owner_user_id, row.change_id, row.attempt],
-  );
-  return (r.rowCount ?? 0) > 0;
 }

@@ -40,7 +40,7 @@ import {
 } from "../events/store.js";
 import { metrics } from "../infra/metrics.js";
 import { teardownSession, TeardownRefused } from "../sessions/teardown.js";
-import { sessionHoldsArtifacts } from "../code-changes/store.js";
+import { sessionHoldsArtifacts } from "../task-artifacts/rows.js";
 import pino from "pino";
 import { sandboxWorkspaceRefusal } from "../tasks/sandbox-workspaces.js";
 import { storableJson, storableText } from "@claw/utils";
@@ -971,7 +971,7 @@ function registerAnthropicSessionWriteRoutes(app: FastifyInstance): void {
     )).rows[0];
     if (!existing || existing.user_id !== userId) return sendError(reply, 404, "not_found_error", "session not found");
     if (existing.code_change === true && await sessionHoldsArtifacts(sessionId)) {
-      return sendError(reply, 409, "invalid_request_error", "code_change_artifacts_held");
+      return sendError(reply, 409, "invalid_request_error", "task_artifacts_held");
     }
 
     // The same deletion the standard endpoint runs. This used to publish a bare

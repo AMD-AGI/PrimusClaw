@@ -44,7 +44,7 @@ import {
   validateTopology, type EnvironmentTopology,
 } from "@claw/protocol";
 import { teardownSession, TeardownRefused } from "../sessions/teardown.js";
-import { sessionHoldsArtifacts } from "../code-changes/store.js";
+import { sessionHoldsArtifacts } from "../task-artifacts/rows.js";
 import { metrics } from "../infra/metrics.js";
 import { sessionWorkspacePrefix } from "../workspace/prefix.js";
 import { releaseSessionRefs } from "../workspace/store.js";
@@ -314,7 +314,7 @@ const WORKSPACE_SAVING_RETRY_AFTER_SEC = 2;
 //   .deliveries - the copies `deliver_file` made, each served by its own route
 //                 (routes/session-deliveries.ts); the original is in the listing
 //   .code-changes - a code change's input files and artifacts, served by the
-//                 code-change routes (code-changes/routes.ts) by manifest name
+//                 task artifact routes (task-artifacts/routes.ts) by manifest name
 //
 // `.transcripts/` is deliberately absent. It is written by Brain rather than by
 // the sandbox, so the sync treats it as internal -- but it is the user's record
@@ -2759,9 +2759,9 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       return reply.status(403).send({ ok: false, error: "only the session creator can delete this session" });
     }
 
-    // Deleting the session deletes its prefix, which holds a code change's artifacts until the caller has them.
+    // Deleting the session deletes its prefix, which holds a task's artifacts until the caller has them.
     if (session.config?.code_change && await sessionHoldsArtifacts(sessionId)) {
-      return reply.status(409).send({ ok: false, error: "code_change_artifacts_held" });
+      return reply.status(409).send({ ok: false, error: "task_artifacts_held" });
     }
 
     // Requires the calling user's platformKey — there is no admin fallback.
