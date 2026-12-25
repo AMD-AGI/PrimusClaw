@@ -22,6 +22,7 @@ import { db, inTransaction, type Querier } from "../infra/db.js";
 import { publishEvent } from "../events/store.js";
 import { sessionWithholdsMemory } from "../github-review/session-tools.js";
 import { estimateTokens } from "../shared/tokens.js";
+import { withoutFilesNote } from "../assistant/files-note.js";
 import {
   BODY_MAX, NOTE_MAX, SIMILARITY_THRESHOLD, TITLE_MAX, isMemoryType, legacyType, memoryCommand, normalizeText,
   quoteIsFrom, quoteSupports, rankByMessage, scanInjection, scanSecrets, similarity, type MemoryType,
@@ -804,7 +805,7 @@ const HUMAN_MESSAGE_LOOKBACK = 200;
 /**
  * What the user said in this session, which is all a model write may quote: the prompt of each chat run
  * (the current turn's included, whose transcript row is written only when the turn completes) and the stored
- * user turns. Tool results are stored with the assistant's turn and are not among them.
+ * user turns, without the note on the files that came with them. Tool results are stored with the assistant's turn and are not among them.
  */
 export async function humanMessages(sessionId: string): Promise<string[]> {
   const rows = (await db.query(
@@ -815,7 +816,7 @@ export async function humanMessages(sessionId: string): Promise<string[]> {
        ORDER BY turn_index DESC LIMIT $2)`,
     [sessionId, HUMAN_MESSAGE_LOOKBACK],
   )).rows as Array<{ text: string | null }>;
-  return rows.map((r) => r.text ?? "").filter(Boolean);
+  return rows.map((r) => withoutFilesNote(r.text ?? "")).filter(Boolean);
 }
 
 

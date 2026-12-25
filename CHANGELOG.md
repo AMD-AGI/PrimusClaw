@@ -1026,6 +1026,8 @@ release version, and its `appVersion` stays `latest`.
   the files were in the session's uploads. The turn is now told each file's path under `/workspace/.uploads/`, is shown the
   images, keeps both when the message waits in the queue, and later turns' history names them; the transcript keeps the
   message as typed. The queue table gains a `files` column, added at start-up.
+  The line that names the files is not taken for the person's own words: a memory write cannot quote it, and the run is named
+  after the message alone.
 - A sha256 is no longer shown as `<redacted>` when the text says it is one: a `sha256:` image or file digest, a value
   right after a `sha256`, `checksum` or `digest` label, or a `sha256sum` output line under a line that says `sha256sum`,
   `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right
