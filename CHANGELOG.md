@@ -1012,7 +1012,7 @@ release version, and its `appVersion` stays `latest`.
 - A sha256 is no longer shown as `<redacted>` when the text says it is one: a `sha256:` image or file digest, a value
   right after a `sha256`, `checksum` or `digest` label, or a `sha256sum` output line under a line that says `sha256sum`,
   `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right
-  under a line that names a token, key, password or other credential are still redacted.
+  under a line that names a token, key, password, signature or other credential are still redacted.
 - API: `POST /v1/sessions/:id/upload` keeps the folder a file's name carries. The multipart parser cut every filename to its last part,
   so an uploaded folder arrived flat, and of two files with one name sent to a session in different folders the later replaced the
   earlier: two screenshots pasted into two chat messages are both `image-1.png`. `uploaded[].path` and `s3_url` now carry the folder,

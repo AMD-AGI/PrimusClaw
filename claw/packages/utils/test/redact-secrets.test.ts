@@ -474,7 +474,7 @@ test("a 64-hex string the text calls a digest is kept", () => {
     `sha256sum monkey.txt\n${DIGEST}  monkey.txt`,
     `文件的 sha256：\n${DIGEST}  hello.txt`,
     `{"command":"sha256sum hello.txt","output":"${DIGEST}  hello.txt\\n"}`,
-    `{"text":"sha256sum hello.txt\\n${DIGEST}  hello.txt"}`,
+    `{"text":"sha256sum hello.txt\\n ${DIGEST}  hello.txt"}`,
     `the token was rotated\nthe image is\nsha256: ${DIGEST}`,
   ]) {
     const r = redactSecrets(text);
@@ -517,6 +517,12 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     `${DIGEST}  alice@example.test`,
     `${DIGEST}  active 2026-01-01`,
     `Authorization: sha256:${DIGEST}`,
+    `X-Hub-Signature-256: sha256=${DIGEST}`,
+    `https://h.example/hook?sig=sha256:${DIGEST}`,
+    // A Windows path has no line end in it: what the line says before it counts.
+    `API token stored in C:\\new\\cfg:\nsha256: ${DIGEST}`,
+    `API token stored in C:\\cfg\\new:\nsha256: ${DIGEST}`,
+    `{"text":"API token stored in C:\\\\new\\\\cfg: sha256: ${DIGEST}"}`,
     `sha256sum server.key\n${DIGEST}  server.key`,
     `密钥的 sha256: ${DIGEST}`,
     `{"token":"x","sha256":"${DIGEST}"}`,

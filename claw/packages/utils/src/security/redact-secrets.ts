@@ -27,12 +27,15 @@ const DIGEST_LABEL_RE =
 const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
 const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
 const CREDENTIAL_WORD_RE =
-  /(?:token|(?<!mon|don|tur|hoc|joc|whis)key|secret|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac)s?(?![a-z])|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据/i;
+  /(?:token|(?<!mon|don|tur|hoc|joc|whis)key|secret|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|(?<![a-z])sig)s?(?![a-z])|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据/i;
 const DIGEST_WORD_RE = /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)s?(?![A-Za-z0-9])|校验和|摘要/i;
 /** A line that says nothing of the hashes around it: blank, a code fence, or a hash with a name. */
 const NEUTRAL_LINE_RE = /^[ \t]*(?:(?:```|~~~)[A-Za-z0-9]{0,20}[ \t]*|[A-Fa-f0-9]{64}(?:  | \*)[^\s]{1,300}[ \t]*)?$/;
-/** A real line end, or a JSON string's `\n` / `\r`: a transcript is redacted as serialized JSON. */
-const LINE_BREAK_RE = /[\r\n]|\\[rn]/g;
+/**
+ * A real line end, or a JSON string's `\n` / `\r`: a transcript is redacted as serialized JSON. Not one in a Windows path (`C:\new\cfg`,
+ * or `C:\\new` in JSON): the line would seem to start in the middle of it, and what it says before the path would not be read.
+ */
+const LINE_BREAK_RE = /[\r\n]|(?<!\\|(?<![A-Za-z0-9])[A-Za-z]:[^\s"]{0,200})\\[rn]/g;
 // Vendor token shapes. These are matched by what the value looks like, not by
 // the name of the field holding it, which is the only thing that works when a
 // credential is stored somewhere unremarkable -- `CONFIG=ghp_...`, a token
@@ -440,7 +443,9 @@ export function isCredentialFreeLocator(value: string): boolean {
 function locatorIsCredentialFree(value: string, depth: number): boolean {
   if (!value || /\s/.test(value)) return false;
   // A vendor-shaped token anywhere in it: part of this string is a key.
-  if (redactSecrets(value).hits > 0) return false;
+  // 64 hex characters are one here whatever stands before them: `redactSecrets` keeps those its text calls a sha256, and a URL kept
+  // as a credential's value (`WEBHOOK_SECRET=https://host/hook?sig=sha256:<hex>`) must still be masked by its exact value.
+  if (redactSecrets(value).hits > 0 || value.search(HEX_TOKEN_32B_RE) >= 0) return false;
   const uri = URI_RE.exec(value);
   if (uri) {
     const [, , authority = "", path = "", query, fragment] = uri;

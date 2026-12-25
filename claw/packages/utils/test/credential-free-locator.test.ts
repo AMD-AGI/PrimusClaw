@@ -178,3 +178,18 @@ test("isCredentialBearingUri: a URI that carries a credential, and nothing that 
     "jdbc:postgresql://db.example.invalid/app", "https://store.example.invalid/api?page=2&limit=10", "https://store.example.invalid/x?pin_memory=true",
   ]) assert.equal(isCredentialBearingUri(value), false, value);
 });
+
+test("a locator with 64 hex characters is not credential-free, whatever calls them a sha256", () => {
+  // redactSecrets keeps a labelled sha256 in a text; a URL held under a credential's name must still be masked by its exact value.
+  const hex = "d9014c4624844aa5bac314773d6b689ad467fa4e1d1a50a1b8a99d5a95f72ff5";
+  for (const value of [
+    `https://h.example/hook?sig=sha256:${hex}`,
+    `https://h.example/dl?sha256=${hex}`,
+    `https://h.example/hooks/sha256:${hex}`,
+    `https://h.example/hooks#digest=${hex}`,
+  ]) {
+    assert.equal(isCredentialFreeLocator(value), false, value);
+    assert.equal(isCredentialBearingUri(value), true, value);
+  }
+  assert.equal(isCredentialFreeLocator(`/data/blobs/sha256:${hex}`), false);
+});
