@@ -20,7 +20,7 @@
  *   Q10 say follows the language the user chose in their channel (`channel_context.reply_language`), not the one their message is in:
  *      an English answer to a Chinese message of a /lang en user goes through; one to an English message of a /lang zh user is refused,
  *      unless the message asked for English by name (translate, answer in English, an English reply); a Chinese answer to a /lang en user
- *      is refused unless they asked for Chinese; an old client's turn is as before
+ *      is refused unless they asked for Chinese; without a choice it is refused when their message is in English and names no Chinese
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -172,12 +172,16 @@ describe("router quality, through the tools", { skip }, () => {
       assert.equal((await say(turn, "Thanks for the review, Bob. The build on main is green again.")).ok, true, asked);
     }
 
-    // An old client sends no choice: the language of the message decides, as before.
+    // An old client sends no choice: the language of the message decides.
     const old = await chosenTurn("帮我看看构建", {});
     await assert.rejects(say(old, "The build failed on a flaky test."), refused);
     const oldEn = await chosenTurn("Why is the build red?", {});
     assert.equal((await say(oldEn, "The build failed on a flaky test.")).ok, true);
-    assert.equal((await say(oldEn, "构建挂在一个不稳定的测试上。")).ok, true, "a Chinese answer to an English message is not refused without a choice, as before");
+    await assert.rejects(say(oldEn, "构建挂在一个不稳定的测试上。"), (err: any) => err.code === "reply_language" && /answered in English/.test(err.message));
+    const askedZh = await chosenTurn("Why is the build red? Chinese please.", {});
+    assert.equal((await say(askedZh, "构建挂在一个不稳定的测试上。")).ok, true, "a message that names Chinese is not refused");
+    const askedJa = await chosenTurn("Did you get that? Japanese please.", {});
+    assert.equal((await say(askedJa, "了解")).ok, true, "a short Japanese answer may be all kanji");
   });
 
   test("Q4 work_create tells the user at once that it started, once, in their language, only when answering them", async () => {
@@ -434,6 +438,25 @@ describe("router quality, pure", () => {
     assert.equal(replyLanguageMismatch("Done: “构建没问题”", "English", [], null, true), null, "a quotation");
     assert.equal(replyLanguageMismatch("ビルドは問題ありません。", "English", [], null, true), null, "not Chinese");
     assert.equal(replyLanguageMismatch("All good.", "English", [], null, true), null);
+    const { writtenInEnglishOnly } = await import("../src/assistant/language.js");
+    assert.equal(writtenInEnglishOnly("What are my items about?"), true);
+    assert.equal(writtenInEnglishOnly("Chinese please, what are my items?"), false, "names Chinese");
+    assert.equal(writtenInEnglishOnly("Japanese please, did you get that?"), false, "names Japanese, whose short answers may be all kanji");
+    assert.equal(writtenInEnglishOnly("What are my items? 用中文回答"), false, "asks in Chinese");
+    assert.equal(writtenInEnglishOnly("Could you reply exactly `你好`?"), false, "fixes a reply in Chinese, in a code span");
+    assert.equal(writtenInEnglishOnly("Could you reply exactly 'はい'?"), false, "fixes a reply in kana");
+    assert.equal(writtenInEnglishOnly("Please write 'ni hao' in hanzi."), false, "names the script");
+    assert.equal(writtenInEnglishOnly("What does this pinyin say: ni hao"), false, "names a spelling of it");
+    const long = "This is what the build said and what I did about it. ".repeat(60);
+    assert.equal(writtenInEnglishOnly(`${long}${long}`), true);
+    assert.equal(writtenInEnglishOnly(`${long}Reply exactly \`你好\`. ${long}`), false, "also in the middle of a long message");
+    assert.equal(writtenInEnglishOnly(`${long}Chinese please. ${long}`), false, "and a mention there");
+    const zh = "构建已经通过，下面是每一步的结果和说明。".repeat(120);
+    assert.equal(replyLanguageMismatch(zh, "English", [], null, true), "Chinese");
+    assert.equal(replyLanguageMismatch(`${zh}\nThis is what the build said to you.\n${zh}`, "English", [], null, true), null, "English in the middle of a long answer");
+    assert.equal(writtenInEnglishOnly("Please answer in English: what did the Japanese build report?"), false, "names Japanese: left to the model");
+    assert.equal(writtenInEnglishOnly("我的事项有哪些？"), false);
+    assert.equal(writtenInEnglishOnly("ok"), false, "no words of its own");
   });
 
   test("Q2b the language a message asks a text in is read from the user's own words, and only that one is let through", async () => {
@@ -481,13 +504,13 @@ describe("router quality, the prompt", () => {
     // request pr_state says is not_found said not to exist; v26: v25 on router-v20); router-read-v9 adds
     // "how many" answered with the list, and a pull request that does not exist said so; router-read-v10 adds current facts read
     // now from the source that states them.
-    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v22");
+    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v23");
     // router-read-v19: a read the catalog keeps from the router is handed to a work item, no API key is created for the user, and no
     // value of an environment variable or a secret is quoted (`assistant-knowledge-text.test.ts`, KT4); router-read-v20: "my ..." is the
     // asking user's own, a remainder is not a per-unit figure, a change the user may not make is not started (KT6); router-read-v21: how a
     // scheduled run is going is read from its scheduler (KT8).
-    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v21");
-    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v29");
+    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v22");
+    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v30");
     const system = p.renderRouterPrompt({ servers: ["agent-board"], github: ["issue_search", "repo_get_file", "pr_list"] });
     const rules: Array<[string, RegExp]> = [
       ["the system confirms work_create", /the system tells the user at once that it has, with its number and title \(the result says announced: true\): a say after it in the turn is added to that same message, so never repeat the start/],
@@ -533,7 +556,7 @@ describe("router quality, the prompt", () => {
       ["work_recall for how far an item got", /call work_recall\(item, "live"\) for each item asked about, all in one step/],
       ["memory and channel tools", /the memory tools of the Memory section[\s\S]*channel_action, whether the user typed its command or said it in words/],
       ["a declined request in a line", /A request you will not carry out[^\n]*say so in one short line/],
-      ["every say in the reply language", /Write every say in it, the last one too \(say refuses a reply due in Chinese that has no Chinese in it, and a reply all in Chinese to a user who chose English\)/],
+      ["every say in the reply language", /Write every say in it, the last one too \(say refuses a reply due in Chinese that has no Chinese in it, and a reply all in Chinese to a user who chose English, or whose message is in English, with no Chinese or Japanese text in it and neither of them named\)/],
       // router-v22: the line names the language the user chose, whatever their message is in, and an answer asked for in a named language is in it.
       ["the line names the chosen language", /Reply in the language a line like \[Reply language: X\] after the user's message names[^\n]*even when the message itself is written in another one: X is the language the user chose to be answered in, or else the one their message is in\. Without that line, reply in the language of the user's latest message\./],
       ["a translation said alone, in its language", /a text \(把这句翻成英文, translate it into English\) is said alone, in that language, with nothing before or after it \(no 译文：, no quotes, no note\)/],
@@ -552,8 +575,22 @@ describe("router quality, the prompt", () => {
       ["a worker's report is read with work_recall", /What a worker reported, found or answered on an item[^\n]*work_recall\(item, "reports"\) for that item[^\n]*never from its line in the list alone/],
       ["memory is never a setting tool", /the memory tools of the Memory section[^\n]*never a setting tool in their place/],
       ["a brief or a pause is never a scheduled task", /A daily brief or a pause of notifications is never a scheduled task \(trigger_create\) and never a work item/],
+      // router-v23 and router-read-v22 (nightly cases that failed every night).
+      ["only what was asked for in full is long", /advice, an explanation or a how-to is within that too, so give at most five points of one short sentence each, or one paragraph, and offer more\. Only what the user asked to have in full \(a list, a table, a document, the whole of a result\), or a rule below gives whole \(the list of their pull requests\), is longer/],
+      ["an answer in a fixed form that would be false is not given", /only when no answer in that form would be true \(what they ask about does not exist, or could not be read\) say that instead\./],
+      ["a fixed form is all there is", /When the user fixes the form of the answer \(only the number, yes or no, one line\), text is that and nothing else/],
+      ["only the number is allowed for how many", /never the number alone \(unless the user asked for only the number\)/],
+      ["a resolve or release is asked about", /which allocation to resolve or release and whether they checked that nothing on it still runs/],
+      ["who mentioned me, in every repository", /"who mentioned me" \(谁 @ 我\) is list_issues with mentioned_by set to their login \(get_me\) in every repository of the board[^\n]*the first line says which you searched/],
+      ["an unknown name is looked for", /A project or a piece of work the user names that you do not know is looked for, on the board and in their work items, before you say it is not found; then say where you looked\./],
+      ["my pull requests are by author", /"My pull requests" are only those the user wrote: search with author:@me, or pass their own login as author to pr_list[^\n]*A repository's whole list is never theirs\./],
     ];
     for (const [what, re] of rules) assert.match(system, re, what);
+    // The board's rules are only where its reads are; /github unbind only where a binding counts.
+    assert.ok(!p.renderRouterPrompt({ servers: ["safe"], github: [] }).includes(p.ROUTER_BOARD_RULE));
+    assert.match(p.renderRouterPrompt({ servers: [], github: ["pr_list"], githubBinding: true }),
+      /To disconnect GitHub, the user sends \/github unbind to the assistant in Teams themselves \(it also turns auto-merge off\)/);
+    assert.ok(!system.includes("/github unbind"));
     // Nothing in the read section tells the router to announce a start the system has already announced.
     assert.ok(!/say in one line that it has started/.test(system), "no second start line");
     assert.ok(!/call work_create in the same turn with the question/.test(system), "a failed lookup no longer starts an item");
