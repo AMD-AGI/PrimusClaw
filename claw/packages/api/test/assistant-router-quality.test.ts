@@ -458,7 +458,9 @@ describe("router quality, pure", () => {
       assert.equal(writtenInEnglishOnly(other), true, other);
     }
     const started = performance.now();
-    assert.equal(writtenInEnglishOnly(`Is this list right? ${"zh-a-".repeat(20_000)}_x`), true);
+    for (const near of ["zh-a-", "zh-aa-", "zh_cn-", "zh-aa-x-", "/zh-aa_"]) {
+      assert.equal(writtenInEnglishOnly(`Is this list right? ${near.repeat(20_000)}_x`), true, near);
+    }
     assert.ok(performance.now() - started < 1_000, "a long run of near matches is read in linear time");
     const long = "This is what the build said and what I did about it. ".repeat(60);
     assert.equal(writtenInEnglishOnly(`${long}${long}`), true);

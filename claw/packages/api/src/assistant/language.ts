@@ -327,7 +327,7 @@ export function requestedTextLanguage(message: string): string | null {
  * `/` or `-` (`zh-MY`, `zh-CN/zh-TW`, `en-zh`), and only a file, a name or a directory that holds it does not (`messages-zh.json`,
  * `my_zh`, `docs/zh/start.md`). `a simplified script` is a program, unless something is to be written in it or turned into it.
  */
-const HAN_WRITTEN = /(?<!\w)(?<!\/(?=zh[\w-]{0,40}\/(?![a-z]{2}\b)))zh(?:-(?:[a-z]{2,4}|\d{3})|_(?:cn|tw|hk|mo|sg|hans|hant))*(?:-[a-z]-[a-z\d-]{0,40}[a-z\d])?(?![-_]?\w|\.\w)|\b(?:traditional|simplified) characters?\b|(?<!(?<!\b(?:in|into|to|as|use|using|with) )\b(?:a|my|our|your|this|that) )\b(?:traditional|simplified) script\b|\bin (?:traditional|simplified)\b(?! (?!please\b)\p{L})|chinese|mandarin|cantonese|putonghua|hokkien|taiwanese|hanzi|pinyin|japanese|nihongo|kanji|hiragana|katakana|romaji|\bkana\b|\bhanja\b|\bcjk\b|\bhan characters?\b|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu;
+const HAN_WRITTEN = /(?<!\w)(?<!\/(?=zh[\w-]{0,40}\/(?![a-z]{2}\b)))zh(?:-(?:[a-z]{2,4}|\d{3})|_(?:cn|tw|hk|mo|sg|hans|hant)){0,6}(?:-[a-z]-[a-z\d-]{0,40}[a-z\d])?(?![-_]?\w|\.\w)|\b(?:traditional|simplified) characters?\b|(?<!(?<!\b(?:in|into|to|as|use|using|with) )\b(?:a|my|our|your|this|that) )\b(?:traditional|simplified) script\b|\bin (?:traditional|simplified)\b(?! (?!please\b)\p{L})|chinese|mandarin|cantonese|putonghua|hokkien|taiwanese|hanzi|pinyin|japanese|nihongo|kanji|hiragana|katakana|romaji|\bkana\b|\bhanja\b|\bcjk\b|\bhan characters?\b|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu;
 
 /**
  * Whether the user's own message is in English, has no Chinese character or kana in it and names no language written in them, so a
