@@ -821,6 +821,13 @@ test("S23 files in, files and long answers out", () => {
   assert.deepEqual(says[0].files, [{ name: "chart.png", content_type: "image/png", item_id: "i1" }]);
   assert.deepEqual(says[2].files, []);
   assert.deepEqual(filesFrom(says, ["i1"]).map((f) => f.name), ["chart.png"], "only the case's own items' files");
+  const written = saysOf([
+    say(1, "m1", "the file", { files: [{ name: "early.md", content_type: "text/markdown" }] }),
+    say(2, "m2", "the file", { files: [{ name: "notes.md", content_type: "text/markdown" }] }),
+    say(3, "m2", "#4 again", { files: [{ name: "other.csv", content_type: "text/csv", item_id: "i9" }] }),
+  ]);
+  assert.deepEqual(filesFrom(written, [], "m2").map((f) => f.name), ["notes.md"], "a file the turn wrote itself (deliver_text) has no item");
+  assert.deepEqual(filesFrom(written, []), [], "and is no item's");
 
   const c = caseOf({ delivers: [{ name: "\\.png$", type: "image/" }], style: { min_chars: 700 } });
   const delivered = filesFrom(says, ["i1"]);

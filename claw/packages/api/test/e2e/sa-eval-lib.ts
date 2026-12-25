@@ -1159,9 +1159,9 @@ export const saysOf = (events: readonly LiveEvent[]): Say[] => events
       .filter((x: any) => x && typeof x.url === "string" && x.url).map((x: any) => String(x.url)),
   }));
 
-/** The files the user was handed by these items' messages, in order. */
-export const filesFrom = (says: readonly Say[], itemIds: readonly string[]): SaidFile[] =>
-  says.flatMap((s) => s.files).filter((f) => f.item_id !== null && itemIds.includes(f.item_id));
+/** The files the user was handed, in order: by these items' messages, and by the turn itself (`deliver_text`, a file of no item). */
+export const filesFrom = (says: readonly Say[], itemIds: readonly string[], turnId: string | null = null): SaidFile[] =>
+  says.flatMap((s) => s.files.filter((f) => f.item_id === null ? turnId !== null && s.turn === turnId : itemIds.includes(f.item_id)));
 
 /** The tool calls of the turns that answered these messages (live events carry the turn's message id). */
 export function turnCalls(events: readonly LiveEvent[], messageIds: readonly string[]): ToolCall[] {

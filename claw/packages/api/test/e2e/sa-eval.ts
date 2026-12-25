@@ -882,7 +882,7 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
     final: final?.text ?? "", finalChoices: final?.choices.length ?? 0, finalSources: final?.sources ?? [],
     firstReplyMs: firstOwn === null ? null : firstOwn - lastSent, finalMs: final ? final.at - lastSent : null,
     replyMs: messageIds.map((id, k) => { const s = says.find((x) => x.turn === id); return s ? s.at - sentAt[k]! : null; }),
-    items, factValues: values, delivered: filesFrom(says, lastIds), ownSays: ownSays(says, lastId, ME_USER_ID), ...(hold ? { hold } : {}), ...(seqMax ? { itemSeqMax: seqMax } : {}),
+    items, factValues: values, delivered: filesFrom(says, lastIds, lastId), ownSays: ownSays(says, lastId, ME_USER_ID), ...(hold ? { hold } : {}), ...(seqMax ? { itemSeqMax: seqMax } : {}),
     ...(capabilities ? { capabilities } : {}),
   };
   const allCalls = [...turnCalls(stream.events, messageIds)];
