@@ -19,7 +19,8 @@ const X_API_KEY_RE = /(x-api-key\s*[:=]\s*["']?)([^\s"',;]{20,})/gi;
 const HEX_TOKEN_32B_RE = /\b[A-Fa-f0-9]{64}\b/g;
 // A sha256 has the same shape, so one is kept where the text says it is a digest: a label right before it (`sha256:`,
 // `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, a table's cell, markdown or quotes around either), or a `sha256sum` output line, `<hex>  <file>`
-// (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to).
+// (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to), whose own line or the line
+// that introduces it (the nearest one before it that is not blank, a code fence or another such line) says it is a digest.
 // A credential's word anywhere on the line wins. `tokenizer` and `keyboard` are not such words.
 const DIGEST_LABEL_RE =
   /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/i;
@@ -27,6 +28,9 @@ const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
 const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
 const CREDENTIAL_WORD_RE =
   /(?:token|key|secret|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac)s?(?![a-z])|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据/i;
+const DIGEST_WORD_RE = /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)s?(?![A-Za-z0-9])|校验和|摘要/i;
+/** A line that says nothing of the hashes around it: blank, a code fence, or a hash with a name. */
+const NEUTRAL_LINE_RE = /^[ \t]*(?:(?:```|~~~)[A-Za-z0-9]{0,20}[ \t]*|[A-Fa-f0-9]{64}(?:  | \*)[^\s]{1,300}[ \t]*)?$/;
 /** A real line end, or a JSON string's `\n` / `\r`: a transcript is redacted as serialized JSON. */
 const LINE_BREAK_RE = /[\r\n]|\\[rn]/g;
 // Vendor token shapes. These are matched by what the value looks like, not by
@@ -477,27 +481,35 @@ const WRAPPED_URI_RE = /^[A-Za-z][A-Za-z0-9+.\-]*:(?=[A-Za-z][A-Za-z0-9+.\-]*:\/
 
 /**
  * Whether the 64 hex characters at an offset of `text` are written as a digest, asked at offsets that only grow: each line
- * is found and searched for a credential's word once, so many hashes on one long line cost its length.
+ * is found and searched a fixed number of times, so many hashes on one long line cost its length.
  */
 function digestFinder(text: string): (at: number) => boolean {
   let start = 0;
   let end = -1;
   let next = 0;
   let credential = false;
+  let digest = false;
+  // Whether the line that introduces the current one names a digest, and no credential.
+  let introduced = false;
   return (at) => {
     if (at > end) {
       while (at > end) {
+        const last = text.slice(start, Math.max(start, end));
+        if (!NEUTRAL_LINE_RE.test(last)) introduced = DIGEST_WORD_RE.test(last) && !CREDENTIAL_WORD_RE.test(last);
         start = next;
         LINE_BREAK_RE.lastIndex = start;
         const m = LINE_BREAK_RE.exec(text);
         end = m ? m.index : text.length;
         next = m ? m.index + m[0].length : text.length;
       }
-      credential = CREDENTIAL_WORD_RE.test(text.slice(start, end));
+      const line = text.slice(start, end);
+      credential = CREDENTIAL_WORD_RE.test(line);
+      digest = DIGEST_WORD_RE.test(line);
     }
     if (credential) return false;
     const before = text.slice(Math.max(start, at - 300), at);
     if (DIGEST_LABEL_RE.test(before)) return true;
+    if (!digest && !introduced) return false;
     SUM_LINE_AFTER_RE.lastIndex = at + 64;
     return SUM_LINE_BEFORE_RE.test(before) && SUM_LINE_AFTER_RE.test(text);
   };

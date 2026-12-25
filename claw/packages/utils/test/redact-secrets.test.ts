@@ -469,10 +469,11 @@ test("a 64-hex string the text calls a digest is kept", () => {
     `The sha256 of hello.txt is ${DIGEST}.`,
     `The SHA-256 of \`hello.txt\` is \`${DIGEST}\``,
     `| sha256 | \`${DIGEST}\` |`,
-    `${DIGEST}  hello.txt`,
-    `${DIGEST} *keyboard.bin`,
-    `done\n${DIGEST}  tokenizer.json\n`,
-    `{"text":"${DIGEST}  hello.txt"}`,
+    `sha256sum hello.txt\n${DIGEST}  hello.txt`,
+    `Checksums:\n\n\`\`\`text\n${DIGEST} *keyboard.bin\n${DIGEST}  tokenizer.json\n\`\`\`\n`,
+    `文件的 sha256：\n${DIGEST}  hello.txt`,
+    `{"command":"sha256sum hello.txt","output":"${DIGEST}  hello.txt\\n"}`,
+    `{"text":"sha256sum hello.txt\\n${DIGEST}  hello.txt"}`,
     `the token was rotated\nsha256: ${DIGEST}`,
   ]) {
     const r = redactSecrets(text);
@@ -488,6 +489,14 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     `${DIGEST} hello.txt`,
     `${DIGEST}  `,
     `see ${DIGEST}  hello.txt`,
+    // A hash with a file's name is a digest only when the text around it says so.
+    `${DIGEST}  hello.txt`,
+    `done\n${DIGEST}  tokenizer.json\n`,
+    `{"text":"${DIGEST}  hello.txt"}`,
+    `openssl rand -hex 32:\n${DIGEST}  output.json`,
+    `Generated credential with openssl rand -hex 32:\n${DIGEST}  output.json`,
+    `sha256 of the credential file:\n${DIGEST}  output.json`,
+    `sha256sum a.txt\nnow the other one\n${DIGEST}  output.json`,
     `sha256 of the file, then ${DIGEST}`,
     `mysha256: ${DIGEST}`,
     `sha256:\n${DIGEST}`,
@@ -501,7 +510,7 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     `${DIGEST}  alice@example.test`,
     `${DIGEST}  active 2026-01-01`,
     `Authorization: sha256:${DIGEST}`,
-    `${DIGEST}  server.key`,
+    `sha256sum server.key\n${DIGEST}  server.key`,
     `密钥的 sha256: ${DIGEST}`,
     `{"token":"x","sha256":"${DIGEST}"}`,
   ]) {
@@ -512,7 +521,7 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
 });
 
 test("a known secret is masked even when it is labelled a digest", () => {
-  for (const text of [`sha256: ${DIGEST}`, `${DIGEST}  hello.txt`]) {
+  for (const text of [`sha256: ${DIGEST}`, `sha256sum hello.txt\n${DIGEST}  hello.txt`]) {
     assert.equal(redactSecrets(text, [DIGEST]).text.includes(DIGEST), false, text);
   }
 });
@@ -523,6 +532,8 @@ test("the digest exemption keeps redaction linear on many hashes and long labels
     "many digests on one line": `sha256:${DIGEST} `.repeat(4000),
     "many bare hashes on one line": `${DIGEST} `.repeat(4000),
     "many lines": `${DIGEST}  f\n`.repeat(4000),
+    "many sum lines after one label": `sha256sum *\n${`${DIGEST}  a.b\n`.repeat(4000)}`,
+    "a long line before a hash": `${"`".repeat(N)}${" ".repeat(N)}\n${"a".repeat(N)}\n${DIGEST}  a.b`,
     "a long markdown run after a label": `sha256${" **".repeat(N)}x ${DIGEST}`,
     "many labels with a long name": `sha256 of ${"x".repeat(199)} ${DIGEST} `.repeat(2000),
     "many open parentheses": `${"sha256 (".repeat(N / 8)} ${DIGEST}`,
