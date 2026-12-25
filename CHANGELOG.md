@@ -1013,6 +1013,11 @@ release version, and its `appVersion` stays `latest`.
   right after a `sha256`, `checksum` or `digest` label, or a `sha256sum` output line under a line that says `sha256sum`,
   `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right
   under a line that names a token, key, password or other credential are still redacted.
+- API: `POST /v1/sessions/:id/upload` keeps the folder a file's name carries. The multipart parser cut every filename to its last part,
+  so an uploaded folder arrived flat, and of two files with one name sent to a session in different folders the later replaced the
+  earlier: two screenshots pasted into two chat messages are both `image-1.png`. `uploaded[].path` and `s3_url` now carry the folder,
+  and a folder's `.git`, `node_modules`, `dist` and `build` are skipped, as documented in the route. A file sent with a bare name or an
+  absolute path is still stored by its name alone.
 - Assistant: how a scheduled run is going (a daily CI, a nightly, a top-model or release plan) is read from the scheduler that runs it
   (`router-read-v21`), not only from a board of results. Since the assistant reads Pulse's daily figures itself, "how is the daily CI
   going" was answered "no data yet today" from Pulse, while Dispatron had today's run running and yesterday's failed. On eight such
