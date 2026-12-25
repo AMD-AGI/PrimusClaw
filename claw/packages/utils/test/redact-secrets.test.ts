@@ -446,3 +446,126 @@ test("an exact secret is masked whole even when a pattern matches part of it", (
   assert.equal(r.text, "env CFG=<redacted> DB_URL=<redacted>");
   assert.equal(r.hits, 2);
 });
+
+const DIGEST = "d9014c4624844aa5bac314773d6b689ad467fa4e1d1a50a1b8a99d5a95f72ff5";
+
+test("a 64-hex string the text calls a digest is kept", () => {
+  for (const text of [
+    `sha256:${DIGEST}`,
+    `image: registry.example/tokenizer@sha256:${DIGEST}`,
+    `oid sha256:${DIGEST}`,
+    `SHA-256: ${DIGEST}`,
+    `sha256 ${DIGEST}`,
+    `file_sha256=${DIGEST}`,
+    `Checksum: ${DIGEST}`,
+    `digest = "${DIGEST}"`,
+    `{"sha256": "${DIGEST}"}`,
+    `SHA256 (hello.txt) = ${DIGEST}`,
+    `**sha256**: \`${DIGEST}\``,
+    `**SHA256:** \`${DIGEST}\``,
+    `hello.txt 的 sha256 是 \`${DIGEST}\``,
+    `SHA-256 值为：${DIGEST}`,
+    `The sha256 is ${DIGEST}.`,
+    `The sha256 of hello.txt is ${DIGEST}.`,
+    `The SHA-256 of \`hello.txt\` is \`${DIGEST}\``,
+    `| sha256 | \`${DIGEST}\` |`,
+    `sha256sum hello.txt\n${DIGEST}  hello.txt`,
+    `Checksums:\n\n\`\`\`text\n${DIGEST} *keyboard.bin\n${DIGEST}  tokenizer.json\n\`\`\`\n`,
+    `sha256sum monkey.txt\n${DIGEST}  monkey.txt`,
+    `the design of the tokenization, SIGTERM sent, keywords read, secretary told: sha256:${DIGEST}`,
+    `文件的 sha256：\n${DIGEST}  hello.txt`,
+    `{"command":"sha256sum hello.txt","output":"${DIGEST}  hello.txt\\n"}`,
+    `{"text":"sha256sum hello.txt\\n ${DIGEST}  hello.txt"}`,
+    `the token was rotated\nthe image is\nsha256: ${DIGEST}`,
+    `pin the image by path, compass and author: sha256:${DIGEST}`,
+  ]) {
+    const r = redactSecrets(text);
+    assert.equal(r.text, text);
+    assert.equal(r.hits, 0, text);
+  }
+});
+
+test("a 64-hex string stays redacted without a digest label, or beside a credential's word", () => {
+  for (const text of [
+    DIGEST,
+    `the value is ${DIGEST}`,
+    `${DIGEST} hello.txt`,
+    `${DIGEST}  `,
+    `see ${DIGEST}  hello.txt`,
+    // A hash with a file's name is a digest only when the text around it says so.
+    `${DIGEST}  hello.txt`,
+    `done\n${DIGEST}  tokenizer.json\n`,
+    `{"text":"${DIGEST}  hello.txt"}`,
+    `openssl rand -hex 32:\n${DIGEST}  output.json`,
+    `Generated credential with openssl rand -hex 32:\n${DIGEST}  output.json`,
+    `Access token:\nsha256: ${DIGEST}`,
+    `apikey sha256: ${DIGEST}`,
+    `masterKey sha256: ${DIGEST}`,
+    `SSH_KEY.txt sha256: ${DIGEST}`,
+    `Access token:\n\n\`\`\`\nsha256:${DIGEST}\n\`\`\``,
+    `{"text":"密钥如下\\nsha256: ${DIGEST}"}`,
+    `sha256 of the credential file:\n${DIGEST}  output.json`,
+    `sha256sum a.txt\nnow the other one\n${DIGEST}  output.json`,
+    `sha256 of the file, then ${DIGEST}`,
+    `mysha256: ${DIGEST}`,
+    `sha256:\n${DIGEST}`,
+    `token sha256: ${DIGEST}`,
+    `sha256: ${DIGEST} (api key)`,
+    `TOKEN_SHA256=${DIGEST}`,
+    `secretKey digest: ${DIGEST}`,
+    `password checksum: ${DIGEST}`,
+    // A list of keys with who each belongs to is no sha256sum output.
+    `${DIGEST}  alice`,
+    `${DIGEST}  alice@example.test`,
+    `${DIGEST}  active 2026-01-01`,
+    `Authorization: sha256:${DIGEST}`,
+    `X-Hub-Signature-256: sha256=${DIGEST}`,
+    // A credential's word inside a longer name, in any case.
+    ...["tokenValue", "signatureValue", "TOKENVALUE", "keyData", "sigValue", "hubSig", "SIG", "secretsMap"].map((name) => `{"${name}":"sha256:${DIGEST}"}`),
+    // Every other word that names a credential in a variable's name.
+    ...["JWT", "session jwt", "PAT", "DSN", "auth", "X-Auth", "DB_PASS", "salt", "PSK", "otp", "connection string", "DATABASE_URL"].map((name) => `${name} sha256: ${DIGEST}`),
+    `JWT:\nsha256: ${DIGEST}`,
+    `${"service".repeat(9)}jwt sha256: ${DIGEST}`,
+    `${"Service".repeat(12)}JwtValue sha256: ${DIGEST}`,
+    `https://h.example/hook?sig=sha256:${DIGEST}`,
+    // A Windows path has no line end in it: what the line says before it counts.
+    `API token stored in C:\\new\\cfg:\nsha256: ${DIGEST}`,
+    `API token stored in C:\\cfg\\new:\nsha256: ${DIGEST}`,
+    `{"text":"API token stored in C:\\\\new\\\\cfg: sha256: ${DIGEST}"}`,
+    `sha256sum server.key\n${DIGEST}  server.key`,
+    `密钥的 sha256: ${DIGEST}`,
+    `{"token":"x","sha256":"${DIGEST}"}`,
+  ]) {
+    const r = redactSecrets(text);
+    assert.equal(r.text.includes(DIGEST), false, text);
+    assert.ok(r.hits >= 1, text);
+  }
+});
+
+test("a known secret is masked even when it is labelled a digest", () => {
+  for (const text of [`sha256: ${DIGEST}`, `sha256sum hello.txt\n${DIGEST}  hello.txt`]) {
+    assert.equal(redactSecrets(text, [DIGEST]).text.includes(DIGEST), false, text);
+  }
+});
+
+test("the digest exemption keeps redaction linear on many hashes and long labels", () => {
+  const N = 65536;
+  for (const [label, text] of Object.entries({
+    "many digests on one line": `sha256:${DIGEST} `.repeat(4000),
+    "many bare hashes on one line": `${DIGEST} `.repeat(4000),
+    "many lines": `${DIGEST}  f\n`.repeat(4000),
+    "many sum lines after one label": `sha256sum *\n${`${DIGEST}  a.b\n`.repeat(4000)}`,
+    "a long line before a hash": `${"`".repeat(N)}${" ".repeat(N)}\n${"a".repeat(N)}\n${DIGEST}  a.b`,
+    "a long markdown run after a label": `sha256${" **".repeat(N)}x ${DIGEST}`,
+    "many labels with a long name": `sha256 of ${"x".repeat(199)} ${DIGEST} `.repeat(2000),
+    "a long run of capitals before a hash": `${"A".repeat(N)} sha256: ${DIGEST}`,
+    "many lines of words before a hash": `${"the session was started by a user of the cluster\n".repeat(20000)}sha256: ${DIGEST}`,
+    "many words on the line of a hash": `${"SessionStarted by_user of-the cluster ".repeat(3000)}sha256: ${DIGEST}`,
+    "many open parentheses": `${"sha256 (".repeat(N / 8)} ${DIGEST}`,
+  })) {
+    const t0 = Date.now();
+    redactSecrets(text);
+    const ms = Date.now() - t0;
+    assert.ok(ms < 1000, `${label}: ${ms} ms`);
+  }
+});
