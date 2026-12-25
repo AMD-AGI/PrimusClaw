@@ -644,7 +644,7 @@ release version, and its `appVersion` stays `latest`.
   and an unknown name is looked for before it is said not found. "My pull requests" are the user's own, and `/github unbind`
   is named for disconnecting GitHub. A Chinese reply with no common English word in it to a message written in English is now
   refused, so it is written again, unless the message has a Chinese character or kana in it or names a language or script written in them (Chinese, `zh`,
-  Traditional characters, hanzi, Japanese, kanji and so on).
+  `zh_TW`, Traditional characters, hanzi, Japanese, kanji and so on).
 - Connector: in a Claude Code session in bypass mode, a subagent's request that would need a person (a safety check, for one
   an `rm` whose target cannot be worked out) is refused by the approval hook at once, with a message that tells the agent to
   leave the step that needs a person undone and say so; it may send again the other parts of the call, a script file it was
@@ -1018,6 +1018,9 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Assistant: a Chinese, Japanese or Korean reply written as plain text no longer starts with the short English note the model
+  wrote to itself before using a tool ("Need the policy first."). Brain also sends the answer without those one-line notes on
+  the completion (`answer_text`); any other text is kept.
 - API: files attached to a message in an ordinary chat session (`channel_context.files` of `POST /v1/sessions/:id/messages`)
   reach the agent. Only an assistant's session read them, so the agent answered that the message had no attachment although
   the files were in the session's uploads. The turn is now told each file's path under `/workspace/.uploads/`, is shown the
