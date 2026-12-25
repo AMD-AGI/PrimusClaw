@@ -14,6 +14,7 @@ import pino from "pino";
 
 import { internalTokenAuth } from "../auth/middleware.js";
 import { db } from "../infra/db.js";
+import { withoutFilesNote } from "../assistant/files-note.js";
 import { MEMORY_TOOL_NAMES, humanMessages, memoryAccess, runMemoryTool, type MemoryToolName } from "../memory/service.js";
 
 const logger = pino({ name: "internal-memory" });
@@ -49,7 +50,7 @@ export async function registerInternalMemoryRoutes(app: FastifyInstance): Promis
       }
       try {
         const out = await runMemoryTool(tool, input, {
-          userId: run.user_id, sessionId, humanMessages: await humanMessages(sessionId), turnMessage: run.prompt ?? "",
+          userId: run.user_id, sessionId, humanMessages: await humanMessages(sessionId), turnMessage: withoutFilesNote(run.prompt ?? ""),
         });
         logger.info({ sessionId, tool, ok: out.ok }, "memory.tool");
         return out;

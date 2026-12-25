@@ -523,7 +523,9 @@ describe("memory v2", { skip }, () => {
     assert.equal(refusals.length, refused.length * 2);
 
     // The command commands its own op only, in its own turn only.
-    const forgetSaid = await turn(sid, `forget memory #${id}`);
+    const { workerFilesNote } = await import("../src/assistant/files.js");
+    // A command sent with a file is still the whole message: the note on the file is not the user's.
+    const forgetSaid = await turn(sid, `forget memory #${id}${workerFilesNote([{ path: "a/b.txt", name: "b.txt" }])}`);
     assert.equal((await tool("forget_memory", sid, forgetSaid.messageId, { id, undo: true })).ok, false, "forget is not undo");
     await w.closeRun(forgetSaid.taskId);
     const later = await turn(sid, "thanks");
