@@ -1691,7 +1691,11 @@ test("S25d a memory entry's and a plan's number, read or written this turn, are 
   }
   // A run's own id is no plan number, and a number said to be an item's is one even when an entry has it too.
   assert.deepEqual(named("在跑的是 #901。", [runs]), ["items named by title"]);
-  assert.deepEqual(named("完成的是事项 #12。", [listed]), ["items named by title"]);
+  for (const text of ["完成的是事项 #12。", "任务编号是 #12，已完成", "任务 #12，已完成", "事项的编号为：#12", "The item is #12.", "Done: task number #12."]) {
+    assert.deepEqual(named(text, [listed]), ["items named by title"], text);
+  }
+  // The word of what else has a number stands nearer, or the item word is another clause's.
+  for (const text of ["任务计划 #12 已暂停。", "没有新建事项，撤销 #12 即可。", "The task's plan #12 is paused."]) assert.deepEqual(named(text, [listed]), [], text);
 });
 
 test("S25e a value written with thousands separators", () => {

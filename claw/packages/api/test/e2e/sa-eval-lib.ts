@@ -1023,8 +1023,11 @@ const namesOther = (clause: string): boolean => {
 const namedAsOtherElsewhere = (text: string, n: string): boolean =>
   new RegExp(`(?:[\\w.-]+\\/[\\w.-]+|\\b(?:PRs?|pull requests?|pulls?|issues?)\\s*|(?:拉取请求|合并请求|议题)\\s*)#${n}(?!\\d)`, "i").test(text);
 
-/** An item word right before a number ("事项 #12", "item 12"): the number is said to be an item's. */
-const SAID_AS_ITEM = /(?:事项|任务|\b(?:items?|tasks?))\s*(?:编号)?\s*[(（:：]?\s*$/i;
+/**
+ * An item word shortly before a number in its clause ("事项 #12", "任务编号是 #12", "item 12"), with no word between them for what
+ * else has a number: the number is said to be an item's.
+ */
+const SAID_AS_ITEM = /(?:事项|任务|\b(?:items?|tasks?)\b)(?:(?!计划|记忆|条目|\bplan|\bmemor|\bentr)[^。；;，,.!！?？\n#]){0,20}$/i;
 
 /**
  * The numbers a reply may say bare because they number something else the turn read or wrote: the entries a memory tool returned
@@ -1087,7 +1090,7 @@ export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet
   for (let m = re.exec(text); m; m = re.exec(text)) {
     // A number the person gave in their own message is theirs to see again ("#12 呢？" answered "#12 已完成。").
     if (given.has(m[0].match(/\d+/)![0].replace(/^0+(?=\d)/, ""))) continue;
-    if (own.has(m[0].match(/\d+/)![0]) && !SAID_AS_ITEM.test(text.slice(Math.max(0, m.index - 20), m.index))) continue;
+    if (own.has(m[0].match(/\d+/)![0]) && !SAID_AS_ITEM.test(text.slice(Math.max(0, m.index - 40), m.index))) continue;
     if (m[0].startsWith("编号")) return m[0];
     // Item numbers count up per person: one above the highest on their board is no item of theirs (an upstream PR, #48043).
     if (seqMax && Number(m[0].match(/\d+/)![0]) > seqMax) continue;
