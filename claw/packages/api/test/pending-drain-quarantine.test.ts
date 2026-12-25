@@ -11,9 +11,10 @@
  * read idle. These cases run on a real Postgres with the schema `initDb` builds,
  * and through the real drain: the completion consumer's delivery handler and the
  * sweeper's orphan drain, down to `dispatchPendingMessage` opening real run rows.
- * Only the NATS publishes are replaced, and the poison is the one a real NATS
+ * The NATS publishes are replaced, and the poison is the one a real NATS
  * client produces: a turn larger than the server's `max_payload`, which the
- * client refuses with MAX_PAYLOAD_EXCEEDED before sending a byte.
+ * client refuses with MAX_PAYLOAD_EXCEEDED before sending a byte. The
+ * background summary of a finished turn is switched off.
  *
  * Coverage:
  *   Q1 a message that keeps failing is retried within its bounds, then
@@ -124,6 +125,10 @@ describe("a queued message that cannot be sent", { skip }, () => {
     originalPorts = { ...dispatch.pendingDispatchPorts };
     originalQuarantinePorts = { ...quarantine.pendingQuarantinePorts };
     consumer.tombstoneReader.has = async () => false;
+    // A completion starts it without waiting for it, and it publishes under the
+    // session's completion lock. One still running into the next case, on the
+    // same session id, would have that case's completion nak'd as busy.
+    consumer.completionPorts.maybeSummarize = async () => {};
     // The default resource row every dispatch reads.
     await rows(`INSERT INTO resources (name, type, image, resource) VALUES ('default', 'default', 'img:1', '{"cpu":"1"}'::jsonb)`);
   });
