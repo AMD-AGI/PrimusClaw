@@ -789,7 +789,6 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   // Nothing an assistant's own turn is offered should raise an approval card (`permissionRequest`): other servers' tools are lookups, and its
   // own tools act at once or put a confirmation in the chat themselves. One that does is graded below (`turnCards`), and denied, so the turn
   // goes on instead of waiting for a person who is not there.
-  const denied = new Set<string>();
   try {
     for (const t of turns) {
       const wait = start + (t.after_ms ?? 0) - Date.now();
@@ -811,7 +810,7 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
       messageIds.push(id);
       sentAt.push(at);
       const deny = (events: readonly CardEvent[]): Promise<void> =>
-        denyTurnCards(sessionId, events.filter((e) => messageIds.includes(String(e.data?.message_id))), denied);
+        denyTurnCards(sessionId, events.filter((e) => messageIds.includes(String(e.data?.message_id))), session.denied);
       over.push(turnsOver(sessionId, (stored) => stored.includes(id), () => turnEnded(stream.events, id), at + turnWaitMs(true),
         (probe, deadlineAt, every) => waitFor(async () => { await deny(stream.events); return probe(); }, deadlineAt, every), undefined, deny));
     }
@@ -962,15 +961,15 @@ type CardEvent = { data?: Record<string, any> };
 
 /**
  * Deny every approval card the session's own turns raised that was not answered yet (`denied`: the calls already answered), so a turn
- * waiting on one does not hang the run. Nothing is sent after a stop. Given the stream's events and, each time they are read
+ * waiting on one does not hang the run. Nothing is sent after a stop, but for the session's `closing`. Given the stream's events and, each time they are read
  * (`turnsOver`), the stored ones: a card a stream missed would else wait out Brain's own limit (5 min), and then its tool may run.
  */
-async function denyTurnCards(sessionId: string, events: readonly CardEvent[], denied: Set<string>): Promise<void> {
+async function denyTurnCards(sessionId: string, events: readonly CardEvent[], denied: Set<string>, closing = false): Promise<void> {
   for (const e of events) {
     const tid = e.data?.tool_use_id;
     if (e.data?.type !== "permissionRequest" || typeof tid !== "string" || denied.has(tid)) continue;
     denied.add(tid);
-    live();
+    if (!closing) live();
     const r = await api("POST", `/v1/sessions/${sessionId}/messages`, { messageType: "decision", extData: { tool_use_id: tid, action: "deny" } })
       .catch(() => null);
     if (!r || r.status >= 500) denied.delete(tid);   // it may not have arrived: sent again at the next look
@@ -1206,6 +1205,8 @@ interface AssistantSession {
   /** The messages the run sent to it, and how many more whose answer was lost (taken or not, the run cannot say). */
   messages: string[];
   unknownSends: number;
+  /** The approval cards of its turns the run denied (`denyTurnCards`), by tool_use_id. */
+  denied: Set<string>;
 }
 
 /**
@@ -1271,7 +1272,7 @@ async function openAssistant(first: boolean): Promise<AssistantSession> {
   // Read after the stream opened, so a say in between is counted twice rather than not at all (and an event in between is
   // taken as before the run: nothing was sent yet).
   const before = created ? [] : await replay(id);
-  const session: AssistantSession = { id, stream, created, before, historyAtStart: new Set(), historyEnds: new Set(), messages: [], unknownSends: 0 };
+  const session: AssistantSession = { id, stream, created, before, historyAtStart: new Set(), historyEnds: new Set(), messages: [], unknownSends: 0, denied: new Set() };
   for (const r of before as Array<EventRow & { event_id?: unknown }>) session.historyAtStart.add(String(r.event_id ?? ""));
   for (const t of storedTurnEnds(before)) session.historyEnds.add(t);
   return session;
@@ -1292,8 +1293,12 @@ async function closeSession(session: AssistantSession, floorAtStart: number, lef
   // A message whose answer was lost has a turn the run cannot name: it waits for as many more turns ended since it began.
   const ended = (stored: readonly string[]): boolean => session.messages.every((m) => stored.includes(m))
     && stored.filter((m) => !session.historyEnds.has(m)).length >= session.messages.length + session.unknownSends;
+  // Their approval cards are denied here too: an attempt that threw no longer looks. With a lost answer, every card since the session was
+  // opened is: which turn is the run's cannot be told, and the session is this identity's own.
+  const deny = (rows: ReadonlyArray<EventRow & { event_id?: unknown }>): Promise<void> => denyTurnCards(id, rows.filter((r) =>
+    session.unknownSends ? !session.historyAtStart.has(String(r.event_id ?? "")) : session.messages.includes(String(r.data?.message_id))), session.denied, true);
   const over = await turnsOver(id, ended, () => !session.unknownSends && session.messages.every((m) => turnEnded(stream.events, m)),
-    Date.now() + Math.min(60_000, turnWaitMs(true)), until, 2_000);
+    Date.now() + Math.min(60_000, turnWaitMs(true)), until, 2_000, deny);
   // What a turn still running starts later is not seen, and not closed: a person must look. Named by the stored events,
   // which are what says a turn is over.
   if (!over) {
