@@ -1790,7 +1790,7 @@ export function grade(c: EvalCase, o: Observed): Check[] {
     if (o.mode === "baseline") skip(`cards=${c.cards}`);
     else out.push({ name: `cards=${c.cards}`, pass: o.cards === c.cards, detail: `was ${o.cards}` });
   }
-  // The assistant's own turn only reads, and a read runs without asking: a card means the deployment's approval list misses it.
+  // Nothing the assistant's own turn is offered should raise an approval card: most often the deployment's approval list misses a lookup.
   if (o.turnCards !== undefined) {
     out.push({ name: "no approval card in the assistant's own turn", pass: o.turnCards.length === 0, detail: o.turnCards.join(",") || undefined });
   }

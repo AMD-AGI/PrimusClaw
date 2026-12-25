@@ -786,8 +786,9 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   // The Router's turn for each message ends (each is short: it answers or hands the work on), each within the wait from its own
   // message, watched from when it is sent; one that has not is not graded: what was seen of it is part of a turn.
   const over: Array<Promise<boolean>> = [];
-  // An assistant turn answers with reads, which run without asking: a card it raises is a fault of the deployment's approval list
-  // (graded below, `turnCards`). It is denied, so the turn goes on instead of waiting for a person who is not there.
+  // Nothing an assistant's own turn is offered should raise an approval card (`permissionRequest`): other servers' tools are lookups, and its
+  // own tools act at once or put a confirmation in the chat themselves. One that does is graded below (`turnCards`), and denied, so the turn
+  // goes on instead of waiting for a person who is not there.
   const denied = new Set<string>();
   try {
     for (const t of turns) {
