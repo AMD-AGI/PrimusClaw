@@ -337,6 +337,19 @@ export function isHiddenSessionFile(rel: string): boolean {
 const DELIVERY_SEGMENT_RE = /(?:^|\/)\.deliveries(?:\/|$)/;
 
 /**
+ * Where an uploaded file goes below `.uploads/`, from the filename its part was sent with: "" when that names no file.
+ *
+ * A relative path keeps its folders (a browser sends `File.webkitRelativePath` for a folder, and a channel puts each message's files
+ * in a folder of their own). An absolute one says where the file is on the sender's disk, so only its name is kept. The route
+ * refuses a path with `..` in it.
+ */
+export function uploadRelativePath(filename: string): string {
+  const path = filename.replace(/\\/g, "/");
+  const kept = /^(?:[A-Za-z]:)?\//.test(path) ? path.slice(path.lastIndexOf("/") + 1) : path;
+  return kept.split("/").filter((s) => s !== "" && s !== ".").join("/");
+}
+
+/**
  * Whether a path or object key is a delivered copy. Those are served by their
  * own route to a signed-in owner only (routes/session-deliveries.ts), and by no
  * file route: here the owner's key is enough, and the sandbox holds that key.
@@ -2555,8 +2568,9 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
   // Accepts multipart/form-data with multiple "file" parts. Each part's
   // `filename` carries the relative path from the selected folder root
   // (frontend sets it to `File.webkitRelativePath`). Files are streamed
-  // directly to S3 under `users/<uid>/sessions/<sid>/<relative>`; no buffering
-  // in Brain/Hands. Same-name keys are overwritten (per requirement).
+  // directly to S3 under `users/<uid>/sessions/<sid>/.uploads/<relative>`; no
+  // buffering in Brain/Hands. A file sent again to the same path is overwritten
+  // (per requirement).
   //
   // Plugin-level limits (registered in index.ts): 1 GiB per file, 1000 files
   // per request. Additional guards below: reject dangerous paths, skip
@@ -2620,19 +2634,19 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     const failed: Array<{ path: string; error: string }> = [];
 
     try {
-      const parts = req.parts();
+      // `preservePath`: the parser keeps only the last part of a filename otherwise, so a folder arrived flat and two files of one
+      // name in different folders were stored as one.
+      const parts = req.parts({ preservePath: true });
       for await (const part of parts) {
         if (part.type !== "file") continue;
-        // `filename` is set by browser to File.webkitRelativePath when uploading a folder.
-        const relRaw = (part.filename || "").replace(/^\/+/, "");
-        if (!relRaw) {
+        const rel = uploadRelativePath(part.filename || "");
+        if (!rel) {
           skipped.push({ path: "<empty>", reason: "missing filename" });
           await part.file.resume();
           continue;
         }
-        // Defensive path sanitation: reject traversal, normalize separators.
-        const rel = relRaw.replace(/\\/g, "/");
-        if (rel.includes("..") || rel.startsWith("/")) {
+        // Defensive path sanitation: reject traversal.
+        if (rel.includes("..")) {
           skipped.push({ path: rel, reason: "unsafe path" });
           await part.file.resume();
           continue;
