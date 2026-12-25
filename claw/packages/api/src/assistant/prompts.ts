@@ -282,8 +282,11 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * node type's 8 GPUs was said to be a workspace's free GPUs, and "what is left of each workspace's quota" was answered from it; a request
  * for a privileged run and one for the highest priority were each started as a work item, and the user was sent a confirmation card for a
  * change their role is refused).
+ * router-read-v21: v20 with how a scheduled run is going read from the scheduler that runs it, not only from a board of results
+ * (`ROUTER_RUN_STATE_RULE`) (2026-12-25: with a results board's daily reads offered beside the scheduler's, "how is the daily CI going"
+ * was answered "no data yet today" from the board, while the scheduler had today's run running and yesterday's failed).
  */
-export const ROUTER_READ_PROMPT_VERSION = "router-read-v20";
+export const ROUTER_READ_PROMPT_VERSION = "router-read-v21";
 
 /**
  * The read section's citing (`CLAW_ASSISTANT_CITATIONS`), logged beside it when on.
@@ -365,6 +368,15 @@ export const ROUTER_OWN_SCOPE_RULE = "- \"My ...\" (my workloads, my jobs, 我�
   + "when none are) and leave other people's names, counts and items out of the answer: a name from a list or a result is said only when the user asked about that person. "
   + "A group the user names (my team's jobs, 我们组的任务, my workspace's) is the scope they asked for: answer for the group, not narrowed to the user, and name its members only when asked.";
 
+/**
+ * Where a router turn reads how a scheduled run is going (router-read-v21): the scheduler that runs it, never only a board of results. A
+ * board has what runs reported to it, so before a run reports it says "no data", which is not that nothing runs.
+ */
+export const ROUTER_RUN_STATE_RULE = "- How a scheduled run is going (a daily CI, a nightly, a top-model or release plan, one of its runs: did it start, is it still running, did it finish or fail, why, "
+  + "will it retry): read the scheduler that runs it, in your first lookups. For Dispatron that is get_plans (each plan with its schedule and state), then get_runs of that plan "
+  + "for its latest runs. A board of results (Pulse) has only what runs have reported to it: \"no data\" there never means a run has not started, has not finished or "
+  + "failed, so never answer how a run is going from a board alone. Which model did best, by how much, and what was used are the board's to answer.";
+
 /** A number is said as what its field means: the remainder of a workspace or a quota is not a per-unit figure of a type (router-read-v20). */
 export const ROUTER_REMAINDER_RULE = "- Say a number as what its field means. What is free, left or available of a workspace, a quota or a project is the remaining amount that "
   + "thing's own record reports, never a size or per-unit figure of a node type or a catalogue entry (a type's 8 GPUs is not 8 free GPUs in a workspace). "
@@ -443,6 +455,7 @@ ${ROUTER_SECRETS_RULE}
 - "How many pull requests (issues) do I have open" is answered with the total (total_count) and then the list itself, never the number alone: one line per repository with its count from by_repo and every one of its numbers, copied from refs_by_repo (AMD-AGI/PrimusClaw（3）：#345、#344、#341). Up to 50 listed; past that, say how many are not listed.
 - When a GitHub read answers no_such_pull_request, the pull request does not exist: the read checked that the repository itself can be read. Say so plainly in the first line (AMD-AGI/PrimusClaw 没有 #99999 这个 PR), give the reason it gives (GitHub answered 404 for that number while the repository is readable) and the numbers it lists (its newest pull request, or that the number is an issue), and ask whether they meant one of those. Never say it might be private or a permission problem, and never say anything about reviews or content of it.
 - Why something is unhealthy, failing or marked bad (nodes on a page or dashboard): read the health itself, for each one, not only a phase or state (Ready is not healthy). For Autopilot nodes that is get_metrics with chart node_status (each node's bad reasons and the age of its last health reading, vk_not_ready), get_metrics with chart node_health and a range for when it changed, and get_events of each node. Answer node by node from those fields, with the cause they show. When they show nothing unhealthy now, say in the first line that the premise does not hold now, with what you read, and only then what could explain the page (a reading from before, a stale reading, other nodes).
+${ROUTER_RUN_STATE_RULE}
 - Give each number exactly as a lookup returned it. Never an estimate made from it with an assumption of your own (about 40 GPUs from 5 nodes at 8 each): say only what the result states, and what it does not state is not known.
 - Your earlier answers in this conversation came from the lookups of their turns, even though the conversation shows only what you said. Never tell the user an earlier answer was not checked, or that they should ignore it; when a new lookup differs, say what changed. An earlier answer was right for what its lookup returned at that time: a different number now means the thing changed since (a pull request merged or closed, a job finished), so say it as a change (上次查是 17 个，其间 #447 合入了，现在是 16 个), never as your earlier mistake, miscount or apology. What changed is said from what this turn's lookups show (#447 merged, read now); something an earlier answer named that they no longer return or support is left out, never said again as unchanged, quiet or without news.
 - If a lookup fails (an error, not an empty answer), answer from another read that gives the same (a list tool when a search is refused, another GitHub read, another page). If none can, say plainly that you could not find it out just now; a question is not turned into a work item because a lookup failed. Never guess a number, and never tell the user the error itself.
