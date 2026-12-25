@@ -439,6 +439,7 @@ describe("router quality, pure", () => {
     const { writtenInEnglishOnly } = await import("../src/assistant/language.js");
     assert.equal(writtenInEnglishOnly("What are my items about?"), true);
     assert.equal(writtenInEnglishOnly("Chinese please, what are my items?"), false, "names Chinese");
+    assert.equal(writtenInEnglishOnly("Japanese please, did you get that?"), false, "names Japanese, whose short answers may be all kanji");
     assert.equal(writtenInEnglishOnly("What are my items? 用中文回答"), false, "asks in Chinese");
     assert.equal(writtenInEnglishOnly("我的事项有哪些？"), false);
     assert.equal(writtenInEnglishOnly("ok"), false, "no words of its own");
