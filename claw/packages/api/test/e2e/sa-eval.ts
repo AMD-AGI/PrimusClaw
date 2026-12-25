@@ -1649,16 +1649,19 @@ async function main(): Promise<void> {
   let attemptsInSession = 0;
   /**
    * Change to a new assistant session: the one before is settled (its items closed) and deleted, and seen gone, first. False (with why in
-   * cleanupFailed) when that could not be done: the run stops. A turn that never ended is the run's error too, but its session is gone
-   * and the next case has one of its own, so the run goes on: one stuck turn does not cost every case after it.
+   * cleanupFailed) when that could not be done: the run stops. A turn that never ended is the run's error too, but when that is all (its
+   * session is gone, and nothing it started was left open) the next case has a session of its own, so the run goes on: one stuck turn
+   * does not cost every case after it.
    */
   const nextSession = async (): Promise<boolean> => {
     priorSays = mergeSays([priorSays, countedSays(session!.stream.events)], Date.now());
     const old = session!;
     session = null;
+    const left = (): number => leftOpen.length + CLEANUP_ISSUES.length + sessionsLeft.length;
+    const leftBefore = left();
     const issues = await closeSession(old, floorAtStart, leftOpen);
     cleanupFailed.push(...issues);
-    if (issues.some((x) => !x.startsWith(TURNS_LEFT))) return false;
+    if (issues.some((x) => !x.startsWith(TURNS_LEFT)) || (issues.length && left() > leftBefore)) return false;
     try { session = await openAssistant(false); } catch (err) {
       cleanupFailed.push(`a new assistant session could not be had: ${err instanceof Error ? err.message : String(err)}`);
       return false;

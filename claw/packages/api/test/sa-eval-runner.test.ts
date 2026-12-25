@@ -80,7 +80,7 @@
  *      preflight failure)
  *   R27 an approval card the assistant's own turn raises is denied, once, so the turn ends; the case fails naming the tool, and the next
  *      case runs; R27b a turn that never ends, with EVAL_FRESH_SESSION_EVERY: an error, its session is deleted, the next case is still
- *      run and graded, and the run exits 1 saying a turn was left running
+ *      run and graded, and the run exits 1 saying a turn was left running; R27c but not when an item it started could not be closed: the run stops
  *   R6 a turn whose end the stream never shows: graded when the stored events have its exec_complete (a delivery Brain gave up
  *      on ends with that alone), an error and not a grade when they do not either, or only after the wait from its own message
  *      (an earlier turn of a case is held to its own); a turn still running when the run ends is reported
@@ -143,6 +143,8 @@ class FakeClaw {
   boardScript: number[] = [];
   /** Sessions whose stored events answer 500. */
   readonly failReplay = new Set<string>();
+  /** Items whose stop and accept answer 500 and leave them open. */
+  readonly failClose = new Set<string>();
   /** Items whose own read answers 503. */
   readonly failItemDetail = new Set<string>();
   /** How many of the next message or session-create requests are done, but their answer lost (the connection dropped). */
@@ -251,6 +253,7 @@ class FakeClaw {
     if ((m = /^\/v1\/work-items\/([^/]+)\/(accept|stop)$/.exec(path)) && method === "POST") {
       const i = this.items.find((x) => x.item_id === m![1]);
       if (!i) return send(404, { ok: false });
+      if (this.failClose.has(m[1]!)) return send(500, { ok: false });
       i.board_state = "done";
       i.can_accept = false;
       return send(200, { ok: true, data: i });
@@ -1625,6 +1628,23 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
       const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
       assert.equal(report.cleanup_failed.length, 1, run.out);
       assert.match(report.cleanup_failed[0], /^turns of the run still running at its end .*msg-1$/);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R27c a turn that never ends and leaves an item that cannot be closed stops the run", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.freshAssistant = true;
+    claw.failClose.add("item-7");
+    claw.router = (content, id) => claw.turn(id, content === "stuck?" ? { item: item(7, { board_state: "in_progress", can_accept: false }), end: false } : { say: "It is fine." });
+    const cases = [{ ...answerCase("t-left-001"), turns: [{ user: "stuck?" }] }, answerCase("t-left-002")];
+    const r = runner(base, cases, { EVAL_FRESH_SESSION_EVERY: "1", EVAL_TURN_WAIT_S: "3" });
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.equal(run.code, 1, run.out);
+      assert.match(run.out, /ERROR t-left-001#1/, run.out);
+      assert.deepEqual(claw.sent.map((s) => s.content), ["stuck?"], "the case after it is never sent");
     } finally { rmSync(r.dir, { recursive: true, force: true }); }
   });
 });
