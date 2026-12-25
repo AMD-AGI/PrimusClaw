@@ -1037,19 +1037,40 @@ const SAID_AS_ITEM = /(?:事项|任务|\b(?:items?|tasks?)\b)(?:(?!计划|记忆
  */
 export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly number[] = []): Set<string> {
   const out = new Set(memoryIds.map(String));
-  // A result may be JSON inside JSON, its quotes escaped.
-  const take = (text: string, re: RegExp): void => { for (const m of text.matchAll(re)) out.add(m[1] ?? m[2]!); };
+  const take = (v: unknown): void => { if (typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v))) out.add(String(v)); };
   for (const c of calls) {
     if (c.ok === false) continue;
-    // An entry as an object, or as the one line `memory_recall` lists it by ("#12 [feedback] title").
-    if (/^mcp__assistant__memory_/.test(c.name)) take(c.result, /\\*"id\\*"\s*:\s*(\d+)|#(\d+) \[/g);
+    const memory = /^mcp__assistant__memory_/.test(c.name);
     const plans = /^mcp__dispatron__(get_plans(?:_plan_id\w*)?)?/.exec(c.name);
-    if (!plans) continue;
-    take(c.result, /\\*"plan_id\\*"\s*:\s*(\d+)/g);
-    // Only the plan list's `id`s are plan numbers: a run or a release has an `id` of its own.
-    if (plans[1] === "get_plans") take(c.result, /\\*"id\\*"\s*:\s*(\d+)/g);
-    else if (plans[1] && c.input.plan_id !== undefined) out.add(String(c.input.plan_id));
+    if (!memory && !plans) continue;
+    for (const o of resultObjects(c.result)) {
+      if (plans) take(o.plan_id);
+      // Of Dispatron only the plan list's `id`s are plan numbers: a run or a release has an `id` of its own.
+      if (memory || plans?.[1] === "get_plans") take(o.id);
+      // `memory_recall` lists an entry by one line: "#12 [feedback] title".
+      if (memory && Array.isArray(o.entries)) for (const e of o.entries) if (typeof e === "string") take(/^#(\d+) \[/.exec(e)?.[1]);
+    }
+    if (plans?.[1]?.startsWith("get_plans_plan_id")) take(c.input.plan_id);
   }
+  return out;
+}
+
+/**
+ * Every object of a tool's JSON result, also of one wrapped as an MCP text part. A string is not looked into (a memory entry's body
+ * may hold any text, JSON too), and a result that is not JSON as a whole has none.
+ */
+function resultObjects(result: string): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  const parsed = (text: string): unknown => { try { return JSON.parse(text); } catch { return null; } };
+  const walk = (v: unknown, depth: number): void => {
+    if (v === null || typeof v !== "object" || depth > 12) return;
+    if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
+    const o = v as Record<string, unknown>;
+    if (o.type === "text" && typeof o.text === "string" && Object.keys(o).length <= 3) { walk(parsed(o.text), depth + 1); return; }
+    out.push(o);
+    for (const x of Object.values(o)) walk(x, depth + 1);
+  };
+  walk(parsed(result), 0);
   return out;
 }
 
