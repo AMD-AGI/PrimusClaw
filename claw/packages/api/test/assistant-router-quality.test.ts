@@ -445,6 +445,8 @@ describe("router quality, pure", () => {
     assert.equal(writtenInEnglishOnly("What are my items? 用中文回答"), false, "asks in Chinese");
     assert.equal(writtenInEnglishOnly("Could you reply exactly `你好`?"), false, "fixes a reply in Chinese, in a code span");
     assert.equal(writtenInEnglishOnly("Could you reply exactly 'はい'?"), false, "fixes a reply in kana");
+    assert.equal(writtenInEnglishOnly("Please write 'ni hao' in hanzi."), false, "names the script");
+    assert.equal(writtenInEnglishOnly("What does this pinyin say: ni hao"), false, "names a spelling of it");
     const long = "This is what the build said and what I did about it. ".repeat(60);
     assert.equal(writtenInEnglishOnly(`${long}${long}`), true);
     assert.equal(writtenInEnglishOnly(`${long}Reply exactly \`你好\`. ${long}`), false, "also in the middle of a long message");

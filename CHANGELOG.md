@@ -643,7 +643,7 @@ release version, and its `appVersion` stays `latest`.
   tracked upstream pull requests from the board of results. On the agent board, "who mentioned me" searches every repository
   and an unknown name is looked for before it is said not found. "My pull requests" are the user's own, and `/github unbind`
   is named for disconnecting GitHub. A Chinese reply with no common English word in it to a message written in English is now
-  refused, so it is written again, unless the message has a Chinese character or kana in it or names Chinese, Mandarin, Cantonese, Japanese or kanji.
+  refused, so it is written again, unless the message has a Chinese character or kana in it or names a language or script written in them (Chinese, hanzi, Japanese, kanji and so on).
 - Connector: in a Claude Code session in bypass mode, a subagent's request that would need a person (a safety check, for one
   an `rm` whose target cannot be worked out) is refused by the approval hook at once, with a message that tells the agent to
   leave the step that needs a person undone and say so; it may send again the other parts of the call, a script file it was

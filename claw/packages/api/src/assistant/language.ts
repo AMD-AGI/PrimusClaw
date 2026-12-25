@@ -319,6 +319,9 @@ export function requestedTextLanguage(message: string): string | null {
   return null;
 }
 
+/** A Chinese character or kana, or the English name of a language or script written in them, or of a way to spell them. */
+const HAN_WRITTEN = /chinese|mandarin|cantonese|putonghua|hokkien|taiwanese|hanzi|pinyin|japanese|nihongo|kanji|hiragana|katakana|romaji|\bkana\b|\bhanja\b|\bcjk\b|\bhan characters?\b|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu;
+
 /**
  * Whether the user's own message is in English, has no Chinese character or kana in it and names no language written in them, so a
  * reply all in such characters cannot be what they asked for. A character anywhere counts as a possible request (reply exactly `你好`),
@@ -326,7 +329,7 @@ export function requestedTextLanguage(message: string): string | null {
  * nothing is refused.
  */
 export function writtenInEnglishOnly(message: string): boolean {
-  return detectLanguage(message) === "English" && !/chinese|mandarin|cantonese|japanese|kanji|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu.test(message);
+  return detectLanguage(message) === "English" && !HAN_WRITTEN.test(message);
 }
 
 /**
