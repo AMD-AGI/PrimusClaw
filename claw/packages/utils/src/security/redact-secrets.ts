@@ -21,13 +21,13 @@ const HEX_TOKEN_32B_RE = /\b[A-Fa-f0-9]{64}\b/g;
 // `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, a table's cell, markdown or quotes around either), or a `sha256sum` output line, `<hex>  <file>`
 // (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to), whose own line or the line
 // that introduces it (the nearest one before it that is not blank, a code fence or another such line) says it is a digest.
-// A credential's word on the line, or on the line that introduces it, wins. `tokenizer` and `keyboard` are not such words.
+// A credential's word on the line, or on the line that introduces it, wins. `tokenizer`, `keyboard` and `monkey` are not such words.
 const DIGEST_LABEL_RE =
   /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/i;
 const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
 const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
 const CREDENTIAL_WORD_RE =
-  /(?:token|key|secret|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac)s?(?![a-z])|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据/i;
+  /(?:token|(?<!mon|don|tur|hoc|joc|whis)key|secret|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac)s?(?![a-z])|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据/i;
 const DIGEST_WORD_RE = /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)s?(?![A-Za-z0-9])|校验和|摘要/i;
 /** A line that says nothing of the hashes around it: blank, a code fence, or a hash with a name. */
 const NEUTRAL_LINE_RE = /^[ \t]*(?:(?:```|~~~)[A-Za-z0-9]{0,20}[ \t]*|[A-Fa-f0-9]{64}(?:  | \*)[^\s]{1,300}[ \t]*)?$/;
