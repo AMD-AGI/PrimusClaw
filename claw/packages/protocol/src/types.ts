@@ -792,7 +792,8 @@ export interface ExecutePlatformFacts {
 export interface ExecuteResult {
   finalText: string;
   /**
-   * `finalText` without the one-line working notes the model wrote ahead of its tool calls; absent when nothing was left out.
+   * `finalText` without the one-line notes the model wrote ahead of its tool calls in another language than the answer; absent when
+   * nothing was left out.
    * Sent as `answer_text` on `exec_complete`, for a reader that shows the text to a person as the answer.
    */
   answerText?: string;

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * `finalText` is everything the model wrote. `answerText` leaves out the one-line working notes written ahead of tool calls, and
- * nothing that could be the answer.
+ * `finalText` is everything the model wrote. `answerText` leaves out the one-line working notes written ahead of tool calls when they
+ * are in another language than the answer, and nothing that could be the answer.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -41,7 +41,8 @@ function run(turns: Turn[], extra: Partial<LoopOptions> = {}) {
 }
 
 const NOTE = "Need personal policy and running workloads.";
-const ANSWER = "You have no personal GPU limit set, and two workloads are running right now.";
+// "You have no personal GPU limit, and two workloads are running now: `train-a` and `train-b`. Nothing is waiting in the queue."
+const ANSWER = "你个人没有 GPU 数量上限，目前有两个任务在运行：`train-a` 和 `train-b`。队列里没有在等待的任务，需要的话我可以再查各个工作区的剩余配额。";
 
 test("a note ahead of a tool call is left out of the answer and kept in the final text", async () => {
   const result = await run([working(NOTE), closing(ANSWER)]);
@@ -54,17 +55,27 @@ test("with no note there is no separate answer", async () => {
 });
 
 test("a multi-line answer written before a memory call is kept, however short the closing line", async () => {
-  const full = "Here is the status:\n- two workloads running\n- no personal limit";
-  const result = await run([working(NOTE), working(full), closing("Done, saved.")]);
-  assert.equal(result.answerText, undefined, "neither is shorter than the closing line and one line");
-  const longer = await run([working(NOTE), working(full), closing("I have saved that preference for next time, too.")]);
-  assert.equal(longer.answerText, `${full}\nI have saved that preference for next time, too.`);
+  const full = "Status of the run:\n- two workloads running\n- no personal limit";
+  assert.equal((await run([working(NOTE), working(full), closing("好了。")])).answerText, undefined);
+  const longer = await run([working(NOTE), working(full), closing(ANSWER)]);
+  assert.equal(longer.answerText, `${full}\n${ANSWER}`);
 });
 
 test("a line longer than the closing text, or than the note limit, is kept", async () => {
-  assert.equal((await run([working(ANSWER), closing("Done.")])).answerText, undefined);
-  const long = "a".repeat(WORKING_NOTE_MAX_CHARS + 1);
-  assert.equal((await run([working(long), closing("b".repeat(WORKING_NOTE_MAX_CHARS + 50))])).answerText, undefined);
+  assert.equal((await run([working("The build is green on every platform."), closing("已经记下了。")])).answerText, undefined);
+  const long = "word ".repeat(WORKING_NOTE_MAX_CHARS / 5) + "end";
+  assert.equal((await run([working(long), closing(ANSWER.repeat(6))])).answerText, undefined);
+});
+
+test("an answer given before a call that saves it is kept", async () => {
+  const saved = "已经把结果保存到报告里了，下次可以直接在报告里查看，需要修改的话告诉我。";
+  for (const answer of ["42", "`train-a`", "DeepSeek-V4", "结果是 42，比上周多 3 个。"]) {
+    assert.equal((await run([working(answer), closing(saved)])).answerText, undefined, answer);
+  }
+  // In the language of the closing text a line may be the answer, so it stays even when it reads like a note.
+  const said = "I saved the result to the report, so you can look it up there whenever you need it.";
+  assert.equal((await run([working("The answer is 42."), closing(said)])).answerText, undefined);
+  assert.equal((await run([working("Let me check the runs."), closing(`${said} (报告)`)])).answerText, undefined);
 });
 
 test("nothing is left out when the closing turn wrote nothing", async () => {
@@ -75,7 +86,7 @@ test("nothing is left out when the closing turn wrote nothing", async () => {
 });
 
 test("nothing is left out when the turn that ended the run also called a tool", async () => {
-  const result = await run([working("Checking."), { content: [text(ANSWER), call()], stopReason: "end_turn" }]);
+  const result = await run([working(NOTE), { content: [text(ANSWER), call()], stopReason: "end_turn" }]);
   assert.equal(result.answerText, undefined);
 });
 
@@ -101,6 +112,6 @@ test("a checkpoint that does not say which parts were notes leaves them all in",
   assert.equal(result.finalText, `${NOTE}\n${ANSWER}`);
   assert.equal(result.answerText, undefined);
   // Notes written after the resume are still recognised; the older part stays.
-  const later = await run([working("Checking again."), closing(ANSWER)], { resumeFrom });
+  const later = await run([working("Checking the runs again."), closing(ANSWER)], { resumeFrom });
   assert.equal(later.answerText, `${NOTE}\n${ANSWER}`);
 });

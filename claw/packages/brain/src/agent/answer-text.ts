@@ -3,15 +3,18 @@
 
 /**
  * A run's `finalText` is everything the model wrote, including the line it often writes to itself before calling a tool ("Need the
- * policy first."). A reader handed that as the answer sees the working note ahead of it. `answerText` is the text without those notes.
+ * policy first."). To someone who asked in Chinese, that English line ahead of the answer is noise. `answerText` is the text without
+ * those lines.
+ *
+ * The rule errs towards keeping: a note left in is a blemish, an answer dropped is lost. A one-line text before a tool call can also be
+ * the answer itself ("42", then a call that saves it, then "saved"), and in one language nothing tells the two apart. So a line is
+ * taken for a note only when it is in another language than the answer that follows it.
  */
 
-/**
- * The longest text taken for a working note, in characters. A note is one short sentence on what comes next; this leaves a long one
- * ample room, while a paragraph of real content is longer and stays. The rule errs towards keeping: a note left in is a blemish, an
- * answer dropped is lost.
- */
+/** The longest text taken for a working note, in characters: a note is one short sentence, and a paragraph of real content is longer. */
 export const WORKING_NOTE_MAX_CHARS = 300;
+/** The fewest words of a working note. A name, a number or a path is no sentence, and it may be the answer. */
+const WORKING_NOTE_MIN_WORDS = 3;
 
 /**
  * The longest `answerText` carried. It goes on the completion beside `final_text`, and a completion too large to publish would cost
@@ -19,21 +22,29 @@ export const WORKING_NOTE_MAX_CHARS = 300;
  */
 export const ANSWER_TEXT_MAX_CHARS = 64 * 1024;
 
+const EAST_ASIAN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+const LATIN_WORD = /[A-Za-z][A-Za-z'’]+/g;
+const count = (text: string, what: RegExp): number => text.match(what)?.length ?? 0;
+
 /**
  * `textParts` without the working notes, or undefined when nothing is left out (or the result is too long to carry).
  *
- * A part is a note only when all of these hold: its model turn also called a tool (`toolTurnParts`, by index), it is one line, it is
- * at most WORKING_NOTE_MAX_CHARS long, and it is shorter than `closing`, what the turn that ended the run wrote. With no closing
- * text there is nothing to compare with and nothing is left out: the earlier text may be the answer itself.
+ * A part is a note only when all of these hold: its model turn also called a tool (`toolTurnParts`, by index); it is one line of at
+ * least WORKING_NOTE_MIN_WORDS words and at most WORKING_NOTE_MAX_CHARS characters, none of them Chinese, Japanese or Korean; and
+ * `closing`, what the turn that ended the run wrote, is longer and mostly in one of those languages. With no closing text there is
+ * nothing to compare with and nothing is left out: the earlier text may be the answer itself.
  */
 export function answerWithoutNotes(
   textParts: readonly string[], toolTurnParts: ReadonlySet<number>, closing: string,
 ): string | undefined {
-  if (!closing) return undefined;
+  // Names, commands and units stay Latin in such an answer, so it is compared by characters against words.
+  const written = count(closing, EAST_ASIAN);
+  if (written === 0 || written < count(closing, LATIN_WORD)) return undefined;
   const kept = textParts.filter((part, i) => {
     const note = part.trim();
     return !(toolTurnParts.has(i) && !/[\r\n]/.test(note)
-      && note.length <= WORKING_NOTE_MAX_CHARS && note.length < closing.length);
+      && note.length <= WORKING_NOTE_MAX_CHARS && note.length < closing.length
+      && count(note, EAST_ASIAN) === 0 && count(note, LATIN_WORD) >= WORKING_NOTE_MIN_WORDS);
   });
   if (kept.length === textParts.length) return undefined;
   const answer = kept.join("\n").trim();
