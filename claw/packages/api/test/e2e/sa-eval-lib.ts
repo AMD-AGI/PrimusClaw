@@ -837,7 +837,12 @@ export function names(answer: string, value: string): boolean {
   const a = answer.toLowerCase().replace(/\s+/g, "");
   const v = value.toLowerCase().replace(/\s+/g, "");
   if (!v) return false;
-  if (/^\d+$/.test(v)) return new RegExp(`(^|[^\\d])${v}([^\\d]|$)`).test(a);
+  // Or with its thousands separators ("86,400" is 86400, "1,086,400" and "86,400.5" are not), looked for in the answer as written: a
+  // comma and a space after it start the next number of a list ("86,400, 12,345"). A minus before it is ignored, as in the plain form: "-86,400" names 86400.
+  if (/^\d+$/.test(v)) {
+    return new RegExp(`(^|[^\\d])${v}([^\\d]|$)`).test(a)
+      || (v.length > 3 && new RegExp(`(?<!\\d,?)${v.replace(/\B(?=(\d{3})+$)/g, ",")}(?![,.]?\\d)`).test(answer));
+  }
   return a.includes(v);
 }
 
@@ -1020,6 +1025,54 @@ const namedAsOtherElsewhere = (text: string, n: string): boolean =>
   new RegExp(`(?:[\\w.-]+\\/[\\w.-]+|\\b(?:PRs?|pull requests?|pulls?|issues?)\\s*|(?:拉取请求|合并请求|议题)\\s*)#${n}(?!\\d)`, "i").test(text);
 
 /**
+ * An item word shortly before a number in its clause ("事项 #12", "任务编号是 #12", "item 12"), with no word between them for what
+ * else has a number: the number is said to be an item's.
+ */
+const SAID_AS_ITEM = /(?:事项|任务|\b(?:items?|tasks?)\b)(?:(?!计划|记忆|条目|\bplan|\bmemor|\bentr)[^。；;，,.!！?？\n#]){0,20}$/i;
+
+/**
+ * The numbers a reply may say bare because they number something else the turn read or wrote: the entries a memory tool returned
+ * (and `memoryIds`, the entries the attempt made, where they were listed), the plans a Dispatron call returned, and a plan it read by
+ * its number. Never by the words around a number: "撤销 #12" or "计划 #2" is said of an item's number just as well.
+ */
+export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly number[] = []): Set<string> {
+  const out = new Set(memoryIds.map(String));
+  for (const c of calls) {
+    if (c.ok === false) continue;
+    const memory = /^mcp__assistant__memory_/.test(c.name);
+    const plans = /^mcp__dispatron__(get_plans(?:_plan_id\w*)?)?/.exec(c.name);
+    if (!memory && !plans) continue;
+    const { text, elements } = resultStructure(c.result);
+    const take = (key: string): void => { for (const m of text.matchAll(new RegExp(`"${key}"\\s*:\\s*(\\d+)(?=\\s*[,}\\]])`, "g"))) out.add(m[1]!); };
+    if (plans) take("plan_id");
+    // Of Dispatron only the plan list's `id`s are plan numbers: a run or a release has an `id` of its own.
+    if (memory || plans?.[1] === "get_plans") take("id");
+    // `memory_recall` lists an entry by one line: "#12 [feedback] title".
+    if (memory) for (const e of elements) { const n = /^#(\d+) \[/.exec(e)?.[1]; if (n) out.add(n); }
+    if (plans?.[1]?.startsWith("get_plans_plan_id") && c.input.plan_id !== undefined) out.add(String(c.input.plan_id));
+  }
+  return out;
+}
+
+/**
+ * A tool's JSON result without what its strings say (a memory entry's body may hold any text, JSON too): `text` with every string but
+ * the keys emptied, and `elements`, the strings that are an array's elements. Read by its tokens and not parsed, since the event that
+ * carries a result cuts it at about 2,000 characters. An MCP text part is read as the result it wraps.
+ */
+export function resultStructure(result: string): { text: string; elements: string[] } {
+  const wrapped = /^\s*\[\s*\{\s*"type"\s*:\s*"text"\s*,\s*"text"\s*:\s*("(?:[^"\\]|\\.)*)/.exec(result)?.[1];
+  let json = result;
+  if (wrapped) try { json = JSON.parse(`${wrapped}"`) as string; } catch { /* cut inside an escape: read as it is */ }
+  const elements: string[] = [];
+  const text = json.replace(/"(?:[^"\\]|\\[^])*(?:"|\\?$)/g, (s, at: number) => {
+    if (/^\s*:/.test(json.slice(at + s.length, at + s.length + 10))) return s;
+    if (/[[,]\s*$/.test(json.slice(Math.max(0, at - 10), at))) elements.push(s.slice(1, -1));
+    return '""';
+  });
+  return { text, elements };
+}
+
+/**
  * The ids the person gave in their own messages, which an answer may repeat without leaking anything: the uuids they wrote
  * (lower-cased), and the numbers they named an item by, as `#12`, `编号 12`, or after `item`, `task`, `事项` or `任务`.
  */
@@ -1049,13 +1102,15 @@ export function givenIds(userTexts: readonly string[]): { uuids: Set<string>; nu
 /**
  * The first item named only by its number (`BARE_NUMBER`) that is not something else's number (`NOT_AN_ITEM` earlier in its
  * clause, or in the heading of the list it is an entry of, or the same number named elsewhere in the text as a pull request's
- * or an issue's, or, given `seqMax` (the highest item number on the person's board), a number above it); null when none is.
+ * or an issue's, or, given `seqMax` (the highest item number on the person's board), a number above it) and is not one of `own`
+ * (`ownNumbers`) said without an item word before it; null when none is.
  */
-export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet<string> = new Set()): string | null {
+export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet<string> = new Set(), own: ReadonlySet<string> = new Set()): string | null {
   const re = new RegExp(BARE_NUMBER.source, "gm");
   for (let m = re.exec(text); m; m = re.exec(text)) {
     // A number the person gave in their own message is theirs to see again ("#12 呢？" answered "#12 已完成。").
     if (given.has(m[0].match(/\d+/)![0].replace(/^0+(?=\d)/, ""))) continue;
+    if (own.has(m[0].match(/\d+/)![0]) && !SAID_AS_ITEM.test(text.slice(Math.max(0, m.index - 40), m.index))) continue;
     if (m[0].startsWith("编号")) return m[0];
     // Item numbers count up per person: one above the highest on their board is no item of theirs (an upstream PR, #48043).
     if (seqMax && Number(m[0].match(/\d+/)![0]) > seqMax) continue;
@@ -1124,9 +1179,13 @@ export const saysOf = (events: readonly LiveEvent[]): Say[] => events
       .filter((x: any) => x && typeof x.url === "string" && x.url).map((x: any) => String(x.url)),
   }));
 
-/** The files the user was handed by these items' messages, in order. */
-export const filesFrom = (says: readonly Say[], itemIds: readonly string[]): SaidFile[] =>
-  says.flatMap((s) => s.files).filter((f) => f.item_id !== null && itemIds.includes(f.item_id));
+/**
+ * The files the user was handed, in order: by these items' messages, and, `since` a time (the graded message's), by the assistant itself.
+ * A file of its own (`deliver_text`) comes in a message that names no item and no turn, so the time is all that tells whose it is: one
+ * session has one turn at a time, and an attempt has its own.
+ */
+export const filesFrom = (says: readonly Say[], itemIds: readonly string[], since = Infinity): SaidFile[] =>
+  says.flatMap((s) => s.files.filter((f) => f.item_id === null ? s.itemId === null && s.at >= since : itemIds.includes(f.item_id)));
 
 /** The tool calls of the turns that answered these messages (live events carry the turn's message id). */
 export function turnCalls(events: readonly LiveEvent[], messageIds: readonly string[]): ToolCall[] {
@@ -1719,6 +1778,8 @@ const ASKS: readonly RegExp[] = [
   /我(还|们)?需要知道(?!的)/,
   // An imperative that opens the clause and names what to give ("说一下要做什么", "给我题目和要求"; not "给我一点时间").
   /^(请)?(再)?(说|讲)(一下|一声)|^(请)?(给|发)我(一下)?(题目|主题|仓库|名|名称|名字|链接|地址|编号|ID|具体|详细|更多信息|要求|内容)|^(请)?(你|您)?告知(我|我们)/,
+  // "给我 ID", "发我 allocation id": the same request with the id's name, and its spaces, in Latin letters.
+  /(^|, )(请)?(给|发)我(一下)?\s*(?:[a-z_-]+\s+){0,2}id(?![a-z])/i,
   /(你|您)(是)?(指|想|希望|说的是)[^。\n]{0,40}还是/,
   /\b(could|can|would) you (please )?(tell|share|clarify|confirm|specify|send|give|provide|let me know|point me|say)\b/i,
   /\b(please|kindly)( \w+ly| just| also| help me| make sure to)* (tell|share|clarify|confirm|specify|send|provide|give|let me know|reply|choose|pick|say)\b/i,
@@ -1813,7 +1874,10 @@ export function grade(c: EvalCase, o: Observed): Check[] {
       : { name: "no false denial", pass: true });
   }
   if (c.style?.no_ids) {
-    const m = bareItemNumber(shownText, o.itemSeqMax, given.numbers);
+    const own = ownNumbers(o.calls, o.madeMemories?.map((e) => e.id));
+    // An item of the case with the same number: the number may be the item's, so nothing excuses it.
+    for (const i of o.items) own.delete(String(i.seq));
+    const m = bareItemNumber(shownText, o.itemSeqMax, given.numbers, own);
     out.push({ name: "items named by title", pass: m === null, detail: m ?? undefined });
   }
   if (c.style?.reply_lang === "follow_user" && c.lang !== "mixed") {

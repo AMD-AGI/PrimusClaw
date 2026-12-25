@@ -636,6 +636,14 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Assistant: the router's answers follow more of what the user asked. Advice or an explanation is at most five
+  short points or one paragraph; only a list, table, document or result asked for in full, or the list of the user's own pull requests, is longer than the brief length, and an answer whose form the user fixed (only the number, yes or no) is that alone, unless none in that form would be true.
+  A scheduled task asked at a shorter interval than the minimum is proposed at the minimum and says so. A resolve or release
+  of an allocation is asked about first. A release test reads its releases, a plan's settings are read from the plan, and
+  tracked upstream pull requests from the board of results. On the agent board, "who mentioned me" searches every repository
+  and an unknown name is looked for before it is said not found. "My pull requests" are the user's own, and `/github unbind`
+  is named for disconnecting GitHub. A Chinese reply with no common English word in it to a message written in English is now
+  refused, so it is written again, unless the message has a Chinese character or kana in it or names a language or script written in them (Chinese, hanzi, Japanese, kanji and so on).
 - Connector: in a Claude Code session in bypass mode, a subagent's request that would need a person (a safety check, for one
   an `rm` whose target cannot be worked out) is refused by the approval hook at once, with a message that tells the agent to
   leave the step that needs a person undone and say so; it may send again the other parts of the call, a script file it was

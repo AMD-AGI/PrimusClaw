@@ -23,7 +23,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import pino from "pino";
 import { z } from "zod";
-import { CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_TOKEN_KEY, CLAW_ASSISTANT_TOOLS, CLAW_USER_SKILLS_ENABLED } from "../config.js";
+import { CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_TOKEN_KEY, CLAW_ASSISTANT_TOOLS, CLAW_USER_SKILLS_ENABLED, TRIGGER_MIN_INTERVAL_MINUTES } from "../config.js";
 import { db, inTransaction } from "../infra/db.js";
 import { ASSISTANT_MCP_PATH } from "./role-profile.js";
 import { PASS_REASONS, SAY_MAX_CHARS, WORK_CREATE_REPO_PARAM } from "./prompts.js";
@@ -293,7 +293,9 @@ function registerScheduleTools(mcp: McpServer, claims: AssistantTokenClaims, ans
   mcp.tool(
     "trigger_create",
     "Propose a task that runs later on its own, as the user: a recurring job, or one bounded with until or max_runs. Nothing is created by "
-    + "the call: the user is shown a card with all of it and it is created only when they press it. Each run gets prompt and nothing of this conversation.",
+    + "the call: the user is shown a card with all of it and it is created only when they press it. Each run gets prompt and nothing of this conversation. "
+    + `It runs at most every ${TRIGGER_MIN_INTERVAL_MINUTES} minutes: when the user asks for a shorter interval, propose ${TRIGGER_MIN_INTERVAL_MINUTES} minutes and say first that this is the shortest. `
+    + "What a run can find out itself (which board, repository or item) goes into prompt; do not ask the user for it first.",
     {
       name: z.string().describe("A short name the user recognises, at most 120 characters."),
       prompt: z.string().optional().describe("The complete, self-contained instruction each run receives. Not needed with action brief."),

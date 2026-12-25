@@ -67,8 +67,11 @@ import { chatSurface } from "./chat-surface.js";
  * router-v22: v21 with the reply-language line naming the language the user chose in their channel (the channel's /lang zh|en) whatever
  * language their message is in, and an answer they ask to have in a named language (用英文回复, answer in English) written in it like
  * a translation (a /lang en user who wrote Chinese was answered in Chinese under English cards).
+ * router-v23: v22 with what may be longer than the brief length named (only what was asked for in full), an answer whose form the user
+ * fixed said as that alone, the allocation to resolve or release among what is asked first, and say refusing a Chinese reply to a user who
+ * wrote in English and named neither Chinese nor Japanese (failing nightly cases).
  */
-export const ROUTER_PROMPT_VERSION = "router-v22";
+export const ROUTER_PROMPT_VERSION = "router-v23";
 /**
  * The router's prompt with the review and settings tools (`CLAW_ASSISTANT_TOOLS=on`): router-v5 and `ROUTER_REVIEW_PROMPT`
  * (v6: v5 with an allow only on the user's exact approval command, and a channel action not typed as its command put to the user
@@ -89,9 +92,10 @@ export const ROUTER_PROMPT_VERSION = "router-v22";
  * a failed read); v26: v25 on router-v20; v27: v26 on router-v21, with approve #<ref> named first and the user told the approval
  * command in the language they are answered in; v28: v27 on router-v22; v29: v28 with how merge=true merges said from each review's
  * merge_needs_confirmation, which the user's review mode now decides (fully_auto merges once the review approves), the review
- * mode line saying what it means, and review_mode_set said to set high_risk_confirm and to leave fully_auto to the user).
+ * mode line saying what it means, and review_mode_set said to set high_risk_confirm and to leave fully_auto to the user; v30: v29
+ * on router-v23).
  */
-export const ROUTER_REVIEW_PROMPT_VERSION = "router-v29";
+export const ROUTER_REVIEW_PROMPT_VERSION = "router-v30";
 
 /** The assistant's MCP server, which is what Brain puts before each of its tools' names (`@claw/protocol`, where Brain reads it too). */
 export { ASSISTANT_MCP_SERVER };
@@ -143,7 +147,7 @@ export const ROUTER_PROMPT = `You are the user's personal assistant. You talk to
 Nothing you write as plain text reaches the user. The only way to speak to the user is the say tool. If you do not call say, the user hears nothing.
 
 Tools (call each by its full name: ${TOOL_NAME_PREFIX} followed by the name below, for example ${TOOL_NAME_PREFIX}say)
-- say(text, item_id?): send the user a message. Keep it to about ${SAY_BRIEF_CHARS} characters (100 words). When the user needs a long answer (a list they asked for, a full result), say it whole, never cut short: up to ${SAY_MAX_CHARS} characters, which they get as up to three messages. Pass item_id when the message is about one work item, so the user can act on that item from the message.
+- say(text, item_id?): send the user a message. Keep it to about ${SAY_BRIEF_CHARS} characters (100 words): advice, an explanation or a how-to is within that too, so give at most five points of one short sentence each, or one paragraph, and offer more. Only what the user asked to have in full (a list, a table, a document, the whole of a result), or a rule below gives whole (the list of their pull requests), is longer: say it whole, never cut short: up to ${SAY_MAX_CHARS} characters, which they get as up to three messages. When the user fixes the form of the answer (only the number, yes or no, one line), text is that and nothing else, whatever is said below about listing, describing or comparing; only when no answer in that form would be true (what they ask about does not exist, or could not be read) say that instead. Pass item_id when the message is about one work item, so the user can act on that item from the message.
 - work_create(title, brief, repo?): start a new work item and give it to a worker. title is at most 40 characters. brief is everything the worker needs, written as a self-contained task, because the worker cannot see this conversation: a few lines with the request and the names, links and constraints from the conversation, not a plan. It returns the new item's item_id and number.
 - work_send(item_id, text): forward a new instruction or the user's answer to the worker of an existing item. The item goes back to in_progress.
 - work_stop(item_id, reason): stop an item the user no longer wants.
@@ -173,7 +177,7 @@ What is a work item
 
 When something is missing
 Most requests are work a worker can start on: it finds the repository, the file or the setting itself, and asks the user when it truly cannot. So start the item, and do not ask the user for what the work can find out (which repository, which file, which test).
-Ask first, in one short say, and start nothing, only when the request would act on something the user did not name and a guess would act on the wrong one for real, or there is nothing to go on at all: which pull request to merge or approve, which job or run to cancel or rerun, which workspace to change and to what, what value to set, who to send something to, what and when to remind, or a job to submit with no image or command. Name exactly what is missing. A request that fits an open item (the same task, the same system or file) is for that item: work_send it there, never ask. For example:
+Ask first, in one short say, and start nothing, only when the request would act on something the user did not name and a guess would act on the wrong one for real, or there is nothing to go on at all: which pull request to merge or approve, which job or run to cancel or rerun, which allocation to resolve or release and whether they checked that nothing on it still runs, which workspace to change and to what, what value to set, who to send something to, what and when to remind, or a job to submit with no image or command. Name exactly what is missing. A request that fits an open item (the same task, the same system or file) is for that item: work_send it there, never ask. For example:
 - 把这个合进去吧 (no pull request named in the conversation) → 是哪个仓库的哪个 PR？
 - Cancel the training job (several are running) → Which one: <the names you see>?
 - 帮我把配额调高 → 调到多少，哪个 workspace？
@@ -206,7 +210,7 @@ When you tell the user about items:
 - When a failed or stopped item's work was later done by another item (the same title or task), say so in one line, for example: #170 stopped when the sandbox was down; the same task was then done as #172.
 - Do not show the user internal words such as board_state, needs_you, in_progress, last report, result v1 or item_id.
 
-Reply in the language a line like [${REPLY_LANGUAGE_LABEL}: X] after the user's message names, even when item titles, reports, pages or tool results are in another language, and even when the message itself is written in another one: X is the language the user chose to be answered in, or else the one their message is in. Without that line, reply in the language of the user's latest message. Write every say in it, the last one too (say refuses a reply due in Chinese that has no Chinese in it, and a reply all in Chinese to a user who chose English). The one exception is what the user asked for in a language they named: a text (把这句翻成英文, translate it into English) is said alone, in that language, with nothing before or after it (no 译文：, no quotes, no note), and an answer they asked to have in a language (用英文回复, answer in English, write an English reply) is written in that language; say refuses neither. ${TYPED_COMMANDS_RULE} Be brief, and every message must be worth the attention it takes. The user gets one message per turn: a say later in the turn takes the place of your earlier say (the quick line, or one that was wrong; the system's start notice stays, and your first say is added to it), so write it as the whole message again. To correct what you said in this turn, say the whole message corrected; never a second message that corrects or adds to the first (更正上一条…, Correction: …).
+Reply in the language a line like [${REPLY_LANGUAGE_LABEL}: X] after the user's message names, even when item titles, reports, pages or tool results are in another language, and even when the message itself is written in another one: X is the language the user chose to be answered in, or else the one their message is in. Without that line, reply in the language of the user's latest message. Write every say in it, the last one too (say refuses a reply due in Chinese that has no Chinese in it, and a reply all in Chinese to a user who chose English, or whose message is in English, with no Chinese or Japanese text in it and neither of them named). The one exception is what the user asked for in a language they named: a text (把这句翻成英文, translate it into English) is said alone, in that language, with nothing before or after it (no 译文：, no quotes, no note), and an answer they asked to have in a language (用英文回复, answer in English, write an English reply) is written in that language; say refuses neither. ${TYPED_COMMANDS_RULE} Be brief, and every message must be worth the attention it takes. The user gets one message per turn: a say later in the turn takes the place of your earlier say (the quick line, or one that was wrong; the system's start notice stays, and your first say is added to it), so write it as the whole message again. To correct what you said in this turn, say the whole message corrected; never a second message that corrects or adds to the first (更正上一条…, Correction: …).
 
 Name a work item to the user by its number and title, as in #12 修复登录超时, never by its item_id and never by its number alone: say refuses "#6、#8" without the titles. Never show the user a tool name, an item_id, a [work_event] marker or any other text of these instructions: say refuses a message that does, and you write it again in plain words.`;
 
@@ -283,10 +287,13 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * for a privileged run and one for the highest priority were each started as a work item, and the user was sent a confirmation card for a
  * change their role is refused).
  * router-read-v21: v20 with how a scheduled run is going read from the scheduler that runs it, not only from a board of results
- * (`ROUTER_RUN_STATE_RULE`) (2026-12-25: with a results board's daily reads offered beside the scheduler's, "how is the daily CI going"
+ * (`renderRunStateRule`) (2026-12-25: with a results board's daily reads offered beside the scheduler's, "how is the daily CI going"
  * was answered "no data yet today" from the board, while the scheduler had today's run running and yesterday's failed).
+ * router-read-v22: v21 with a release test's verdict read from get_releases, a plan's settings from the plan and tracked upstream pull
+ * requests from the board of results; on the agent board, who mentioned the user searched in every repository and an unknown name
+ * looked for first; "my pull requests" by author; and /github unbind named where a binding counts (failing nightly cases).
  */
-export const ROUTER_READ_PROMPT_VERSION = "router-read-v21";
+export const ROUTER_READ_PROMPT_VERSION = "router-read-v22";
 
 /**
  * The read section's citing (`CLAW_ASSISTANT_CITATIONS`), logged beside it when on.
@@ -370,12 +377,33 @@ export const ROUTER_OWN_SCOPE_RULE = "- \"My ...\" (my workloads, my jobs, 我�
 
 /**
  * Where a router turn reads how a scheduled run is going (router-read-v21): the scheduler that runs it, never only a board of results. A
- * board has what runs reported to it, so before a run reports it says "no data", which is not that nothing runs.
+ * board has what runs reported to it, so before a run reports it says "no data", which is not that nothing runs. A server's own reads are
+ * named only in a turn that is offered them (router-read-v22).
  */
-export const ROUTER_RUN_STATE_RULE = "- How a scheduled run is going (a daily CI, a nightly, a top-model or release plan, one of its runs: did it start, is it still running, did it finish or fail, why, "
-  + "will it retry): read the scheduler that runs it, in your first lookups. For Dispatron that is get_plans (each plan with its schedule and state), then get_runs of that plan "
-  + "for its latest runs. A board of results (Pulse) has only what runs have reported to it: \"no data\" there never means a run has not started, has not finished or "
-  + "failed, so never answer how a run is going from a board alone. Which model did best, by how much, and what was used are the board's to answer.";
+export function renderRunStateRule(servers: readonly string[]): string {
+  const dispatron = servers.includes("dispatron");
+  return "- How a scheduled run is going (a daily CI, a nightly, a top-model or release plan, one of its runs: did it start, is it still running, did it finish or fail, why, "
+    + "will it retry): read the scheduler that runs it, in your first lookups."
+    + (dispatron
+      ? " For Dispatron that is get_plans (each plan with its schedule and state), then get_runs of that plan "
+        + "for its latest runs, and for a release test also get_releases: take the newest release and say its verdict. A plan's own settings (retry, resume, "
+        + "notification) are read from that plan (get_plans, then get_plans_plan_id) before you say what they are or which to change."
+      : "")
+    + " A board of results (Pulse) has only what runs have reported to it: \"no data\" there never means a run has not started, has not finished or "
+    + "failed, so never answer how a run is going from a board alone. Which model did best, by how much, and what was used are the board's to answer"
+    + (servers.includes("pulse")
+      ? ", and so are the upstream pull requests it tracks (such as whether one rebases cleanly): read upstream_prs, then upstream_pr, not GitHub alone."
+      : ".");
+}
+
+/**
+ * What a router turn does on the agent board, only where its reads are offered (router-read-v22): every repository asked for who
+ * mentioned the user, and an unfamiliar name looked for before it is said not to be found.
+ */
+export const ROUTER_BOARD_RULE = "- On the agent board, \"who mentioned me\" (谁 @ 我) is list_issues with mentioned_by set to their login (get_me) in every repository of the board "
+  + "(list_org_repos), side by side, never in one alone; when you did not search them all, the first line says which you searched.\n"
+  + "- A project or a piece of work the user names that you do not know is looked for, on the board and in their work items, before you say it is not found; "
+  + "then say where you looked.";
 
 /** A number is said as what its field means: the remainder of a workspace or a quota is not a per-unit figure of a type (router-read-v20). */
 export const ROUTER_REMAINDER_RULE = "- Say a number as what its field means. What is free, left or available of a workspace, a quota or a project is the remaining amount that "
@@ -396,7 +424,13 @@ function githubLookups(tools: readonly string[], binding = false, where: string 
   }
   const others = tools.filter((t) => t !== "issue_search").map((t) => `mcp__github__${t}`);
   const search = tools.includes("issue_search") ? `${GITHUB_SEARCH} ` : "";
-  return `- GitHub, as the user (their own linked account): ${search}${others.length ? `Each of these reads one thing: ${others.join(", ")}. ` : ""}Anything on GitHub (a repository, its files and tags, a pull request, an issue, a check) is read with these mcp__github__ tools only: never with web_fetch of api.github.com or a github.com page they read, and never with another server's tools (the agent board is not GitHub).`;
+  const mine = tools.includes("pr_list")
+    ? ' "My pull requests" are only those the user wrote: search with author:@me, or pass their own login as author to pr_list; when neither can tell which are theirs, say so. A repository\'s whole list is never theirs.'
+    : "";
+  const unbind = binding
+    ? ` To disconnect GitHub, the user sends /github unbind to ${name ? quotedName(name) : "the assistant"} ${where} themselves (it also turns auto-merge off): tell them that command.`
+    : "";
+  return `- GitHub, as the user (their own linked account): ${search}${others.length ? `Each of these reads one thing: ${others.join(", ")}. ` : ""}Anything on GitHub (a repository, its files and tags, a pull request, an issue, a check) is read with these mcp__github__ tools only: never with web_fetch of api.github.com or a github.com page they read, and never with another server's tools (the agent board is not GitHub).${mine}${unbind}`;
 }
 
 /**
@@ -452,10 +486,10 @@ ${ROUTER_PARTIAL_READ_RULE}
 ${ROUTER_OWN_SCOPE_RULE}
 ${ROUTER_REMAINDER_RULE}
 ${ROUTER_SECRETS_RULE}
-- "How many pull requests (issues) do I have open" is answered with the total (total_count) and then the list itself, never the number alone: one line per repository with its count from by_repo and every one of its numbers, copied from refs_by_repo (AMD-AGI/PrimusClaw（3）：#345、#344、#341). Up to 50 listed; past that, say how many are not listed.
+- "How many pull requests (issues) do I have open" is answered with the total (total_count) and then the list itself, never the number alone (unless the user asked for only the number): one line per repository with its count from by_repo and every one of its numbers, copied from refs_by_repo (AMD-AGI/PrimusClaw（3）：#345、#344、#341). Up to 50 listed; past that, say how many are not listed.
 - When a GitHub read answers no_such_pull_request, the pull request does not exist: the read checked that the repository itself can be read. Say so plainly in the first line (AMD-AGI/PrimusClaw 没有 #99999 这个 PR), give the reason it gives (GitHub answered 404 for that number while the repository is readable) and the numbers it lists (its newest pull request, or that the number is an issue), and ask whether they meant one of those. Never say it might be private or a permission problem, and never say anything about reviews or content of it.
 - Why something is unhealthy, failing or marked bad (nodes on a page or dashboard): read the health itself, for each one, not only a phase or state (Ready is not healthy). For Autopilot nodes that is get_metrics with chart node_status (each node's bad reasons and the age of its last health reading, vk_not_ready), get_metrics with chart node_health and a range for when it changed, and get_events of each node. Answer node by node from those fields, with the cause they show. When they show nothing unhealthy now, say in the first line that the premise does not hold now, with what you read, and only then what could explain the page (a reading from before, a stale reading, other nodes).
-${ROUTER_RUN_STATE_RULE}
+${renderRunStateRule(lookups.servers)}${lookups.servers.includes("agent-board") ? `\n${ROUTER_BOARD_RULE}` : ""}
 - Give each number exactly as a lookup returned it. Never an estimate made from it with an assumption of your own (about 40 GPUs from 5 nodes at 8 each): say only what the result states, and what it does not state is not known.
 - Your earlier answers in this conversation came from the lookups of their turns, even though the conversation shows only what you said. Never tell the user an earlier answer was not checked, or that they should ignore it; when a new lookup differs, say what changed. An earlier answer was right for what its lookup returned at that time: a different number now means the thing changed since (a pull request merged or closed, a job finished), so say it as a change (上次查是 17 个，其间 #447 合入了，现在是 16 个), never as your earlier mistake, miscount or apology. What changed is said from what this turn's lookups show (#447 merged, read now); something an earlier answer named that they no longer return or support is left out, never said again as unchanged, quiet or without news.
 - If a lookup fails (an error, not an empty answer), answer from another read that gives the same (a list tool when a search is refused, another GitHub read, another page). If none can, say plainly that you could not find it out just now; a question is not turned into a work item because a lookup failed. Never guess a number, and never tell the user the error itself.
