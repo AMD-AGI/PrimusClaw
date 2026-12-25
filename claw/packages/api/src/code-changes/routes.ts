@@ -38,7 +38,7 @@ import { s3ArtifactStore, type ArtifactStore } from "../task-artifacts/store.js"
 import { sessionWorkspacePrefix } from "../workspace/prefix.js";
 import { assessAttempt, attemptRunOf } from "./settle.js";
 import {
-  deleteUnstartedAttempt, getAttemptByRun, getChange, insertAttempt, listAttempts, setAttemptRun, settleAttempt,
+  adoptAttemptTasks, deleteUnstartedAttempt, getAttemptByRun, getChange, insertAttempt, listAttempts, setAttemptRun, settleAttempt,
   upsertChange,
   type AttemptRow, type CodeChangeRow, type CodeChangeRunOptions,
 } from "./store.js";
@@ -175,6 +175,7 @@ export async function settleFromRun(
 export async function settleCodeChangeTask(
   owner: string, taskId: string, call: RouteCaller, deps: Pick<CodeChangeDeps, "store"> = defaultDeps,
 ): Promise<boolean> {
+  await adoptAttemptTasks({ owner, runId: taskId });
   const row = await getAttemptByRun(owner, taskId);
   const change = row ? await getChange(owner, row.change_id) : null;
   if (!row || !change) return false;
@@ -224,6 +225,7 @@ async function deleteSession(sessionId: string, changeId: string, call: RouteCal
 
 /** The attempts, each settled if its run has ended; with `reclaim`, abandoned starts taken back first. */
 async function settledAttempts(change: CodeChangeRow, call: RouteCaller, deps: CodeChangeDeps, reclaim = false): Promise<AttemptRow[]> {
+  await adoptAttemptTasks({ owner: change.owner_user_id, changeId: change.change_id });
   const rows = await listAttempts(change.owner_user_id, change.change_id);
   const out: AttemptRow[] = [];
   for (const row of rows) {

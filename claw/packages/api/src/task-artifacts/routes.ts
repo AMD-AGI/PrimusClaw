@@ -33,8 +33,9 @@ export interface TaskArtifactDeps {
   sendArtifact(reply: FastifyReply, key: string, contentType: string): Promise<boolean>;
   deleteObjects(keys: readonly string[]): Promise<void>;
   /**
-   * Settle the task if its run has ended and it is not settled yet; for each
-   * kind of task that keeps artifacts. The caller's credentials read the run.
+   * Settle the task if its run has ended and it is not settled yet, writing
+   * its row first if it has none; for each kind of task that keeps artifacts.
+   * The caller's credentials read the run.
    */
   settle(owner: string, taskId: string, call: TaskRouteCaller): Promise<void>;
   callerFor(app: FastifyInstance, req: FastifyRequest): TaskRouteCaller;
@@ -104,11 +105,15 @@ function view(row: TaskArtifactRow, now: Date) {
 export async function registerTaskArtifactRoutes(app: FastifyInstance, deps: TaskArtifactDeps = defaultTaskArtifactDeps): Promise<void> {
   const ownerOf = (req: FastifyRequest) => getUser(req)?.userId ?? "default";
 
-  /** The task's row under this caller, settled first if its run has ended; null when it is not found. */
+  /**
+   * The task's row under this caller, settled first if its run has ended; null
+   * when it is not found. A task with no row yet is given to `settle` too, which
+   * writes the row of a task it keeps artifacts for.
+   */
   const settledRow = async (req: FastifyRequest, taskId: string): Promise<TaskArtifactRow | null> => {
     const owner = ownerOf(req);
     const row = await getTaskArtifacts(owner, taskId);
-    if (!row || row.settled_at !== null) return row;
+    if (row && row.settled_at !== null) return row;
     await deps.settle(owner, taskId, deps.callerFor(app, req));
     return getTaskArtifacts(owner, taskId);
   };

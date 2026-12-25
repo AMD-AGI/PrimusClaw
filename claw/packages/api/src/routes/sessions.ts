@@ -44,7 +44,7 @@ import {
   validateTopology, type EnvironmentTopology,
 } from "@claw/protocol";
 import { teardownSession, TeardownRefused } from "../sessions/teardown.js";
-import { sessionHoldsArtifacts } from "../task-artifacts/rows.js";
+import { codeChangeSessionHoldsArtifacts } from "../code-changes/store.js";
 import { metrics } from "../infra/metrics.js";
 import { sessionWorkspacePrefix } from "../workspace/prefix.js";
 import { releaseSessionRefs } from "../workspace/store.js";
@@ -2760,7 +2760,7 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     }
 
     // Deleting the session deletes its prefix, which holds a task's artifacts until the caller has them.
-    if (session.config?.code_change && await sessionHoldsArtifacts(sessionId)) {
+    if (session.config?.code_change && await codeChangeSessionHoldsArtifacts(sessionId)) {
       return reply.status(409).send({ ok: false, error: "task_artifacts_held" });
     }
 

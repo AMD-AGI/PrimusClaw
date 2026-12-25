@@ -33,6 +33,8 @@
  *   R10 the task artifact routes: the manifest of every task's shape, not before the run ended, another user's not found
  *   M1 the first start moves every attempt with a run to claw_task_artifacts as stored, in the new manifest, and drops the columns
  *   M2 an attempt whose run was not recorded at the move holds nothing, and gets its row, and its hold, when its run is found
+ *   M3 an attempt a replica from before the move started has a run and no row: the expiry pass, a read of its
+ *      task or its change, and a delete of its session write the row, and it is settled, held, readable and releasable
  *   D1 the DDL, and the move, run twice
  */
 import test, { after, afterEach, before, beforeEach } from "node:test";
@@ -49,6 +51,7 @@ import { callerFor, registerCodeChangeRoutes, settleCodeChangeTask, type CodeCha
 import { assessAttempt, attemptRunOf } from "../src/code-changes/settle.js";
 import type { ArtifactStore } from "../src/task-artifacts/store.js";
 import { sessionHoldsArtifacts } from "../src/task-artifacts/rows.js";
+import { codeChangeSessionHoldsArtifacts } from "../src/code-changes/store.js";
 import { registerTaskArtifactRoutes, sweepExpiredHolds, type TaskArtifactDeps } from "../src/task-artifacts/routes.js";
 import { TASK_ARTIFACT_SCHEMA_SQL } from "../src/task-artifacts/schema.js";
 import { retentionPredicate } from "../src/sessions/retention.js";
@@ -789,6 +792,52 @@ test("M2 an attempt whose run was not recorded at the move holds nothing, and ge
   assert.equal(read.statusCode, 200, read.body);
   assert.equal(read.json().data.retention.state, "held");
   assert.equal(read.json().data.manifest.artifacts.length, 3);
+  await a.close();
+});
+
+test("M3 an attempt with a run and no row, as a replica from before the move leaves it, is settled, held, readable and releasable", async () => {
+  const a = await app();
+  const orphan = () => pg.query("DELETE FROM claw_task_artifacts");
+  const rows = async () => (await pg.query("SELECT task_id FROM claw_task_artifacts")).rows.length;
+  await create(a);
+  runs.set("run-s-1", running);
+
+  await orphan();
+  assert.equal(await sessionHoldsArtifacts("s-1"), false, "without its row the session is not held");
+  assert.equal(await codeChangeSessionHoldsArtifacts("s-1"), true, "a delete of the session writes the row first");
+  assert.equal((await a.inject({ method: "GET", url: "/v1/tasks/run-s-1/artifacts" })).json().error, "task_not_ended");
+
+  await orphan();
+  assert.equal((await a.inject({ method: "GET", url: "/v1/code-changes/change-1" })).statusCode, 200);
+  assert.equal(await rows(), 1, "a read of the change writes the row");
+
+  await orphan();
+  collected("s-1");
+  runs.set("run-s-1", ended());
+  const readRuns = async (ids: string[]) => ids.map((id) => ({ run_id: id, ...ended() }));
+  assert.equal(await settleUnreadAttempts(deps, undefined, readRuns), 1, "the expiry pass writes the row and settles it");
+  const read = await a.inject({ method: "GET", url: "/v1/tasks/run-s-1/artifacts" });
+  assert.equal(read.statusCode, 200, read.body);
+  assert.equal(read.json().data.retention.state, "held");
+  assert.equal((await a.inject({ method: "GET", url: "/v1/tasks/run-s-1/artifacts/patch.diff" })).body, PATCH);
+  const ok = await a.inject({ method: "POST", url: "/v1/tasks/run-s-1/artifacts/release", payload: { manifest_digest: read.json().data.manifest_digest } });
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.equal(ok.json().data.retention.state, "released");
+  assert.deepEqual(outKeys("s-1"), []);
+  await a.close();
+});
+
+test("M4 a read of the task alone writes the missing row and settles it", async () => {
+  const a = await app();
+  await create(a);
+  await pg.query("DELETE FROM claw_task_artifacts");
+  collected("s-1");
+  runs.set("run-s-1", ended());
+  const read = await a.inject({ method: "GET", url: "/v1/tasks/run-s-1/artifacts" });
+  assert.equal(read.statusCode, 200, read.body);
+  assert.equal(read.json().data.retention.state, "held");
+  caller = OTHER;
+  assert.equal((await a.inject({ method: "GET", url: "/v1/tasks/run-s-1/artifacts" })).json().error, "task_artifacts_not_found");
   await a.close();
 });
 

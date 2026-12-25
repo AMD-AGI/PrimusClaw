@@ -14,8 +14,10 @@
  * leader lock only keeps replicas from listing the same prefixes. Input files
  * are not touched: they go with the session.
  *
- * Each pass first settles the attempts whose run ended and that no caller has
- * read, so their hold starts, and runs out, without one.
+ * Each pass first writes the task row of an attempt a replica from before
+ * claw_task_artifacts started during a rolling release (`adoptAttemptTasks`),
+ * then settles the attempts whose run ended and that no caller has read, so
+ * their hold starts, and runs out, without one.
  */
 import pino from "pino";
 import { CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN } from "../config.js";
@@ -23,7 +25,7 @@ import { LEADER_LOCK_IDS, withLeaderLock, type LeaderLease } from "../infra/lead
 import { readRunViews } from "../runs/routes.js";
 import { defaultTaskArtifactStore, sweepExpiredHolds } from "../task-artifacts/routes.js";
 import { defaultDeps, settleFromRun, type CodeChangeDeps } from "./routes.js";
-import { getChange, listUnsettledAttempts } from "./store.js";
+import { adoptAttemptTasks, getChange, listUnsettledAttempts } from "./store.js";
 
 const logger = pino({ name: "code-change-expiry" });
 
@@ -43,6 +45,8 @@ export async function settleUnreadAttempts(
   lease?: LeaderLease,
   readRuns: RunReader = readRunViews,
 ): Promise<number> {
+  const adopted = await adoptAttemptTasks();
+  if (adopted > 0) logger.warn({ adopted }, "code_change_expiry.task_rows_adopted");
   const rows = await listUnsettledAttempts(CODE_CHANGE_EXPIRY_BATCH);
   if (rows.length === 0) return 0;
   const views = new Map((await readRuns(rows.map((r) => r.run_id!))).map((v) => [v.run_id, v]));

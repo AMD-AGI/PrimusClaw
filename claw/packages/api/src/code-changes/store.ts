@@ -10,6 +10,7 @@
 import type { CodeChangeSpec, CodeChangeVerdict, TaskArtifactManifest } from "@claw/protocol";
 import { TASK_ARTIFACT_HOLD_DAYS } from "../config.js";
 import { db } from "../infra/db.js";
+import { sessionHoldsArtifacts } from "../task-artifacts/rows.js";
 
 export interface CodeChangeRunOptions {
   workspaceId?: string;
@@ -145,6 +146,42 @@ export async function setAttemptRun(owner: string, changeId: string, attempt: nu
     [sessionId, runId],
   );
   return true;
+}
+
+/**
+ * Write the missing row of the run's task for every attempt that has a run and
+ * none, as `setAttemptRun` would have: a replica from before claw_task_artifacts,
+ * still serving during a rolling release, records only the run id. Narrowed to
+ * one owner's change, one run or one session when given. Idempotent; returns
+ * how many rows it wrote.
+ */
+export async function adoptAttemptTasks(
+  scope: { owner?: string; changeId?: string; runId?: string; sessionId?: string } = {},
+): Promise<number> {
+  const params: string[] = [];
+  const where = ["a.run_id IS NOT NULL", "NOT EXISTS (SELECT 1 FROM claw_task_artifacts t WHERE t.task_id = a.run_id)"];
+  const narrow = (column: string, value: string | undefined) => {
+    if (value === undefined) return;
+    params.push(value);
+    where.push(`a.${column} = $${params.length}`);
+  };
+  narrow("owner_user_id", scope.owner);
+  narrow("change_id", scope.changeId);
+  narrow("run_id", scope.runId);
+  narrow("session_id", scope.sessionId);
+  const r = await db.query(
+    `INSERT INTO claw_task_artifacts (task_id, owner_user_id, session_id)
+     SELECT a.run_id, a.owner_user_id, a.session_id FROM claw_code_change_attempts a WHERE ${where.join(" AND ")}
+     ON CONFLICT (task_id) DO NOTHING`,
+    params,
+  );
+  return r.rowCount ?? 0;
+}
+
+/** Whether a code change's session holds artifacts, its attempts' task rows written first. */
+export async function codeChangeSessionHoldsArtifacts(sessionId: string): Promise<boolean> {
+  await adoptAttemptTasks({ sessionId });
+  return sessionHoldsArtifacts(sessionId);
 }
 
 /** Take back an attempt whose run was never started, so the same number can be asked for again. */
