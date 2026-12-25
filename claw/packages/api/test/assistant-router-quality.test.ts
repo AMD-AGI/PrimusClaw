@@ -484,8 +484,9 @@ describe("router quality, the prompt", () => {
     assert.equal(p.ROUTER_PROMPT_VERSION, "router-v22");
     // router-read-v19: a read the catalog keeps from the router is handed to a work item, no API key is created for the user, and no
     // value of an environment variable or a secret is quoted (`assistant-knowledge-text.test.ts`, KT4); router-read-v20: "my ..." is the
-    // asking user's own, a remainder is not a per-unit figure, a change the user may not make is not started (KT6).
-    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v20");
+    // asking user's own, a remainder is not a per-unit figure, a change the user may not make is not started (KT6); router-read-v21: how a
+    // scheduled run is going is read from its scheduler (KT8).
+    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v21");
     assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v29");
     const system = p.renderRouterPrompt({ servers: ["agent-board"], github: ["issue_search", "repo_get_file", "pr_list"] });
     const rules: Array<[string, RegExp]> = [
