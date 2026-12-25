@@ -1021,6 +1021,11 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: a Chinese, Japanese or Korean reply written as plain text no longer starts with the short English note the model
   wrote to itself before using a tool ("Need the policy first."). Brain also sends the answer without those one-line notes on
   the completion (`answer_text`); any other text is kept.
+- API: files attached to a message in an ordinary chat session (`channel_context.files` of `POST /v1/sessions/:id/messages`)
+  reach the agent. Only an assistant's session read them, so the agent answered that the message had no attachment although
+  the files were in the session's uploads. The turn is now told each file's path under `/workspace/.uploads/`, is shown the
+  images, keeps both when the message waits in the queue, and later turns' history names them; the transcript keeps the
+  message as typed. The queue table gains a `files` column, added at start-up.
 - A sha256 is no longer shown as `<redacted>` when the text says it is one: a `sha256:` image or file digest, a value
   right after a `sha256`, `checksum` or `digest` label, or a `sha256sum` output line under a line that says `sha256sum`,
   `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right

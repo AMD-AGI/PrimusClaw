@@ -164,6 +164,8 @@ export const REQUIRED_SCHEMA: SchemaRequirement[] = [
       "dedupe_key",
       // Named by every queue insert and read back by the drain, like `topology`.
       "tools_allowlist",
+      // The same: the files sent with a queued message.
+      "files",
       // Absent, a message that can never be sent cannot be counted, so it is
       // never quarantined and holds every later message on its session behind
       // it for good (tasks/pending-quarantine.ts).
