@@ -319,8 +319,8 @@ export function requestedTextLanguage(message: string): string | null {
   return null;
 }
 
-/** A Chinese character or kana, or the English name of a language or script written in them, or of a way to spell them. */
-const HAN_WRITTEN = /chinese|mandarin|cantonese|putonghua|hokkien|taiwanese|hanzi|pinyin|japanese|nihongo|kanji|hiragana|katakana|romaji|\bkana\b|\bhanja\b|\bcjk\b|\bhan characters?\b|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu;
+/** A Chinese character or kana, or the English name or code (`zh`, `zh-CN`) of a language or script written in them, or of a way to spell them. */
+const HAN_WRITTEN = /\bzh\b|\b(?:traditional|simplified) (?:characters?|script)\b|\bin (?:traditional|simplified)\b(?! \p{L})|chinese|mandarin|cantonese|putonghua|hokkien|taiwanese|hanzi|pinyin|japanese|nihongo|kanji|hiragana|katakana|romaji|\bkana\b|\bhanja\b|\bcjk\b|\bhan characters?\b|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/iu;
 
 /**
  * Whether the user's own message is in English, has no Chinese character or kana in it and names no language written in them, so a

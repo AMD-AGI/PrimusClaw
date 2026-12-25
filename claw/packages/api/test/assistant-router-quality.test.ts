@@ -447,6 +447,12 @@ describe("router quality, pure", () => {
     assert.equal(writtenInEnglishOnly("Could you reply exactly 'はい'?"), false, "fixes a reply in kana");
     assert.equal(writtenInEnglishOnly("Please write 'ni hao' in hanzi."), false, "names the script");
     assert.equal(writtenInEnglishOnly("What does this pinyin say: ni hao"), false, "names a spelling of it");
+    for (const asked of ["Reply in zh please", "What are my items? Use zh-CN.", "Answer in Traditional characters, please", "Is that in simplified?", "Can you use the Simplified script?"]) {
+      assert.equal(writtenInEnglishOnly(asked), false, asked);
+    }
+    for (const other of ["Can you give me a simplified answer?", "Is the traditional way still in use?", "Is it written in simplified form?"]) {
+      assert.equal(writtenInEnglishOnly(other), true, other);
+    }
     const long = "This is what the build said and what I did about it. ".repeat(60);
     assert.equal(writtenInEnglishOnly(`${long}${long}`), true);
     assert.equal(writtenInEnglishOnly(`${long}Reply exactly \`你好\`. ${long}`), false, "also in the middle of a long message");

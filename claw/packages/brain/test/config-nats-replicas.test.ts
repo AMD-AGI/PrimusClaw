@@ -49,11 +49,12 @@ import { fileURLToPath } from "node:url";
 // configured.
 process.env.NATS_REPLICAS = "1";
 delete process.env.DAG_HANDLES_REPLICAS;
+delete process.env.BG_HANDLE_ROWS_REPLICAS;
 delete process.env.BRAIN_REGISTRY_REPLICAS;
 delete process.env.BRAIN_CHECKPOINTS_REPLICAS;
 
 const {
-  NATS_REPLICAS, DAG_HANDLES_REPLICAS, BRAIN_REGISTRY_REPLICAS,
+  NATS_REPLICAS, DAG_HANDLES_REPLICAS, BG_HANDLE_ROWS_REPLICAS, BRAIN_REGISTRY_REPLICAS,
   BRAIN_CHECKPOINTS_REPLICAS, envSettingProblems,
 } = await import("../src/config.js");
 
@@ -66,11 +67,13 @@ test("R1 a deployment-wide NATS_REPLICAS reaches every replica setting brain rea
   assert.deepEqual(
     {
       DAG_HANDLES_REPLICAS,
+      BG_HANDLE_ROWS_REPLICAS,
       BRAIN_REGISTRY_REPLICAS,
       BRAIN_CHECKPOINTS_REPLICAS,
     },
     {
       DAG_HANDLES_REPLICAS: 1,
+      BG_HANDLE_ROWS_REPLICAS: 1,
       BRAIN_CHECKPOINTS_REPLICAS: 1,
       BRAIN_REGISTRY_REPLICAS: 1,
     },
@@ -142,7 +145,7 @@ test("R7 every per-bucket count falls back to NATS_REPLICAS and not to a sibling
   // leave the loop below iterating over a shorter list and passing.
   for (const expected of [
     "NATS_REPLICAS", "BRAIN_REGISTRY_REPLICAS", "BRAIN_CHECKPOINTS_REPLICAS",
-    "DAG_HANDLES_REPLICAS",
+    "DAG_HANDLES_REPLICAS", "BG_HANDLE_ROWS_REPLICAS",
   ]) {
     assert.ok(names.includes(expected),
       `${expected} is not being read by this scan, so whatever it now falls back `
