@@ -201,7 +201,7 @@ test("KT7 the read section: \"my ...\" is the asking user's own, no other person
     // The work-first rule gives way for such a change: the grant is read first, and the item starts only after the user confirms.
     /call work_create before you look anything up, except for a change you have reason to think needs a permission or role the user may lack \(the Platform knowledge notes, where the turn has them, say which\): look up what they hold first, and start that item only after what you read shows they hold it and they have confirmed it; and when what you read shows that work is needed, say what you found and what you would do, and let the user confirm it\./,
   ]) assert.match(system, rule);
-  assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v21");
+  assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v22");
   // With platform knowledge, the work-first rule says the index read is no lookup in its sense (it closes nothing: knowledge_read stays open
   // after a lookup) and comes first; without it, the rule says nothing of an index.
   const withKnowledge = prompts.renderRouterPrompt({ servers: ["safe"], github: [], knowledge: true });
@@ -219,12 +219,18 @@ test("KT8 the read section: how a scheduled run is going is read from its schedu
     /How a scheduled run is going \(a daily CI, a nightly, a top-model or release plan, one of its runs: did it start, is it still running, did it finish or fail, why, will it retry\): read the scheduler that runs it, in your first lookups\./,
     /"no data" there never means a run has not started, has not finished or failed, so never answer how a run is going from a board alone\./,
     // The nearest questions the rule must leave to the board.
-    /Which model did best, by how much, and what was used are the board's to answer\./,
+    /Which model did best, by how much, and what was used are the board's to answer,/,
+    /for a release test also get_releases: take the newest release and say its verdict\./,
+    /A plan's own settings \(retry, resume, notification\) are read from that plan \(get_plans, then get_plans_plan_id\) before you say what they are or which to change\./,
+    /so are the upstream pull requests it tracks \(such as whether one rebases cleanly\): read upstream_prs, then upstream_pr, not GitHub alone\./,
   ]) assert.match(rule, part);
   assert.ok(prompts.renderRouterPrompt({ servers: ["dispatron", "pulse"], github: [] }).includes(rule));
   assert.ok(!prompts.renderRouterPrompt().includes(rule), "a turn with no lookups has no such rule");
   // The scheduler's reads it names are reads the router is offered.
   const named = catalogNamesIn(rule);
-  assert.deepEqual([...named].sort(), ["get_plans", "get_runs"]);
-  for (const t of named) assert.ok(readTools.ROUTER_READ_TOOLS.dispatron.includes(t), t);
+  assert.deepEqual([...named].sort(), ["get_plans", "get_plans_plan_id", "get_releases", "get_runs", "upstream_pr", "upstream_prs"]);
+  for (const t of named) {
+    const server = t.startsWith("upstream_") ? "pulse" : "dispatron";
+    assert.ok(readTools.ROUTER_READ_TOOLS[server].includes(t), t);
+  }
 });

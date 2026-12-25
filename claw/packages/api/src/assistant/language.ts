@@ -320,6 +320,14 @@ export function requestedTextLanguage(message: string): string | null {
 }
 
 /**
+ * Whether the user's own message is in English and names no Chinese anywhere, so a reply all in Chinese cannot be what they asked
+ * for. Any mention of Chinese counts as a possible request ("Chinese please").
+ */
+export function writtenInEnglishOnly(message: string): boolean {
+  return detectLanguage(message) === "English" && !/chinese|mandarin|中文|汉语|漢語/iu.test(readable(message));
+}
+
+/**
  * Whether a message the assistant is about to send is plainly in another language than the one it was told to answer in
  * (`[Reply language: X]`): the language it is in, or null when it is in that language or cannot be told apart from it.
  * `asked`: the language the user asked the text in (`requestedTextLanguage`), which a message in it is never refused for.
@@ -328,17 +336,17 @@ export function requestedTextLanguage(message: string): string | null {
  * (`others`, quoted from elsewhere) are left out: an answer to a Chinese message with none is in another language, whatever it
  * quotes. The other way cannot be told safely from the answer alone: an English sentence may quote a Chinese title of anything (a pull
  * request, a page) at any length, and a short Japanese answer may be all kanji, so an answer due in English, Japanese or Korean is not
- * refused here (the prompt asks for it), with one exception, `chosen`: English the user chose to be answered in (`/lang en`), whatever
- * they write in. Then the model's pull is toward the language of the message, and an answer is refused when it is Chinese with not one
+ * refused here (the prompt asks for it), with one exception, `strictEnglish`: English the user chose to be answered in (`/lang en`),
+ * whatever they write in, or the English of their latest message when it names no Chinese (`writtenInEnglishOnly`). Then the model's pull is toward the language of the message, and an answer is refused when it is Chinese with not one
  * English word of its own: Chinese characters outside the item titles and quotations, and no English function word (`the`, `is`, `you`)
  * beside them, which every English sentence that only quotes a Chinese name has. Pure, for the tests.
  */
 export function replyLanguageMismatch(
-  text: string, expected: string, others: readonly string[] = [], asked: string | null = null, chosen = false,
+  text: string, expected: string, others: readonly string[] = [], asked: string | null = null, strictEnglish = false,
 ): string | null {
   let own = text;
   for (const o of others) if (o.trim()) own = own.split(o).join(" ");
-  if (expected === "English" && chosen) {
+  if (expected === "English" && strictEnglish) {
     if (asked && asked !== "English") return null;
     const words = unquoted(wording(readable(own)));
     return /\p{Script=Han}/u.test(words) && englishWords(words) === 0 && readLanguage(own).language === "Chinese" ? "Chinese" : null;
