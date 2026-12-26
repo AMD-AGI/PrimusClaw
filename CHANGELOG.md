@@ -1036,10 +1036,11 @@ release version, and its `appVersion` stays `latest`.
 - A sha256 is also kept when its label is Chinese (`摘要：`, `校验和：`, `哈希值：`) and the line, or the one above it, names
   sha256, or when the label says `SHA-256 hash`; an answer in Chinese showed such a digest as `<redacted>`. Next to a
   credential's word it is still masked, and more of those words are known in Chinese.
-- A sha256 is also kept when it stands on the line after the one that names it, as answers often write it: alone (`The sha256 of a.txt is:`,
-  then the digest), or after a file's name in a list or a table (`- a.txt: `). The line before must end by naming sha256, with nothing after
-  it that could name another value; beside a credential's word the digest is still masked. So is it kept in `sha256 of the download: `
-  and after `sha256sum a.txt: `.
+- A sha256 is also kept when it stands under the line that names it, as answers often write it: alone (`The sha256 of a.txt is:`, then the
+  digest), or after a file's name in a list or a table (`- a.txt: `), where one line introduces all its rows. That line must end by naming
+  sha256, with nothing after it that could name another value; blank lines, code fences and a table's rule may stand between. Beside a
+  credential's word, in the row or in that line, the digest is still masked. It is also kept in `sha256 of the download: ` and after
+  `sha256sum a.txt: `.
 - Brain: the bucket of the background commands' rows (`BG_HANDLE_ROWS`) is created with `BG_HANDLE_ROWS_REPLICAS` replicas (new; it
   falls back to `NATS_REPLICAS`, 3 by default), as the other buckets are. It was created with one, so the restart of one NATS server
   interrupted background commands. A single-node NATS where `NATS_REPLICAS` is not 1 sets `BG_HANDLE_ROWS_REPLICAS=1`, as it does for the
