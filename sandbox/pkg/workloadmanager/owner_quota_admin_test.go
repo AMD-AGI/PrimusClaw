@@ -76,3 +76,22 @@ func TestOwnerQuotaAPILifecycle(t *testing.T) {
 		t.Fatalf("effective = %+v, want 3 sandboxes and 64 gpus", got.Effective.User)
 	}
 }
+
+// A user id with an encoded slash or question mark names one user.
+func TestOwnerQuotaAPIEncodedUserID(t *testing.T) {
+	t.Parallel()
+	s := newOwnerPolicyServer(t, true)
+	for path, want := range map[string]string{"/alice%2Fteam": "alice/team", "/alice%3Fworkspace%3Dws": "alice?workspace=ws", "/a%252Fb": "a%2Fb"} {
+		w := serveOwnerPolicy(s, http.MethodPut, quotaOwnersPath+path, "admin", `{"maxGpus":5}`, nil)
+		var got struct {
+			UserID    string `json:"userId"`
+			Workspace string `json:"workspace"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.UserID != want || got.Workspace != "" {
+			t.Fatalf("PUT %s = %d %s, want user %q", path, w.Code, w.Body.String(), want)
+		}
+	}
+	if w := serveOwnerPolicy(s, http.MethodGet, quotaOwnersPath+"/", "admin", "", nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("GET without a user = %d, want 400", w.Code)
+	}
+}

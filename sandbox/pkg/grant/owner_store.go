@@ -235,26 +235,7 @@ func (p *OwnerPolicyStore) mutate(ctx context.Context, edit func(*ownerPolicyDoc
 	var touched bool
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		touched = false
-		cm, err := p.get(ctx)
-		if err != nil {
-			return err
-		}
-		doc, err := parseOwnerPolicyDoc(cm.Data[OwnerPolicyKey])
-		if err != nil {
-			return err
-		}
-		if err := edit(doc); err != nil {
-			return err
-		}
-		raw, err := doc.encode()
-		if err != nil {
-			return opWrap(http.StatusInternalServerError, "owner_policy_invalid", "", err)
-		}
-		policy, err := decodeOwnerPolicy(raw)
-		if err != nil {
-			return err
-		}
-		cfg, err := p.grants.prepareOwnerPolicy(ctx, policy)
+		cm, raw, cfg, err := p.prepareEdit(ctx, edit)
 		if err != nil {
 			return err
 		}
@@ -269,10 +250,6 @@ func (p *OwnerPolicyStore) mutate(ctx context.Context, edit func(*ownerPolicyDoc
 		p.applied, p.registered = sum, sum
 		p.rejected, p.lastErr = [sha256.Size]byte{}, ""
 		p.mu.Unlock()
-		if cm.Data == nil {
-			cm.Data = map[string]string{}
-		}
-		cm.Data[OwnerPolicyKey] = raw
 		if err := p.client.Update(ctx, cm); err != nil {
 			return err
 		}
@@ -288,6 +265,40 @@ func (p *OwnerPolicyStore) mutate(ctx context.Context, edit func(*ownerPolicyDoc
 		return "", err
 	}
 	return rv, nil
+}
+
+// prepareEdit edits the stored policy and validates the result. It returns the
+// ConfigMap that holds the edited policy, not yet stored, the policy and its
+// resolved form.
+func (p *OwnerPolicyStore) prepareEdit(ctx context.Context, edit func(*ownerPolicyDoc) error) (*corev1.ConfigMap, string, *ownerConfig, error) {
+	cm, err := p.get(ctx)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	doc, err := parseOwnerPolicyDoc(cm.Data[OwnerPolicyKey])
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if err := edit(doc); err != nil {
+		return nil, "", nil, err
+	}
+	raw, err := doc.encode()
+	if err != nil {
+		return nil, "", nil, opWrap(http.StatusInternalServerError, "owner_policy_invalid", "", err)
+	}
+	policy, err := decodeOwnerPolicy(raw)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	cfg, err := p.grants.prepareOwnerPolicy(ctx, policy)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if cm.Data == nil {
+		cm.Data = map[string]string{}
+	}
+	cm.Data[OwnerPolicyKey] = raw
+	return cm, raw, cfg, nil
 }
 
 // rollback forces a re-apply and re-register of the stored policy so partial

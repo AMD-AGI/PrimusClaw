@@ -5,9 +5,12 @@ package grant
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"k8s.io/client-go/util/retry"
 )
 
 // Policy fields that hold quotas.
@@ -40,6 +43,9 @@ type OwnerQuotaView struct {
 
 // OwnerQuota returns the stored quota entry of userID, in workspace when it is set.
 func (p *OwnerPolicyStore) OwnerQuota(ctx context.Context, userID, workspace string) (OwnerQuotaView, error) {
+	if userID == "" {
+		return OwnerQuotaView{}, opErr(http.StatusBadRequest, "invalid_quota", "user id is required")
+	}
 	return p.quotaView(ctx, userID, workspace, func(section map[string]json.RawMessage) (json.RawMessage, error) {
 		owners, err := policyObject(section, ownerPolicyOwnersKey)
 		return owners[userID], err
@@ -62,7 +68,7 @@ func (p *OwnerPolicyStore) PutOwnerQuota(ctx context.Context, userID, workspace 
 	if userID == "" {
 		return "", opErr(http.StatusBadRequest, "invalid_quota", "user id is required")
 	}
-	return p.mutate(ctx, func(d *ownerPolicyDoc) error {
+	return p.mutateQuota(ctx, func(d *ownerPolicyDoc) error {
 		return d.editSection(workspace, func(section map[string]json.RawMessage) error {
 			owners, err := policyObject(section, ownerPolicyOwnersKey)
 			if err != nil {
@@ -77,7 +83,7 @@ func (p *OwnerPolicyStore) PutOwnerQuota(ctx context.Context, userID, workspace 
 // DeleteOwnerQuota removes the quota entry of userID, in workspace when it is
 // set. A workspace section left without any field is removed with it.
 func (p *OwnerPolicyStore) DeleteOwnerQuota(ctx context.Context, userID, workspace string) (string, error) {
-	return p.mutate(ctx, func(d *ownerPolicyDoc) error {
+	return p.mutateQuota(ctx, func(d *ownerPolicyDoc) error {
 		return d.editSection(workspace, func(section map[string]json.RawMessage) error {
 			owners, err := policyObject(section, ownerPolicyOwnersKey)
 			if err != nil {
@@ -98,7 +104,7 @@ func (p *OwnerPolicyStore) PutDefaultQuota(ctx context.Context, workspace string
 	if err != nil {
 		return "", err
 	}
-	return p.mutate(ctx, func(d *ownerPolicyDoc) error {
+	return p.mutateQuota(ctx, func(d *ownerPolicyDoc) error {
 		return d.editSection(workspace, func(section map[string]json.RawMessage) error {
 			if err := checkPolicyKey(section, ownerPolicyDefaultKey); err != nil {
 				return err
@@ -137,21 +143,66 @@ func (p *OwnerPolicyStore) quotaView(ctx context.Context, userID, workspace stri
 	if err != nil {
 		return OwnerQuotaView{}, err
 	}
-	cfg := policy.quotas()
+	cfg, err := policy.quotas()
+	if err != nil {
+		return OwnerQuotaView{}, opWrap(http.StatusInternalServerError, "owner_policy_invalid", "stored owner policy has an invalid quota", err)
+	}
 	out.Effective = EffectiveQuotas{User: cfg.quotaFor(userID, false, workspace), Admin: cfg.quotaFor(userID, true, workspace)}
 	return out, nil
 }
 
-// quotas resolves only the quota fields of the policy.
-func (p OwnerPolicy) quotas() *ownerConfig {
-	cfg := &ownerConfig{quota: defaultUserQuota, admin: defaultAdminQuota, owners: p.Owners, workspaces: p.Workspaces}
+// mutateQuota edits the quotas of the stored policy: validate, store, then
+// apply. Admissions use a quota only once it is stored. The templates are not
+// changed, so none is registered and applying cannot fail.
+func (p *OwnerPolicyStore) mutateQuota(ctx context.Context, edit func(*ownerPolicyDoc) error) (string, error) {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	var rv string
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cm, raw, cfg, err := p.prepareEdit(ctx, edit)
+		if err != nil {
+			return err
+		}
+		if err := p.client.Update(ctx, cm); err != nil {
+			return err
+		}
+		rv = cm.ResourceVersion
+		if err := p.grants.applyOwnerConfig(ctx, cfg, false); err != nil {
+			return err
+		}
+		p.mu.Lock()
+		p.applied = sha256.Sum256([]byte(raw))
+		p.rejected, p.lastErr = [sha256.Size]byte{}, ""
+		p.mu.Unlock()
+		return nil
+	})
+	return rv, err
+}
+
+// quotas validates and resolves the quota fields of the policy.
+func (p OwnerPolicy) quotas() (*ownerConfig, error) {
+	owners := make(map[string]OwnerQuota, len(p.Owners))
+	for id, q := range p.Owners {
+		if id == "" || !validQuota(q) {
+			return nil, opErr(http.StatusBadRequest, "invalid_owner_policy", "owner "+id+" quota is invalid")
+		}
+		owners[id] = q
+	}
+	workspaces, err := workspaceQuotas(p.Workspaces)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &ownerConfig{quota: defaultUserQuota, admin: defaultAdminQuota, owners: owners, workspaces: workspaces}
 	if p.Default != nil {
 		cfg.quota = p.Default.over(defaultUserQuota)
 	}
 	if p.Admin != nil {
 		cfg.admin = p.Admin.over(defaultAdminQuota)
 	}
-	return cfg
+	if !validQuota(cfg.quota) || !validQuota(cfg.admin) {
+		return nil, opErr(http.StatusBadRequest, "invalid_owner_policy", "default or admin quota is invalid")
+	}
+	return cfg, nil
 }
 
 // editSection runs edit on the top-level fields, or on the section of workspace

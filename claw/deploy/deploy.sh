@@ -614,10 +614,7 @@ values = {
         ),
         "sandboxAdminUrl": env(
             "SANDBOX_ADMIN_URL",
-            env(
-                "SANDBOX_ROUTER_URL",
-                f"http://agent-sandbox-router.{sandbox_namespace}.svc.cluster.local:8080",
-            ),
+            f"http://agent-sandbox-router.{sandbox_namespace}.svc.cluster.local:8080",
         ),
         "sandboxHandsViaRouter": env("SANDBOX_HANDS_VIA_ROUTER", "false"),
         "sandboxRouterAuthEnabled": env("SANDBOX_ROUTER_AUTH_ENABLED", "false"),

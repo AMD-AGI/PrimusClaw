@@ -8,30 +8,28 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { TOOL_CATALOG } from "@claw/protocol";
+import { randomUUID } from "node:crypto";
+import { SANDBOX_MCP_SERVER, TOOL_CATALOG } from "@claw/protocol";
 import { z } from "zod";
 import { encodeRelativePath, encodeSegment, SandboxClient, SandboxHttpError } from "./client.js";
 
 /** The tools the server offers, derived from the shared tool catalog. */
 export const PHASE_ONE_TOOLS: Readonly<Record<string, { read: boolean; destructive: boolean }>> = Object.fromEntries(
-  Object.entries(TOOL_CATALOG["agent-sandbox"]!.tools).map(([name, hints]) => [
+  Object.entries(TOOL_CATALOG[SANDBOX_MCP_SERVER]!.tools).map(([name, hints]) => [
     name,
     { read: hints.readOnlyHint === true, destructive: hints.destructiveHint === true },
   ]),
 );
 
-const SYNC_CREATE_TIMEOUT_MS = 960_000;
 const DEFAULT_SANDBOX_LIST_STATES = "pending,running,paused";
 const SENSITIVE_CREATE_FIELDS = ["envdAccessToken", "sshPrivateKey"] as const;
 
-/** Removes per-sandbox credentials from a create response before returning it to the model. */
-function stripSandboxCredentials(data: unknown): unknown {
-  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
-  const copy = { ...(data as Record<string, unknown>) };
-  for (const key of SENSITIVE_CREATE_FIELDS) {
-    delete copy[key];
-  }
-  return copy;
+/** The create answer without credentials, with the names of those left out and the key that replays the create. */
+function createResult(data: unknown, idempotencyKey: string): unknown {
+  const all = data as Record<string, unknown>;
+  const omitted = SENSITIVE_CREATE_FIELDS.filter((field) => all[field]);
+  const shown = Object.fromEntries(Object.entries(all).filter(([k]) => !SENSITIVE_CREATE_FIELDS.some((field) => field === k)));
+  return { ...shown, idempotencyKey, ...(omitted.length ? { omittedCredentials: omitted } : {}) };
 }
 
 const ADMIN_ACCESS = "Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.";
@@ -63,15 +61,15 @@ function textResult(data: unknown, isError = false): ToolResult {
   };
 }
 
-/** Wraps a SandboxClient call and converts HTTP/runtime errors into structured MCP errors. */
-async function runTool(fn: () => Promise<unknown>): Promise<ToolResult> {
+/** Wraps a SandboxClient call and converts HTTP/runtime errors into structured MCP errors, which also carry context. */
+async function runTool(fn: () => Promise<unknown>, context: Record<string, unknown> = {}): Promise<ToolResult> {
   try {
     return textResult(await fn());
   } catch (err) {
     if (err instanceof SandboxHttpError) {
-      return textResult({ error: err.message, status: err.status, detail: err.body }, true);
+      return textResult({ error: err.message, status: err.status, detail: err.body, ...context }, true);
     }
-    return textResult({ error: err instanceof Error ? err.message : String(err) }, true);
+    return textResult({ error: err instanceof Error ? err.message : String(err), ...context }, true);
   }
 }
 
@@ -104,12 +102,11 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
 
   tool(
     "sandbox_create",
-    "Create a new sandbox from a template. Returns at once with state pending by default; read the sandbox with sandbox_get until it runs or ends. Access: Platform API key (ak-...) or Sandbox key (e2b_...); a sandbox key is restricted to its bound workspace, allowed mounts, sandbox/GPU quotas, and egress policy.",
+    "Create a new sandbox from a template. Returns at once with state pending; read the sandbox with sandbox_get until it runs or ends. Credentials are left out of the answer and named in omittedCredentials: the user gets them by repeating the create over the REST API with the returned idempotencyKey. Access: Platform API key (ak-...) or Sandbox key (e2b_...); a sandbox key is restricted to its bound workspace, allowed mounts, sandbox/GPU quotas, and egress policy.",
     {
       templateID: z.string().describe("Template ID or workspace template name"),
       timeout: z.number().int().positive().optional().describe("Sandbox lifetime in seconds"),
       workspace: z.string().optional().describe("Workspace to run in; required for a system-admin and for callers with several workspaces"),
-      wait: z.boolean().default(false).describe("Wait until the sandbox runs instead of returning while it is pending"),
       image: z.string().optional().describe("Image that replaces the template image, when the template overrides allow it"),
       resources: z.strictObject({
         cpu: z.string().optional(),
@@ -122,27 +119,24 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
         .describe("Directories of the workspace to mount; mode defaults to ro"),
       metadata: z.record(z.string(), z.string()).optional().describe("Key-value metadata"),
       envVars: z.record(z.string(), z.string()).optional().describe("Environment variables injected into the sandbox"),
-      idempotencyKey: z.string().optional().describe("Optional Idempotency-Key header for safe retries"),
+      idempotencyKey: z.string().optional().describe("Key that makes a repeated create return the first sandbox; generated and returned when omitted"),
     },
-    (params) =>
-      runTool(async () => {
-        const { idempotencyKey, workspace, wait, metadata, ...body } = params;
-        const result = await client.request({
-          method: "POST",
-          path: "/sandboxes",
-          body: {
-            ...body,
-            metadata: {
-              ...metadata,
-              ...(workspace ? { "agent-sandbox.io/workspace": workspace } : {}),
-              "agent-sandbox.io/async": wait ? "false" : "true",
-            },
+    (params) => {
+      const { idempotencyKey = randomUUID(), workspace, metadata, ...body } = params;
+      return runTool(async () => createResult(await client.request({
+        method: "POST",
+        path: "/sandboxes",
+        body: {
+          ...body,
+          metadata: {
+            ...metadata,
+            ...(workspace ? { "agent-sandbox.io/workspace": workspace } : {}),
+            "agent-sandbox.io/async": "true",
           },
-          headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
-          ...(wait ? { timeoutMs: SYNC_CREATE_TIMEOUT_MS } : {}),
-        });
-        return stripSandboxCredentials(result);
-      }),
+        },
+        headers: { "Idempotency-Key": idempotencyKey },
+      }), idempotencyKey), { idempotencyKey });
+    },
   );
 
   tool(

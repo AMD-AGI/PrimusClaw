@@ -259,10 +259,11 @@ func (s *Server) setupRoutes() {
 	v1.GET("/admin/owner-policy/templates/:name", s.proxyToWM)
 	v1.PUT("/admin/owner-policy/templates/:name", s.proxyToWM)
 	v1.DELETE("/admin/owner-policy/templates/:name", s.proxyToWM)
-	// Owner policy quotas (system-admin only, checked by WM).
-	v1.GET("/admin/owner-policy/owners/:userId", s.proxyToWM)
-	v1.PUT("/admin/owner-policy/owners/:userId", s.proxyToWM)
-	v1.DELETE("/admin/owner-policy/owners/:userId", s.proxyToWM)
+	// Owner policy quotas (system-admin only, checked by WM). A user id may
+	// hold an encoded slash, which the decoded path shows as one.
+	v1.GET("/admin/owner-policy/owners/*userId", s.proxyToWM)
+	v1.PUT("/admin/owner-policy/owners/*userId", s.proxyToWM)
+	v1.DELETE("/admin/owner-policy/owners/*userId", s.proxyToWM)
 	v1.GET("/admin/owner-policy/default", s.proxyToWM)
 	v1.PUT("/admin/owner-policy/default", s.proxyToWM)
 

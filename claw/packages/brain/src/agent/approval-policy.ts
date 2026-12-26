@@ -54,7 +54,7 @@
  * those tools and turns nothing else on (`operatorActive`).
  */
 import pino from "pino";
-import { TOOL_CATALOG, catalogClassOf, isCataloguedServer, isPlatformMcpServer, isReleasableWrite, type ToolCatalog } from "@claw/protocol";
+import { TOOL_CATALOG, catalogClassOf, isCataloguedServer, isPlatformMcpServer, isReleasableWrite, isSandboxMcpServer, SANDBOX_MCP_SERVER, type ToolCatalog } from "@claw/protocol";
 
 const logger = pino({ name: "approval-policy" });
 
@@ -214,9 +214,11 @@ export function approvalPolicyFromMcp(
     }
     const ownRule = holds.length > 0;
     // Whatever the spec says, a write the catalog lists for this server waits for a person, and so does a tool it does not list
-    // (one the server added since the catalog was reviewed: it is not known to read). By name only: a server that takes a
-    // catalogued name gets the catalog whatever its URL says, the API's own trigger server included.
-    const catalog = tools !== null && isCataloguedServer(name, tools) ? name : null;
+    // (one the server added since the catalog was reviewed: it is not known to read). By name: a server that takes a
+    // catalogued name gets the catalog whatever its URL says, the API's own trigger server included. The Agent Sandbox
+    // server is known by its path as well, under any name.
+    const catalogued = isSandboxMcpServer(spec) ? SANDBOX_MCP_SERVER : name;
+    const catalog = tools !== null && isCataloguedServer(catalogued, tools) ? catalogued : null;
     if (catalog !== null) holds.push((bare) => heldByCatalog(catalog, bare, tools!));
     if (holds.length === 0) continue;
     rules.push({

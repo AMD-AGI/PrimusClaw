@@ -6,9 +6,12 @@ package grant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"testing"
+
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // storeQuotaPolicy holds fields the quota API must keep as stored.
@@ -81,5 +84,63 @@ func TestOwnerPolicyStoreRefusesQuotaKeysInOtherCase(t *testing.T) {
 	}
 	if r.stored(t) != before {
 		t.Fatal("a refused document was rewritten")
+	}
+}
+
+// Admissions read the applied policy without the write lock, so a quota is
+// applied only once it is stored.
+func TestOwnerPolicyStoreAppliesQuotaAfterSave(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var r *storeRig
+	seen := []int32{}
+	fail := false
+	r = newStoreRig(t, storeQuotaPolicy, func(cl ctrlclient.WithWatch, obj ctrlclient.Object) error {
+		seen = append(seen, r.svc.owner.Load().quotaFor("other", false, "").MaxGPUs)
+		if fail {
+			return errors.New("save failed")
+		}
+		return cl.Update(ctx, obj)
+	})
+	if err := r.store.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":9}`)); err != nil {
+		t.Fatal(err)
+	}
+	fail = true
+	writes := []func() error{
+		func() error {
+			_, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":50}`))
+			return err
+		},
+		func() error { _, err := r.store.DeleteOwnerQuota(ctx, "other", ""); return err },
+		func() error {
+			_, err := r.store.PutDefaultQuota(ctx, "", json.RawMessage(`{"maxSandboxes":50}`))
+			return err
+		},
+	}
+	for i, write := range writes {
+		if err := write(); err == nil {
+			t.Fatalf("write %d succeeded without saving", i)
+		}
+	}
+	if want := []int32{1, 9, 9, 9}; !reflect.DeepEqual(seen, want) {
+		t.Fatalf("applied gpus during each save = %v, want %v", seen, want)
+	}
+	if q := r.svc.owner.Load().quotaFor("other", false, ""); q.MaxGPUs != 9 || q.MaxSandboxes != 2 {
+		t.Fatalf("applied quota after failed saves = %+v, want 9 gpus and 2 sandboxes", q)
+	}
+}
+
+func TestOwnerPolicyStoreRefusesInvalidStoredQuota(t *testing.T) {
+	t.Parallel()
+	for _, quotas := range []string{
+		`"default":{"maxGpus":-2}`, `"admin":{"maxGpus":-2}`, `"owners":{"u1":{"maxPriority":9}}`, `"workspaces":{"team":{"default":{"maxGpus":-2}}}`,
+	} {
+		r := newStoreRig(t, `{"templates":[{"name":"runner","perGpuCount":[1],"spec":`+storeSpec+`}],`+quotas+`}`, nil)
+		if _, err := r.store.OwnerQuota(context.Background(), "u1", ""); opStatus(err) != http.StatusInternalServerError || !IsReason(err, "owner_policy_invalid") {
+			t.Fatalf("read of %s = %v, want 500 owner_policy_invalid", quotas, err)
+		}
 	}
 }

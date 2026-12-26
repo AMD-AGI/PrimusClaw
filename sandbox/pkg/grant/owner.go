@@ -304,24 +304,9 @@ func (s *Service) prepareOwnerPolicy(ctx context.Context, p OwnerPolicy) (*owner
 	if len(p.Templates) == 0 {
 		return nil, opErr(http.StatusBadRequest, "invalid_owner_policy", "at least one template is required")
 	}
-	for id, q := range p.Owners {
-		if id == "" || !validQuota(q) {
-			return nil, opErr(http.StatusBadRequest, "invalid_owner_policy", "owner "+id+" quota is invalid")
-		}
-	}
-	workspaces, err := workspaceQuotas(p.Workspaces)
+	cfg, err := p.quotas()
 	if err != nil {
 		return nil, err
-	}
-	quota, admin := defaultUserQuota, defaultAdminQuota
-	if p.Default != nil {
-		quota = p.Default.over(defaultUserQuota)
-	}
-	if p.Admin != nil {
-		admin = p.Admin.over(defaultAdminQuota)
-	}
-	if !validQuota(quota) || !validQuota(admin) {
-		return nil, opErr(http.StatusBadRequest, "invalid_owner_policy", "default or admin quota is invalid")
 	}
 	if err := s.checkOwnerRole(ctx, role); err != nil {
 		return nil, err
@@ -349,12 +334,8 @@ func (s *Service) prepareOwnerPolicy(ctx context.Context, p OwnerPolicy) (*owner
 	if err := s.resolveTemplateGPUCounts(ctx, ownerAppRunID, stored); err != nil {
 		return nil, err
 	}
-	owners := make(map[string]OwnerQuota, len(p.Owners))
-	for id, q := range p.Owners {
-		owners[id] = q
-	}
-	return &ownerConfig{role: role, roleSpec: roles[role].Templates, templates: stored, quota: quota, admin: admin,
-		owners: owners, workspaces: workspaces}, nil
+	cfg.role, cfg.roleSpec, cfg.templates = role, roles[role].Templates, stored
+	return cfg, nil
 }
 
 // workspaceQuotas returns a copy of the workspace sections of a policy, and refuses a section

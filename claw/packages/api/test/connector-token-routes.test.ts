@@ -55,6 +55,7 @@ const REGISTRARS: Record<string, string> = {
   registerSystemEnvVarRoutes: "routes/system-env-vars.js",
   registerSandboxAdminRoutes: "routes/sandbox-admin.js",
   registerMcpRoutes: "routes/mcp.js",
+  registerSandboxMcpRoutes: "sandbox-mcp/mcp.js",
   registerInternalTaskRoutes: "routes/internal-tasks.js",
   registerInternalRunRoutes: "routes/internal-runs.js",
   registerInternalAppRoutes: "routes/internal-apps.js",

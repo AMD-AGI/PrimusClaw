@@ -6,6 +6,7 @@ package workloadmanager
 import (
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -15,19 +16,25 @@ import (
 
 // mountOwnerQuotaRoutes registers the owner policy quota API on g, a group
 // under /v1. Every route requires caller auth and the system-admin role. The
-// workspace query selects the section of one workspace.
+// workspace query selects the section of one workspace. The user id is the rest
+// of the path: gin matches the decoded path, where an encoded slash is a slash.
 func (s *Server) mountOwnerQuotaRoutes(g *gin.RouterGroup) {
 	g.Use(s.requireVerifiedSystemAdmin(), s.requireOwnerPolicyStore())
-	g.GET("/owners/:userId", s.handleOwnerQuotaGet)
-	g.PUT("/owners/:userId", s.handleOwnerQuotaPut)
-	g.DELETE("/owners/:userId", s.handleOwnerQuotaDelete)
+	g.GET("/owners/*userId", s.handleOwnerQuotaGet)
+	g.PUT("/owners/*userId", s.handleOwnerQuotaPut)
+	g.DELETE("/owners/*userId", s.handleOwnerQuotaDelete)
 	g.GET("/default", s.handleDefaultQuotaGet)
 	g.PUT("/default", s.handleDefaultQuotaPut)
 }
 
+// quotaUserID returns the decoded user id of an owners route.
+func quotaUserID(c *gin.Context) string {
+	return strings.TrimPrefix(c.Param("userId"), "/")
+}
+
 // handleOwnerQuotaGet returns the quota entry and the effective quotas of one user.
 func (s *Server) handleOwnerQuotaGet(c *gin.Context) {
-	out, err := s.ownerPolicy.OwnerQuota(c.Request.Context(), c.Param("userId"), c.Query("workspace"))
+	out, err := s.ownerPolicy.OwnerQuota(c.Request.Context(), quotaUserID(c), c.Query("workspace"))
 	writeOwnerQuota(c, out, err)
 }
 
@@ -39,7 +46,7 @@ func (s *Server) handleDefaultQuotaGet(c *gin.Context) {
 
 // handleOwnerQuotaPut replaces the quota entry of one user, then applies the stored policy.
 func (s *Server) handleOwnerQuotaPut(c *gin.Context) {
-	owner, workspace := c.Param("userId"), c.Query("workspace")
+	owner, workspace := quotaUserID(c), c.Query("workspace")
 	body, ok := readQuotaBody(c)
 	if !ok {
 		return
@@ -53,7 +60,7 @@ func (s *Server) handleOwnerQuotaPut(c *gin.Context) {
 
 // handleOwnerQuotaDelete removes the quota entry of one user, then applies the stored policy.
 func (s *Server) handleOwnerQuotaDelete(c *gin.Context) {
-	owner, workspace := c.Param("userId"), c.Query("workspace")
+	owner, workspace := quotaUserID(c), c.Query("workspace")
 	rv, err := s.ownerPolicy.DeleteOwnerQuota(c.Request.Context(), owner, workspace)
 	if s.quotaWritten(c, "delete", owner, workspace, rv, err) {
 		c.Status(http.StatusNoContent)

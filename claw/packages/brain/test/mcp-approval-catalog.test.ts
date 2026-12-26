@@ -17,11 +17,12 @@
  *       (the API's reserved path on another host too)
  *   AC7 the catalog only ever adds: whatever the spec, every call the spec holds is still held, and nothing the spec does not
  *       release is released; a server with no rule of its own runs its catalogued reads exactly as it did before
+ *   AC8 the Agent Sandbox server is held by the path it is served on, whatever name the spec gives it
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { TOOL_CATALOG, TRIGGER_MCP_PATH, TRIGGER_MCP_SERVER, catalogClassOf } from "@claw/protocol";
+import { SANDBOX_MCP_PATH, TOOL_CATALOG, TRIGGER_MCP_PATH, TRIGGER_MCP_SERVER, catalogClassOf } from "@claw/protocol";
 import { approvalPolicyFromMcp } from "../src/agent/approval-policy.js";
 import { HitlController } from "../src/agent/hitl.js";
 
@@ -151,4 +152,16 @@ test("AC7 the catalog never makes a call less held than its spec alone", () => {
     }
   }
   assert.ok(compared > 2000, `${compared} comparisons`);
+});
+
+test("AC8 the Agent Sandbox server under another name has its writes held", () => {
+  const p = approvalPolicyFromMcp({
+    box: { ...base, url: `https://claw.example.invalid${SANDBOX_MCP_PATH}`, auto_approve: ["*"] },
+    other: { ...base },
+  });
+  assert.equal(p.requiresApproval("mcp__box__admin_user_quota_put"), true);
+  assert.equal(p.autoApprovalRule("mcp__box__admin_user_quota_put", {}), null);
+  assert.equal(p.requiresApproval("mcp__box__sandbox_list"), false);
+  assert.equal(p.requiresApproval("mcp__other__admin_user_quota_put"), false);
+  assert.equal(p.operatorActive, false);
 });

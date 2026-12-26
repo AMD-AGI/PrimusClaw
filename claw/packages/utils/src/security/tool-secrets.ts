@@ -13,8 +13,12 @@ const SECRET_ARGUMENTS: Record<string, "params" | "values"> = {
   addon_update: "values",
 };
 
-const SANDBOX_SECRET_ARGUMENTS: Record<string, "envVars"> = {
+/** The Agent Sandbox tools' arguments that hold environment values: a map of them, or a template with them inside. */
+const SANDBOX_SECRET_ARGUMENTS: Record<string, "envVars" | "spec" | "template"> = {
   sandbox_create: "envVars",
+  template_create: "spec",
+  template_update: "spec",
+  admin_owner_policy_put: "template",
 };
 
 const HIDDEN = "<redacted>";
@@ -23,12 +27,12 @@ const NAMES_SECRET = new Set(["secret_update", "secret_delete"]);
 
 /** SaFE's name in `mcpServers`, as in the tool catalog: another server's tool of the same name takes other arguments. */
 const SAFE_TOOL = /^mcp__safe__(.+)$/;
-/** Agent Sandbox's name in `mcpServers`, as in the tool catalog. */
-const SANDBOX_TOOL = /^mcp__agent-sandbox__(.+)$/;
+/** An Agent Sandbox tool under any server name: the name in `mcpServers` is the caller's choice. */
+const SANDBOX_TOOL = new RegExp(`^mcp__.+__(${Object.keys(SANDBOX_SECRET_ARGUMENTS).join("|")})$`);
 
 /** The tool's own name if it is one of SaFE's, else "". */
 const safeToolName = (tool: string): string => SAFE_TOOL.exec(tool)?.[1] ?? "";
-/** The tool's own name if it is one of Agent Sandbox's, else "". */
+/** The tool's own name if it is an Agent Sandbox tool that takes environment values, else "". */
 const sandboxToolName = (tool: string): string => SANDBOX_TOOL.exec(tool)?.[1] ?? "";
 
 /** Whether a call of this tool carries values that must not be shown. */
@@ -48,6 +52,24 @@ function maskParams(type: unknown, params: unknown): unknown {
   if (!isObject(params)) return HIDDEN;
   const server = type === "image";
   return Object.fromEntries(Object.entries(params).map(([k, v]) => [k, server && k === "server" && typeof v === "string" ? v : HIDDEN]));
+}
+
+/** The arguments of an `env` build step, `NAME=value` each or names and values in turn, without the values. */
+function maskEnvArgs(args: unknown[]): unknown[] {
+  const pairs = args.every((a) => typeof a === "string" && a.includes("="));
+  return args.map((a, i) => (pairs ? `${(a as string).slice(0, (a as string).indexOf("="))}=${HIDDEN}` : i % 2 === 0 ? a : HIDDEN));
+}
+
+/** A sandbox template with the names of its environment variables and no value, at any depth. */
+function maskTemplate(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(maskTemplate);
+  if (!isObject(value)) return value;
+  const envStep = typeof value.type === "string" && value.type.toLowerCase() === "env";
+  const variable = typeof value.name === "string" && value.value !== undefined;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => {
+    if (envStep && k === "args" && Array.isArray(v)) return [k, maskEnvArgs(v)];
+    return [k, variable && k === "value" ? HIDDEN : maskTemplate(v)];
+  }));
 }
 
 const HIDDEN_VALUES = "(values hidden)";
@@ -141,7 +163,7 @@ export function maskToolInput(tool: string, input: unknown): unknown {
     if (out[sbField] !== undefined && out[sbField] !== null && out[sbField] !== "") {
       const value = out[sbField];
       delete out[sbField];
-      out[sbField] = maskParams(undefined, value);
+      out[sbField] = sbField === "envVars" ? maskParams(undefined, value) : isObject(value) ? maskTemplate(value) : HIDDEN;
     }
     return out;
   }
