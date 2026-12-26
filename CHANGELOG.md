@@ -1044,6 +1044,13 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Sandbox: under `llm-only`, TCP from a sandbox to its own pod IP was redirected to the transparent proxy, which accepted the connection
+  and then dropped it, and other packets to the pod IP were rejected; only 127.0.0.0/8 was exempt. A program that listens on the pod IP
+  and connects to itself there could not start: `ray start --head` waits for its GCS at the pod IP and fails after about 13 minutes with
+  "Timed out while waiting for GCS to become available", and a `torchrun` or Gloo job on one node ends with "Connection closed by peer" or
+  "Failed to recv, got 0 bytes". The nat and filter chains now also let through packets to the sandbox's own
+  addresses (`-m addrtype --dst-type LOCAL`), which never leave its network namespace. Takes effect for sandboxes whose network is cut after
+  envd is updated. See `sandbox/docs/egress-control.md`.
 - Assistant: a Chinese, Japanese or Korean reply written as plain text no longer starts with the short English note the model
   wrote to itself before using a tool ("Need the policy first."). Brain also sends the answer without those one-line notes on
   the completion (`answer_text`); any other text is kept.

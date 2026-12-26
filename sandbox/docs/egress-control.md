@@ -16,7 +16,7 @@ This page uses these placeholders:
 | Policy | Outbound traffic |
 |---|---|
 | `default` | Not restricted. A new sandbox starts with this policy, except one of a [sandbox key](E2B.md#sandbox-keys) issued with `egressPolicy: "llm-only"`. |
-| `llm-only` | TCP only to the hosts in `SANDBOX_EGRESS_LLM_HOSTS`, and DNS to the sandbox nameservers. Other traffic is rejected and open connections are cut. |
+| `llm-only` | TCP only to the hosts in `SANDBOX_EGRESS_LLM_HOSTS`, DNS to the sandbox nameservers, and traffic to the sandbox's own addresses (loopback and its pod IP). Other traffic is rejected and open connections are cut. |
 
 Every path of a listed host is reachable under `llm-only`. Traffic to any other host is rejected, whether it addresses the host by name or by IP, over HTTP or HTTPS.
 
