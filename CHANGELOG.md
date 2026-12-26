@@ -115,6 +115,8 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Agent Sandbox: `system-admin` callers can read, update, and delete per-user owner-policy quotas (`GET`/`PUT`/`DELETE /v1/admin/owner-policy/owners/{userId}`) and read or replace the default quota (`GET`/`PUT /v1/admin/owner-policy/default`), optionally scoped to a `workspace` query parameter. Invalid quota payloads return `400 invalid_quota` without modifying the ConfigMap, and deleting a missing user override returns `404 quota_not_found`.
+- Claw: adds a Sandbox MCP server (`claw/packages/api/src/sandbox-mcp/`) exposing 24 phase-one sandbox operations (sandbox and template CRUD, egress policy, owner policy templates, per-user and default quotas, and health/GPU/job diagnostics) over stdio and `POST /sandbox/mcp`. Over HTTP, `/sandbox/mcp` returns `503` unless `SANDBOX_ROUTER_AUTH_ENABLED=true` and forwards only the verified caller's platform key to the Router. Requires Agent Sandbox with `/v1/admin/owner-policy/owners/{userId}` and `/v1/admin/owner-policy/default` for the quota tools.
 - Assistant: the tool catalog knows the SaFE MCP server's tools for addons, faults, secrets, users, workspace members,
   cluster GPU statistics and platform service logs. Its new reads need no approval on a site that holds writes only; the
   assistant answers addon and fault status, storage nodes, the workspaces open to access requests and the user's own

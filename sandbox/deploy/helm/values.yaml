@@ -83,7 +83,9 @@ controlplane:
     # policy gives 500 owner_policy_invalid.
     # Every replica reloads the ConfigMap every 15 seconds and applies a changed
     # policy. A system-admin manages its templates through
-    # /v1/admin/owner-policy/templates, which rewrites the ConfigMap.
+    # /v1/admin/owner-policy/templates and its quotas through
+    # /v1/admin/owner-policy/owners and /v1/admin/owner-policy/default, which
+    # rewrite the ConfigMap.
     # The policy role must match the role of existing owner records.
     # A quota field left out keeps the built-in value; one left out of an owners
     # entry comes from the default or admin quota of that user. A workspaces

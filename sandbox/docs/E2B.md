@@ -495,6 +495,28 @@ curl -s -X PUT -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: applicati
 
 A write on any replica validates, applies and registers the new policy, then stores it in the ConfigMap, so a rejected policy is not stored and returns the error. An invalid stored document is not rewritten by the API; fix the ConfigMap first. The last template cannot be removed. Every replica watches the named ConfigMap (with a 15s backup resync) and applies it in memory; the leader re-registers the stored templates on every Sync so drifted CodeInterpreters converge. The list response reports `inSync: false` and the last `error` while the answering replica has not applied the stored policy, or while the leader has not registered its templates; a rejected policy is tried again every 5 minutes.
 
+### Managing quotas
+
+A `system-admin` manages the quotas of the same policy on the routes below. They need the same ConfigMap and caller auth as the template routes, and every other caller gets 403.
+
+| Method | Path                                      | Description                                  |
+| ------ | ----------------------------------------- | -------------------------------------------- |
+| GET    | `/v1/admin/owner-policy/owners/{userId}`  | Get the quota entry of one user              |
+| PUT    | `/v1/admin/owner-policy/owners/{userId}`  | Replace the quota entry of one user          |
+| DELETE | `/v1/admin/owner-policy/owners/{userId}`  | Remove the quota entry of one user           |
+| GET    | `/v1/admin/owner-policy/default`          | Get the default quota of users               |
+| PUT    | `/v1/admin/owner-policy/default`          | Replace the default quota of users           |
+
+The query `workspace=<workspace>` selects the section of one workspace; without it the routes use the top-level quotas. The body of a `PUT` holds the fields listed in [Quotas](#quotas) and sets at least one; a field left out is inherited. `GET` and `PUT` answer the stored entry as `quota` (`null` when none is stored) and the resolved quotas as `effective.user` and `effective.admin`:
+
+```json
+{"userId": "<user id>", "quota": {"maxGpus": 16},
+ "effective": {"user": {"maxSandboxes": 8, "maxGpus": 16, "maxSandboxSeconds": 43200},
+               "admin": {"maxSandboxes": -1, "maxGpus": 16, "maxSandboxSeconds": 259200}}}
+```
+
+An invalid body returns `400 invalid_quota`. A `DELETE` returns `204`, or `404 quota_not_found` when the user has no entry. The first quota written for a workspace creates its section, and a `DELETE` that leaves the section empty removes it; a workspace with a section is counted on its own (see [Quotas](#quotas)). The user id and the workspace are not checked for existence.
+
 ## Idle sandboxes
 
 The controlplane observes idle sandboxes and reclaims none. Its leader replica sweeps the running E2B sandboxes every minute, reads `GET /api/activity` from every envd Pod of each, and logs `idle reclaim candidate` for a sandbox idle for its template's `sessionTimeout` in 3 consecutive sweeps.
@@ -631,7 +653,7 @@ The quotas are written in the policy (`policy.json` of the owner policy ConfigMa
 - A create whose Workload priority is above `maxPriority` returns `403 priority_not_allowed`: the priority it asks for, as applied within the template `priority` (see [Metadata keys](#metadata-keys)), or the template `priority` when it asks for none. A create that asks for none on a template without a `priority` is not refused: it runs at priority `1`, or at `maxPriority` when that is lower.
 - The quota is read at each create and each extension, so a changed policy applies from the next request. A sandbox that runs is not ended by a lower quota.
 - A count below `-1`, a negative `maxSandboxSeconds`, a `maxPriority` outside `0` to `2`, a size that is not a positive quantity, a section with an empty workspace name and an entry of `owners` with an empty user id are refused, and the policy is not applied (`400 invalid_owner_policy` on a write, `500 owner_policy_invalid` on the E2B API).
-- The template routes of `/v1/admin/owner-policy/templates` write only `templates` and keep every quota of the policy as it is.
+- The template routes of `/v1/admin/owner-policy/templates` write only `templates` and keep every quota of the policy as it is. The quotas have their own routes (see [Managing quotas](#managing-quotas)).
 - The timeout of a create and the max lifetime count from the time the sandbox is running: the start time of its Workload (`startedAt`), which SaFE writes the first time the Workload is `Running`. The Workload is created with the timeout of the create as its `spec.timeout`, so the deadline of a create is `startedAt` plus its timeout. The time before that, queued or starting its pods (an image pull included), is part of neither; the pending timeout bounds it. The timeout of an extension counts from the time of the call.
 - A create whose Workload is finished, not found or past that deadline once the sandbox is placed returns `500 sandbox_create_failed`; the sandbox ends with that reason and its Workload is deleted.
 - The wait for a sandbox to run is the pending timeout: metadata `agent-sandbox.io/pending-timeout` in seconds (1 to 86400) when set, else the template `pendingTimeoutSec`, else 15 minutes. It counts from the create until the sandbox is running, so the time queued and the time its pods take to start are both part of it. A sandbox not running by then is removed. A synchronous create can ask for at most the Router's maximum wait less 60 seconds (see [Synchronous create](#synchronous-create)). The create returns `503 pending_timeout` with the limit and the last queue state; a replay of its idempotency key returns `410 idempotency_key_spent` with that `pending_timeout` reason in the detail.

@@ -259,6 +259,12 @@ func (s *Server) setupRoutes() {
 	v1.GET("/admin/owner-policy/templates/:name", s.proxyToWM)
 	v1.PUT("/admin/owner-policy/templates/:name", s.proxyToWM)
 	v1.DELETE("/admin/owner-policy/templates/:name", s.proxyToWM)
+	// Owner policy quotas (system-admin only, checked by WM).
+	v1.GET("/admin/owner-policy/owners/:userId", s.proxyToWM)
+	v1.PUT("/admin/owner-policy/owners/:userId", s.proxyToWM)
+	v1.DELETE("/admin/owner-policy/owners/:userId", s.proxyToWM)
+	v1.GET("/admin/owner-policy/default", s.proxyToWM)
+	v1.PUT("/admin/owner-policy/default", s.proxyToWM)
 
 	// WM health (proxied for unified /v1/health)
 	v1.GET("/health", s.proxyToWM)
