@@ -24,10 +24,24 @@ const HEX_TOKEN_32B_RE = /\b[A-Fa-f0-9]{64}\b/g;
 // it is a digest, or, under a line that ends by naming sha256 and says a value follows (`The sha256 of a.txt is:`, `sha256 已算出`, a
 // table's header), alone on its line or after a file's name (`- a.txt: `, `| a.txt | `).
 // A credential's word on the line, or on the line that introduces it, wins. `tokenizer`, `keyboard` and `monkey` are not such words.
+// Parts of the expressions below, as text (`\x60` is a backtick). A file's name is a path, or a name with one of these endings: a dot alone is
+// in a setting's name too (`vault.kek`, `app.master`).
+const FILE_ENDINGS = "txt|md|rst|jsonl?|ya?ml|toml|ini|cfg|conf|csv|tsv|log|lock|xml|html?|css|[cm]?[jt]s|[jt]sx|py|ipynb|sh|rb|go|rs|c|h|cc|cpp|hpp|java|jar|kt"
+  + "|so|dll|dylib|exe|bin|dat|img|iso|qcow2|tar|t?gz|bz2|xz|zst|zip|7z|rar|whl|deb|rpm|apk|dmg|msi|pdf|docx?|xlsx?|pptx?"
+  + "|png|jpe?g|gif|svg|webp|mp[34]|wav|safetensors|gguf|pth?|onnx|np[yz]|parquet|patch|diff";
+const NAME_CHAR = String.raw`[^\s"'\x60*|:：=,;，；()（）]`;
+const FILE_NAME = String.raw`(?:(?=${NAME_CHAR}{0,200}/${NAME_CHAR})${NAME_CHAR}{1,300}|${NAME_CHAR}{1,200}\.(?:${FILE_ENDINGS}))(?![A-Za-z0-9])`;
+// ` of the download`, ` of the file a.txt`: what was hashed, in more than one word. Only these words: any other may name another value.
+const OF_FILES = String.raw`[ \t]+(?:of|for)[ \t]+(?:(?:the|this|that|these|those|an?|your|my|our|its|each|both|all|two)[ \t]+)?`
+  + String.raw`(?:(?:downloaded|uploaded|created|generated|new|full|whole|source|release|final|local|remote)[ \t]+){0,2}`
+  + String.raw`(?:(?:(?:file|image|archive|package|asset|artifact)[ \t]+)?["'\x60*_]{0,6}${FILE_NAME}`
+  + String.raw`|(?:download|upload|file|image|archive|tarball|binary|package|asset|artifact|script|document|attachment|wheel|installer|content|output)s?(?![\w./=-]))`;
 // What may stand between a label and its hash: what was hashed, markdown or quotes, and a colon, an equals sign, a cell's bar or "is".
-const AFTER_LABEL = /(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of(?:[ \t]+[^\s,;，；]{1,200}){1,3})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/.source;
+const AFTER_LABEL = String.raw`(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200}|${OF_FILES}(?=["'\x60*_ \t]{0,6}(?:[:：|]|is\b|是|为)))?`
+  + String.raw`(?:[ \t]|\\?["'\x60]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'\x60]|\*\*)*)?$`;
 const DIGEST_LABEL_RE = new RegExp(
-  /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?(?:[ \t]+(?:hash|value))?|sha-?256sum[ \t]+[^\s"'`:：]{1,200}["'`]?(?=[ \t]*[:：])|checksum|digest)/.source + AFTER_LABEL, "i");
+  String.raw`(?<![A-Za-z0-9])(?:sha-?256(?:sum)?(?:[ \t]+(?:hash|value))?|sha-?256sum[ \t]+["'\x60]?${FILE_NAME}["'\x60]?(?=[ \t]*[:：])|checksum|digest)`
+  + AFTER_LABEL, "i");
 // A Chinese label says less: anything can stand before it (`验证码摘要：`), and no list of words knows every credential. So it counts only
 // where the line, or the one that introduces it, names sha256 as well.
 const CHINESE_DIGEST_LABEL_RE = new RegExp(/(?:校验[和值码]|(?:摘要|哈希|散列)值?)/.source + AFTER_LABEL);
@@ -38,29 +52,27 @@ const SHA256_WORD_RE = /(?<![A-Za-z0-9])sha-?256(?:sum)?(?![A-Za-z0-9])/i;
  * algorithm's name (`hkdf-sha256`, `TLS_AES_128_GCM_SHA256`), and not a setting's value (`algorithm: sha256`, `hash.algorithm=sha256`);
  * a quote before it may open the text itself (`{"text":"sha256 of both files:`), and a quoted setting's value fails the next rule.
  */
-const ENDS_NAMING_SHA256_RE =
-  /(?<![A-Za-z0-9./-]|[A-Za-z0-9]_|[:=：][ \t`*_]{0,8})sha-?256(?![A-Za-z0-9])(?:[ \t]+(?:of|for)(?:[ \t]+[^\s,;:，；：]{1,200}){1,3})?(?:[ \t"'`*_:：=,，.。!！|\\]|[(（][^()（）]{0,80}[)）]|(?:hash|digest|checksum|value|is|as follows|below)(?![A-Za-z0-9])|64[ -]?(?:characters?|chars?|hex|位)(?![A-Za-z0-9])|完整|的|十六进制|摘要|校验[和值码]|哈希|散列|值|结果|是|为|如下|已?经?(?:算出|计算)(?:来|完成|好)?了?)*$/i;
-/** And it says that a value follows: it ends with a colon or such a word, or it is a heading or all bold. Else it may be an item of a list (`- sha256`). */
+const ENDS_NAMING_SHA256_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9./-]|[A-Za-z0-9]_|[:=：][ \t\x60*_]{0,8})sha-?256(?![A-Za-z0-9])`
+  // Found once and not taken apart again, or a long line of dots would be read once for every way to split it.
+  + String.raw`(?:(?=(?<what>${OF_FILES}|[ \t]+(?:of|for)[ \t]+[^\s,;:=，；：（()）]{1,200}))\k<what>)?`
+  + String.raw`(?:[ \t"'\x60*_:：=,，.。!！|\\]|[(（][^()（）]{0,80}[)）]|(?:hash|digest|checksum|value|is|as follows|below)(?![A-Za-z0-9])`
+  + String.raw`|64[ -]?(?:characters?|chars?|hex|位)(?![A-Za-z0-9])|完整|的|十六进制|摘要|校验[和值码]|哈希|散列|值|结果|是|为|如下|已?经?(?:算出|计算)(?:来|完成|好)?了?)*$`, "i");
+/**
+ * And it says that a value follows: it ends with a colon or such a word, or it is all bold, or a heading that begins with the name (a line
+ * with a `#` may also be a comment: `# made with sha256`). Else it may be an item of a list (`- sha256`).
+ */
 const VALUE_FOLLOWS_RE =
-  /(?:[:：]|(?<![A-Za-z0-9])(?:is|below|as follows)|是|为|如下|(?:算出|计算)(?:来|完成|好)?了?)[ \t"'`*_.。!！\\]{0,12}$|^[ \t]*(?:#{1,6}[ \t]|(?:[-*+•>][ \t]+)?\*\*[^*]{1,400}\*\*[ \t]*$)/i;
+  /(?:[:：]|(?<![A-Za-z0-9])(?:is|below|as follows)|是|为|如下|(?:算出|计算)(?:来|完成|好)?了?)[ \t"'`*_.。!！\\]{0,12}$|^[ \t]*(?:#{1,6}[ \t]+[*`]{0,3}sha-?256|(?:[-*+•>][ \t]+)?\*\*[^*]{1,400}\*\*[ \t]*$)/i;
 /** The rule under a table's header, and a header's end: a row without a rule under it is no header (`| algorithm | sha256 |`). */
 const TABLE_RULE_RE = /^[ \t]*\|(?:[ \t]*:?-{1,80}:?[ \t]*\|){1,20}[ \t]*$/;
 const ROW_END_RE = /\|[ \t]*$/;
 /** What stands before, and after, a hash that is alone on its line: a list's or a quote's mark, markdown, quotes, a JSON string's end. */
 const ALONE_BEFORE_RE = /^[ \t]*(?:(?:[-*+•>]|\d{1,2}[.)])[ \t]+)?["'`*_]{0,6}$/;
 const ALONE_AFTER_RE = /^\\?["'`*_]{0,6}[.。]?(?:[ \t]*\|)?\\?["'}\]]{0,6}[ \t]*$/;
-/**
- * A file's name and what separates it from its hash, in a list or a table. A path, or a name with one of these endings: a dot alone
- * is in a setting's name too (`vault.kek: `, `"app.master": "`), and so an equals sign is no separator here.
- */
-const FILE_ENDINGS = "txt|md|rst|jsonl?|ya?ml|toml|ini|cfg|conf|csv|tsv|log|lock|xml|html?|css|[cm]?[jt]s|[jt]sx|py|ipynb|sh|rb|go|rs|c|h|cc|cpp|hpp|java|jar|kt"
-  + "|so|dll|dylib|exe|bin|dat|img|iso|qcow2|tar|t?gz|bz2|xz|zst|zip|7z|rar|whl|deb|rpm|apk|dmg|msi|pdf|docx?|xlsx?|pptx?"
-  + "|png|jpe?g|gif|svg|webp|mp[34]|wav|safetensors|gguf|pth?|onnx|np[yz]|parquet|patch|diff";
-const NAME_CHAR = "[^\\s\"'`*|:：=]";
+/** A file's name and what separates it from its hash, in a list or a table. No equals sign: that follows a setting's name. */
 const FILE_BEFORE_RE = new RegExp(
-  "^[ \\t]*(?:(?:[-*+•>|]|\\d{1,2}[.)])[ \\t]+)?[\"'`*_]{0,6}"
-  + `(?:(?=${NAME_CHAR}{0,200}/${NAME_CHAR})${NAME_CHAR}{1,300}|${NAME_CHAR}{1,200}\\.(?:${FILE_ENDINGS}))`
-  + "[\"'`*_]{0,6}[ \\t]*[:：|][ \\t]*[\"'`*_]{0,6}$", "i");
+  String.raw`^[ \t]*(?:(?:[-*+•>|]|\d{1,2}[.)])[ \t]+)?["'\x60*_]{0,6}${FILE_NAME}["'\x60*_]{0,6}[ \t]*[:：|][ \t]*["'\x60*_]{0,6}$`, "i");
 const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
 const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
 // Also inside a longer name (`tokenValue`, `TOKENSHA`, `keystore`): only the words listed after it are known to be something else.
