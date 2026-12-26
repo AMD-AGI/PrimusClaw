@@ -21,16 +21,29 @@ const HEX_TOKEN_32B_RE = /\b[A-Fa-f0-9]{64}\b/g;
 // `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, `SHA-256 hash: `, a table's cell, markdown or quotes around either), or a
 // `sha256sum` output line, `<hex>  <file>` (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to),
 // whose own line or the line that introduces it (the nearest one before it that is not blank, a code fence or another such line) says
-// it is a digest.
+// it is a digest, or, under a line that ends by naming sha256 (`The sha256 of a.txt is:`, `sha256 已算出`, a table's header), alone on
+// its line or after a file's name (`- a.txt: `, `| a.txt | `).
 // A credential's word on the line, or on the line that introduces it, wins. `tokenizer`, `keyboard` and `monkey` are not such words.
 // What may stand between a label and its hash: what was hashed, markdown or quotes, and a colon, an equals sign, a cell's bar or "is".
-const AFTER_LABEL = /(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of[ \t]+\S{1,200})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/.source;
+const AFTER_LABEL = /(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of(?:[ \t]+[^\s,;，；]{1,200}){1,3})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/.source;
 const DIGEST_LABEL_RE = new RegExp(
-  /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?(?:[ \t]+(?:hash|value))?|checksum|digest)/.source + AFTER_LABEL, "i");
+  /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?(?:[ \t]+(?:hash|value))?|sha-?256sum[ \t]+[^\s"'`:：]{1,200}["'`]?(?=[ \t]*[:：])|checksum|digest)/.source + AFTER_LABEL, "i");
 // A Chinese label says less: anything can stand before it (`验证码摘要：`), and no list of words knows every credential. So it counts only
 // where the line, or the one that introduces it, names sha256 as well.
 const CHINESE_DIGEST_LABEL_RE = new RegExp(/(?:校验[和值码]|(?:摘要|哈希|散列)值?)/.source + AFTER_LABEL);
 const SHA256_WORD_RE = /(?<![A-Za-z0-9])sha-?256(?:sum)?(?![A-Za-z0-9])/i;
+/**
+ * A line that ends by naming sha256: after the name only what was hashed, and words that say a value follows. Any other word may name
+ * something else that is given on the next line (`sha256 生成的访问码：`, `sha256 of the file, then the code:`).
+ */
+const ENDS_NAMING_SHA256_RE =
+  /(?<![A-Za-z0-9])sha-?256(?![A-Za-z0-9])(?:[ \t]+(?:of|for)(?:[ \t]+[^\s,;:，；：]{1,200}){1,3})?(?:[ \t"'`*_:：=,，.。!！|\\]|[(（][^()（）]{0,80}[)）]|(?:hash|digest|checksum|value|is|as follows|below)(?![A-Za-z0-9])|64[ -]?(?:characters?|chars?|hex|位)(?![A-Za-z0-9])|完整|的|十六进制|摘要|校验[和值码]|哈希|散列|值|结果|是|为|如下|已?经?(?:算出|计算)(?:来|完成|好)?了?)*$/i;
+/** What stands before, and after, a hash that is alone on its line: a list's or a quote's mark, markdown, quotes, a JSON string's end. */
+const ALONE_BEFORE_RE = /^[ \t]*(?:(?:[-*+•>]|\d{1,2}[.)])[ \t]+)?["'`*_]{0,6}$/;
+const ALONE_AFTER_RE = /^\\?["'`*_]{0,6}[.。]?(?:[ \t]*\|)?\\?["'}\]]{0,6}[ \t]*$/;
+/** A file's name (it has a dot or a slash in it) and what separates it from its hash, in a list or a table. */
+const FILE_BEFORE_RE =
+  /^[ \t]*(?:(?:[-*+•>|]|\d{1,2}[.)])[ \t]+)?["'`*_]{0,6}(?=[^\s"'`*|:：]{0,200}[./])[^\s"'`*|:：]{1,200}["'`*_]{0,6}[ \t]*[:：=|][ \t]*["'`*_]{0,6}$/;
 const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
 const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
 // Also inside a longer name (`tokenValue`, `TOKENSHA`, `keystore`): only the words listed after it are known to be something else.
@@ -47,8 +60,15 @@ const MAX_SEARCHED_LINE = 32_768;
 const namesCredential = (line: string): boolean =>
   line.length > MAX_SEARCHED_LINE || CREDENTIAL_WORD_RE.test(line) || SIG_WORD_RE.test(line) || hasCredentialWord(line);
 const DIGEST_WORD_RE = /(?<![A-Za-z0-9])(?:sha-?256(?:sum)?|checksum|digest)s?(?![A-Za-z0-9])|校验和|摘要/i;
-/** A line that says nothing of the hashes around it: blank, a code fence, or a hash with a name. */
-const NEUTRAL_LINE_RE = /^[ \t]*(?:(?:```|~~~)[A-Za-z0-9]{0,20}[ \t]*|[A-Fa-f0-9]{64}(?:  | \*)[^\s]{1,300}[ \t]*)?$/;
+/** A line that says nothing of the hashes around it: blank, a code fence, the rule under a table's header, or a hash with a name. */
+const NEUTRAL_LINE_RE = /^[ \t]*(?:(?:```|~~~)[A-Za-z0-9]{0,20}[ \t]*|\|(?:[ \t]*:?-{1,80}:?[ \t]*\|){1,20}[ \t]*|[A-Fa-f0-9]{64}(?:  | \*)[^\s]{1,300}[ \t]*)?$/;
+const HASH_IN_LINE_RE = /(?<![A-Za-z0-9])[A-Fa-f0-9]{64}(?![A-Za-z0-9])/;
+/** Whether the line is one of a list or a table of files with their hashes: the next one is introduced by what introduced it. */
+function isFileWithHash(line: string): boolean {
+  if (line.length > 640) return false;
+  const m = HASH_IN_LINE_RE.exec(line);
+  return !!m && FILE_BEFORE_RE.test(line.slice(0, m.index)) && ALONE_AFTER_RE.test(line.slice(m.index + 64)) && !namesCredential(line);
+}
 /**
  * A real line end, or a JSON string's `\n` / `\r`: a transcript is redacted as serialized JSON. Not one in a Windows path (`C:\new\cfg`,
  * or `C:\\new` in JSON): the line would seem to start in the middle of it, and what it says before the path would not be read.
@@ -517,13 +537,14 @@ function digestFinder(text: string): (at: number) => boolean {
   let introducer = "";
   let introduced = false;
   let introducedByName = false;
+  let introducedAsNext = false;
   let underCredential = false;
   return (at) => {
     if (at > end) {
       const known = introducer;
       while (at > end) {
         const last = text.slice(start, Math.max(start, end));
-        if (!NEUTRAL_LINE_RE.test(last)) introducer = last;
+        if (!NEUTRAL_LINE_RE.test(last) && !isFileWithHash(last)) introducer = last;
         start = next;
         LINE_BREAK_RE.lastIndex = start;
         const m = LINE_BREAK_RE.exec(text);
@@ -533,6 +554,7 @@ function digestFinder(text: string): (at: number) => boolean {
       if (introducer !== known) {
         introduced = DIGEST_WORD_RE.test(introducer);
         introducedByName = SHA256_WORD_RE.test(introducer);
+        introducedAsNext = introducedByName && introducer.length <= MAX_SEARCHED_LINE && ENDS_NAMING_SHA256_RE.test(introducer);
         underCredential = namesCredential(introducer);
       }
       const line = text.slice(start, end);
@@ -543,6 +565,8 @@ function digestFinder(text: string): (at: number) => boolean {
     if (credential || underCredential) return false;
     const before = text.slice(Math.max(start, at - 300), at);
     if (DIGEST_LABEL_RE.test(before) || (named && CHINESE_DIGEST_LABEL_RE.test(before))) return true;
+    if (introducedAsNext && at - start < 300 && end - at <= 128 && (ALONE_BEFORE_RE.test(before) || FILE_BEFORE_RE.test(before))
+      && ALONE_AFTER_RE.test(text.slice(at + 64, end))) return true;
     if (!digest && !introduced) return false;
     SUM_LINE_AFTER_RE.lastIndex = at + 64;
     return SUM_LINE_BEFORE_RE.test(before) && SUM_LINE_AFTER_RE.test(text);
