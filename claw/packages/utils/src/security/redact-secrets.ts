@@ -59,13 +59,13 @@ const ENDS_NAMING_SHA256_RE = new RegExp(
   + String.raw`(?:[ \t"'\x60*_:：=,，.。!！|\\]|[(（][^()（）]{0,80}[)）]|(?:hash|digest|checksum|value|is|as follows|below)(?![A-Za-z0-9])`
   + String.raw`|64[ -]?(?:characters?|chars?|hex|位)(?![A-Za-z0-9])|完整|的|十六进制|摘要|校验[和值码]|哈希|散列|值|结果|是|为|如下|已?经?(?:算出|计算)(?:来|完成|好)?了?)*$`, "i");
 /**
- * And it says that a value follows: it ends with a colon or such a word, or it is all bold. Else it may be an item of a list (`- sha256`).
+ * And it says that a value follows: it ends with a colon or such a word, or it is all bold. Else it may be one of several names.
  */
 const VALUE_FOLLOWS_RE =
-  /(?:[:：]|(?<![A-Za-z0-9])(?:is|below|as follows)|是|为|如下|(?:算出|计算)(?:来|完成|好)?了?)[ \t"'`*_.。!！\\]{0,12}$|^[ \t]*(?:[-*+•>][ \t]+)?\*\*[^*]{1,400}\*\*[ \t]*$/i;
+  /(?:[:：]|(?<![A-Za-z0-9])(?:is|below|as follows)|是|为|如下|(?:算出|计算)(?:来|完成|好)?了?)[ \t"'`*_.。!！\\]{0,12}$|^\*\*[^*]{1,400}\*\*[ \t]*$/i;
 /** A comment (or a heading, which looks the same) stands between a list's name and its items: it does not introduce them (`keys:`, `# sha256`). */
 const COMMENT_RE = /^[ \t]*(?:#|\/\/|\/\*|;|--|<!--)/;
-/** A line under another one, whose name counts for it as well: `signing_keys:`, then `  sha256:`. */
+/** An indented line or an item stands under another one, and what it belongs to may be levels above: `recovery_codes:`, `  hash:`, `    sha256:`. */
 const NESTED_RE = /^(?:[ \t]|[-*+•>][ \t])/;
 /** The rule under a table's header, and a header's end: a row without a rule under it is no header (`| algorithm | sha256 |`). */
 const TABLE_RULE_RE = /^[ \t]*\|(?:[ \t]*:?-{1,80}:?[ \t]*\|){1,20}[ \t]*$/;
@@ -575,7 +575,6 @@ function digestFinder(text: string): (at: number) => boolean {
   let named = false;
   // The line that introduces the current one, and what it names.
   let introducer = "";
-  let above = "";
   let introduced = false;
   let introducedByName = false;
   let introducedAsNext = false;
@@ -586,12 +585,10 @@ function digestFinder(text: string): (at: number) => boolean {
   return (at) => {
     if (at > end) {
       const known = introducer;
-      const knownAbove = above;
       while (at > end) {
         const last = text.slice(start, Math.max(start, end));
         if (TABLE_RULE_RE.test(last)) ruled = true;
         else if (!NEUTRAL_LINE_RE.test(last) && !isFileWithHash(last)) {
-          above = introducer;
           introducer = last;
           ruled = false;
         }
@@ -601,13 +598,13 @@ function digestFinder(text: string): (at: number) => boolean {
         end = m ? m.index : text.length;
         next = m ? m.index + m[0].length : text.length;
       }
-      if (introducer !== known || above !== knownAbove) {
+      if (introducer !== known) {
         introduced = DIGEST_WORD_RE.test(introducer);
         introducedByName = SHA256_WORD_RE.test(introducer);
         inHeader = ROW_END_RE.test(introducer);
         introducedAsNext = introducedByName && introducer.length <= MAX_SEARCHED_LINE && ENDS_NAMING_SHA256_RE.test(introducer)
           && (inHeader || VALUE_FOLLOWS_RE.test(introducer)) && !COMMENT_RE.test(introducer)
-          && !(NESTED_RE.test(introducer) && namesCredential(above));
+          && !NESTED_RE.test(introducer);
         underCredential = namesCredential(introducer);
       }
       const line = text.slice(start, end);

@@ -568,7 +568,9 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     ...["INFO verified checksum of part 7 sid", "checksum of chunk 3 session", "computed digest of request body nonce", "sha256 of the file nonce", "checksum of the download sid",
       "sha256 of a.txt nonce", "sha256sum session_nonce", "sha256sum app.nonce", "sha256sum a.txt nonce"]
       .flatMap((line) => [`${line}=${DIGEST}`, `${line}: ${DIGEST}`, `${line}:\n${DIGEST}`, `${line} ${DIGEST}`]),
-    // A credential's name one level up.
+    // Under a credential's name, whatever number of levels up.
+    `recovery_codes:\n  hash:\n    sha256:\n      - ${DIGEST}`,
+    `users:\n  bob:\n    - sha256:\n        ${DIGEST}`,
     `signing_keys:\n  # sha256\n  - ${DIGEST}`,
     `signing_keys:\n  sha256:\n    - ${DIGEST}`,
     `signing_keys:\n- sha256:\n  ${DIGEST}`,
