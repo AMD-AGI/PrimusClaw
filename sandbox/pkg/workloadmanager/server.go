@@ -294,6 +294,8 @@ func (s *Server) setupRoutes() {
 
 	// Owner policy templates: the templates identity keys may use.
 	s.mountOwnerPolicyRoutes(v1.Group("/admin/owner-policy/templates"))
+	// Owner policy quotas: the quota of one user and the default quota.
+	s.mountOwnerQuotaRoutes(v1.Group("/admin/owner-policy"))
 
 	// Sandbox policy management (§4.1 egress control) — stored on the SandboxPolicy CR.
 	// Dual-read, same wildcard rule as sessions: the SDK percent-encodes the

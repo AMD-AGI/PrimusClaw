@@ -176,6 +176,34 @@ export const TOOL_CATALOG: ToolCatalog = {
     // A router turn reads trigger_list only through its own `schedules` entry (`ROUTER_TRIGGER_READ_TOOLS` of the API), never as a plugin server.
     notForRouter: { trigger_list: "not a plugin server: a router turn is given it by the API itself, where it minted the bearer" },
   },
+  // Agent Sandbox MCP server (`api/src/sandbox-mcp/tools.ts`), phase-one tools.
+  "agent-sandbox": {
+    listedAt: "2026-12-26",
+    tools: {
+      sandbox_create: W, sandbox_list: R, sandbox_get: R, sandbox_set_timeout: WD, sandbox_kill: WD,
+      template_create: W, template_list: R, template_get: R, template_update: WD, template_delete: WD,
+      sandbox_get_network: R, sandbox_set_network: WD,
+      admin_owner_policy_list: R, admin_owner_policy_get: R, admin_owner_policy_put: WD, admin_owner_policy_delete: WD,
+      admin_user_quota_get: R, admin_user_quota_put: WD, admin_user_quota_delete: WD,
+      admin_default_quota_get: R, admin_default_quota_put: WD,
+      sandbox_health: R, sandbox_gpu_status: R, sandbox_jobs_status: R,
+    },
+    reviewed: {},
+    notForRouter: {
+      sandbox_list: "sandbox operations are handled by a worker",
+      sandbox_get: "sandbox operations are handled by a worker",
+      template_list: "sandbox operations are handled by a worker",
+      template_get: "sandbox operations are handled by a worker",
+      sandbox_get_network: "sandbox operations are handled by a worker",
+      admin_owner_policy_list: "admin policy reads are handled by a worker",
+      admin_owner_policy_get: "admin policy reads are handled by a worker",
+      admin_user_quota_get: "admin quota reads are handled by a worker",
+      admin_default_quota_get: "admin quota reads are handled by a worker",
+      sandbox_health: "sandbox diagnostics are handled by a worker",
+      sandbox_gpu_status: "sandbox diagnostics are handled by a worker",
+      sandbox_jobs_status: "sandbox diagnostics are handled by a worker",
+    },
+  },
 };
 
 /** The class a tool's annotations give it, or null when they leave it open. */

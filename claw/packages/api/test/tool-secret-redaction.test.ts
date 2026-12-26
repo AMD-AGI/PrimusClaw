@@ -126,3 +126,40 @@ test("the list of keys is bounded in number and length", () => {
   assert.ok(names.slice(0, 20).every((name) => name.length === 60), event.input.values);
   assert.equal(names[20], "and 5 more");
 });
+
+test("sandbox_create envVars values are redacted while keeping variable names", () => {
+  const input = { templateID: "py", envVars: { DB_PASSWORD: FAKE, MODE: "prod" } };
+  const event = redactPublicJson({ tool: "mcp__agent-sandbox__sandbox_create", input }) as {
+    input: { templateID: string; envVars: Record<string, string> };
+  };
+  assert.equal(event.input.templateID, "py");
+  assert.deepEqual(event.input.envVars, { DB_PASSWORD: "[REDACTED]", MODE: "<redacted>" });
+  assert.deepEqual(redactPublicJson(event), event, "masking a masked copy changes nothing");
+});
+
+test("template environment values are redacted in every sandbox template tool, under any server name", () => {
+  const spec = {
+    environment: [{ name: "DB_URL", value: FAKE }, { name: "REF", valueFrom: { secretKeyRef: { name: "s", key: "k" } } }],
+    template: { fromImage: "img", steps: [{ type: "env", args: [`TOKEN_A=${FAKE}`] }, { type: "ENV", args: ["B", FAKE] }, { type: "run", args: ["make"] }] },
+  };
+  const shown = {
+    environment: [{ name: "DB_URL", value: "<redacted>" }, { name: "REF", valueFrom: { secretKeyRef: { name: "s", key: "k" } } }],
+    template: { fromImage: "img", steps: [{ type: "env", args: ["TOKEN_A=<redacted>"] }, { type: "ENV", args: ["B", "<redacted>"] }, { type: "run", args: ["make"] }] },
+  };
+  for (const server of ["agent-sandbox", "sandbox", "my__box"]) {
+    for (const [tool, input, expected] of [
+      ["template_create", { name: "t", spec }, { name: "t", spec: shown }],
+      ["template_update", { name: "t", spec }, { name: "t", spec: shown }],
+      ["admin_owner_policy_put", { name: "t", template: { spec } }, { name: "t", template: { spec: shown } }],
+      ["sandbox_create", { templateID: "t", envVars: { MODE: FAKE } }, { templateID: "t", envVars: { MODE: "<redacted>" } }],
+    ] as const) {
+      const name = `mcp__${server}__${tool}`;
+      const masked = maskToolInput(name, input);
+      assert.deepEqual(masked, expected, name);
+      assert.deepEqual(maskToolInput(name, masked), masked, "idempotent");
+      assert.equal(writesMaskedValue(name, input), false, name);
+      assert.equal(writesMaskedValue(name, masked), true, name);
+    }
+  }
+  assert.ok(JSON.stringify(spec).includes(FAKE), "the call's own input is not changed");
+});
