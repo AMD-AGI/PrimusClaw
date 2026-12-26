@@ -1038,9 +1038,12 @@ release version, and its `appVersion` stays `latest`.
   credential's word it is still masked, and more of those words are known in Chinese.
 - A sha256 is also kept when it stands under the line that names it, as answers often write it: alone (`The sha256 of a.txt is:`, then the
   digest), or after a file's name in a list or a table (`- a.txt: `), where one line introduces all its rows. That line must end by naming
-  sha256, with nothing after it that could name another value; blank lines, code fences and a table's rule may stand between. Beside a
-  credential's word, in the row or in that line, the digest is still masked, and a PIN, a recovery, access or activation code and a seed
-  phrase now count as one. It is also kept in `sha256 of the download: ` and after `sha256sum a.txt: `.
+  sha256 and say that a value follows (a colon, "is", a heading, a table's header), with nothing after the name that could name another
+  value; blank lines, code fences and a table's rule may stand between. A line that only names an algorithm (`algorithm: sha256`,
+  `hkdf-sha256`, `TLS_AES_128_GCM_SHA256`) introduces nothing, and a setting (`vault.kek=`, `app.master: `) is no file's name. Beside a
+  credential's word, in the row or in that line, the digest is still masked, and a PIN, a recovery, access or activation code, a seed
+  phrase and a key derivation function (`hkdf-sha256: `) now count as one. It is also kept in `sha256 of the download: ` and after
+  `sha256sum a.txt: `.
 - Brain: the bucket of the background commands' rows (`BG_HANDLE_ROWS`) is created with `BG_HANDLE_ROWS_REPLICAS` replicas (new; it
   falls back to `NATS_REPLICAS`, 3 by default), as the other buckets are. It was created with one, so the restart of one NATS server
   interrupted background commands. A single-node NATS where `NATS_REPLICAS` is not 1 sets `BG_HANDLE_ROWS_REPLICAS=1`, as it does for the

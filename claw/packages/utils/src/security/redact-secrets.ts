@@ -21,8 +21,8 @@ const HEX_TOKEN_32B_RE = /\b[A-Fa-f0-9]{64}\b/g;
 // `checksum = `, `SHA256 (file) = `, `sha256 of <file> is `, `SHA-256 hash: `, a table's cell, markdown or quotes around either), or a
 // `sha256sum` output line, `<hex>  <file>` (a name with a dot or a slash in it, or `-`: another word there may be who a key belongs to),
 // whose own line or the line that introduces it (the nearest one before it that is not blank, a code fence or another such line) says
-// it is a digest, or, under a line that ends by naming sha256 (`The sha256 of a.txt is:`, `sha256 已算出`, a table's header), alone on
-// its line or after a file's name (`- a.txt: `, `| a.txt | `).
+// it is a digest, or, under a line that ends by naming sha256 and says a value follows (`The sha256 of a.txt is:`, `sha256 已算出`, a
+// table's header), alone on its line or after a file's name (`- a.txt: `, `| a.txt | `).
 // A credential's word on the line, or on the line that introduces it, wins. `tokenizer`, `keyboard` and `monkey` are not such words.
 // What may stand between a label and its hash: what was hashed, markdown or quotes, and a colon, an equals sign, a cell's bar or "is".
 const AFTER_LABEL = /(?:[ \t]*[(（][^()（）]{0,200}[)）]|[ \t]+of(?:[ \t]+[^\s,;，；]{1,200}){1,3})?(?:[ \t]|\\?["'`]|\*\*)*(?:(?:值[ \t]*)?(?:(?:是|为)[:：]?|[:=：|]|is\b)(?:[ \t]|\\?["'`]|\*\*)*)?$/.source;
@@ -34,21 +34,38 @@ const CHINESE_DIGEST_LABEL_RE = new RegExp(/(?:校验[和值码]|(?:摘要|哈�
 const SHA256_WORD_RE = /(?<![A-Za-z0-9])sha-?256(?:sum)?(?![A-Za-z0-9])/i;
 /**
  * A line that ends by naming sha256: after the name only what was hashed, and words that say a value follows. Any other word may name
- * something else that is given on the next line (`sha256 生成的访问码：`, `sha256 of the file, then the code:`).
+ * something else that is given on the next line (`sha256 生成的访问码：`, `sha256 of the file, then the code:`). Not a part of another
+ * algorithm's name (`hkdf-sha256`, `TLS_AES_128_GCM_SHA256`), and not a setting's value (`algorithm: sha256`, `hash.algorithm=sha256`);
+ * a quote before it may open the text itself (`{"text":"sha256 of both files:`), and a quoted setting's value fails the next rule.
  */
 const ENDS_NAMING_SHA256_RE =
-  /(?<![A-Za-z0-9])sha-?256(?![A-Za-z0-9])(?:[ \t]+(?:of|for)(?:[ \t]+[^\s,;:，；：]{1,200}){1,3})?(?:[ \t"'`*_:：=,，.。!！|\\]|[(（][^()（）]{0,80}[)）]|(?:hash|digest|checksum|value|is|as follows|below)(?![A-Za-z0-9])|64[ -]?(?:characters?|chars?|hex|位)(?![A-Za-z0-9])|完整|的|十六进制|摘要|校验[和值码]|哈希|散列|值|结果|是|为|如下|已?经?(?:算出|计算)(?:来|完成|好)?了?)*$/i;
+  /(?<![A-Za-z0-9./-]|[A-Za-z0-9]_|[:=：][ \t`*_]{0,8})sha-?256(?![A-Za-z0-9])(?:[ \t]+(?:of|for)(?:[ \t]+[^\s,;:，；：]{1,200}){1,3})?(?:[ \t"'`*_:：=,，.。!！|\\]|[(（][^()（）]{0,80}[)）]|(?:hash|digest|checksum|value|is|as follows|below)(?![A-Za-z0-9])|64[ -]?(?:characters?|chars?|hex|位)(?![A-Za-z0-9])|完整|的|十六进制|摘要|校验[和值码]|哈希|散列|值|结果|是|为|如下|已?经?(?:算出|计算)(?:来|完成|好)?了?)*$/i;
+/** And it says that a value follows: it ends with a colon or such a word, or it is a heading or all bold. Else it may be an item of a list (`- sha256`). */
+const VALUE_FOLLOWS_RE =
+  /(?:[:：]|(?<![A-Za-z0-9])(?:is|below|as follows)|是|为|如下|(?:算出|计算)(?:来|完成|好)?了?)[ \t"'`*_.。!！\\]{0,12}$|^[ \t]*(?:#{1,6}[ \t]|(?:[-*+•>][ \t]+)?\*\*[^*]{1,400}\*\*[ \t]*$)/i;
+/** The rule under a table's header, and a header's end: a row without a rule under it is no header (`| algorithm | sha256 |`). */
+const TABLE_RULE_RE = /^[ \t]*\|(?:[ \t]*:?-{1,80}:?[ \t]*\|){1,20}[ \t]*$/;
+const ROW_END_RE = /\|[ \t]*$/;
 /** What stands before, and after, a hash that is alone on its line: a list's or a quote's mark, markdown, quotes, a JSON string's end. */
 const ALONE_BEFORE_RE = /^[ \t]*(?:(?:[-*+•>]|\d{1,2}[.)])[ \t]+)?["'`*_]{0,6}$/;
 const ALONE_AFTER_RE = /^\\?["'`*_]{0,6}[.。]?(?:[ \t]*\|)?\\?["'}\]]{0,6}[ \t]*$/;
-/** A file's name (it has a dot or a slash in it) and what separates it from its hash, in a list or a table. */
-const FILE_BEFORE_RE =
-  /^[ \t]*(?:(?:[-*+•>|]|\d{1,2}[.)])[ \t]+)?["'`*_]{0,6}(?=[^\s"'`*|:：]{0,200}[./])[^\s"'`*|:：]{1,200}["'`*_]{0,6}[ \t]*[:：=|][ \t]*["'`*_]{0,6}$/;
+/**
+ * A file's name and what separates it from its hash, in a list or a table. A path, or a name with one of these endings: a dot alone
+ * is in a setting's name too (`vault.kek: `, `"app.master": "`), and so an equals sign is no separator here.
+ */
+const FILE_ENDINGS = "txt|md|rst|jsonl?|ya?ml|toml|ini|cfg|conf|csv|tsv|log|lock|xml|html?|css|[cm]?[jt]s|[jt]sx|py|ipynb|sh|rb|go|rs|c|h|cc|cpp|hpp|java|jar|kt"
+  + "|so|dll|dylib|exe|bin|dat|img|iso|qcow2|tar|t?gz|bz2|xz|zst|zip|7z|rar|whl|deb|rpm|apk|dmg|msi|pdf|docx?|xlsx?|pptx?"
+  + "|png|jpe?g|gif|svg|webp|mp[34]|wav|safetensors|gguf|pth?|onnx|np[yz]|parquet|patch|diff";
+const NAME_CHAR = "[^\\s\"'`*|:：=]";
+const FILE_BEFORE_RE = new RegExp(
+  "^[ \\t]*(?:(?:[-*+•>|]|\\d{1,2}[.)])[ \\t]+)?[\"'`*_]{0,6}"
+  + `(?:(?=${NAME_CHAR}{0,200}/${NAME_CHAR})${NAME_CHAR}{1,300}|${NAME_CHAR}{1,200}\\.(?:${FILE_ENDINGS}))`
+  + "[\"'`*_]{0,6}[ \\t]*[:：|][ \\t]*[\"'`*_]{0,6}$", "i");
 const SUM_LINE_BEFORE_RE = /(?:^|["'`])[ \t]*$/;
 const SUM_LINE_AFTER_RE = /(?:  | \*)(?:-|(?=[^\s"'`@\\]{0,300}[./])[^\s"'`@\\]{1,300})(?=$|[\s"'`\\])/y;
 // Also inside a longer name (`tokenValue`, `TOKENSHA`, `keystore`): only the words listed after it are known to be something else.
 const CREDENTIAL_WORD_RE =
-  /token(?!i[sz])|(?<!mon|don|tur|hoc|joc|whis)key(?!board|stroke|frame|note|word)|secret(?!ar|ion|iv)|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据|签名|[加验]签|[认验]证码|[鉴鑒鑑][别別][码碼]|[鉴鑒鑑][权權]|授权码|金[钥鑰]|[密秘私]鑰|密碼|權杖|憑[證據]|簽名|[加驗]簽|[認驗]證碼|授權碼/i;
+  /token(?!i[sz])|kdf|(?<![a-z])[kd]ek(?![a-z])|(?<!mon|don|tur|hoc|joc|whis)key(?!board|stroke|frame|note|word)|secret(?!ar|ion|iv)|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据|签名|[加验]签|[认验]证码|[鉴鑒鑑][别別][码碼]|[鉴鑒鑑][权權]|授权码|金[钥鑰]|[密秘私]鑰|密碼|權杖|憑[證據]|簽名|[加驗]簽|[認驗]證碼|授權碼/i;
 /** `sig` as a word or a part of a camel case name (`?sig=`, `sigValue`, `hubSig`), not in `SIGTERM`, `sign` or `design`. */
 const SIG_WORD_RE = /(?<![A-Za-z])(?:sig(?![a-z])|SIG(?![A-Za-z]))|(?<=[a-z0-9])Sig(?![a-z])/;
 /**
@@ -546,13 +563,20 @@ function digestFinder(text: string): (at: number) => boolean {
   let introduced = false;
   let introducedByName = false;
   let introducedAsNext = false;
+  // It ends as a table's row, and a table's rule stands under it.
+  let inHeader = false;
+  let ruled = false;
   let underCredential = false;
   return (at) => {
     if (at > end) {
       const known = introducer;
       while (at > end) {
         const last = text.slice(start, Math.max(start, end));
-        if (!NEUTRAL_LINE_RE.test(last) && !isFileWithHash(last)) introducer = last;
+        if (TABLE_RULE_RE.test(last)) ruled = true;
+        else if (!NEUTRAL_LINE_RE.test(last) && !isFileWithHash(last)) {
+          introducer = last;
+          ruled = false;
+        }
         start = next;
         LINE_BREAK_RE.lastIndex = start;
         const m = LINE_BREAK_RE.exec(text);
@@ -562,7 +586,9 @@ function digestFinder(text: string): (at: number) => boolean {
       if (introducer !== known) {
         introduced = DIGEST_WORD_RE.test(introducer);
         introducedByName = SHA256_WORD_RE.test(introducer);
-        introducedAsNext = introducedByName && introducer.length <= MAX_SEARCHED_LINE && ENDS_NAMING_SHA256_RE.test(introducer);
+        inHeader = ROW_END_RE.test(introducer);
+        introducedAsNext = introducedByName && introducer.length <= MAX_SEARCHED_LINE && ENDS_NAMING_SHA256_RE.test(introducer)
+          && (inHeader || VALUE_FOLLOWS_RE.test(introducer));
         underCredential = namesCredential(introducer);
       }
       const line = text.slice(start, end);
@@ -573,7 +599,7 @@ function digestFinder(text: string): (at: number) => boolean {
     if (credential || underCredential) return false;
     const before = text.slice(Math.max(start, at - 300), at);
     if (DIGEST_LABEL_RE.test(before) || (named && CHINESE_DIGEST_LABEL_RE.test(before))) return true;
-    if (introducedAsNext && at - start < 300 && end - at <= 128 && (ALONE_BEFORE_RE.test(before) || FILE_BEFORE_RE.test(before))
+    if (introducedAsNext && (ruled || !inHeader) && at - start < 300 && end - at <= 128 && (ALONE_BEFORE_RE.test(before) || FILE_BEFORE_RE.test(before))
       && ALONE_AFTER_RE.test(text.slice(at + 64, end))) return true;
     if (!digest && !introduced) return false;
     SUM_LINE_AFTER_RE.lastIndex = at + 64;

@@ -504,6 +504,8 @@ test("a 64-hex string the text calls a digest is kept", () => {
     `Here is the full SHA-256 digest (64 hex characters):\n\n- \`${DIGEST}\``,
     `{"text":"✅ **sha256 已算出**\\n\\n\`${DIGEST}\`\\n\\n- 5 字节"}`,
     `{"text":"完整 sha256：\\n\`${DIGEST}\`"}`,
+    `**sha256（\`sha256sum hello.txt\`）**\n\n- **${DIGEST}**`,
+    `### SHA-256\n\n\`${DIGEST}\``,
     // After a file's name, in a list or a table under such a line.
     `两个文件的 sha256：\n- a.txt：\`${DIGEST}\`\n- \`b.txt\`: ${DIGEST}`,
     `| 文件 | SHA256 |\n|---|---|\n| a.txt | \`${DIGEST}\` |\n| b.txt | \`${DIGEST}\` |`,
@@ -549,6 +551,20 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     `sha256 已算出：\n${DIGEST} 是访问码`,
     `sha256 已算出：\nadmin:${DIGEST}`,
     `The checksum is:\n${DIGEST}`,
+    // The line before names an algorithm, not a digest: a part of another name, a setting's value, an item of a list, a table's row.
+    ...["algorithm: sha256", "hash.algorithm=sha256", `"algorithm": "sha256",`, "algorithm = `sha256`:", "algorithms:\n  - sha256", "digest sha256", "hkdf-sha256:",
+      "security.kdf=hkdf-sha256", "ssl.cipher.suites=TLS_AES_128_GCM_SHA256", "TLS_AES_128_GCM_SHA256:", "| setting | value |\n|---|---|\n| algorithm | sha256 |"]
+      .flatMap((line) => [`${line}\n${DIGEST}`, `${line}\n- ${DIGEST}`, `${line}\n"${DIGEST}"`, `${line}\napp.nonce=${DIGEST}`, `${line}\nssl.session.ticket: ${DIGEST}`,
+        `${line}\n  "app.master": "${DIGEST}",`, `${line}\n| conf/app | ${DIGEST} |`, `${line}\nconf/app.yaml: ${DIGEST}`]),
+    `security.kdf=hkdf-sha256\nvault.kek=${DIGEST}\nvault.dek=${DIGEST}`,
+    `algorithm: sha256\nstorage.a: ${DIGEST}\nstorage.b: ${DIGEST}`,
+    // A setting's name has a dot in it too, and an equals sign follows a setting.
+    `两个文件的 sha256：\nvault.master: ${DIGEST}`,
+    `sha256 of both files:\napp.nonce=${DIGEST}`,
+    `sha256 of both files:\na.txt=${DIGEST}`,
+    // The output of a key derivation is a key.
+    `hkdf-sha256: ${DIGEST}`,
+    `KEK sha256: ${DIGEST}`,
     `两个文件的 sha256：\n- 访问码：${DIGEST}`,
     `sha256 of a.txt and the code:\n${DIGEST}`,
     `两个文件的 sha256：\n- token.txt：${DIGEST}`,
