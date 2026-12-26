@@ -51,10 +51,13 @@ const CREDENTIAL_WORD_RE =
   /token(?!i[sz])|(?<!mon|don|tur|hoc|joc|whis)key(?!board|stroke|frame|note|word)|secret(?!ar|ion|iv)|password|passwd|passphrase|pwd|bearer|authorization|cookie|credential|hmac|signature|密钥|秘钥|私钥|密码|口令|令牌|凭证|凭据|签名|[加验]签|[认验]证码|[鉴鑒鑑][别別][码碼]|[鉴鑒鑑][权權]|授权码|金[钥鑰]|[密秘私]鑰|密碼|權杖|憑[證據]|簽名|[加驗]簽|[認驗]證碼|授權碼/i;
 /** `sig` as a word or a part of a camel case name (`?sig=`, `sigValue`, `hubSig`), not in `SIGTERM`, `sign` or `design`. */
 const SIG_WORD_RE = /(?<![A-Za-z])(?:sig(?![a-z])|SIG(?![A-Za-z]))|(?<=[a-z0-9])Sig(?![a-z])/;
-/** A short code or a phrase that lets a person in: its hash is found by trying them all. `PIN` in capitals, since one also pins an image. */
-const PIN_RE = /(?<![A-Za-z])(?:PINs?(?![A-Za-z])|[Pp]in[ _-]?codes?(?![A-Za-z]))/;
+/**
+ * A short code or a phrase that lets a person in, also inside a longer name (`userPinCode`, `accessCodeHash`): its hash is found by
+ * trying them all. `PIN` alone only in capitals, since one also pins an image.
+ */
+const PIN_RE = /(?<![A-Z])PINs?(?![A-Za-z])|(?:(?<![A-Za-z])[Pp]in|(?<=[a-z0-9])Pin|(?<![A-Z])PIN)[ _-]?(?:[Cc]ode|CODE)(?!c|d|r|base|path|gen)/;
 const ACCESS_CODE_RE =
-  /(?<![a-z0-9])(?:access|[2m]fa|recovery|backup|security|verification|one[ -]time|activation|invit(?:e|ation))[ _-]codes?(?![a-z])|mnemonic|seed[ _-]?phrase|(?:访问|訪問|激活|啟用|动态|動態|恢复|恢復|备份|備份|邀请|邀請)[码碼]|助[记記][词詞]/i;
+  /(?:access|[2m]fa|recovery|backup|security|verification|one[ _-]?time|activation|invite|invitation)[ _-]?code(?!c|d|r|base|path|gen)|mnemonic|seed[ _-]?phrase|(?:访问|訪問|激活|啟用|动态|動態|恢复|恢復|备份|備份|邀请|邀請)[码碼]|助[记記][词詞]/i;
 /** The longest line that is searched for a credential's word. Splitting one into words takes about half a second per million characters. */
 const MAX_SEARCHED_LINE = 32_768;
 /**
