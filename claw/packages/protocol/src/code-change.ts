@@ -750,19 +750,6 @@ export interface CodeChangeArtifact {
   sha256: string;
 }
 
-/** What an attempt left, read after its sandbox is gone. Its digest is what a caller confirms. */
-export interface CodeChangeManifest {
-  version: 1;
-  change_id: string;
-  attempt: number;
-  run_id: string;
-  spec_digest: string;
-  base_commit: string;
-  outcome: CodeChangeOutcome;
-  violations: string[];
-  artifacts: CodeChangeArtifact[];
-}
-
 /** Why an artifact name is not one the contract produces, or null. */
 export function artifactNameError(name: string, kind: CodeChangeArtifactKind): string | null {
   if (kind === "patch") return name === CODE_CHANGE_PATCH_FILE ? null : `a patch is named ${CODE_CHANGE_PATCH_FILE}`;
@@ -771,10 +758,6 @@ export function artifactNameError(name: string, kind: CodeChangeArtifactKind): s
   if (!name.startsWith(prefix)) return `a verification file is named ${prefix}<path>`;
   const err = relativePathError(name.slice(prefix.length));
   return err ? `a verification file path ${err}` : null;
-}
-
-export function manifestDigest(m: CodeChangeManifest): string {
-  return digestOf(m);
 }
 
 // --- retention ------------------------------------------------------------------------

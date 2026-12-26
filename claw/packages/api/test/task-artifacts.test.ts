@@ -10,6 +10,9 @@
  *
  *   S1 an artifact is hashed as it streams; one past its limit is not read further, stated length or not
  *   S2 a whole read has the same limits; a missing object is null for both
+ *   S3 a listing follows the store's pages under the prefix and stops at its key limit
+ *   S4 an artifact is sent with its type and length; a missing one is false, and the route answers it
+ *   S5 a deletion deletes each key, one request per key
  *   T1 the retention a row records, and when its artifacts can no longer be read
  *   T2 an expiry pass deletes, then marks; a failed deletion stays held; a lost lease stops the pass
  *   T3 a deletion lists the prefix and deletes what it found; a failure is false, not thrown
@@ -18,9 +21,10 @@ import test, { after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
-import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
+import Fastify from "fastify";
 
-import { s3ArtifactStore } from "../src/task-artifacts/store.js";
+import { deleteStoredObjects, s3ArtifactStore, sendStoredArtifact } from "../src/task-artifacts/store.js";
 import { artifactsGone, deleteArtifactsUnder, expireHolds, retentionOf, type RetentionColumns } from "../src/task-artifacts/retention.js";
 import type { LeaderLease } from "../src/infra/leader-lock.js";
 
@@ -34,12 +38,37 @@ let objects: Map<string, { chunks: Buffer[]; stated: boolean }>;
 /** Chunks handed out per key, and whether the body was destroyed. */
 let pulled: Map<string, number>;
 let destroyed: Set<string>;
+/** The listing and delete requests, as sent. */
+let listed: Array<{ Prefix?: string; ContinuationToken?: string; MaxKeys?: number }>;
+let deletedKeys: string[];
+/** How many keys one listing page holds. */
+const PAGE = 2;
 
 beforeEach(() => {
   objects = new Map();
   pulled = new Map();
   destroyed = new Set();
+  listed = [];
+  deletedKeys = [];
   S3Client.prototype.send = (async function (command: unknown) {
+    if (command instanceof ListObjectsV2Command) {
+      const { Prefix, ContinuationToken, MaxKeys } = command.input;
+      listed.push({ Prefix, ContinuationToken, MaxKeys });
+      const keys = [...objects.keys()].filter((k) => k.startsWith(Prefix ?? "")).sort();
+      const start = ContinuationToken ? Number(ContinuationToken) : 0;
+      const take = Math.min(PAGE, MaxKeys ?? PAGE);
+      const page = keys.slice(start, start + take);
+      const next = start + page.length;
+      return {
+        Contents: page.map((Key) => ({ Key, Size: objects.get(Key)!.chunks.reduce((n, c) => n + c.length, 0) })),
+        IsTruncated: next < keys.length,
+        ...(next < keys.length ? { NextContinuationToken: String(next) } : {}),
+      };
+    }
+    if (command instanceof DeleteObjectCommand) {
+      deletedKeys.push(command.input.Key!);
+      return {};
+    }
     if (!(command instanceof GetObjectCommand)) throw new Error("unexpected command");
     const key = command.input.Key!;
     const o = objects.get(key);
@@ -85,6 +114,43 @@ test("S2 a whole read has the same limits; a missing object is null for both", a
   assert.ok((pulled.get("a/unstated") ?? 0) <= 3);
   assert.equal(await s3ArtifactStore.get("a/none", 64), null);
   assert.equal(await s3ArtifactStore.digest("a/none", 64), null);
+});
+
+test("S3 a listing follows the store's pages under the prefix and stops at its key limit", async () => {
+  for (const name of ["a", "b", "c", "d", "e"]) put(`p/out/${name}`, ["12"]);
+  put("p/in/x", ["1"]);
+  put("q/out/a", ["1"]);
+  assert.deepEqual(await s3ArtifactStore.list("p/out/", 10), ["a", "b", "c", "d", "e"].map((n) => ({ key: `p/out/${n}`, size: 2 })));
+  assert.deepEqual(listed.map((l) => l.ContinuationToken), [undefined, "2", "4"], "every page is asked for");
+  listed = [];
+  assert.deepEqual((await s3ArtifactStore.list("p/out/", 3)).map((o) => o.key), ["p/out/a", "p/out/b", "p/out/c"]);
+  assert.deepEqual(listed.map((l) => l.MaxKeys), [3, 1], "a page asks only for the keys still allowed");
+});
+
+test("S4 an artifact is sent with its type and length; a missing one is false, and the route answers it", async () => {
+  put("a/patch", ["diff --git ", "a b\n"]);
+  const app = Fastify();
+  app.get<{ Querystring: { key: string } }>("/x", async (req, reply) => {
+    if (!(await sendStoredArtifact(reply, req.query.key, "text/x-diff; charset=utf-8"))) {
+      return reply.status(410).send({ ok: false, error: "artifact_gone" });
+    }
+    return reply;
+  });
+  const sent = await app.inject({ method: "GET", url: "/x?key=a/patch" });
+  assert.equal(sent.statusCode, 200);
+  assert.equal(sent.headers["content-type"], "text/x-diff; charset=utf-8");
+  assert.equal(sent.headers["content-length"], "15");
+  assert.equal(sent.body, "diff --git a b\n");
+  const gone = await app.inject({ method: "GET", url: "/x?key=a/none" });
+  assert.equal(gone.statusCode, 410);
+  await app.close();
+});
+
+test("S5 a deletion deletes each key, one request per key", async () => {
+  await deleteStoredObjects(["p/out/a", "p/out/b"]);
+  assert.deepEqual(deletedKeys, ["p/out/a", "p/out/b"]);
+  await deleteStoredObjects([]);
+  assert.deepEqual(deletedKeys, ["p/out/a", "p/out/b"]);
 });
 
 test("T1 the retention a row records, and when its artifacts can no longer be read", () => {

@@ -319,13 +319,13 @@ release version, and its `appVersion` stays `latest`.
   `RUN_BUDGET_CHAT_SEC`, and a run delivered again keeps the work it set up. A start that ended part way is taken back
   by the next create, retry or cancel ten minutes on; until then a start whose session could not be deleted keeps the
   attempt (`503 attempt_start_unconfirmed`). The first read after the run ended, or else the expiry sweep, settles the attempt: one of 15 outcomes,
-  and a manifest of the artifacts with their sha256 and its own digest. Artifacts are read from
-  `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>` and held for `CODE_CHANGE_HOLD_DAYS` (default 7), or
-  until `POST .../attempts/:n/release` names the manifest digest, which deletes them (a read after that is
+  and a manifest of the artifacts with their sha256 and its own digest. Artifacts are read by the task id of the
+  attempt's run from `GET /v1/tasks/{id}/artifacts/{name}` and held for `TASK_ARTIFACT_HOLD_DAYS` (default 7), or
+  until `POST /v1/tasks/{id}/artifacts/release` names the manifest digest, which deletes them (a read after that is
   `410 artifacts_released`). A hold that runs out without a release is deleted by a sweep on one replica every
   `CODE_CHANGE_EXPIRY_SWEEP_INTERVAL_MIN` (default 60) minutes, and a read after it runs out is `410 artifacts_expired`;
   input files stay until the session is deleted. While held, the attempt's session cannot be deleted
-  (`409 code_change_artifacts_held`) and archived-session retention does not take it. `POST .../retry` (with the spec digest) starts the next attempt up to
+  (`409 task_artifacts_held`) and archived-session retention does not take it. `POST .../retry` (with the spec digest) starts the next attempt up to
   `limits.max_attempts`, and `POST .../cancel` stops the running one. Schema: two new tables, `claw_code_changes` and
   `claw_code_change_attempts`, created by `initDb`. `code_change` is now a reserved session config key. Needs a Brain of
   this release: an older one ignores the change, and every attempt ends `agent_failed`.
@@ -636,6 +636,32 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Claw: a code change's artifacts are read and released by the task id of the attempt's run, through routes every task
+  that keeps artifacts shares: `GET /v1/tasks/{id}/artifacts` (the manifest, its digest and the retention),
+  `GET /v1/tasks/{id}/artifacts/{name}` (with `x-claw-artifact-sha256`) and `POST /v1/tasks/{id}/artifacts/release`
+  `{manifest_digest}`, for the task's owner only. An attempt in `GET /v1/code-changes/{id}` names its `task_id`. The
+  manifest has one shape for every task: `{version: 1, task_id, run_id, task_kind, artifacts, code_change | app}`, with
+  the change id, attempt, spec digest, base commit, outcome and violations under `code_change`; its digest (RFC 8785)
+  is that of the new shape. **Incompatible**, with no alias: `GET /v1/code-changes/:change_id/attempts/:n/artifacts/<name>`
+  and `POST .../attempts/:n/release` are removed; deleting a session whose artifacts are held is now
+  `409 task_artifacts_held` (was `code_change_artifacts_held`) on both delete routes; `CODE_CHANGE_HOLD_DAYS` is now
+  `TASK_ARTIFACT_HOLD_DAYS` (default 7), and the old name is no longer read. Schema: a new table,
+  `claw_task_artifacts`. The first start moves, in one transaction, every attempt whose run is recorded into it, with
+  its retention, hold and settlement times as stored, settled or not, and drops `manifest`, `manifest_digest`,
+  `retention_state`, `hold_until`, `released_at` and `settled_at` from `claw_code_change_attempts`; an attempt whose run
+  is not recorded yet holds nothing and gets its row when its run is recorded. A manifest moved is rewritten in the new
+  shape, so a digest read before the upgrade is `409 digest_mismatch` on release: read the manifest again. During a
+  rolling release, replicas of the previous release keep serving for some minutes after the first new one moved the
+  columns: there a code change's settlement and release, the delete of its session, the expiry sweep and the
+  archived-session retention pass fail with an error and delete nothing; their read of an attempt already settled
+  answers `200` with `state: "ended"`, no manifest and `retention: null`, which is not an attempt that left nothing:
+  read it again. A code change they start records its run without the task's row; a new replica writes that row at
+  the start of every expiry pass and before it reads the change or the task or deletes the session, so such an
+  attempt is settled and held as any other. A start once the columns are gone takes no lock on the attempts table;
+  the move itself waits for its lock at most `PG_MIGRATION_LOCK_TIMEOUT_MS` per try. A replica of the previous release
+  that restarts after the move does not start (its schema step needs the dropped columns). A rollback has to put the
+  columns back with their values first, or the previous release deletes sessions whose artifacts are held: see
+  "Rolling back to a release from before `claw_task_artifacts`" in [`claw/deploy/README.md`](claw/deploy/README.md).
 - Assistant: the router's answers follow more of what the user asked. Advice or an explanation is at most five
   short points or one paragraph; only a list, table, document or result asked for in full, or the list of the user's own pull requests, is longer than the brief length, and an answer whose form the user fixed (only the number, yes or no) is that alone, unless none in that form would be true.
   A scheduled task asked at a shorter interval than the minimum is proposed at the minimum and says so. A resolve or release
