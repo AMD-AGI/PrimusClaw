@@ -489,6 +489,7 @@ test("a 64-hex string the text calls a digest is kept", () => {
     `{"text":"sha256sum hello.txt\\n ${DIGEST}  hello.txt"}`,
     `the token was rotated\nthe image is\nsha256: ${DIGEST}`,
     `pin the image by path, compass and author: sha256:${DIGEST}`,
+    `pin the image to this sha256:\n${DIGEST}`,
     `Digest from \`sha256sum a.txt\`: **${DIGEST}** (64 hex characters).`,
     `- sha256 of the download: \`${DIGEST}\``,
     // Alone on its line, under one that ends by naming sha256.
@@ -568,6 +569,9 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     // Every other word that names a credential in a variable's name.
     ...["JWT", "session jwt", "PAT", "DSN", "auth", "X-Auth", "DB_PASS", "salt", "PSK", "otp", "connection string", "DATABASE_URL"].map((name) => `${name} sha256: ${DIGEST}`),
     `JWT:\nsha256: ${DIGEST}`,
+    // A short code: its hash is found by trying every code.
+    ...["PIN", "Pin code", "access code", "2FA code", "recovery codes", "one-time code", "seed phrase", "mnemonic", "PIN 码", "访问码", "激活码", "动态码", "恢复码", "助记词", "動態碼", "助記詞"]
+      .flatMap((name) => [`${name} sha256: ${DIGEST}`, `${name} sha256:\n${DIGEST}`, `The sha256 of the ${name} is:\n\n\`${DIGEST}\``]),
     `${"service".repeat(9)}jwt sha256: ${DIGEST}`,
     `${"Service".repeat(12)}JwtValue sha256: ${DIGEST}`,
     `https://h.example/hook?sig=sha256:${DIGEST}`,
