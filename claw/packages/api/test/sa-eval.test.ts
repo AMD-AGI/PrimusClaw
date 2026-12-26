@@ -951,6 +951,7 @@ test("S25d a number far below the person's highest item number is no recent item
   assert.equal(bareItemNumber("还剩 #2414。", 2914), null);
   assert.equal(bareItemNumber("- #97 已关闭\n- #2913：完成", 2914), "#2913", "a low number does not hide a recent item after it");
   assert.equal(bareItemNumber("还剩 #1。", 499), "#1", "a small board has no number far below it");
+  assert.equal(bareItemNumber("已接手，编号 92", 2914), "编号 92", "a number the reply calls an item's is one, however low");
 });
 
 test("S27 internal text: a sandbox workload's name and a system prompt as a subject are not leaks", () => {

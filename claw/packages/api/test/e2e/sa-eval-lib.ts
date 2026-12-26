@@ -1107,6 +1107,7 @@ const RECENT_ITEMS = 500;
  * clause, or in the heading of the list it is an entry of, or the same number named elsewhere in the text as a pull request's
  * or an issue's, or, given `seqMax` (the highest item number on the person's board), a number above it or
  * `RECENT_ITEMS` or more below it) and is not one of `own` (`ownNumbers`) said without an item word before it; null when none is.
+ * What stands around a number, and how high it is, count for "#n" only: "编号 n" is always read as an item's.
  */
 export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet<string> = new Set(), own: ReadonlySet<string> = new Set()): string | null {
   const re = new RegExp(BARE_NUMBER.source, "gm");
