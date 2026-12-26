@@ -489,6 +489,29 @@ test("a 64-hex string the text calls a digest is kept", () => {
     `{"text":"sha256sum hello.txt\\n ${DIGEST}  hello.txt"}`,
     `the token was rotated\nthe image is\nsha256: ${DIGEST}`,
     `pin the image by path, compass and author: sha256:${DIGEST}`,
+    `pin the image to this sha256:\n${DIGEST}`,
+    `{"pin":"sha256:${DIGEST}"}`,
+    `the spin code, the access codec and the verification codebase: sha256:${DIGEST}`,
+    `Digest from \`sha256sum a.txt\`: **${DIGEST}** (64 hex characters).`,
+    `- sha256 of the download: \`${DIGEST}\``,
+    `sha256 of the downloaded file \`jq-1.7.1.tar.gz\`: ${DIGEST}`,
+    `The checksum of the release asset is ${DIGEST}`,
+    `sha256 of image docker.io/x/y is ${DIGEST}`,
+    // Alone on its line, under one that ends by naming sha256.
+    `sha256:\n${DIGEST}`,
+    `完整 sha256：\n\`${DIGEST}\``,
+    `✅ **a.txt（内容 hello，5 字节，无换行）的 sha256 已算出**\n\n\`${DIGEST}\`\n\n- 文件在工作区`,
+    `a.txt 里是不带换行的 hello，它的 sha256 完整摘要是：\n\n\`${DIGEST}\``,
+    `sha256 如下：\n\n\`\`\`\n${DIGEST}\n\`\`\``,
+    `The SHA-256 of \`a.txt\` is:\n\n**${DIGEST}**`,
+    `Here is the full SHA-256 digest (64 hex characters):\n\n- \`${DIGEST}\``,
+    `{"text":"✅ **sha256 已算出**\\n\\n\`${DIGEST}\`\\n\\n- 5 字节"}`,
+    `{"text":"完整 sha256：\\n\`${DIGEST}\`"}`,
+    `**sha256（\`sha256sum hello.txt\`）**\n\n- **${DIGEST}**`,
+    // After a file's name, in a list or a table under such a line.
+    `两个文件的 sha256：\n- a.txt：\`${DIGEST}\`\n- \`b.txt\`: ${DIGEST}`,
+    `| 文件 | SHA256 |\n|---|---|\n| a.txt | \`${DIGEST}\` |\n| b.txt | \`${DIGEST}\` |`,
+    `{"text":"sha256 of both files:\\n1. a.txt: ${DIGEST}\\n2. dist/b: ${DIGEST}"}`,
   ]) {
     const r = redactSecrets(text);
     assert.equal(r.text, text);
@@ -519,7 +542,49 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     `sha256sum a.txt\nnow the other one\n${DIGEST}  output.json`,
     `sha256 of the file, then ${DIGEST}`,
     `mysha256: ${DIGEST}`,
-    `sha256:\n${DIGEST}`,
+    // Alone on its line, but the line before names something else, or a credential, or is not the nearest one.
+    `sha256 生成的访问码：\n${DIGEST}`,
+    `sha256 of the file, then the code:\n${DIGEST}`,
+    `sha256 已算出\n下一条是：\n${DIGEST}`,
+    `令牌的 sha256：\n${DIGEST}`,
+    `API key sha256:\n\n\`${DIGEST}\``,
+    `HMAC-SHA256:\n${DIGEST}`,
+    `sha256 已算出：\n密码 ${DIGEST}`,
+    `sha256 已算出：\n${DIGEST} 是访问码`,
+    `sha256 已算出：\nadmin:${DIGEST}`,
+    `The checksum is:\n${DIGEST}`,
+    // The line before names an algorithm, not a digest: a part of another name, a setting's value, an item of a list, a table's row.
+    ...["algorithm: sha256", "hash.algorithm=sha256", `"algorithm": "sha256",`, "algorithm = `sha256`:", "algorithms:\n  - sha256", "digest sha256", "# made with sha256", "## session store, sha256", "# sha256", "  # sha256:", "// sha256:", "; sha256:", "### SHA-256", "hkdf-sha256:",
+      "security.kdf=hkdf-sha256", "ssl.cipher.suites=TLS_AES_128_GCM_SHA256", "TLS_AES_128_GCM_SHA256:", "| setting | value |\n|---|---|\n| algorithm | sha256 |"]
+      .flatMap((line) => [`${line}\n${DIGEST}`, `${line}\n- ${DIGEST}`, `${line}\n"${DIGEST}"`, `${line}\napp.nonce=${DIGEST}`, `${line}\nssl.session.ticket: ${DIGEST}`,
+        `${line}\n  "app.master": "${DIGEST}",`, `${line}\n| conf/app | ${DIGEST} |`, `${line}\nconf/app.yaml: ${DIGEST}`]),
+    `security.kdf=hkdf-sha256\nvault.kek=${DIGEST}\nvault.dek=${DIGEST}`,
+    `algorithm: sha256\nstorage.a: ${DIGEST}\nstorage.b: ${DIGEST}`,
+    // A setting's name has a dot in it too, and an equals sign follows a setting.
+    `两个文件的 sha256：\nvault.master: ${DIGEST}`,
+    `sha256 of both files:\napp.nonce=${DIGEST}`,
+    `sha256 of both files:\na.txt=${DIGEST}`,
+    // Another value after the words that say what was hashed, on the same line or as the end of the line before.
+    ...["INFO verified checksum of part 7 sid", "checksum of chunk 3 session", "computed digest of request body nonce", "sha256 of the file nonce", "checksum of the download sid",
+      "sha256 of a.txt nonce", "sha256sum session_nonce", "sha256sum app.nonce", "sha256sum a.txt nonce"]
+      .flatMap((line) => [`${line}=${DIGEST}`, `${line}: ${DIGEST}`, `${line}:\n${DIGEST}`, `${line} ${DIGEST}`]),
+    // Under a credential's name, whatever number of levels up.
+    `recovery_codes:\n  hash:\n    sha256:\n      - ${DIGEST}`,
+    `users:\n  bob:\n    - sha256:\n        ${DIGEST}`,
+    `signing_keys:\n  # sha256\n  - ${DIGEST}`,
+    `signing_keys:\n  sha256:\n    - ${DIGEST}`,
+    `signing_keys:\n- sha256:\n  ${DIGEST}`,
+    // Also when the same line stood under another name before.
+    `files:\n  sha256:\n    - ${"b".repeat(64)}\nsigning_keys:\n  sha256:\n    - ${DIGEST}`,
+    // The output of a key derivation is a key.
+    `hkdf-sha256: ${DIGEST}`,
+    `KEK sha256: ${DIGEST}`,
+    `两个文件的 sha256：\n- 访问码：${DIGEST}`,
+    `sha256 of a.txt and the code:\n${DIGEST}`,
+    `两个文件的 sha256：\n- token.txt：${DIGEST}`,
+    `access_token.txt: ${"a".repeat(64)}\nsha256: ${DIGEST}`,
+    `| 用户 | 访问码 |\n|---|---|\n| a.txt | ${DIGEST} |`,
+    `| sha256 | 用户 | 访问码 |\n|---|---|---|\n| x.y | ${DIGEST} |`,
     `token sha256: ${DIGEST}`,
     `sha256: ${DIGEST} (api key)`,
     `TOKEN_SHA256=${DIGEST}`,
@@ -536,6 +601,11 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     // Every other word that names a credential in a variable's name.
     ...["JWT", "session jwt", "PAT", "DSN", "auth", "X-Auth", "DB_PASS", "salt", "PSK", "otp", "connection string", "DATABASE_URL"].map((name) => `${name} sha256: ${DIGEST}`),
     `JWT:\nsha256: ${DIGEST}`,
+    // A short code: its hash is found by trying every code.
+    ...["pinCode", "userPin_code", "PINCODE", "userPIN", "PIN_HASH", "accessCode", "userAccessCodeHash", "mfa_code", "oneTimeCode", "seedPhrase"]
+      .flatMap((name) => [`{"${name}":"sha256:${DIGEST}"}`, `${name} sha256:\n${DIGEST}`]),
+    ...["PIN", "Pin code", "access code", "2FA code", "recovery codes", "one-time code", "seed phrase", "mnemonic", "PIN 码", "访问码", "激活码", "动态码", "恢复码", "助记词", "動態碼", "助記詞"]
+      .flatMap((name) => [`${name} sha256: ${DIGEST}`, `${name} sha256:\n${DIGEST}`, `The sha256 of the ${name} is:\n\n\`${DIGEST}\``]),
     `${"service".repeat(9)}jwt sha256: ${DIGEST}`,
     `${"Service".repeat(12)}JwtValue sha256: ${DIGEST}`,
     `https://h.example/hook?sig=sha256:${DIGEST}`,
@@ -606,10 +676,18 @@ test("the digest exemption keeps redaction linear on many hashes and long labels
     "a long line before a hash": `${"`".repeat(N)}${" ".repeat(N)}\n${"a".repeat(N)}\n${DIGEST}  a.b`,
     "a long markdown run after a label": `sha256${" **".repeat(N)}x ${DIGEST}`,
     "many labels with a long name": `sha256 of ${"x".repeat(199)} ${DIGEST} `.repeat(2000),
+    // The line before names sha256 and does not end as it should: every way to split it must not be tried.
+    "long introducing lines": Array.from({ length: 30 }, (_, i) => `sha256 of ${`${".".repeat(200)} `.repeat(3)}${" ".repeat(31000)};${i}\n${DIGEST}\n`).join(""),
+    "long introducing lines with a path": Array.from({ length: 30 }, (_, i) => `sha256 of ${"./".repeat(150)}${".".repeat(31000)};${i}\n${DIGEST}\n`).join(""),
+    "many paths after one introducing line": `sha256:\n${`${"a/".repeat(140)}: ${DIGEST}\n`.repeat(1000)}`,
     "a long run of capitals before a hash": `${"A".repeat(N)} sha256: ${DIGEST}`,
     "many lines of words before a hash": `${"the session was started by a user of the cluster\n".repeat(20000)}sha256: ${DIGEST}`,
     "many words on the line of a hash": `${"SessionStarted by_user of-the cluster ".repeat(3000)}sha256: ${DIGEST}`,
     "many open parentheses": `${"sha256 (".repeat(N / 8)} ${DIGEST}`,
+    "a long run after a name of sha256": `sha256${" ".repeat(32_000)}x\n${DIGEST}`,
+    "many names of sha256 before a hash": `${"sha256 的 ".repeat(3_500)}\n${DIGEST}`,
+    "many parentheses after a name of sha256": `sha256${"(".repeat(32_000)}\n${DIGEST}`,
+    "a long table": `| file | sha256 |\n|---|---|\n${`| a.b | ${DIGEST} |\n`.repeat(4000)}`,
   })) {
     const t0 = Date.now();
     redactSecrets(text);
