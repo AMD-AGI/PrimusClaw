@@ -508,7 +508,6 @@ test("a 64-hex string the text calls a digest is kept", () => {
     `{"text":"✅ **sha256 已算出**\\n\\n\`${DIGEST}\`\\n\\n- 5 字节"}`,
     `{"text":"完整 sha256：\\n\`${DIGEST}\`"}`,
     `**sha256（\`sha256sum hello.txt\`）**\n\n- **${DIGEST}**`,
-    `### SHA-256\n\n\`${DIGEST}\``,
     // After a file's name, in a list or a table under such a line.
     `两个文件的 sha256：\n- a.txt：\`${DIGEST}\`\n- \`b.txt\`: ${DIGEST}`,
     `| 文件 | SHA256 |\n|---|---|\n| a.txt | \`${DIGEST}\` |\n| b.txt | \`${DIGEST}\` |`,
@@ -555,7 +554,7 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     `sha256 已算出：\nadmin:${DIGEST}`,
     `The checksum is:\n${DIGEST}`,
     // The line before names an algorithm, not a digest: a part of another name, a setting's value, an item of a list, a table's row.
-    ...["algorithm: sha256", "hash.algorithm=sha256", `"algorithm": "sha256",`, "algorithm = `sha256`:", "algorithms:\n  - sha256", "digest sha256", "# made with sha256", "## session store, sha256", "hkdf-sha256:",
+    ...["algorithm: sha256", "hash.algorithm=sha256", `"algorithm": "sha256",`, "algorithm = `sha256`:", "algorithms:\n  - sha256", "digest sha256", "# made with sha256", "## session store, sha256", "# sha256", "  # sha256:", "// sha256:", "; sha256:", "### SHA-256", "hkdf-sha256:",
       "security.kdf=hkdf-sha256", "ssl.cipher.suites=TLS_AES_128_GCM_SHA256", "TLS_AES_128_GCM_SHA256:", "| setting | value |\n|---|---|\n| algorithm | sha256 |"]
       .flatMap((line) => [`${line}\n${DIGEST}`, `${line}\n- ${DIGEST}`, `${line}\n"${DIGEST}"`, `${line}\napp.nonce=${DIGEST}`, `${line}\nssl.session.ticket: ${DIGEST}`,
         `${line}\n  "app.master": "${DIGEST}",`, `${line}\n| conf/app | ${DIGEST} |`, `${line}\nconf/app.yaml: ${DIGEST}`]),
@@ -569,6 +568,12 @@ test("a 64-hex string stays redacted without a digest label, or beside a credent
     ...["INFO verified checksum of part 7 sid", "checksum of chunk 3 session", "computed digest of request body nonce", "sha256 of the file nonce", "checksum of the download sid",
       "sha256 of a.txt nonce", "sha256sum session_nonce", "sha256sum app.nonce", "sha256sum a.txt nonce"]
       .flatMap((line) => [`${line}=${DIGEST}`, `${line}: ${DIGEST}`, `${line}:\n${DIGEST}`, `${line} ${DIGEST}`]),
+    // A credential's name one level up.
+    `signing_keys:\n  # sha256\n  - ${DIGEST}`,
+    `signing_keys:\n  sha256:\n    - ${DIGEST}`,
+    `signing_keys:\n- sha256:\n  ${DIGEST}`,
+    // Also when the same line stood under another name before.
+    `files:\n  sha256:\n    - ${"b".repeat(64)}\nsigning_keys:\n  sha256:\n    - ${DIGEST}`,
     // The output of a key derivation is a key.
     `hkdf-sha256: ${DIGEST}`,
     `KEK sha256: ${DIGEST}`,
