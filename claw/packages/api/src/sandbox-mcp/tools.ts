@@ -8,36 +8,31 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { TOOL_CATALOG } from "@claw/protocol";
 import { z } from "zod";
 import { encodeRelativePath, encodeSegment, SandboxClient, SandboxHttpError } from "./client.js";
 
-/** The tools the server offers, each with whether it only reads and whether it removes or replaces something. */
-export const PHASE_ONE_TOOLS: Readonly<Record<string, { read: boolean; destructive: boolean }>> = {
-  sandbox_create: { read: false, destructive: false },
-  sandbox_list: { read: true, destructive: false },
-  sandbox_get: { read: true, destructive: false },
-  sandbox_set_timeout: { read: false, destructive: true },
-  sandbox_kill: { read: false, destructive: true },
-  template_create: { read: false, destructive: false },
-  template_list: { read: true, destructive: false },
-  template_get: { read: true, destructive: false },
-  template_update: { read: false, destructive: true },
-  template_delete: { read: false, destructive: true },
-  sandbox_get_network: { read: true, destructive: false },
-  sandbox_set_network: { read: false, destructive: true },
-  admin_owner_policy_list: { read: true, destructive: false },
-  admin_owner_policy_get: { read: true, destructive: false },
-  admin_owner_policy_put: { read: false, destructive: true },
-  admin_owner_policy_delete: { read: false, destructive: true },
-  admin_user_quota_get: { read: true, destructive: false },
-  admin_user_quota_put: { read: false, destructive: true },
-  admin_user_quota_delete: { read: false, destructive: true },
-  admin_default_quota_get: { read: true, destructive: false },
-  admin_default_quota_put: { read: false, destructive: true },
-  sandbox_health: { read: true, destructive: false },
-  sandbox_gpu_status: { read: true, destructive: false },
-  sandbox_jobs_status: { read: true, destructive: false },
-};
+/** The tools the server offers, derived from the shared tool catalog. */
+export const PHASE_ONE_TOOLS: Readonly<Record<string, { read: boolean; destructive: boolean }>> = Object.fromEntries(
+  Object.entries(TOOL_CATALOG["agent-sandbox"]!.tools).map(([name, hints]) => [
+    name,
+    { read: hints.readOnlyHint === true, destructive: hints.destructiveHint === true },
+  ]),
+);
+
+const SYNC_CREATE_TIMEOUT_MS = 960_000;
+const DEFAULT_SANDBOX_LIST_STATES = "pending,running,paused";
+const SENSITIVE_CREATE_FIELDS = ["envdAccessToken", "sshPrivateKey"] as const;
+
+/** Removes per-sandbox credentials from a create response before returning it to the model. */
+function stripSandboxCredentials(data: unknown): unknown {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  const copy = { ...(data as Record<string, unknown>) };
+  for (const key of SENSITIVE_CREATE_FIELDS) {
+    delete copy[key];
+  }
+  return copy;
+}
 
 const ADMIN_ACCESS = "Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.";
 
@@ -130,9 +125,9 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
       idempotencyKey: z.string().optional().describe("Optional Idempotency-Key header for safe retries"),
     },
     (params) =>
-      runTool(() => {
+      runTool(async () => {
         const { idempotencyKey, workspace, wait, metadata, ...body } = params;
-        return client.request({
+        const result = await client.request({
           method: "POST",
           path: "/sandboxes",
           body: {
@@ -140,11 +135,13 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
             metadata: {
               ...metadata,
               ...(workspace ? { "agent-sandbox.io/workspace": workspace } : {}),
-              ...(wait ? {} : { "agent-sandbox.io/async": "true" }),
+              "agent-sandbox.io/async": wait ? "false" : "true",
             },
           },
           headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
+          ...(wait ? { timeoutMs: SYNC_CREATE_TIMEOUT_MS } : {}),
         });
+        return stripSandboxCredentials(result);
       }),
   );
 
@@ -153,7 +150,7 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
     "List sandboxes, pending ones included, as items with a nextToken when there are more. Access: Platform API key (ak-..., lists the caller's sandboxes; allUsers lists every sandbox for system-admin and system-admin-readonly and is ignored for others) or Sandbox key (e2b_..., lists only sandboxes created by that key).",
     {
       allUsers: z.boolean().default(false).describe("List the sandboxes of every user (administrators only)"),
-      state: z.string().optional().describe("Comma-separated states (e.g. pending,running,paused)"),
+      state: z.string().optional().describe("Comma-separated states (defaults to pending,running,paused)"),
       metadata: z.string().optional().describe("Metadata filter as a query string, e.g. key=value&other=value"),
       limit: z.number().int().positive().optional().describe("Page size"),
       nextToken: z.string().optional().describe("Pagination cursor token"),
@@ -165,7 +162,12 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
         return client.request({
           method: "GET",
           path: "/ext/v1/sandboxes",
-          query: { state: params.state, metadata: filter.toString(), limit: params.limit, nextToken: params.nextToken },
+          query: {
+            state: params.state ?? DEFAULT_SANDBOX_LIST_STATES,
+            metadata: filter.toString(),
+            limit: params.limit,
+            nextToken: params.nextToken,
+          },
           paged: true,
         });
       }),

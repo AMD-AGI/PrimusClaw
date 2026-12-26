@@ -31,6 +31,8 @@ export interface SandboxRequestOptions {
   binary?: boolean;
   /** When true, return the list as items with the nextToken of the X-Next-Token header. */
   paged?: boolean;
+  /** Optional per-request timeout override in milliseconds. */
+  timeoutMs?: number;
 }
 
 /** Error returned when the Sandbox Router answers with a non-2xx HTTP status. */
@@ -104,7 +106,7 @@ export class SandboxClient {
       method: opts.method,
       headers,
       body,
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? this.timeoutMs),
     });
 
     if (resp.status === 204) {
@@ -121,7 +123,7 @@ export class SandboxClient {
     }
 
     const rawText = await resp.text();
-    let parsed: unknown = rawText;
+    let parsed: unknown;
     if (rawText) {
       try {
         parsed = JSON.parse(rawText);

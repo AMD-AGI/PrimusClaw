@@ -470,7 +470,7 @@ export CHECKPOINT_WRITE_VERSION
 export S3_ENDPOINT S3_API_ENDPOINT S3_ACCESS_KEY S3_SECRET_KEY
 export PG_CLUSTER PG_APP_USER PG_APP_DB PG_USER_SECRET PG_SSL_NO_VERIFY
 export EXTRA_CA_CERTS_CONFIGMAP EXTRA_CA_CERTS_KEY GRANT_SIGNING_KEY_ENABLED
-export SANDBOX_NAMESPACE SANDBOX_WORKLOAD_NAMESPACE SANDBOX_ROUTER_URL SANDBOX_HANDS_VIA_ROUTER SANDBOX_ROUTER_AUTH_ENABLED
+export SANDBOX_NAMESPACE SANDBOX_WORKLOAD_NAMESPACE SANDBOX_ROUTER_URL SANDBOX_ADMIN_URL SANDBOX_HANDS_VIA_ROUTER SANDBOX_ROUTER_AUTH_ENABLED
 export WORKSPACE_PERSIST_BASE LITELLM_API_BASE
 export SAFE_DEFAULT_WORKSPACE
 export SANDBOX_WORKLOAD_PRIORITY SANDBOX_DEFAULT_TIMEOUT_SECONDS SANDBOX_PENDING_TIMEOUT_SECONDS
@@ -611,6 +611,13 @@ values = {
         "sandboxRouterUrl": env(
             "SANDBOX_ROUTER_URL",
             f"http://agent-sandbox-router.{sandbox_namespace}.svc.cluster.local:8080",
+        ),
+        "sandboxAdminUrl": env(
+            "SANDBOX_ADMIN_URL",
+            env(
+                "SANDBOX_ROUTER_URL",
+                f"http://agent-sandbox-router.{sandbox_namespace}.svc.cluster.local:8080",
+            ),
         ),
         "sandboxHandsViaRouter": env("SANDBOX_HANDS_VIA_ROUTER", "false"),
         "sandboxRouterAuthEnabled": env("SANDBOX_ROUTER_AUTH_ENABLED", "false"),

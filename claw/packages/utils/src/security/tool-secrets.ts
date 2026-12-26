@@ -13,19 +13,27 @@ const SECRET_ARGUMENTS: Record<string, "params" | "values"> = {
   addon_update: "values",
 };
 
+const SANDBOX_SECRET_ARGUMENTS: Record<string, "envVars"> = {
+  sandbox_create: "envVars",
+};
+
 const HIDDEN = "<redacted>";
 /** The tools that take a `secret_id`. */
 const NAMES_SECRET = new Set(["secret_update", "secret_delete"]);
 
 /** SaFE's name in `mcpServers`, as in the tool catalog: another server's tool of the same name takes other arguments. */
 const SAFE_TOOL = /^mcp__safe__(.+)$/;
+/** Agent Sandbox's name in `mcpServers`, as in the tool catalog. */
+const SANDBOX_TOOL = /^mcp__agent-sandbox__(.+)$/;
 
 /** The tool's own name if it is one of SaFE's, else "". */
 const safeToolName = (tool: string): string => SAFE_TOOL.exec(tool)?.[1] ?? "";
+/** The tool's own name if it is one of Agent Sandbox's, else "". */
+const sandboxToolName = (tool: string): string => SANDBOX_TOOL.exec(tool)?.[1] ?? "";
 
 /** Whether a call of this tool carries values that must not be shown. */
 export function hasSecretArguments(tool: string): boolean {
-  return Object.hasOwn(SECRET_ARGUMENTS, safeToolName(tool));
+  return Object.hasOwn(SECRET_ARGUMENTS, safeToolName(tool)) || Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sandboxToolName(tool));
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -89,9 +97,16 @@ function holdsPlaceholder(value: unknown): boolean {
  * back by an approver who edited the card. Such a call must not be made.
  */
 export function writesMaskedValue(tool: string, input: unknown): boolean {
+  if (!isObject(input)) return false;
   const name = safeToolName(tool);
-  if (!Object.hasOwn(SECRET_ARGUMENTS, name) || !isObject(input)) return false;
-  return holdsPlaceholder(input[SECRET_ARGUMENTS[name]!]);
+  if (Object.hasOwn(SECRET_ARGUMENTS, name)) {
+    return holdsPlaceholder(input[SECRET_ARGUMENTS[name]!]);
+  }
+  const sbName = sandboxToolName(tool);
+  if (Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sbName)) {
+    return holdsPlaceholder(input[SANDBOX_SECRET_ARGUMENTS[sbName]!]);
+  }
+  return false;
 }
 
 /**
@@ -117,6 +132,19 @@ export function restoreArgumentNames(
  * carries all the same is shown as `other_id`, so that `id` is always the secret the call changes.
  */
 export function maskToolInput(tool: string, input: unknown): unknown {
+  const sbName = sandboxToolName(tool);
+  const sbField = Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sbName) ? SANDBOX_SECRET_ARGUMENTS[sbName] : undefined;
+  if (sbField) {
+    if (input === null || input === undefined) return input;
+    if (!isObject(input)) return HIDDEN;
+    const out: Record<string, unknown> = { ...input };
+    if (out[sbField] !== undefined && out[sbField] !== null && out[sbField] !== "") {
+      const value = out[sbField];
+      delete out[sbField];
+      out[sbField] = maskParams(undefined, value);
+    }
+    return out;
+  }
   const name = safeToolName(tool);
   const field = Object.hasOwn(SECRET_ARGUMENTS, name) ? SECRET_ARGUMENTS[name] : undefined;
   const namesSecret = NAMES_SECRET.has(name);

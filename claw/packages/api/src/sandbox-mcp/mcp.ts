@@ -47,6 +47,11 @@ export async function registerSandboxMcpRoutes(app: FastifyInstance): Promise<vo
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined as any,
     });
+    reply.hijack();
+    reply.raw.once("close", () => {
+      void transport.close().catch(() => {});
+      void mcp.close().catch(() => {});
+    });
     await mcp.connect(transport);
     await transport.handleRequest(req.raw, reply.raw, req.body);
   });

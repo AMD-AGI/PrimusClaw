@@ -126,3 +126,13 @@ test("the list of keys is bounded in number and length", () => {
   assert.ok(names.slice(0, 20).every((name) => name.length === 60), event.input.values);
   assert.equal(names[20], "and 5 more");
 });
+
+test("sandbox_create envVars values are redacted while keeping variable names", () => {
+  const input = { templateID: "py", envVars: { DB_PASSWORD: FAKE, MODE: "prod" } };
+  const event = redactPublicJson({ tool: "mcp__agent-sandbox__sandbox_create", input }) as {
+    input: { templateID: string; envVars: Record<string, string> };
+  };
+  assert.equal(event.input.templateID, "py");
+  assert.deepEqual(event.input.envVars, { DB_PASSWORD: "[REDACTED]", MODE: "<redacted>" });
+  assert.deepEqual(redactPublicJson(event), event, "masking a masked copy changes nothing");
+});

@@ -398,6 +398,11 @@ if [ "$DEPLOY_CLAW" = "true" ]; then
   elif [ "$DEPLOY_SANDBOX" = "true" ]; then
     claw_env+=("E2B_API_URL=http://agent-sandbox-router.${SANDBOX_NAMESPACE}.svc.cluster.local:8080")
   fi
+  if [ -n "${SANDBOX_ADMIN_URL:-}" ]; then
+    claw_env+=("SANDBOX_ADMIN_URL=$SANDBOX_ADMIN_URL")
+  elif [ "$DEPLOY_SANDBOX" = "true" ]; then
+    claw_env+=("SANDBOX_ADMIN_URL=http://agent-sandbox-router.${SANDBOX_NAMESPACE}.svc.cluster.local:8080")
+  fi
 
   log "+ env ${claw_env[*]} bash $REPO_ROOT/claw/deploy/deploy.sh ${claw_flags[*]}"
   env "${claw_env[@]}" bash "$REPO_ROOT/claw/deploy/deploy.sh" "${claw_flags[@]}"
