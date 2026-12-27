@@ -163,3 +163,31 @@ test("template environment values are redacted in every sandbox template tool, u
   }
   assert.ok(JSON.stringify(spec).includes(FAKE), "the call's own input is not changed");
 });
+
+test("every assignment of an env step is hidden, whatever the other arguments are", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  for (const [args, shown] of [
+    [[`DB_PASSWORD=${FAKE}`, ""], ["DB_PASSWORD=<redacted>", "<redacted>"]],
+    [[`A=${FAKE}`, "B", `C=${FAKE}`], ["A=<redacted>", "<redacted>", "C=<redacted>"]],
+  ] as Array<[string[], string[]]>) {
+    const input = { name: "t", spec: { template: { fromImage: "img", steps: [{ type: "env", args }] } } };
+    const masked = maskToolInput(name, input) as typeof input;
+    assert.deepEqual(masked.spec.template.steps[0]!.args, shown);
+    assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+    assert.equal(writesMaskedValue(name, masked), true, name);
+  }
+});
+
+test("template fields are read without regard to case, as the Workload Manager reads them", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  const spec = {
+    Environment: [{ Name: "DB_URL", Value: FAKE }, { name: "X", VALUE: FAKE, value: FAKE }],
+    Template: { FromImage: "img", Steps: [{ Type: "env", Args: [`TOKEN=${FAKE}`] }] },
+  };
+  const input = { name: "t", spec };
+  const masked = maskToolInput(name, input);
+  assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+  assert.deepEqual(maskToolInput(name, masked), masked, "idempotent");
+  assert.equal(writesMaskedValue(name, masked), true, name);
+  assert.ok(JSON.stringify(spec).includes(FAKE), "the call's own input is not changed");
+});

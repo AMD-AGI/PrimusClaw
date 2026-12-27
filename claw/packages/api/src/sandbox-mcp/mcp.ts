@@ -20,28 +20,18 @@ const logger = pino({ name: "sandbox-mcp" });
 /** Whether the Router authenticates its callers. Without it the Router serves /v1 as system-admin. */
 export const sandboxMcpSettings = { routerAuth: SANDBOX_ROUTER_AUTH_ENABLED };
 
-const ROUTER_AUTH_TTL_MS = 60_000;
 const ROUTER_AUTH_TIMEOUT_MS = 5_000;
-let routerAuthSeenAt: number | undefined;
 
-/** Forgets that the Router was seen to authenticate its callers. */
-export function resetRouterAuthProbe(): void {
-  routerAuthSeenAt = undefined;
-}
-
-/** Whether the Router at SANDBOX_ADMIN_URL refuses a /v1 request without a credential. A refusal is remembered for a minute. */
+/** Whether the Router at SANDBOX_ADMIN_URL refuses a /v1 request without a credential. Asked again for every request. */
 async function routerAuthenticates(): Promise<boolean> {
-  if (routerAuthSeenAt !== undefined && Date.now() - routerAuthSeenAt < ROUTER_AUTH_TTL_MS) return true;
   try {
     const res = await fetch(`${SANDBOX_ADMIN_URL.replace(/\/+$/, "")}/v1/health`, { signal: AbortSignal.timeout(ROUTER_AUTH_TIMEOUT_MS) });
     await res.body?.cancel();
-    if (res.status !== 401) return false;
+    return res.status === 401;
   } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err) }, "sandbox_mcp.router_auth_probe_failed");
     return false;
   }
-  routerAuthSeenAt = Date.now();
-  return true;
 }
 
 /** Creates an McpServer instance wired to the given SandboxClient. */

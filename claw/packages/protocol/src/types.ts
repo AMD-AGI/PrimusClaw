@@ -898,9 +898,14 @@ function serverAt(path: string | undefined, spec: Record<string, unknown> | unde
   }
 }
 
-/** Whether an MCP server entry points at the Agent Sandbox MCP server, whatever the entry is called. */
+/** Whether an MCP server entry points at the Agent Sandbox MCP server, whatever the entry is called and whatever prefix its URL has. */
 export function isSandboxMcpServer(spec: Record<string, unknown> | undefined): boolean {
-  return serverAt(SANDBOX_MCP_PATH, spec);
+  if (typeof spec?.url !== "string") return false;
+  try {
+    return new URL(spec.url).pathname.endsWith(SANDBOX_MCP_PATH);
+  } catch {
+    return false;
+  }
 }
 
 /** Whether an MCP server entry is one the API adds itself (the trigger tools, the GitHub tools). */

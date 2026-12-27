@@ -15,7 +15,7 @@ The server is in `claw/packages/api/src/sandbox-mcp/`. `PHASE_ONE_TOOLS` in `too
 | `SANDBOX_ADMIN_URL` | Base URL of the in-cluster Agent Sandbox Router. Chart value `secret.sandboxAdminUrl`; the installers set it from `SANDBOX_NAMESPACE` |
 | `SANDBOX_ROUTER_AUTH_ENABLED` | `true` when the Router runs with `--enable-auth`. The endpoint answers `503` otherwise |
 
-Before it serves, the endpoint asks the Router for `/v1/health` without a credential and answers `503 sandbox_mcp_unavailable` unless the Router refuses with `401`. A refusal is remembered for one minute.
+Before it serves, the endpoint asks the Router for `/v1/health` without a credential and answers `503 sandbox_mcp_unavailable` unless the Router refuses with `401`. The probe runs again for every request, so a Router that stops refusing callers is not served from an earlier answer.
 
 A caller without a SaFE API key gets `503 router_credentials_unavailable`.
 
@@ -58,7 +58,7 @@ Read tools carry `readOnlyHint: true`. Tools that remove or replace something ca
 | `sandbox_set_timeout` | `POST /sandboxes/{id}/timeout` | Sandbox owner, `system-admin`, or the creating sandbox key |
 | `sandbox_kill` | `DELETE /sandboxes/{id}` | Sandbox owner, `system-admin`, or the creating sandbox key |
 
-`sandbox_create` returns while the sandbox is pending. `sandbox_get` reports its state, why it is pending and why it ended. `sandbox_create` sends an `Idempotency-Key`, generated when none is given, and returns it as `idempotencyKey`. The answer leaves out `envdAccessToken` and `sshPrivateKey` and names them in `omittedCredentials`. The user gets them by repeating the create over the REST API with the same key and body. The image and resources of a sandbox are set at its create.
+`sandbox_create` returns while the sandbox is pending. `sandbox_get` reports its state, why it is pending and why it ended. `sandbox_create` sends an `Idempotency-Key`: the `idempotencyKey` argument, else the `agent-sandbox.io/idempotency-key` metadata, else a generated key. The key must be 1 to 255 characters of a-z, 0-9, or -; it is returned as `idempotencyKey`. The answer leaves out `envdAccessToken` and `sshPrivateKey` and names them in `omittedCredentials`. The user gets them by repeating the create over the REST API with the same `Idempotency-Key` and a body equal to the one the tool sent: the create's arguments, with `metadata` holding `agent-sandbox.io/async: "true"` and, when a workspace was given, `agent-sandbox.io/workspace`. The image and resources of a sandbox are set at its create.
 
 ### Templates
 

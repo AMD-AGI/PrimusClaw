@@ -54,21 +54,30 @@ function maskParams(type: unknown, params: unknown): unknown {
   return Object.fromEntries(Object.entries(params).map(([k, v]) => [k, server && k === "server" && typeof v === "string" ? v : HIDDEN]));
 }
 
-/** The arguments of an `env` build step, `NAME=value` each or names and values in turn, without the values. */
+/** The arguments of an `env` build step with the value of every `NAME=value` hidden, and every other argument too. */
 function maskEnvArgs(args: unknown[]): unknown[] {
   const pairs = args.every((a) => typeof a === "string" && a.includes("="));
-  return args.map((a, i) => (pairs ? `${(a as string).slice(0, (a as string).indexOf("="))}=${HIDDEN}` : i % 2 === 0 ? a : HIDDEN));
+  return args.map((a, i) => {
+    if (typeof a === "string" && a.includes("=")) return `${a.slice(0, a.indexOf("="))}=${HIDDEN}`;
+    return !pairs && i % 2 === 0 ? a : HIDDEN;
+  });
+}
+
+/** The values of the keys that fold to a field name: JSON field names are read without regard to case. */
+function fieldValues(record: Record<string, unknown>, field: string): unknown[] {
+  return Object.entries(record).filter(([k]) => k.toLowerCase() === field).map(([, v]) => v);
 }
 
 /** A sandbox template with the names of its environment variables and no value, at any depth. */
 function maskTemplate(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(maskTemplate);
   if (!isObject(value)) return value;
-  const envStep = typeof value.type === "string" && value.type.toLowerCase() === "env";
-  const variable = typeof value.name === "string" && value.value !== undefined;
+  const envStep = fieldValues(value, "type").some((t) => typeof t === "string" && t.toLowerCase() === "env");
+  const variable = fieldValues(value, "name").some((n) => typeof n === "string") && fieldValues(value, "value").length > 0;
   return Object.fromEntries(Object.entries(value).map(([k, v]) => {
-    if (envStep && k === "args" && Array.isArray(v)) return [k, maskEnvArgs(v)];
-    return [k, variable && k === "value" ? HIDDEN : maskTemplate(v)];
+    const key = k.toLowerCase();
+    if (envStep && key === "args" && Array.isArray(v)) return [k, maskEnvArgs(v)];
+    return [k, variable && key === "value" ? HIDDEN : maskTemplate(v)];
   }));
 }
 

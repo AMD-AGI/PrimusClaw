@@ -11,7 +11,7 @@ import Fastify from "fastify";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { SandboxClient } from "../src/sandbox-mcp/client.js";
-import { createSandboxMcpServer, registerSandboxMcpRoutes, resetRouterAuthProbe, sandboxMcpSettings } from "../src/sandbox-mcp/mcp.js";
+import { createSandboxMcpServer, registerSandboxMcpRoutes, sandboxMcpSettings } from "../src/sandbox-mcp/mcp.js";
 
 const BASE = "http://router.test";
 const READ_TOOLS = [
@@ -106,6 +106,22 @@ test("a create answers no credential, names what it left out, and gives the key 
   });
 });
 
+test("a create takes its replay key from the metadata when no key is given, and sends it as the header", async () => {
+  const r = await call("sandbox_create", { templateID: "py", metadata: { "agent-sandbox.io/idempotency-key": "meta-key-1" } });
+  assert.equal(calls[0]!.headers.get("idempotency-key"), "meta-key-1");
+  assert.equal(calls[0]!.body.metadata["agent-sandbox.io/idempotency-key"], "meta-key-1");
+  assert.equal(r.data.idempotencyKey, "meta-key-1");
+});
+
+test("a create refuses a replay key the Router would not accept, before sending anything", async () => {
+  const keys = ["", "Has Upper", "under_score", "x".repeat(256)];
+  for (const key of keys) {
+    assert.equal((await call("sandbox_create", { templateID: "py", idempotencyKey: key })).isError, true, `header ${key}`);
+    assert.equal((await call("sandbox_create", { templateID: "py", metadata: { "agent-sandbox.io/idempotency-key": key } })).isError, true, `metadata ${key}`);
+  }
+  assert.equal(calls.length, 0);
+});
+
 test("a create that fails still gives the key that replays it", async () => {
   answer = () => { throw new Error("connection lost"); };
   const r = await call("sandbox_create", { templateID: "py" });
@@ -187,7 +203,6 @@ function routerAnswering(status: number): void {
 
 test("over HTTP the Router gets the verified caller's key, not the request header, once it refused a request without one", async () => {
   sandboxMcpSettings.routerAuth = true;
-  resetRouterAuthProbe();
   routerAnswering(401);
   const user = { userId: "u", roles: ["default"], platformKey: "ak-verified" };
   const first = await overHttp(user);
@@ -197,19 +212,28 @@ test("over HTTP the Router gets the verified caller's key, not the request heade
   assert.equal(calls[0]!.headers.get("authorization"), null);
   assert.equal(calls[1]!.headers.get("authorization"), "Bearer ak-verified");
   await overHttp(user);
-  assert.deepEqual(calls.map((c) => c.url.pathname), ["/v1/health", "/ext/v1/templates", "/ext/v1/templates"]);
+  assert.deepEqual(calls.map((c) => c.url.pathname), ["/v1/health", "/ext/v1/templates", "/v1/health", "/ext/v1/templates"]);
+});
+
+test("over HTTP every request is checked, so a Router that stops refusing callers is not served from an earlier probe", async () => {
+  sandboxMcpSettings.routerAuth = true;
+  const user = { userId: "u", roles: ["default"], platformKey: "ak-verified" };
+  routerAnswering(401);
+  assert.equal((await overHttp(user)).status, 200);
+  routerAnswering(200);
+  calls = [];
+  assert.equal((await overHttp(user)).status, 503);
+  assert.deepEqual(calls.map((c) => c.url.pathname), ["/v1/health"]);
 });
 
 test("over HTTP nothing is served by a Router that answers without a credential, or cannot be asked", async () => {
   sandboxMcpSettings.routerAuth = true;
   for (const status of [200, 403, 503]) {
-    resetRouterAuthProbe();
     calls = [];
     routerAnswering(status);
     assert.equal((await overHttp({ userId: "u", roles: ["default"], platformKey: "ak-verified" })).status, 503, String(status));
     assert.deepEqual(calls.map((c) => c.url.pathname), ["/v1/health"]);
   }
-  resetRouterAuthProbe();
   answer = () => { throw new Error("connection refused"); };
   assert.equal((await overHttp({ userId: "u", roles: ["default"], platformKey: "ak-verified" })).status, 503);
 });

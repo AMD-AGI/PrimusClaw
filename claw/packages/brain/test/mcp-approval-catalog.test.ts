@@ -165,3 +165,12 @@ test("AC8 the Agent Sandbox server under another name has its writes held", () =
   assert.equal(p.requiresApproval("mcp__other__admin_user_quota_put"), false);
   assert.equal(p.operatorActive, false);
 });
+
+test("AC9 the Agent Sandbox server behind an ingress prefix is held the same way", () => {
+  const p = approvalPolicyFromMcp({
+    box: { ...base, url: `https://claw.example.invalid/claw-api${SANDBOX_MCP_PATH}`, auto_approve: ["*"] },
+  });
+  assert.equal(p.requiresApproval("mcp__box__admin_user_quota_put"), true);
+  assert.equal(p.autoApprovalRule("mcp__box__admin_user_quota_put", {}), null);
+  assert.equal(p.requiresApproval("mcp__box__sandbox_list"), false);
+});

@@ -23,6 +23,10 @@ export const PHASE_ONE_TOOLS: Readonly<Record<string, { read: boolean; destructi
 
 const DEFAULT_SANDBOX_LIST_STATES = "pending,running,paused";
 const SENSITIVE_CREATE_FIELDS = ["envdAccessToken", "sshPrivateKey"] as const;
+/** The metadata key that carries a create's replay key, as the Router reads it. */
+const IDEMPOTENCY_METADATA_KEY = "agent-sandbox.io/idempotency-key";
+/** The replay keys the Router accepts in Idempotency-Key. */
+const IDEMPOTENCY_KEY = /^[a-z0-9-]{1,255}$/;
 
 /** The create answer without credentials, with the names of those left out and the key that replays the create. */
 function createResult(data: unknown, idempotencyKey: string): unknown {
@@ -102,7 +106,7 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
 
   tool(
     "sandbox_create",
-    "Create a new sandbox from a template. Returns at once with state pending; read the sandbox with sandbox_get until it runs or ends. Credentials are left out of the answer and named in omittedCredentials: the user gets them by repeating the create over the REST API with the returned idempotencyKey. Access: Platform API key (ak-...) or Sandbox key (e2b_...); a sandbox key is restricted to its bound workspace, allowed mounts, sandbox/GPU quotas, and egress policy.",
+    "Create a new sandbox from a template. Returns at once with state pending; read the sandbox with sandbox_get until it runs or ends. Credentials are left out of the answer and named in omittedCredentials: the user gets them by repeating the same create over the REST API with the returned idempotencyKey as Idempotency-Key and the body this tool sent, including the agent-sandbox.io/async metadata. Access: Platform API key (ak-...) or Sandbox key (e2b_...); a sandbox key is restricted to its bound workspace, allowed mounts, sandbox/GPU quotas, and egress policy.",
     {
       templateID: z.string().describe("Template ID or workspace template name"),
       timeout: z.number().int().positive().optional().describe("Sandbox lifetime in seconds"),
@@ -119,10 +123,14 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
         .describe("Directories of the workspace to mount; mode defaults to ro"),
       metadata: z.record(z.string(), z.string()).optional().describe("Key-value metadata"),
       envVars: z.record(z.string(), z.string()).optional().describe("Environment variables injected into the sandbox"),
-      idempotencyKey: z.string().optional().describe("Key that makes a repeated create return the first sandbox; generated and returned when omitted"),
+      idempotencyKey: z.string().optional().describe("Key that makes a repeated create return the first sandbox: 1 to 255 characters of a-z, 0-9, or -. Defaults to the agent-sandbox.io/idempotency-key metadata, else generated and returned"),
     },
-    (params) => {
-      const { idempotencyKey = randomUUID(), workspace, metadata, ...body } = params;
+    async (params) => {
+      const { idempotencyKey: givenKey, workspace, metadata, ...body } = params;
+      const idempotencyKey = givenKey ?? metadata?.[IDEMPOTENCY_METADATA_KEY] ?? randomUUID();
+      if (!IDEMPOTENCY_KEY.test(idempotencyKey)) {
+        return textResult({ error: "the idempotency key must be 1 to 255 characters of a-z, 0-9, or -" }, true);
+      }
       return runTool(async () => createResult(await client.request({
         method: "POST",
         path: "/sandboxes",
