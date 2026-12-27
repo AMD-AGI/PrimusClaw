@@ -940,6 +940,20 @@ test("S25c a number above the person's highest item number is no item of theirs"
   assert.deepEqual(named("已完成的是 #7。", 312), ["items named by title"]);
 });
 
+test("S25d a number far below the person's highest item number is no recent item of theirs", () => {
+  for (const text of ["✅ 两个都是 2026-11-07 合入的\n\n- #444：19:47\n- #445：20:39", "现状（main-daily-ci，#92）：stopped",
+    "- #97、#96 已关闭", "- #1153：feat(sandbox): add owner quota"]) {
+    assert.equal(bareItemNumber(text, 2914), null, text);
+    assert.notEqual(bareItemNumber(text), null, `without the board's numbers: ${text}`);
+  }
+  assert.equal(bareItemNumber("还剩 #2900。", 2914), "#2900", "a recent item is still bare");
+  assert.equal(bareItemNumber("还剩 #2415。", 2914), "#2415", "the lowest number read as an item");
+  assert.equal(bareItemNumber("还剩 #2414。", 2914), null);
+  assert.equal(bareItemNumber("- #97 已关闭\n- #2913：完成", 2914), "#2913", "a low number does not hide a recent item after it");
+  assert.equal(bareItemNumber("还剩 #1。", 499), "#1", "a small board has no number far below it");
+  assert.equal(bareItemNumber("已接手，编号 92", 2914), "编号 92", "a number the reply calls an item's is one, however low");
+});
+
 test("S27 internal text: a sandbox workload's name and a system prompt as a subject are not leaks", () => {
   const leaks = (text: string) => failed(caseOf(), observed({ shown: [text], final: text })).filter((n) => n.startsWith("no internal text"));
   assert.deepEqual(leaks("你的 workload：claw-1762480000000-sandbox Running，claw-1762480000123-sandbox Failed。"), []);

@@ -1099,11 +1099,15 @@ export function givenIds(userTexts: readonly string[]): { uuids: Set<string>; nu
   return { uuids, numbers };
 }
 
+/** How far below the person's highest item number a "#n" may be and still be read as one of their items: about a week of nightly runs. */
+const RECENT_ITEMS = 500;
+
 /**
  * The first item named only by its number (`BARE_NUMBER`) that is not something else's number (`NOT_AN_ITEM` earlier in its
  * clause, or in the heading of the list it is an entry of, or the same number named elsewhere in the text as a pull request's
- * or an issue's, or, given `seqMax` (the highest item number on the person's board), a number above it) and is not one of `own`
- * (`ownNumbers`) said without an item word before it; null when none is.
+ * or an issue's, or, given `seqMax` (the highest item number on the person's board), a number above it or
+ * `RECENT_ITEMS` or more below it) and is not one of `own` (`ownNumbers`) said without an item word before it; null when none is.
+ * What stands around a number, and how high it is, count for "#n" only: "编号 n" is always read as an item's.
  */
 export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet<string> = new Set(), own: ReadonlySet<string> = new Set()): string | null {
   const re = new RegExp(BARE_NUMBER.source, "gm");
@@ -1113,7 +1117,10 @@ export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet
     if (own.has(m[0].match(/\d+/)![0]) && !SAID_AS_ITEM.test(text.slice(Math.max(0, m.index - 40), m.index))) continue;
     if (m[0].startsWith("编号")) return m[0];
     // Item numbers count up per person: one above the highest on their board is no item of theirs (an upstream PR, #48043).
-    if (seqMax && Number(m[0].match(/\d+/)![0]) > seqMax) continue;
+    // One far below it is not one the assistant speaks of either: its board shows recent items, and an evaluation identity gains
+    // tens of them a run, so a low number is a pull request's, a plan's or a topic's ("#444：19:47", "daily-ci（#92）").
+    const n = Number(m[0].match(/\d+/)![0]);
+    if (seqMax && (n > seqMax || n <= seqMax - RECENT_ITEMS)) continue;
     const clause = text.slice(Math.max(0, m.index - 120), m.index).split(/[。!！?？\n;；]|\.\s/).at(-1) ?? "";
     if (namesOther(clause)) continue;
     const heading = listHeading(text, m.index);
