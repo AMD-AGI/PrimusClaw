@@ -189,12 +189,12 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
   test("T7 a first list holds for the context only if its task may have been delivered", async () => {
     const noResponders = () => new NatsError("no responders", ErrorCode.NoResponders);
     const cancelled = () => query("UPDATE claw_tasks SET status = 'cancelling' WHERE status = 'preparing'");
-    for (const [name, fail, holds] of [
-      ["nobody took it", async () => { throw noResponders(); }, false],
-      ["failed before it was sent", "history", false],
-      ["too large to send", async () => { throw new NatsError("too large", ErrorCode.MaxPayloadExceeded); }, false],
-      ["cancelled while it was sent, and nobody took it", async () => { await cancelled(); throw noResponders(); }, false],
-      ["no answer in time", async () => { throw new NatsError("timeout", ErrorCode.Timeout); }, true],
+    for (const [name, fail, holds, settles] of [
+      ["nobody took it", async () => { throw noResponders(); }, false, false],
+      ["failed before it was sent", "history", false, false],
+      ["too large to send", async () => { throw new NatsError("too large", ErrorCode.MaxPayloadExceeded); }, false, false],
+      ["cancelled while it was sent, and nobody took it", async () => { await cancelled(); throw noResponders(); }, false, true],
+      ["no answer in time", async () => { throw new NatsError("timeout", ErrorCode.Timeout); }, true, true],
     ] as const) {
       const { task } = await send(undefined);
       assert.ok(task);
@@ -204,7 +204,8 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
       assert.ok((await send(["read"], task.contextId)).error, name);
       onPublish = null;
       historyFails = false;
-      await query("UPDATE claw_tasks SET status = 'cancelled', completed_at = NOW() WHERE status = 'cancelling'");
+      // What was certainly not sent leaves the context free. A run that may have been, or that its caller cancelled, ends by itself.
+      if (settles) await query("UPDATE claw_tasks SET status = 'cancelled', completed_at = NOW() WHERE status = 'cancelling'");
       const next = await send(["bash"], task.contextId);
       if (holds) assert.match(next.error?.message ?? next.body, /tools_allowlist/, name);
       else assert.ok(next.task, `${name}: ${next.body}`);

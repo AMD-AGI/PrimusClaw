@@ -1049,16 +1049,11 @@ async function publishA2AExecuteTask(
 
 // Codes that prove the bytes never reached JetStream. Everything else may be on
 // the stream with only the `PubAck` lost, so its row is cancelled, not deleted.
-const PRE_DELIVERY_ERROR_CODES = new Set<string>([ErrorCode.NoResponders]);
+const PRE_DELIVERY_ERROR_CODES = new Set<string>([ErrorCode.NoResponders, ErrorCode.MaxPayloadExceeded]);
 
+/** Whether a publish certainly stored nothing: one of the codes above, or a refusal by JetStream itself. */
 function publishWasPreDelivery(err: unknown): boolean {
-  return err instanceof NatsError && PRE_DELIVERY_ERROR_CODES.has(err.code);
-}
-
-/** Whether a publish certainly stored nothing: no responder, too large to send, or refused by JetStream. */
-function publishWasRefused(err: unknown): boolean {
-  return publishWasPreDelivery(err)
-    || (err instanceof NatsError && (err.code === ErrorCode.MaxPayloadExceeded || err.api_error !== undefined));
+  return err instanceof NatsError && (PRE_DELIVERY_ERROR_CODES.has(err.code) || err.api_error !== undefined);
 }
 
 // Without this the row holds its slice of every ceiling until its deadline.
@@ -1069,11 +1064,7 @@ async function rollbackA2AAdmission(
   sent = true,
 ): Promise<void> {
   try {
-    // A run that never reached Brain gives its context no `tools_allowlist`, whatever became of its row meanwhile.
-    if (!sent || publishWasRefused(err)) {
-      await db.query("UPDATE claw_tasks SET tools_allowlist = '[]'::jsonb WHERE task_id = $1 AND origin = 'a2a'", [taskId]);
-    }
-    if (!publishWasPreDelivery(err)) {
+    if (sent && !publishWasPreDelivery(err)) {
       // Through the one writer of `status`: its own UPDATE would skip the
       // queued-time accrual every transition carries.
       await applyTaskStatusTransition("cancelling", {
@@ -1086,6 +1077,8 @@ async function rollbackA2AAdmission(
       ).catch(() => { /* the row's deadline is the backstop */ });
       return;
     }
+    // A run that never reached Brain gives its context no `tools_allowlist`, also where a cancel keeps its row.
+    await db.query("UPDATE claw_tasks SET tools_allowlist = '[]'::jsonb WHERE task_id = $1 AND origin = 'a2a'", [taskId]);
     await db.query(
       "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing'",
       [taskId],
