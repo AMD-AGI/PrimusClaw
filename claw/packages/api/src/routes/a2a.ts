@@ -21,7 +21,7 @@ import { applySessionGateTransition, openChatRun } from "../tasks/chat-run.js";
 import { createA2aV2, type A2aV2, type ContextEntry, type OpenRunInput } from "./a2a-v2.js";
 import { resultMessageState } from "./a2a-task-view.js";
 import { a2aContextTasksEnabled, identityCallerMayUseA2a } from "./a2a-flags.js";
-import { readOnlyA2aRefusal } from "./a2a-read-only.js";
+import { FOREIGN_CONTEXT, readOnlyA2aRefusal } from "./a2a-read-only.js";
 import { applyTaskStatusTransition } from "../tasks/db.js";
 import { toolsAllowlistProblem } from "../tasks/dags/admission.js";
 import { gpuNodesFromSpec, topologyErrors } from "../tasks/run-spec.js";
@@ -365,8 +365,8 @@ async function resolveSendTarget(
   return { target: { taskId, contextId, created: true } };
 }
 
-function makeInvalidParams(id: string | number, message: string): { error: JsonRpcResponse } {
-  return { error: makeJsonRpcError(id, JSON_RPC_INVALID_PARAMS, message) };
+function makeInvalidParams(id: string | number, message: string, reason?: string): { error: JsonRpcResponse } {
+  return { error: makeJsonRpcError(id, JSON_RPC_INVALID_PARAMS, message, reason ? [makeA2AErrorDetail(reason)] : undefined) };
 }
 
 interface A2AAuthContext {
@@ -401,7 +401,7 @@ interface A2ARunSpec {
 }
 
 /** Why a peer's request is refused as invalid params, before anything is opened. */
-type A2AInvalidRequest = { invalidTopology: string[] } | { invalidParams: string };
+type A2AInvalidRequest = { invalidTopology: string[] } | { invalidParams: string; reason?: string };
 
 function isA2AInvalidRequest(r: { spec: A2ARunSpec } | A2AInvalidRequest): r is A2AInvalidRequest {
   return "invalidTopology" in r || "invalidParams" in r;
@@ -464,7 +464,7 @@ async function resolveA2ARunSpec(
   const readOnlyService = readOnlyServiceOf(auth);
   if (readOnlyService !== null) {
     const vetted = await vetRequestMcpServers(metadata?.mcp_servers);
-    if (!vetted.ok) return { invalidParams: `metadata.${vetted.error}` };
+    if (!vetted.ok) return { invalidParams: `metadata.${vetted.error}`, reason: "read_only_server_not_allowed" };
     return { spec: { messageId, toolsAllowlist: tools, readOnlyService, mcpServers: vetted.servers } };
   }
 
@@ -772,7 +772,7 @@ async function resolveContextTarget(
   text: string,
   spec: A2ARunSpec,
   q: StatementRunner,
-): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { sending: string } | { busy: string } | { refused: string }> {
+): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { sending: string } | { busy: string } | { refused: string; reason?: string }> {
   const asked = spec.toolsAllowlist;
   await q.query(
     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -799,7 +799,7 @@ async function resolveContextTarget(
     return { target: { taskId: sessionId, contextId, created: true }, tools: asked };
   }
   if (spec.readOnlyService && row.read_only_service !== spec.readOnlyService) {
-    return { refused: "message.contextId names a context that this read-only service did not create" };
+    return { refused: FOREIGN_CONTEXT.message, reason: FOREIGN_CONTEXT.reason };
   }
   const sessionId = String(row.session_id);
   // A resend of a message this context already ran is that run, whether or not
@@ -901,7 +901,7 @@ async function admitAndOpenA2AContextSend(
     if (decision.kind === "queue") return { kind: "deferred" };
 
     const resolved = await resolveContextTarget(message, contextId, callerId, auth, text, spec, client);
-    if ("refused" in resolved) return { kind: "error", error: makeInvalidParams(rpcId, resolved.refused).error };
+    if ("refused" in resolved) return { kind: "error", error: makeInvalidParams(rpcId, resolved.refused, resolved.reason).error };
     if ("busy" in resolved) return { kind: "busy", taskId: resolved.busy };
     if ("sending" in resolved) return { kind: "sending", taskId: resolved.sending };
     if ("dupe" in resolved) {
@@ -963,7 +963,8 @@ async function openContextRun(input: OpenRunInput<A2AAuthContext>): Promise<Cont
   const message: Message = { ...input.message, messageId: input.message.messageId || randomUUID() };
   const resolved = await resolveA2ARunSpec(message.messageId, metadata, auth);
   if (isA2AInvalidRequest(resolved)) {
-    return { kind: "error", error: makeInvalidParams(rpcId, a2aInvalidText(resolved)).error };
+    const reason = "reason" in resolved ? resolved.reason : undefined;
+    return { kind: "error", error: makeInvalidParams(rpcId, a2aInvalidText(resolved), reason).error };
   }
   const contextId = message.contextId || `ctx-${randomUUID()}`;
   const admit = () => admitAndOpenA2AContextSend(message, text, contextId, callerId, rpcId, auth, resolved.spec);

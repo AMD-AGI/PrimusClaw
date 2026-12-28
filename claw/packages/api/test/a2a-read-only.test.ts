@@ -6,7 +6,7 @@
  * a real Postgres, with NATS replaced by this file's own exports (as in a2a-context-tasks.test.ts).
  *
  *   O1 a service that is also in `CLAW_A2A_IDENTITY_CLIENT_IDS` starts tasks that run on the read-only token, without a sandbox
- *   O2 on one of the two lists only, or without the context/task model, A2A is closed to it as before
+ *   O2 off the A2A list, or without the context/task model, A2A is closed to it; off the read-only list it is a caller like any other
  *   O3 the other entries, methods and fields are refused, before anything is written
  *   O4 it works in the contexts it created: it continues and cancels those, and only reads the person's others
  *   O5 no read-only token: the task is refused and nothing is written
@@ -54,6 +54,7 @@ const CLAW = "svc-claw";
 const es = testKey("ES256", "k-es");
 const PERSON = { "x-api-key": "ak-alice" };
 const SAFE = { type: "http", url: "https://127.0.0.1/mcp", token: "<SAFE_API_KEY>" };
+const PRIVATE = "https://127.0.0.2/mcp";
 const ASK = { tools_allowlist: ["mcp__safe__*"], mcp_servers: { safe: SAFE } };
 
 describe("A2A for a read-only service", { skip: postgresSkipReason() }, () => {
@@ -95,7 +96,7 @@ describe("A2A for a read-only service", { skip: postgresSkipReason() }, () => {
     answerDelegation(fake, es, { clientId: CLAW });
     Object.assign(process.env, {
       CLAW_A2A_CONTEXT_TASKS: "1", CLAW_A2A_IDENTITY_CLIENT_IDS: SERVICE,
-      CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS: SERVICE, CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS: SAFE.url,
+      CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS: SERVICE, CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS: `${SAFE.url},${PRIVATE}`,
     });
   });
 
@@ -149,7 +150,7 @@ describe("A2A for a read-only service", { skip: postgresSkipReason() }, () => {
     assert.equal(executes.length, 2);
   });
 
-  test("O2 on one of the lists only, or without the context/task model, A2A is closed to it", async () => {
+  test("O2 off the A2A list, or without the context/task model, A2A is closed to it", async () => {
     const before = await written();
     for (const [name, value] of [["CLAW_A2A_IDENTITY_CLIENT_IDS", undefined], ["CLAW_A2A_IDENTITY_CLIENT_IDS", "svc-other"], ["CLAW_A2A_CONTEXT_TASKS", "0"]] as const) {
       const was = process.env[name];
@@ -160,6 +161,14 @@ describe("A2A for a read-only service", { skip: postgresSkipReason() }, () => {
       assert.deepEqual([r.status, r.json?.error], [403, "read_only_service"], `${name}=${value}`);
     }
     assert.deepEqual([await written(), executes.length], [before, 0]);
+  });
+
+  test("O2 a service on the A2A list only is not a read-only service: its task is that of any other caller on the list", async () => {
+    delete process.env.CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS;
+    await start(undefined, agent(), {});
+    const turn = executes.at(-1)!;
+    assert.deepEqual([turn.platform_key, turn.sandbox_image, turn.sandbox_spec, turn.skip_platform_defaults, turn.tools_allowlist],
+      ["", "img:default", undefined, undefined, undefined]);
   });
 
   test("O3 the other entries, methods and fields are refused, before anything is written", async () => {
@@ -185,6 +194,8 @@ describe("A2A for a read-only service", { skip: postgresSkipReason() }, () => {
       ["SendMessage", ask(servers({ token: "ak-alice" })), 200, "read_only_server_credential"],
       ["SendStreamingMessage", ask(servers({ headers: { Authorization: "Bearer x" } })), 200, "read_only_server_credential"],
       ["SendMessage", ask(servers({ url: "https://elsewhere.example/mcp" })), 200, "read_only_server_not_allowed"],
+      // On the operator's list, at an address no request may name.
+      ["SendMessage", ask(servers({ url: PRIVATE })), 200, "read_only_server_not_allowed"],
     ];
     for (const [method, params, status, reason] of refusals) {
       const r = await rpc(method, params);
@@ -209,9 +220,32 @@ describe("A2A for a read-only service", { skip: postgresSkipReason() }, () => {
     await finish(theirs.id);
     executes.length = 0;
     const before = await written();
-    assert.match((await rpc("SendMessage", ask(ASK, { contextId: "ctx-person" }))).json?.error?.message, /did not create/);
+    for (const method of ["SendMessage", "SendStreamingMessage"]) {
+      const r = await rpc(method, ask(ASK, { contextId: "ctx-person" }));
+      assert.deepEqual([r.status, r.json?.error?.data?.[0]?.reason], [403, "read_only_session_required"], r.body);
+    }
     assert.deepEqual([await written(), executes.length], [before, 0]);
     assert.equal((await rpc("CancelTask", { id: "no-such-task" })).json?.error?.message, "Task not found");
+  });
+
+  test("O4 a context that another caller creates while a send is on its way is not taken by it", async () => {
+    const { db } = harness.app.db;
+    const real = db.query;
+    let created = false;
+    // After the first look for the context, and before the send takes it.
+    db.query = (async (sql: string, params?: unknown[]) => {
+      const result = await real.call(db, sql, params);
+      if (!created && /config->>\$3 AS service/.test(sql)) {
+        created = true;
+        await real.call(db, `INSERT INTO claw_sessions (session_id, name, user_id, mode, agent_status, context_id, a2a_caller_id)
+          VALUES ('a2a-raced', 'x', 'u-alice', 'claw', 'idle', 'ctx-raced', 'user:u-alice')`);
+      }
+      return result;
+    }) as typeof real;
+    try {
+      const r = await rpc("SendMessage", ask(ASK, { contextId: "ctx-raced" }));
+      assert.deepEqual([created, r.json?.error?.data?.[0]?.reason, executes.length], [true, "read_only_session_required", 0], r.body);
+    } finally { db.query = real; }
   });
 
   test("O5 without a read-only token its task is refused, and it still reads", async () => {

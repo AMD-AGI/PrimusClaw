@@ -136,7 +136,8 @@ credentials are not asked.
 
 A service in `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS` (see "A service whose
 turns only read" in [identity-client.md](identity-client.md)) uses A2A when it is
-in `CLAW_A2A_IDENTITY_CLIENT_IDS` too and the switch is on. Its tasks run on the
+in `CLAW_A2A_IDENTITY_CLIENT_IDS` too and the switch is on. A service in the second
+list only is a caller like any other on it. The tasks of a read-only service run on the
 read-only token, with the limits of its session turns: no sandbox and no platform
 defaults, memory or skills.
 
@@ -149,8 +150,8 @@ defaults, memory or skills.
   `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` and the `token` `<SAFE_API_KEY>`. Any
   other field is refused as invalid params. `mcp_servers` is read from such a
   service only.
-- **Contexts.** It continues and cancels the contexts it created. It reads the other
-  tasks of the person it acts for.
+- **Contexts.** It continues and cancels the contexts it created; another is a 403. It
+  reads the other tasks of the person it acts for.
 - **Errors.** `error.data[0].reason` is the code that the session routes answer
   with, such as `read_only_tools_required` or `read_only_credential_required`.
 

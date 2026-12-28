@@ -8,8 +8,9 @@
  * webhook. Its messages carry the servers and tools that a message to one of its sessions does.
  */
 import type { UserInfo } from "../auth/models.js";
-import { readOnlyServiceOfSession, readOnlyToolsProblem } from "../auth/read-only-service.js";
+import { READ_ONLY_SERVICE_KEY, readOnlyServiceOfSession, readOnlyToolsProblem } from "../auth/read-only-service.js";
 import { keylessTurnRefusal } from "../auth/session-credentials.js";
+import { db } from "../infra/db.js";
 import { loadRunForCaller } from "./a2a-store.js";
 import { A2A_METHODS } from "./a2a-types.js";
 
@@ -20,7 +21,22 @@ const METADATA_FIELDS: ReadonlySet<string> = new Set(["mcp_servers", "tools_allo
 /** `forbidden` is a request the service may never make; any other is one whose params are wrong. */
 export interface ReadOnlyA2aRefusal { forbidden: boolean; reason: string; message: string }
 
+/** The refusal of a context that the service did not create. */
+export const FOREIGN_CONTEXT = {
+  reason: "read_only_session_required", message: "message.contextId names a context that this read-only service did not create",
+} as const;
+
 const forbid = (reason: string, message: string): ReadOnlyA2aRefusal => ({ forbidden: true, reason, message });
+
+/** Whether the caller has the context, and `service` did not create it. A send asks again when it takes the context (routes/a2a.ts). */
+async function isForeignContext(service: string, callerId: string, contextId: string): Promise<boolean> {
+  const row = (await db.query(
+    `SELECT config->>$3 AS service FROM claw_sessions
+      WHERE a2a_caller_id = $1 AND context_id = $2 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+    [callerId, contextId, READ_ONLY_SERVICE_KEY],
+  )).rows[0] as { service: string | null } | undefined;
+  return row !== undefined && row.service !== service;
+}
 
 /** Why a request of the read-only service `service` is refused, or null when it may go on. */
 export async function readOnlyA2aRefusal(
@@ -36,7 +52,7 @@ export async function readOnlyA2aRefusal(
   if (!SENDS.has(method)) return forbid("read_only_service", `${method} is not available to a read-only service`);
 
   const { message, configuration, metadata } = params as {
-    message?: { taskId?: unknown }; configuration?: { taskPushNotificationConfig?: unknown }; metadata?: Record<string, unknown> | null;
+    message?: { taskId?: unknown; contextId?: unknown }; configuration?: { taskPushNotificationConfig?: unknown }; metadata?: Record<string, unknown> | null;
   };
   if (message?.taskId) return forbid("read_only_service", "a read-only service does not answer a task: message.taskId is not available to it");
   if (configuration?.taskPushNotificationConfig !== undefined) {
@@ -49,5 +65,7 @@ export async function readOnlyA2aRefusal(
   const tools = readOnlyToolsProblem(metadata ?? {});
   if (tools) return { forbidden: false, reason: tools.error, message: tools.message };
   const keyless = keylessTurnRefusal(user);
-  return keyless && forbid(keyless.error, keyless.message);
+  if (keyless) return forbid(keyless.error, keyless.message);
+  return typeof message?.contextId === "string" && await isForeignContext(service, callerId, message.contextId)
+    ? forbid(FOREIGN_CONTEXT.reason, FOREIGN_CONTEXT.message) : null;
 }
