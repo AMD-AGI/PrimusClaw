@@ -37,6 +37,7 @@ import { enqueueEvolutionJob } from "../marketplace/evolve-worker.js";
 import { callMemoryLLM } from "../llm/client.js";
 import { CLAW_ASSISTANT_ENABLED, CLAW_NOTIFICATIONS_ENABLED, CLAW_SKILL_AUTO_EVOLUTION_ENABLED, CLAW_USER_SKILLS_ENABLED } from "../config.js";
 import { applyTurnUserSkills, userSkillsForTurn, userSkillsServe } from "../sessions/user-skills.js";
+import { readOnlyServiceOfSession } from "../auth/read-only-service.js";
 import { reviewProfileSession } from "../github-review/session-tools.js";
 import { deliverUnsaidAnswer } from "../assistant/router-turn-end.js";
 import { ackBeforeLookupInBackground, noteTextPreview } from "../assistant/lookup-ack.js";
@@ -1544,9 +1545,12 @@ async function handleComplete(
   //     stays unconditional. Memory is never extracted in the background.
   // A review someone asked of the owner learns nothing for the owner: no pattern, no skill evolution from what a stranger's pull request
   // made its model do (`github-review/review-profile.ts`). A session whose profile cannot be read is treated as one.
-  const learns = !(await reviewProfileSession(sessionId).catch(() => ({ userId: "" })));
+  // Nor does a session that a read-only service created: its turns are the service's work, and may not change how the person's own run.
+  // It is not summarized either, which would call a model with the person's key.
+  const readOnlyService = (await readOnlyServiceOfSession(sessionId).catch(() => "")) !== null;
+  const learns = !readOnlyService && !(await reviewProfileSession(sessionId).catch(() => ({ userId: "" })));
   setImmediate(() => {
-    completionPorts.maybeSummarize(sessionId, userId).catch(err =>
+    if (!readOnlyService) completionPorts.maybeSummarize(sessionId, userId).catch(err =>
       logger.error({ err, sessionId }, "summarize_failed"));
     if (CLAW_SKILL_AUTO_EVOLUTION_ENABLED && learns) {
       completionPorts.maybeRecordTaskPattern(sessionId, userId, event).catch(err =>

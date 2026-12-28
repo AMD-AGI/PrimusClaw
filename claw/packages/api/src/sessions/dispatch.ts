@@ -15,6 +15,7 @@ import { db, MarketplaceDb } from "../infra/db.js";
 import { resolveTaskPlugin } from "../marketplace/plugins.js";
 import { js, sc, nc, publishCertainlyFailed } from "../infra/nats.js";
 import { isAdmin, type UserInfo } from "../auth/models.js";
+import { applyReadOnlyTurn, isReadOnlyCredential } from "../auth/read-only-credential.js";
 import { stampSessionCredentials } from "../auth/session-credentials.js";
 import { buildMessages } from "./context-builder.js";
 import { memoryAccess } from "../memory/service.js";
@@ -245,7 +246,8 @@ export async function dispatchTaskToBrain(
     // on `claw_sessions` carries the failing row in `detail`, and that row is
     // the config we are writing credentials into. The driver's code names the
     // class of failure without quoting the row.
-    if (user?.platformKey) {
+    // A read-only turn has no sandbox to stop later, and its token does not replace a key that one of the session's may need.
+    if (user?.platformKey && !isReadOnlyCredential(user.platformKey)) {
       await stampSessionCredentials(sessionId, user).catch((stampErr: any) => {
         logger.error(
           { sessionId, userId, code: stampErr?.code ?? "", constraint: stampErr?.constraint ?? "" },
@@ -299,7 +301,8 @@ export async function dispatchTaskToBrain(
     const defaultImage = String(defaultResourceRow?.image ?? "").trim() || undefined;
 
     const finalResources = requestResource || pluginResource || defaultResource || {};
-    const finalSandboxImage = requestImage || pluginImage || defaultImage;
+    // A read-only turn has no sandbox, so its run is not counted as one that holds one.
+    const finalSandboxImage = isReadOnlyCredential(user?.platformKey) ? undefined : requestImage || pluginImage || defaultImage;
 
     if (finalSandboxImage || sandboxImageMatch?.[1]) {
       await db.query("UPDATE claw_sessions SET mode = 'local', updated_at = NOW() WHERE session_id = $1 AND deleted_at IS NULL", [sessionId]);
@@ -385,6 +388,7 @@ export async function dispatchTaskToBrain(
     // each other.
     task.files_workspace_id = filesWorkspaceId;
     task.files_workspace_required = true;
+    applyReadOnlyTurn(task);
 
     // The delete is the whole rollback. Nothing is announced on purpose:
     // `publishSse` writes to a core-NATS subject no SSE route subscribes to,
@@ -743,7 +747,10 @@ async function dispatchByDoorbell(input: {
         { statuses: SWEEPABLE_RUN_STATUSES },
       );
     },
-    admit: sessionDispatchPorts.admit,
+    // A read-only turn's token does not outlast a wait for a free slot.
+    admit: isReadOnlyCredential(input.task.platform_key)
+      ? (ask, ...rest) => sessionDispatchPorts.admit({ ...ask, cannotWait: true }, ...rest)
+      : sessionDispatchPorts.admit,
   });
   if (result.kind === "dispatched" || result.kind === "queued" || result.kind === "publish_unknown") {
     rememberTaskId(result.taskId);

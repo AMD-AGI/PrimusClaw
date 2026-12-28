@@ -10,6 +10,7 @@
  * CAS on an expired-or-absent lease.
  */
 
+import { isReadOnlyCredential } from "../auth/read-only-credential.js";
 import { sessionWithholdsSandboxKeys } from "../github-review/session-tools.js";
 import { ReviewTurnBudgetUsedError } from "../github-review/review-profile.js";
 import { applyAppMcpToTask } from "../sessions/app-mcp.js";
@@ -911,6 +912,11 @@ async function hydrateExecuteRequest(row: ClawTaskRow, leaseToken: string): Prom
 export async function injectLiveUserEnv(request: ExecuteRequest): Promise<void> {
   const userId = request.user_id;
   if (!userId) return;
+  // A turn that runs on a read-only credential has no sandbox to put them in.
+  if (isReadOnlyCredential(request.platform_key)) {
+    delete request.user_env;
+    return;
+  }
   // A session that acts as a user is sent none of its owner's stored variables, whether the request came with some or not, and decided
   // here from the live row rather than from the mark that `applyAppMcpToTask` may or may not have put on it yet.
   if (request.session_id && await sessionWithholdsSandboxKeys(request.session_id)) {

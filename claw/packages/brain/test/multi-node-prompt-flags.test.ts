@@ -273,6 +273,7 @@ test("parseMultiNodePromptFlags treats a value that is only decoration as absent
 
 test("isMultiNodeRequest follows the prompt flags, not the request body", () => {
   assert.equal(isMultiNodeRequest({ prompt: REAL_PROMPT }), true);
+  assert.equal(isMultiNodeRequest({ prompt: REAL_PROMPT, sandbox_spec: "none" }), false, "a run without a sandbox has no cluster");
   // Single node, or no --mn-backend: the task stays sandbox-only.
   assert.equal(isMultiNodeRequest({ prompt: "--nodes 1 --mn-backend rayjob" }), false);
   assert.equal(isMultiNodeRequest({ prompt: "--nodes 2" }), false);
