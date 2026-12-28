@@ -1068,6 +1068,8 @@ release version, and its `appVersion` stays `latest`.
   "Failed to recv, got 0 bytes". The nat and filter chains now also let through packets to the sandbox's own
   addresses (`-m addrtype --dst-type LOCAL`), which never leave its network namespace. Takes effect for sandboxes whose network is cut after
   envd is updated. See `sandbox/docs/egress-control.md`.
+- A task the assistant hands to a session by the name the user gave it ("let docs run the tests") now tells the agent that the name is
+  the session it is in. The agent did not know the name, could take it for another machine, and answered that it could not find it.
 - The assistant asks "I think <session> handles ..." only about a conversation in use: one its machine says is open, except a run of a
   single prompt (connector 0.3.21 and later say which are), or one a chat used within a day. It used to ask about any conversation
   written within a week. A guess the user asks for is still put to them whatever its age.
