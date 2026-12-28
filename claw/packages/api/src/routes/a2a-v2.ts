@@ -244,6 +244,7 @@ export function createA2aV2<Auth extends { userId: string }>(deps: A2aV2Deps<Aut
 
   async function answer(
     message: Message,
+    metadata: Record<string, unknown> | undefined,
     rpcId: string | number,
     callerId: string,
     auth: Auth,
@@ -253,6 +254,10 @@ export function createA2aV2<Auth extends { userId: string }>(deps: A2aV2Deps<Aut
     if (!run) return { error: makeTaskNotFoundError(rpcId, message.taskId as string) };
     if (message.contextId && message.contextId !== run.contextId) {
       return { error: invalid(rpcId, "message.contextId does not match message.taskId") };
+    }
+    // A running task keeps the tools it started with.
+    if (metadata?.tools_allowlist !== undefined && metadata.tools_allowlist !== null) {
+      return { error: invalid(rpcId, "metadata.tools_allowlist is taken only by a message that starts a task") };
     }
     const { state, pending } = await settleInputState(run);
     if (TERMINAL_STATES.has(state)) {
@@ -305,7 +310,7 @@ export function createA2aV2<Auth extends { userId: string }>(deps: A2aV2Deps<Aut
     if (!message?.parts?.length) return invalid(rpcId, "message.parts is required and must be non-empty");
 
     if (message.taskId) {
-      const answered = await answer(message, rpcId, callerId, auth, push);
+      const answered = await answer(message, metadata, rpcId, callerId, auth, push);
       if ("error" in answered) return answered.error;
       if (configuration?.returnImmediately === true) {
         return makeJsonRpcSuccess(rpcId, { task: await viewOf(answered.run, configuration.historyLength) });
@@ -435,7 +440,7 @@ export function createA2aV2<Auth extends { userId: string }>(deps: A2aV2Deps<Aut
       // Subscribed before the answer is published: the run resumes the moment
       // it is heard.
       const sub = deps.nats.subscribe(`events.${run.sessionId}`);
-      const answered = await answer(message, rpcId, callerId, auth, push);
+      const answered = await answer(message, metadata, rpcId, callerId, auth, push);
       if ("error" in answered) { sub.unsubscribe(); reply.send(answered.error); return; }
       const events = await loadRunEvents(run);
       // The events that record the answer have not landed yet, so the task is

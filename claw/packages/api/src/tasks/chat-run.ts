@@ -531,6 +531,8 @@ export interface OpenChatRunInput {
   recordWorkspaceUse?: boolean;
   pluginId?: number;
   sandboxImage?: string;
+  /** The tools the run may use, written to the `tools_allowlist` column. */
+  toolsAllowlist?: string[];
   /**
    * Secret-free execute spec written to `claw_tasks.input`. Present when the
    * doorbell path is on: claim hydrates the request from this rather than
@@ -652,6 +654,7 @@ export async function openChatRun(input: OpenChatRunInput): Promise<OpenChatRunR
       name: withoutFilesNote(input.prompt).slice(0, 64) || "chat",
       prompt: input.prompt,
       input: input.spec,
+      tools_allowlist: input.toolsAllowlist,
       status,
       internal_token_hash: leaseToken
         ? createHash("sha256").update(leaseToken).digest("hex")

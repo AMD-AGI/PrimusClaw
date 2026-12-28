@@ -115,6 +115,10 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: an A2A message takes `metadata.tools_allowlist`, the tools its task may use, as `POST /v1/sessions/{id}/messages` does. With
+  `CLAW_A2A_CONTEXT_TASKS` on, the first list a context is given holds for every later task in it, and a later message may only
+  name tools within it. A message without the field is sent as before. An API replica of an earlier version ignores the field:
+  send it only once every replica is upgraded. See "Limiting the tools of a task" in `claw/docs/a2a.md`.
 - Agent Sandbox: `POST /ext/v1/keys` takes an optional `templates`, a list of 1 to 16 template ids. A sandbox key with it creates
   from these templates only (`403 template_not_allowed` for any other), so the images and sizes the `overrides` of a template
   allow bind the key. The templates are checked when the key is issued. A key without `templates` creates from every template its

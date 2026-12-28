@@ -29,7 +29,14 @@ the server is the one it always was.
 - A context runs one task at a time. A message sent while one is running is
   refused with `UnsupportedOperationError` ("context busy", naming the task);
   wait for it, or cancel it. Sending the same `messageId` again returns the task
-  it already started.
+  it already started. While that is being sent, the second one waits for it.
+- A send that fails and certainly did not go out leaves no task: send the same
+  `messageId` again. A task that ended meanwhile stays, `CANCELED` by its caller
+  or `FAILED` at its deadline.
+- After a timeout it is not known whether the send went out. Its task reads
+  `CANCELED`, or as it ended if a worker received it and ran it.
+- A `messageId` whose task stays is answered with that task. Another try needs a
+  new `messageId`.
 - A message with a `taskId` is only ever the **answer** to a task that is
   `INPUT_REQUIRED`; to a task in any other state it is refused.
 
@@ -40,6 +47,34 @@ the server is the one it always was.
 | `INPUT_REQUIRED` | a tool call is held for approval, or the agent asked a question |
 | `COMPLETED` / `FAILED` | the run ended; the result is an artifact (`<taskId>-text`, and `<taskId>-tools` for tool calls) |
 | `CANCELED` | `CancelTask`, or the run was stopped |
+
+## Limiting the tools of a task
+
+`metadata.tools_allowlist` of `SendMessage` and `SendStreamingMessage` names the tools the task may use, as in
+`POST /v1/sessions/{id}/messages`: exact names, or a prefix ending in `*` such as `mcp__<server>__*`. Brain offers the
+model no other tool and refuses a call of one. A task without the field may use every tool.
+
+```json
+{"message": {"...": "..."}, "metadata": {"tools_allowlist": ["mcp__safe__workload_get", "mcp__docs__*"]}}
+```
+
+With the switch on, the first list a context is given holds for every later task in it. A message without a list runs
+with it, and a message with one may only name tools within it; any other is refused as invalid params and starts
+nothing. The list of a task that was certainly not handed to Brain does not hold for the context; after a timeout, where
+that is not known, it does. A resent `messageId` is answered with its task only if that task may use no tool outside the
+list the message carries; otherwise it is refused. With the switch off a list holds for its own message. A list has 1 to
+500 entries of at most 256 characters, none of them blank. A list on the answer to a task that is `INPUT_REQUIRED` is
+refused: a task keeps the tools it started with.
+
+The hooks of a plugin are shell commands that run beside the model, so a list without `bash` refuses a `plugin_id` whose
+plugin has hooks.
+
+An API replica of a version before this field ignores it and starts a task that may use every tool. Send a list only once
+every replica of the API is upgraded.
+
+The list limits the tools and not the credential: the caller's platform key is in the task's sandbox, so a list that
+is meant to keep a task from writing leaves out `bash` and the other tools that run code there. A turn the owner
+starts in the session from the web client has the tools of any other turn.
 
 ## Answering a task that needs the caller
 
