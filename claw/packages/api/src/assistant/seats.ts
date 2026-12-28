@@ -105,6 +105,11 @@ const CONVERSATION_DAYS = 30;
 const LISTED_DAYS = 30;
 /** Seats seen within this long are guessed. */
 const GUESSED_DAYS = 7;
+/**
+ * Claw asks about a guess of its own accord only while the conversation is in use: open now or written within this long, and not a run of
+ * one prompt that no terminal has (`one_shot`). One the user asked for (a refresh) is always put to them.
+ */
+const CARD_DAYS = 1;
 /** Cards asking about a guess, per user per day; one at a time. */
 export const SEAT_CARDS_PER_DAY = 3;
 /** The roster lists at most this many seats. */
@@ -1621,8 +1626,9 @@ export function seatRoleCardText(
 }
 
 /**
- * After a router turn that answered the user's own message: one waiting guess put to them on a card, when none is open and fewer than
- * {@link SEAT_CARDS_PER_DAY} were put today. Never throws for an expected reason; the caller runs it in the background.
+ * After a router turn that answered the user's own message: one waiting guess of a conversation in use ({@link CARD_DAYS}) put to them
+ * on a card, when none is open and fewer than {@link SEAT_CARDS_PER_DAY} were put today. Never throws for an expected reason; the caller
+ * runs it in the background.
  */
 export async function maybeSeatCard(input: { sessionId: string; userId: string; messageId?: string | null }): Promise<string> {
   if (!seatsOn(input.userId) || !input.messageId) return "off";
@@ -1635,6 +1641,11 @@ export async function maybeSeatCard(input: { sessionId: string; userId: string; 
   if (!assistantSchedulesOn()) return "cards_off";
   const lang = langOf(message.content);
   const zh = lang === "zh";
+  const oneShot = (await listConnectors(input.userId, REMOTE_AGENT_TIMING.onlineWindowMs)).flatMap((c) =>
+    ((Array.isArray(c.agents) ? c.agents : []) as Row[]).flatMap((a) => {
+      const listed = isObject(a.capabilities) ? a.capabilities.resumable : null;
+      return (Array.isArray(listed) ? listed : []).filter((r) => isObject(r) && r.one_shot === true).map((r: Row) => String(r.ref));
+    }));
   const out = await inTransaction(async (tx) => {
     await tx("SELECT 1 FROM claw_assistants WHERE user_id = $1 FOR UPDATE", [input.userId]);
     const open = (await tx(
@@ -1649,8 +1660,10 @@ export async function maybeSeatCard(input: { sessionId: string; userId: string; 
       `SELECT s.*, s.connector_id::text AS connector_id, c.name AS machine_name FROM claw_devenv_seats s
          JOIN claw_remote_connectors c ON c.connector_id = s.connector_id
         WHERE s.owner_user_id = $1 AND s.suggestion IS NOT NULL AND s.card_state IS NULL AND s.role_state IS DISTINCT FROM 'retired'
+          AND (s.refreshed_at > NOW() - make_interval(days => $2::int)
+               OR (s.last_seen_at > NOW() - make_interval(days => $2::int) AND COALESCE(s.conversation_ref, '') <> ALL($3::text[])))
         ORDER BY s.last_seen_at DESC LIMIT 1 FOR UPDATE OF s SKIP LOCKED`,
-      [input.userId],
+      [input.userId, CARD_DAYS, oneShot],
     )).rows[0] as Row | undefined;
     if (!seat) return "none";
     const g = seat.suggestion as Row;
