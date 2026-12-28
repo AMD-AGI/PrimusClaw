@@ -133,7 +133,8 @@ for (const how of ["the Watch button", "a Take over tapped after a terminal open
       // nor does a mode change or a stop: the terminal runs it
       await w.say("/agent mode plan");
       assert.ok(w.last().startsWith(READ_ONLY), w.last());
-      await w.say("/stop");
+      await w.pressStop();
+      await w.idle();
       assert.equal(w.last(), "This is a read-only watch: the terminal is using it, so stop it there.");
       assert.deepEqual(w.server.commandsOf("set_mode"), []);
       assert.deepEqual(w.server.commandsOf("cancel"), []);
@@ -585,7 +586,7 @@ test("after a worker restart a watch is read back from the session before anythi
     await w.idle();
     memory(w).readOnly.clear(); // (a new worker process: nothing of this in memory)
     memory(w).readOnlyKnown.clear();
-    await w.say("stop it");
+    await w.pressStop();
     await w.say("/agent mode plan");
     await w.say("run the tests");
     assert.ok(w.last().startsWith(READ_ONLY), w.last());

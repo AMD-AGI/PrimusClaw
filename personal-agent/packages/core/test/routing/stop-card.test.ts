@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { AssistantRouteRequest, RemoteTurn } from "../../src/routing/features.js";
+import type { AssistantRouteRequest } from "../../src/routing/features.js";
 import { ALICE } from "./fixtures.js";
 import { clickOf, link, message, said, world, type World } from "./world.js";
 
@@ -78,6 +78,14 @@ test("test_a_press_on_a_card_sent_before_stops_nothing_and_says_so", async () =>
   assert.deepEqual(ops, ["delete"]); // (the old card goes; it is never edited)
 });
 
+test("a press on a card sent before never reaches the session the chat is attached to", async () => {
+  const w = world({ remote: { enabled: true, attached: () => true } });
+  link(w, ALICE.id, "ak-alice");
+  await w.router.handle(clickOf("turn_stop", { primusclaw: "turn_stop", turn: "old" }, { card: "old-card" }));
+  assert.equal(said(w).at(-1), TURN_OVER);
+  assert.ok(!w.claw.calls.some((c) => c[0] === "interrupt"));
+});
+
 test("a pressed old card the channel will not delete is closed to a line, and left as it is in an agent's window", async () => {
   for (const direct of [false, true]) {
     const w = world({ remote: { direct: () => direct } });
@@ -90,25 +98,16 @@ test("a pressed old card the channel will not delete is closed to a line, and le
   }
 });
 
-test("test_a_phones_message_to_an_attached_agent_gets_no_stop_card_and_saying_stop_cancels_that_turn", async () => {
-  let turn: RemoteTurn | undefined;
+test("a phone's message to an attached agent gets no stop card, and saying stop is not for that agent", async () => {
   const prompts: string[] = [];
-  const stops: unknown[] = [];
   const w = world({
     remote: {
       enabled: true,
       attached: () => true,
       windowed: () => false,
-      currentTurn: () => turn,
       prompt: (request) => {
         prompts.push(request.prompt);
-        turn = { task: { done: new Promise(() => undefined), running: true } };
         return Promise.resolve();
-      },
-      stop: (_chat, _key, _conversation, only) => {
-        stops.push(only);
-        turn = undefined;
-        return Promise.resolve(true);
       },
     },
   });
@@ -117,8 +116,8 @@ test("test_a_phones_message_to_an_attached_agent_gets_no_stop_card_and_saying_st
   await cardWouldShow(w);
   assert.deepEqual(stopCards(w), []);
   await w.router.handle(fromPhone("停止", "Android"));
-  assert.equal(stops.length, 1);
   assert.deepEqual(prompts, ["run everything"], "停止 is not sent to the agent as a message");
+  assert.equal(said(w).at(-1), "我没有在运行的任务，接入的会话照常继续。");
   assert.deepEqual(stopCards(w), []);
 });
 

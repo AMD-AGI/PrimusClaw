@@ -63,6 +63,11 @@ export interface At {
   readonly seq: (i: number) => number;
 }
 
+/** Connects the (Chinese) chat to the conversation the terminal has open, from the list; left before, to the session it left. */
+export async function connect(w: RemoteWorld): Promise<void> {
+  await press(w, await agentsCard(w), "连上（终端照常用）");
+}
+
 /** A chat (in Chinese) attached to a conversation open in a terminal. */
 export async function attachedToTerminal(w: RemoteWorld): Promise<At> {
   neverPastAMinute(w);
@@ -70,7 +75,7 @@ export async function attachedToTerminal(w: RemoteWorld): Promise<At> {
   const script = new Terminal();
   w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: typingCaps(w) });
   w.server.onCommand = script.hook;
-  await press(w, await agentsCard(w), "连上（终端照常用）");
+  await connect(w);
   await w.idle();
   const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
   assert.ok(sid, w.said().join("\n"));

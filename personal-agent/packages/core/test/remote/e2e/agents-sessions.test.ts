@@ -1,15 +1,15 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Remote agents from the chat: /stop, the sessions, attach, detach, mode and close, through the real Claw client.
+// Remote agents from the chat: the session's Stop, the sessions, attach, detach, mode and close, through the real Claw client.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { CODEX_OPTIONS, type FakeCommand, type FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, BOB, TWO_AGENTS, attached, oneTurn, seen } from "./helpers.js";
+import { AAD, BOB, TWO_AGENTS, attached, en, oneTurn, seen } from "./helpers.js";
 
-// --- /stop --------------------------------------------------------------------------------------------------------------
+// --- the session's Stop --------------------------------------------------------------------------------------------------------------
 
 test("stop cancels the agents turn and the turn ends as stopped", () =>
   remoteWorld(async (w) => {
@@ -20,7 +20,8 @@ test("stop cancels the agents turn and the turn ends as stopped", () =>
     await attached(w, script);
     await w.send("run everything");
     await w.until(() => w.progressTexts().some((t) => t.includes("⏳ Run the whole test suite")));
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.equal(w.server.commandsOf("cancel").length, 1);
     assert.ok(w.said().includes("Stopping the agent.") && w.answer() === "Stopped.", w.said().join(" | "));
     assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.turnOpen, false);
@@ -29,8 +30,9 @@ test("stop cancels the agents turn and the turn ends as stopped", () =>
 test("stop when nothing runs sends nothing", () =>
   remoteWorld(async (w) => {
     await attached(w);
-    await w.say("/stop");
-    assert.equal(w.last(), "Nothing is running.");
+    await w.pressStop();
+    await w.idle();
+    assert.equal(w.last(), "The session has nothing running.");
     assert.equal(w.server.commandsOf("cancel").length, 0);
   }));
 
@@ -44,11 +46,12 @@ test("stop for a machine that went offline queues the cancel and stops watching"
     await w.send("long task");
     await w.until(() => w.progressTexts().some((t) => t.includes("busy")));
     w.server.connector(cid).online = false;
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.equal(w.server.commandsOf("cancel").length, 1);
     assert.ok(w.last().includes("That machine is offline"), w.last());
     assert.equal(w.remote.busyChats().length, 0);
-    assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.turnOpen, false); // /stop clears it
+    assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.turnOpen, false); // the press clears it
     w.server.connector(cid).online = true; // the machine is back, and the agent ends what it was doing
     await w.server.say(sid, "and it ended after all.");
     await w.server.end(sid, "cancelled");
@@ -123,10 +126,10 @@ test("a second stop stops waiting for an agent that does not end its turn", () =
     await attached(w, script);
     await w.send("go");
     await w.until(() => w.progressTexts().some((t) => t.includes("stuck")));
-    await w.send("/stop");
+    await w.pressStop();
     assert.equal(w.last(), "Stopping the agent.");
     assert.ok(w.remote.busyChats().length > 0);
-    await w.send("/stop");
+    await w.pressStop({ later: true });
     assert.ok(w.last().startsWith("I stopped watching the agent"), w.last());
     assert.equal(w.server.commandsOf("cancel").length, 1);
     await w.until(() => w.remote.busyChats().length === 0);
@@ -275,7 +278,7 @@ test("detach new and attach wait for a running turn", () =>
     await w.until(() => w.progressTexts().some((t) => t.includes("busy")));
     for (const text of ["/agent new codex /other", "/agent attach 1", "/agent close"]) {
       await w.send(text); // (a turn is running: `say` would wait for it)
-      assert.equal(w.last(), "A task is still running. Send /stop first.", text);
+      assert.equal(w.last(), en.stopFirst, text);
     }
     assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.sessionId, sid);
     const before = w.server.commands.length;

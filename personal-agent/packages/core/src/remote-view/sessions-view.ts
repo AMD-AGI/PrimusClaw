@@ -12,6 +12,7 @@ import type { SessionsInput } from "../remote/ports.js";
 import type { Lang } from "../locales/lang.js";
 import { remoteText } from "../locales/remote.js";
 import { type RemoteButton, remoteButton } from "../remote/actions.js";
+import { stopOnRow } from "./stop-button.js";
 import { kindLabel, watchesLive } from "../remote/agents.js";
 import { needsYou } from "../remote/conversations.js";
 import { moreButtons, openButton, shareNote } from "./conversations-view.js";
@@ -103,7 +104,7 @@ function sessionRow(listed: ListedSession, number: number, input: SessionsInput)
     number,
     line: current ? line + words.current : line,
     buttons: current
-      ? [close]
+      ? [...stopOnRow(sid, input.stop, "sessions", lang), close]
       : [remoteButton(words.switchToIt, "attach", "positive", { session_id: sid, view: "sessions" }), close],
   };
 }

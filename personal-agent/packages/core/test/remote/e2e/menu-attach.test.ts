@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, BOB, TWO_AGENTS, attached, idleTurn, promptScript, seen, turnsOf } from "./helpers.js";
+import { AAD, BOB, TWO_AGENTS, attached, en, idleTurn, promptScript, seen, turnsOf } from "./helpers.js";
 import {
   CAPS,
   agentsCard,
@@ -22,8 +22,8 @@ import {
   titles,
 } from "./menu.js";
 
-const STATUS_TITLES = ["Switch", "Back to assistant", "Stop", "Mode"];
-const STOP_FIRST = "A task is still running. Send /stop first.";
+const STATUS_TITLES = ["Switch", "Back to assistant", "Stop the session's turn", "Mode"];
+const STOP_FIRST = en.stopFirst;
 
 test("attach goes back to the session the tapped card becomes the status card and one line says so", () =>
   remoteWorld(async (w) => {

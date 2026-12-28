@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A message for the agent, and `/stop`. A message reads its own turn: the read position is moved to the end of the session's events
- * first (what the agent said on its own before it is the follower's, said first and apart). A session that only watches a
- * terminal's conversation takes no message. A message sent while the chat's turn still runs goes to the session at once and waits
- * there behind that turn, as Claude Code queues what is typed while it works: the person is told it is queued (one typed into a
- * terminal: that it is there, `turns/receipts.ts`), and its turn is read right after the one in front (`TurnRunner`). `/stop` stops
- * the running turn and gives up the messages waiting behind it (the machine drops them too).
+ * A message for the agent, and the Stop button of its session. A message reads its own turn: the read position is moved to the end
+ * of the session's events first (what the agent said on its own before it is the follower's, said first and apart). A session that
+ * only watches a terminal's conversation takes no message. A message sent while the chat's turn still runs goes to the session at
+ * once and waits there behind that turn, as Claude Code queues what is typed while it works: the person is told it is queued (one
+ * typed into a terminal: that it is there, `turns/receipts.ts`), and its turn is read right after the one in front (`TurnRunner`).
+ * The session's Stop button stops the running turn and gives up the messages waiting behind it (the machine drops them too);
+ * `/stop` is the assistant's own and does neither.
  */
 import { ClawError } from "../claw/errors.js";
 import { errorName } from "../errors.js";
@@ -55,6 +56,9 @@ export function base64Of(bytes: Uint8Array): string {
   }
   return btoa(binary);
 }
+
+/** Two presses of Stop within this time are one press that came twice. */
+const SAME_PRESS_MS = 5000;
 
 /** The prompt command: the words, and the files as the wire carries them (`prompt.files`). */
 function promptBody(p: Prompt): JsonObject {
@@ -193,7 +197,7 @@ export class Prompts {
       return;
     }
     if (reader) return; // (the turn in front ended while it was sent: its own turn is read already)
-    if (!this.state.chats.isQueued(p.chatKey, queued)) return; // (a /stop or a detach meanwhile gave it up, and said so)
+    if (!this.state.chats.isQueued(p.chatKey, queued)) return; // (a Stop or a detach meanwhile gave it up, and said so)
     if (source === "card") this.state.view(p.chatKey, state).draft = ""; // (taken: the card's box is empty again)
     // (typed at once whatever runs there: it is in the terminal, not queued here, unless the one in front could not be typed yet)
     if (typed) await this.inTerminal(p, cmdSeq, this.state.chats.turns.get(p.chatKey)?.waitsForTerminal);
@@ -352,49 +356,42 @@ export class Prompts {
   }
 
   /**
-   * `/stop` for a chat that is attached: the agent is told to cancel. False when the chat is not attached. `only`: cancel only while
-   * that turn is the one this worker watches, checked with no wait before the cancel goes (a Stop card's turn); false, with nothing
-   * said or sent, when it is not.
+   * The Stop button of session `sessionId`'s own card or row: its machine is told to cancel what runs there. Returns the line that
+   * says what came of it. This is the only way to it: `/stop` is the assistant's own and never comes here.
    */
-  async stop(chatKey: string, key: string, to: Conversation, only?: RemoteTurn): Promise<boolean> {
-    const state = this.ctx.settings.enabled ? this.state.attached(chatKey) : null;
-    if (state === null) return false;
+  async stop(chatKey: string, key: string, sessionId: string): Promise<string> {
     const lang = this.state.lang(chatKey);
-    if (await this.state.knownWatch(chatKey, key, state)) {
-      await this.say(to, remoteAgentText.in(lang).stopReadOnly); // the terminal runs it: only the terminal stops it
-      return true;
-    }
+    const words = remoteAgentText.in(lang);
+    const first = this.state.attached(chatKey);
+    const watched = first?.sessionId === sessionId && (await this.state.knownWatch(chatKey, key, first));
+    const state = this.state.attached(chatKey); // (read again: the chat may have left the session, or be on another one now)
+    if (state === null) return words.notAttachedCard;
+    if (state.sessionId !== sessionId) return words.otherSessionCard;
+    if (watched) return words.stopReadOnly; // the terminal runs it: only the terminal stops it
     const turn = this.state.chats.turns.get(chatKey);
-    if (only !== undefined && !this.stillOn(chatKey, turn, only)) return false;
     const busy = this.state.chats.followers.get(chatKey)?.busy() ?? false;
-    if (turn === undefined && !state.turnOpen && !busy) {
-      await this.say(to, saidIn(lang, "nothingRunning"));
-      return true;
-    }
+    if (turn === undefined && !state.turnOpen && !busy) return saidIn(lang, "nothingRunning");
     if (turn?.stopRequested === true) {
-      await this.stopWaiting(chatKey, state, to);
-      return true;
+      // (one press can come twice, a second or so apart: only a later one means "stop waiting for it")
+      const again = this.ctx.clock.monotonicMs() - turn.stopAskedAt < SAME_PRESS_MS;
+      return again ? saidIn(lang, "stopping") : this.stopWaiting(chatKey, state);
     }
-    if (turn) turn.stopRequested = true;
-    else this.closeTurn(chatKey, state); // (nothing reads this turn: nothing would ever end it)
-    await this.cancel(chatKey, key, state, to);
-    return true;
+    if (turn) {
+      turn.stopRequested = true;
+      turn.stopAskedAt = this.ctx.clock.monotonicMs();
+    } else this.closeTurn(chatKey, state); // (nothing reads this turn: nothing would ever end it)
+    return this.cancel(chatKey, key, state, turn);
   }
 
   /** Asked before and the agent has not ended the turn: stop waiting for it (and for what waits behind it). */
-  private async stopWaiting(chatKey: string, state: RemoteState, to: Conversation): Promise<void> {
+  private stopWaiting(chatKey: string, state: RemoteState): string {
     // (in a terminal what was sent behind still runs: only this turn is let go of, and the next one's is read)
     const typed = this.state.typesIntoTerminal(chatKey, state);
     const line = typed ? this.keptLine(chatKey) : this.droppedLine(chatKey, this.state.chats.dropQueued(chatKey));
     if (typed) this.runner.stopReading(chatKey);
     else this.runner.cancel(chatKey);
     this.closeTurn(chatKey, state);
-    await this.say(to, saidIn(this.state.lang(chatKey), "stoppedWatching") + line);
-  }
-
-  /** The Stop card's turn is still the one running for the chat, and the chat is still attached. */
-  private stillOn(chatKey: string, turn: RemoteTurn | undefined, only: RemoteTurn): boolean {
-    return turn === only && !turn.ended && this.ctx.remoteState.attachedRemote(chatKey) !== null;
+    return saidIn(this.state.lang(chatKey), "stoppedWatching") + line;
   }
 
   /** What a stop says of the messages it gave up ("" none). */
@@ -408,14 +405,20 @@ export class Prompts {
     return n > 0 ? remoteAgentText.in(this.state.lang(chatKey)).queuedKept({ n }) : "";
   }
 
-  private async cancel(chatKey: string, key: string, state: RemoteState, to: Conversation): Promise<void> {
+  private async cancel(
+    chatKey: string,
+    key: string,
+    state: RemoteState,
+    turn: RemoteTurn | undefined,
+  ): Promise<string> {
     const lang = this.state.lang(chatKey);
     let out;
     try {
       out = await this.ctx.claw.command(key, state.sessionId ?? "", { type: "cancel" });
     } catch (error) {
-      if (error instanceof ClawError) return this.say(to, this.failure(error, chatKey));
-      if (isTransport(error)) return this.say(to, saidIn(lang, "unreachable"));
+      if (turn) turn.stopRequested = false; // (nothing was stopped: the next press asks again)
+      if (error instanceof ClawError) return this.failure(error, chatKey);
+      if (isTransport(error)) return saidIn(lang, "unreachable");
       throw error;
     }
     // (the machine drops what waits behind the turn it stops: those messages are given up here too, and the person is told. One that
@@ -426,9 +429,9 @@ export class Prompts {
     if (out["connector_online"] === false) {
       this.runner.cancel(chatKey);
       this.closeTurn(chatKey, state);
-      return this.say(to, saidIn(lang, "stopQueuedOffline") + this.droppedLine(chatKey, dropped));
+      return saidIn(lang, "stopQueuedOffline") + this.droppedLine(chatKey, dropped);
     }
-    await this.say(to, saidIn(lang, "stopping") + (kept ? this.keptLine(chatKey) : this.droppedLine(chatKey, dropped)));
+    return saidIn(lang, "stopping") + (kept ? this.keptLine(chatKey) : this.droppedLine(chatKey, dropped));
   }
 
   /** A turn nobody reads any more is not open: what the agent says from here on is the follower's. */

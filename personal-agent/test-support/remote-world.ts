@@ -4,9 +4,9 @@
 /**
  * Remote agents wired to a real HTTP Claw remote-agents server (`remote-fake.ts`): the remote-agent domain, the real Claw client,
  * a real store in memory, a recording channel, and the Teams rendering of what was posted, so a test reads what a person was left
- * reading (`said`). A message is routed the way the router routes it for remote agents: `/agents`, `/agent ...`, `/stop`, and a
- * plain message of an attached chat to its session. The live view's throttle runs on a virtual clock; the follower on real time
- * with short timings, as the Python worker's tests did.
+ * reading (`said`). A message is routed the way the router routes it for remote agents: `/agents`, `/agent ...`, and a plain message
+ * of an attached chat to its session (`/stop` is the assistant's and never comes here; `pressStop` is the session's own Stop). The
+ * live view's throttle runs on a virtual clock; the follower on real time with short timings, as the Python worker's tests did.
  */
 import { createRemoteViews } from "../packages/core/src/remote-view/messages.js";
 import {
@@ -38,7 +38,7 @@ import { SeededRandom } from "./random.js";
 import { type FakeCommand, FakeRemote, KEYS } from "./remote-fake.js";
 import { type FakeSurfaceOptions, type Recorded, FakeSurface } from "./surface.js";
 import { parseAgentCommand } from "../packages/core/src/commands/agent-args.js";
-import { commandArgs, menuCommand } from "../packages/core/src/commands/parse.js";
+import { commandArgs, menuCommand, parseCommand } from "../packages/core/src/commands/parse.js";
 import { naturalCommand } from "../packages/core/src/capabilities/natural.js";
 import { openTestStore } from "./store.js";
 import { own } from "../packages/core/src/own.js";
@@ -128,6 +128,8 @@ export interface WorldOptions {
 export class RemoteWorld {
   readonly surface: FakeSurface;
   readonly virtual = new VirtualClock();
+  /** How far a test moved the worker's monotonic time ahead. */
+  private aheadMs = 0;
   /** The store, on a wall clock a test can move (`advanceSeconds`); it starts at the real time. */
   readonly test = openTestStore({ clock: new FakeClock(Date.now()) });
   readonly remote: RemoteAgents;
@@ -207,7 +209,7 @@ export class RemoteWorld {
       // (wall time is the store's, which a test moves; waits and durations are real)
       clock: {
         epochMs: () => this.test.clock.epochMs(),
-        monotonicMs: () => (this.earlyTimers ? this.early.now : systemClock.monotonicMs()),
+        monotonicMs: () => (this.earlyTimers ? this.early.now : systemClock.monotonicMs()) + this.aheadMs,
         sleep: (ms, signal) =>
           this.earlyTimers ? this.early.sleep(Math.max(0, ms - 1), signal) : systemClock.sleep(ms, signal),
       },
@@ -298,8 +300,8 @@ export class RemoteWorld {
         provider: undefined,
       });
     }
-    if (commandArgs(text, "stop") !== null) {
-      await this.remote.stop(sender, key, to);
+    if (parseCommand(text) === "stop") {
+      this.toAssistant.push(text);
       return;
     }
     const message = {
@@ -359,6 +361,13 @@ export class RemoteWorld {
     if (!event.ok || event.value?.type !== "action")
       throw new Error(`the Teams adapter does not read this press: ${JSON.stringify(data)}`);
     return event.value;
+  }
+
+  /** Stop on the card of the session the chat is attached to; `later`: well after the press before, not the same one again. */
+  async pressStop({ later = false, user = USER_A }: { later?: boolean; user?: typeof USER_A } = {}): Promise<void> {
+    if (later) this.aheadMs += 60_000;
+    const sid = this.test.store.remoteState.attachedRemote(user.id)?.sessionId ?? "";
+    await this.click({ primusclaw: "remote", op: "stop", session_id: sid }, user, "");
   }
 
   /** The verbs of presses no handler registered (the router drops them). */

@@ -10,7 +10,7 @@
        "primusclaw": "remote",
        "session_id": "rs-1"
       },
-      "title": "停止",
+      "title": "停止会话当前任务",
       "type": "Action.Execute",
       "verb": "primusclaw.remote_stop"
      },

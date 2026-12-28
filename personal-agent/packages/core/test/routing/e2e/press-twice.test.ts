@@ -87,13 +87,14 @@ for (const how of ["one after the other", "the second while the first is being h
     await w.rw.idle();
   };
 
-  test(`Refresh and Hide that arrive twice give one new list and leave none behind: ${how}`, () =>
+  test(`Refresh, Earlier sessions and Hide that arrive twice give one new list and leave none behind: ${how}`, () =>
     routed(async (w) => {
       machine(w);
-      const card = await list(w);
-      for (const button of ["Refresh", "Hide"]) {
+      let card = await list(w);
+      for (const button of ["Refresh", "Earlier sessions (2)", "Hide"]) {
         const from = w.rw.operations().length;
         await twice(w, tap(card, button));
+        card = w.rw.cards().at(-1) ?? {}; // (Hide is on the card of the earlier ones)
         assert.deepEqual(since(w, from), { posted: ["<card>"], deleted: ["card-1"] }, button);
         await w.rw.test.clock.advance(LATER_MS);
       }

@@ -11,14 +11,15 @@ import type { RemoteConnector, RemoteSession } from "../claw/remote.js";
 import { errorName } from "../errors.js";
 import type { Lang } from "../locales/lang.js";
 import { remoteAgentText } from "../locales/remote-agents.js";
+import type { RemoteState } from "../ports/store/remote.js";
 import { pairText } from "./lines.js";
 import { agentsText, sessionsText } from "./listing.js";
 import { ConnectorSetup, pairCommand, setupFrom } from "./connector/setup.js";
 import { personOf } from "./chat-key.js";
 import type { RemoteContext } from "./context.js";
 import { type Connector, type Session, connectorFrom, sessionFrom } from "./model.js";
-import type { SessionsInput } from "./ports.js";
-import { validZone } from "./state.js";
+import type { SessionsInput, StoppableSession } from "./ports.js";
+import { type ChatState, validZone } from "./state.js";
 
 /** Claw answered 404 to a route that exists whenever remote agents are on: they are off on this PrimusClaw. */
 export class RemoteOff extends Error {
@@ -53,7 +54,10 @@ async function orOff<T>(read: () => Promise<T>): Promise<T> {
 }
 
 export class Lists {
-  constructor(private readonly ctx: RemoteContext) {}
+  constructor(
+    private readonly ctx: RemoteContext,
+    private readonly state: ChatState,
+  ) {}
 
   private now(): number {
     return this.ctx.clock.epochMs() / 1000;
@@ -111,6 +115,12 @@ export class Lists {
     return pairText(command, Math.trunc((got.expires_in || 600) / 60), lang, lead);
   }
 
+  /** What the row of the chat's own session offers to stop (null: nothing, a conversation that is only watched). */
+  private stoppable(chatKey: string, state: RemoteState | null): StoppableSession | null {
+    if (state === null || this.state.watches(chatKey, state)) return null;
+    return { terminal: this.state.typesIntoTerminal(chatKey, state) };
+  }
+
   /** The line of a card with no machine to show. */
   noMachineLead(lang: Lang, lead: string): string {
     const line = remoteAgentText.in(lang).noMachineYet;
@@ -137,6 +147,7 @@ export class Lists {
       connectors,
       sessions,
       attached: state?.sessionId ?? null,
+      stop: this.stoppable(chatKey, state),
       now: this.now(),
       lang,
       lead,

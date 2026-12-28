@@ -100,7 +100,6 @@ test("with the assistant on, /sessions shows the remote agents' sessions as /age
         prompt: () => Promise.resolve(),
         agent: () => Promise.resolve(),
         agents: (chat) => (listed.push(chat.id), Promise.resolve()),
-        stop: () => Promise.resolve(false),
         attachment: () => ({ label: "", host: "", cwd: "", cardWindowLine: "" }),
       },
     });
@@ -178,7 +177,6 @@ function remoteWorld(window: "card" | "chat" = "chat") {
         if (command.args === "detach") attachedKeys.delete(command.chat.id);
         return Promise.resolve();
       },
-      stop: () => Promise.resolve(true),
     },
   });
   return { w, prompts, agents, contexts, attachedKeys };

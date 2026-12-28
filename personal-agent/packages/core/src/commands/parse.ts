@@ -48,6 +48,11 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
   detach: "/agent detach",
 };
 
+/** `text` is `/stop`, a full-width slash or a full stop or question mark after it included: a command, never words for a session. */
+export function isStopCommand(text: string): boolean {
+  return /^[/／]stop[.?!。？！]*$/iu.test(pyStrip(text));
+}
+
 /** The entries of the group chat's own menu. */
 export const GROUP_MENU_COMMANDS = ["help", "new", "stop", "whoami", "feedback"] as const;
 
@@ -64,11 +69,12 @@ function looksLikeACode(word: string): boolean {
 
 /**
  * `text` as the command it is when it is exactly a word of the commands menu (case and spacing do not matter), `link CODE` with a
- * code of the console's shape as `/link CODE`, a slip of `/agents` (`/agnets`, `／agents`) as `/agents` in a 1:1 chat, and
- * `text` itself otherwise. `group`: a group chat reads only its own menu's words.
+ * code of the console's shape as `/link CODE`, a slip of `/agents` (`/agnets`, `／agents`) as `/agents` in a 1:1 chat, one of
+ * `/stop` (`／stop`, `/stop.`) as `/stop`, and `text` itself otherwise. `group`: a group chat reads only its own menu's words.
  */
 export function menuCommand(text: string, group = false): string {
   if (!group && isAgentsSlip(text)) return "/agents"; // (the list, read here for every 1:1 chat: never words for the assistant)
+  if (isStopCommand(text)) return "/stop";
   const said = squashSpaces(text);
   const lower = pyLower(said);
   const command = Object.hasOwn(MENU_COMMANDS, lower) ? MENU_COMMANDS[lower] : undefined;

@@ -13,7 +13,8 @@ import { errorName } from "../errors.js";
 import type { Lang } from "../locales/lang.js";
 import { remoteAgentText } from "../locales/remote-agents.js";
 import type { RemoteState } from "../ports/store/remote.js";
-import { type Conversation, type OutMessage, richMessage } from "../ports/surface.js";
+import { type Conversation, type OutMessage, richMessage, textMessage } from "../ports/surface.js";
+import { isStopCommand } from "../commands/parse.js";
 import { isGroupKey } from "./chat-key.js";
 import { backLine } from "./lines.js";
 import { breakLinks } from "./inert.js";
@@ -222,11 +223,20 @@ export class SessionClicks {
     );
   }
 
+  /**
+   * Stop, on the session's card or on its row in a list (in a direct chat, the only card there is): the one way a person interrupts
+   * the session from here. A list ends as the list again, with what came of it on top; the session's card says it in a line.
+   */
   async stop(click: Click): Promise<void> {
     const state = await this.ownSession(click);
     if (state === null) return;
+    const stopped = (): Promise<string> => this.prompts.stop(click.chatKey, click.key, state.sessionId ?? "");
+    if (click.data["view"]) {
+      await this.home(click, await stopped());
+      return;
+    }
     await this.end(click, (await this.p.ops.rowCard(click.chatKey, click.key, state)).message, undefined, false);
-    await this.prompts.stop(click.chatKey, click.key, click.to); // (says what it did in one line, as `/stop` does)
+    await click.to.send(textMessage(await stopped()));
   }
 
   private closer(click: Click): Settle {
@@ -241,6 +251,10 @@ export class SessionClicks {
     const view = this.p.state.view(click.chatKey, state);
     if (!text) {
       await this.closer(click)(remoteAgentText.in(this.lang(click)).emptySend); // (the card again, at the bottom)
+      return;
+    }
+    if (isStopCommand(text)) {
+      await this.closer(click)(remoteAgentText.in(this.lang(click)).stopNotSent); // (the assistant's own, in this box too)
       return;
     }
     // (the words stay in the box until the session has them: a refusal leaves them there to send again)

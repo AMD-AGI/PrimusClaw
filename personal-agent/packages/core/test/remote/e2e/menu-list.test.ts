@@ -152,7 +152,7 @@ test("a machine that is down says since when, in the person's time zone, and lis
     }
   }));
 
-test("the conversation the chat is connected to is listed once, by its name, with the one way to leave it", () =>
+test("the conversation the chat is connected to is listed once, by its name, with its Stop and the one way to leave it", () =>
   remoteWorld(async (w) => {
     machine(w, "dev-pod", conversations(w));
     w.server.onCommand = new Terminal().hook;
@@ -165,7 +165,7 @@ test("the conversation the chat is connected to is listed once, by its name, wit
       buttonsIn(card)
         .filter((b) => dataOf(b)["session_id"] === attachedTo(w))
         .map((b) => b["title"]),
-      [DISCONNECT],
+      ["Stop the session's turn (interrupts the terminal)", DISCONNECT],
     );
     await w.say("/agent sessions");
     const sessions = textsIn(lastCard(w)).filter((t) => t.includes("api"));

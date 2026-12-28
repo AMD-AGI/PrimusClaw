@@ -367,7 +367,7 @@ export class TurnRunner {
   }
 
   /**
-   * A command the connector refused while this turn is read: another message than the turn's own (whose end says so), or a `/stop`
+   * A command the connector refused while this turn is read: another message than the turn's own (whose end says so), or a Stop
    * that interrupted nothing.
    */
   private async sayRefused(request: TurnRequest, step: RemoteStep, display: TurnDisplay): Promise<void> {
@@ -416,7 +416,7 @@ export class TurnRunner {
     return { clock: this.ctx.clock, logger: this.ctx.logger, lang: () => this.state.lang(chatKey), cutOff };
   }
 
-  /** A `/stop` that sent no key: the turn in the terminal goes on, so this one is not a stopped one any more. */
+  /** A Stop that sent no key: the turn in the terminal goes on, so this one is not a stopped one any more. */
   private async sayNotInterrupted(chatKey: string, to: Conversation, display: TurnDisplay): Promise<void> {
     const turn = this.state.chats.turns.get(chatKey);
     if (turn) turn.stopRequested = false;

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { type RemoteWorld, type WorldOptions, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { type At, attachedToTerminal, quiet } from "./terminal.js";
+import { type At, attachedToTerminal, connect, quiet } from "./terminal.js";
 
 const CHAT: WorldOptions = { direct: true, streaming: true };
 type Json = Record<string, unknown>;
@@ -95,8 +95,7 @@ test("a message sent while a step runs shows that step at once, and not a step o
     const at = await attachedToTerminal(w);
     await replay(w, at, [["tool_call", bash("t1", "看构建日志")]]);
     await w.say("/agent detach");
-    await w.say("/agent sessions");
-    await w.say("/agent attach 1");
+    await connect(w);
     const said = await replay(w, at, []);
     assert.deepEqual(said, ["⏳ 看构建日志"]);
     // (the first message's turn ends with no end of that step: nothing runs for the second one yet)

@@ -20,7 +20,6 @@ function attachedWorld(attached = true) {
       prompt: (p) => (prompts.push(p), Promise.resolve()),
       agent: (c) => (agents.push(c), Promise.resolve()),
       agents: () => (listed.push("agents"), Promise.resolve()),
-      stop: () => Promise.resolve(attached),
       attachment: () => ({ label: "Codex", host: "dev-pod", cwd: "", cardWindowLine: "" }),
     },
   });

@@ -45,8 +45,8 @@ export class FollowControl {
 
   /**
    * Make sure an attached chat has its reader, unless a turn or a short watch is reading the session. `active`: the agent was seen
-   * at work just now, so `/stop` reaches it before its next event. `steps`, `asks`: the steps still running and the permission
-   * requests still waiting at that moment.
+   * at work just now, so the session's Stop reaches it before its next event. `steps`, `asks`: the steps still running and the
+   * permission requests still waiting at that moment.
    */
   ensure(chatKey: string, active = false, steps: readonly ToolUpdate[] = [], asks: readonly string[] = []): void {
     const chats = this.state.chats;

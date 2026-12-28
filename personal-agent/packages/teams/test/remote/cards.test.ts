@@ -168,7 +168,7 @@ test("the status card says where the chat is and its buttons are the system oper
   const actions = card["actions"] as Json[];
   assert.deepEqual(
     actions.map((a) => a["title"]),
-    ["Switch", "Back to assistant", "Stop"],
+    ["Switch", "Back to assistant", "Stop the session's turn"],
   );
   assert.deepEqual(new Set(actions.map((a) => data(a)["session_id"])), new Set(["s1"]));
   assert.deepEqual(
@@ -189,7 +189,7 @@ test("the status card says where the chat is and its buttons are the system oper
   });
   assert.deepEqual(
     (card["actions"] as Json[]).map((a) => a["title"]),
-    ["切换会话", "回到助理", "停止", "模式"],
+    ["切换会话", "回到助理", "停止会话当前任务", "模式"],
   );
   const texts = textsOf(card);
   assert.ok(

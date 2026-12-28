@@ -20,16 +20,15 @@ export const TYPED_PATH_SECONDS = 3600;
 /** How long a takeover's confirmation card can be answered. */
 export const TAKEOVER_CONFIRM_SECONDS = 600;
 
-/** A turn this process is reading: its task, and whether the person asked to stop it. */
+/** A turn this process is reading: its task, and whether (and when, on the monotonic clock) the person asked to stop it. */
 export interface RemoteTurn {
   task: Task | null;
   stopRequested: boolean;
+  stopAskedAt: number;
   /** Its message waits for the machine's terminal and has not been typed there yet. */
   waitsForTerminal: boolean;
   /** The steps the session ran when the turn began, by id, until they are over. */
   readonly before: Map<string, ToolUpdate>;
-  /** Nothing runs it any more (or nothing ever did): a Stop card's press for it stops nothing. */
-  readonly ended: boolean;
   /** What shows it in the chat, once it has begun: told when the chat goes on below it (`TurnDisplay.movedOn`). */
   display: TurnDisplay | null;
 }
@@ -58,12 +57,10 @@ export function newTurn(): RemoteTurn {
   return {
     task: null,
     stopRequested: false,
+    stopAskedAt: 0,
     waitsForTerminal: false,
     before: new Map(),
     display: null,
-    get ended() {
-      return this.task?.running !== true;
-    },
   };
 }
 

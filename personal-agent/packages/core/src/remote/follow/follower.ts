@@ -144,7 +144,7 @@ export class Follower {
     return this.stopped.signal.aborted;
   }
 
-  /** The agent is, as far as can be told, working on its own now (what `/stop` should reach). */
+  /** The agent is, as far as can be told, working on its own now (what the session's Stop should reach). */
   busy(): boolean {
     const recent =
       !this.doneTurn &&

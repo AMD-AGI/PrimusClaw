@@ -27,6 +27,8 @@ export const routingText = defineCatalog({
       "`unlink` would disconnect this chat from your PrimusClaw account and delete the API key it uses. If you mean it, " +
       "send `/unlink`; otherwise nothing has changed.",
     nothingRunning: "Nothing is running.",
+    nothingRunningAttached: "I have nothing running. The attached session goes on.",
+    attachedGoesOn: " The attached session goes on.",
     noSessions: "There are no earlier sessions in this chat yet. Send me a message to start one.",
     sessionsUnreachable: "I could not check your sessions just now. Please try again in a minute.",
     sessionsLead: "Your last sessions. Show here puts one back as this chat's session, with everything it remembers.",
@@ -55,6 +57,8 @@ export const routingText = defineCatalog({
     unlinkAsk:
       "`unlink` 会断开这个聊天和你的 PrimusClaw 账号的连接，并删除它用的 API key。确定的话发 `/unlink`；否则什么都没变。",
     nothingRunning: "现在没有在运行的任务。",
+    nothingRunningAttached: "我没有在运行的任务，接入的会话照常继续。",
+    attachedGoesOn: "接入的会话照常继续。",
     noSessions: "这个聊天里还没有之前的会话。给我发条消息就开始一个。",
     sessionsUnreachable: "我刚才查不到你的会话。请过一分钟再试。",
     sessionsLead: "你最近的会话。点 Show here 把它放回这个聊天，它记得的都还在。",

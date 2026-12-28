@@ -45,7 +45,14 @@ export interface StatusInput {
   readonly bot: string;
 }
 
+/** The attached session's row in a list has a Stop. `terminal`: as `StatusInput.terminal`. */
+export interface StoppableSession {
+  readonly terminal: boolean;
+}
+
 export interface SessionsInput extends Listable {
+  /** What the attached session's row offers to stop; null (or none): it has no Stop. */
+  readonly stop?: StoppableSession | null;
   readonly lang?: Lang;
   /** One line on top: what the tap that brought the card back did, or why it did not. */
   readonly lead?: string;

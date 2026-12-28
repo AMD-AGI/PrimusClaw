@@ -8,7 +8,8 @@ import { test } from "node:test";
 
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, type RemoteWorld, Script, USER_A, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, BOB, TWO_AGENTS, attached, idleTurn, turnsOf } from "./helpers.js";
+import { remoteAgentText } from "../../../src/locales/remote-agents.js";
+import { AAD, BOB, TWO_AGENTS, attached, en, idleTurn, turnsOf } from "./helpers.js";
 import {
   ATTACH_AGENT,
   CAPS,
@@ -378,7 +379,7 @@ test("row buttons refused in a chinese chat say so in chinese", () =>
     for (const op of ["close", "set_mode"]) {
       const done = await pressData(w, { op, session_id: sid, mode: "plan" }, { settle: false });
       const said = textsIn(done).join(" ");
-      assert.ok(said.includes("还有任务在运行。先发 /stop。") && !said.includes("Send /stop first"), `${op}: ${said}`);
+      assert.ok(said.includes(remoteAgentText.in("zh").stopFirst) && !said.includes(en.stopFirst), `${op}: ${said}`);
     }
     turnsOf(w).delete(AAD);
     let done = await pressData(w, { op: "detach", session_id: "some-earlier-session" });

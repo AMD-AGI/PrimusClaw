@@ -244,6 +244,18 @@ test("send with an empty box sends nothing", () =>
     assert.ok(cardWords(lastWindow(w)).includes("Write in the box first"));
   }, CARD));
 
+test("/stop written in the card's box is not sent to the session: the card says what stops it", () =>
+  remoteWorld(async (w) => {
+    const sid = await windowed(w);
+    for (const said of ["/stop", " ／Stop。"]) {
+      await sendFromCard(w, sid, said);
+      await w.idle();
+      assert.ok(cardWords(lastWindow(w)).includes("To interrupt the session, press “Stop the session's turn”."));
+    }
+    assert.deepEqual(prompts(w), []);
+    assert.deepEqual(w.server.commandsOf("cancel"), []);
+  }, CARD));
+
 for (const ends of [false, true]) {
   test(`what the agent says between turns goes into the card: ${ends ? "a turn end" : "a pause"}`, () =>
     remoteWorld(async (w) => {

@@ -60,7 +60,7 @@ export class PersonalText {
       ["agents", remote.enabled],
       ["agent", remote.enabled],
       ["agent detach", attached],
-      ["stop it", attached], // ("停掉它" stops the attached agent; with the assistant it is the assistant's to read)
+      ["stop it", attached], // ("停掉它" is `/stop`, kept from the session; not attached, it is the assistant's to read)
       ["new", !(attached && on((id) => assistant.on(id)))], // (in an attached chat: a new agent session, the assistant's)
     ];
     for (const [word, enabled] of rules) if (!enabled) off.add(word);

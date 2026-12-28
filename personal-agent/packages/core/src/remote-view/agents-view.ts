@@ -11,6 +11,7 @@ import type { AgentsInput } from "../remote/ports.js";
 import type { Lang } from "../locales/lang.js";
 import { remoteText } from "../locales/remote.js";
 import { type RemoteButton, remoteButton } from "../remote/actions.js";
+import { stopOnRow } from "./stop-button.js";
 import { agentRoots, kindLabel, startsUnattended } from "../remote/agents.js";
 import { type ApprovalInput, approvalInput } from "./machine-views.js";
 import { type ConversationItem, conversationItems, moreButtons } from "./conversations-view.js";
@@ -188,15 +189,17 @@ function machineItems(input: AgentsInput, listing: Listing): AgentsItem[] {
   return items;
 }
 
-function sessionButtons({ session, terminal }: ListedSession, attached: string | null, lang: Lang): RemoteButton[] {
+function sessionButtons({ session, terminal }: ListedSession, input: AgentsInput, lang: Lang): RemoteButton[] {
   const words = remoteText.in(lang);
   const sid = session.sessionId;
   // Leaving a conversation a terminal has open ends nothing there: one Disconnect. A session this chat made is left, or closed.
   const close = terminal
     ? remoteButton(words.disconnectTerminal, "close", "default", { session_id: sid })
     : remoteButton(words.close, "close", "destructive", { session_id: sid });
-  if (sid !== attached) return [remoteButton(words.attach, "attach", "positive", { session_id: sid }), close];
-  return terminal ? [close] : [remoteButton(words.detach, "detach", null, { session_id: sid, view: "agents" }), close];
+  if (sid !== input.attached) return [remoteButton(words.attach, "attach", "positive", { session_id: sid }), close];
+  const stop = stopOnRow(sid, input.stop, "agents", lang);
+  if (terminal) return [...stop, close];
+  return [remoteButton(words.detach, "detach", null, { session_id: sid, view: "agents" }), ...stop, close];
 }
 
 /** A session's row: its name first, then (one with no terminal) whose it is, its folder and machine, and when it was last used or
@@ -217,7 +220,7 @@ function sessionRows(input: AgentsInput, shown: readonly ListedSession[]): Sessi
     ];
     const facts = session.sessionId === input.attached ? words.attached : lastUsed(listed, input.now, lang);
     const line = words.sessionLine({ n: i + 1, what: what.filter(Boolean).join(" · "), facts });
-    return { kind: "session", number: i + 1, line, buttons: sessionButtons(listed, input.attached, lang) };
+    return { kind: "session", number: i + 1, line, buttons: sessionButtons(listed, input, lang) };
   });
 }
 

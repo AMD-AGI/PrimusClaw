@@ -60,7 +60,7 @@ export class Router {
       this.text,
       sessions,
       this.onboarding,
-      new GroupRemote(this.ctx, this.text),
+      new GroupRemote(this.ctx, this.text, sessions),
       this.starter,
       new GroupLanguages(this.ctx),
     );

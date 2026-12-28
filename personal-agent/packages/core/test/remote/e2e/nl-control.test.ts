@@ -61,7 +61,7 @@ for (const said of ["回到助理然后跑测试", "回到助理的那个问题�
 }
 
 for (const said of ["停掉它", "把它停了", "别跑了", "stop it", "Stop the agent."]) {
-  test(`stop it stops the attached agent and is the assistants otherwise: ${said}`, () => {
+  test(`stop it is the stop command in an attached chat and the assistants words otherwise: ${said}`, () => {
     assert.equal(naturalCommand(said), "/stop");
     assert.equal(naturalCommand(said, false, new Set(["stop it"])), said);
     assert.equal(naturalCommand("停", false, new Set(["stop it"])), "/stop"); // the plain "停" keeps stopping whatever runs
@@ -119,12 +119,14 @@ test("attached back to the assistant in other words detaches", () =>
     assert.deepEqual(w.server.commandsOf("prompt"), []);
   }));
 
-test("attached stop it cancels the agents turn instead of sending it the words", () =>
+test("attached stop it is not for the session: no words are sent to it, and no cancel", () =>
   remoteWorld(async (w) => {
     const { claude } = await machineWithSessions(w, new Script());
     await w.say("切到 robin-dev-pod 的 claude");
     await w.say("停掉它");
+    assert.deepEqual(w.toAssistant, ["/stop"]);
     assert.deepEqual(w.server.commandsOf("prompt"), [], "the words were not sent to the agent");
+    assert.deepEqual(w.server.commandsOf("cancel"), []);
     assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.sessionId, claude);
   }));
 

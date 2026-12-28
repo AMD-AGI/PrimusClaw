@@ -128,3 +128,12 @@ test("a slip of /agents is read as /agents in a 1:1 chat, and left as it is in a
   assert.equal(menuCommand("/agnets", true), "/agnets");
   assert.equal(menuCommand("/urgent"), "/urgent");
 });
+
+test("/stop with a full-width slash or a full stop after it is /stop, in a 1:1 chat and in a group; more words are words", () => {
+  for (const group of [false, true]) {
+    for (const text of ["/stop", "/Stop", " /stop ", "／stop", "/stop.", "／STOP。", "/stop!"])
+      assert.equal(menuCommand(text, group), "/stop", text);
+    for (const text of ["/stopp", "/stop #2", "/stop the build", "/st", "please /stop", "stop #2"])
+      assert.equal(menuCommand(text, group), text);
+  }
+});

@@ -16,7 +16,7 @@ import type { Recorded } from "../../../../../test-support/surface.js";
 import { type RemoteWorld, type WorldOptions, remoteWorld } from "../../../../../test-support/remote-world.js";
 import { AAD } from "./helpers.js";
 import type { Json } from "./menu.js";
-import { type At, attachedToTerminal, quiet } from "./terminal.js";
+import { type At, attachedToTerminal, connect, quiet } from "./terminal.js";
 
 /** The message is in the terminal. */
 const THERE = "已送进终端，agent 做完手上这一步就会读到。";
@@ -98,8 +98,7 @@ test("a message sent after the chat left the session and came back, with earlier
     }
     await at.emit("tool_call", running("t1", "看构建日志"));
     await w.say("/agent detach");
-    await w.say("/agent sessions");
-    await w.say("/agent attach 1");
+    await connect(w);
     assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.sessionId, at.sid, w.said().join("\n"));
     // (the three before it are still open there: the connector says nothing of this one)
     assert.deepEqual(await sendAndRead(w, at, "?"), [THERE]);
@@ -239,8 +238,7 @@ test("a message refused after the chat came back to the session is said so once,
     const before = w.surface.outbox.length;
     assert.deepEqual(await sendAndRead(w, at, "顺便看一下测试"), [THERE]);
     await w.say("/agent detach");
-    await w.say("/agent sessions");
-    await w.say("/agent attach 1");
+    await connect(w);
     // (no turn is read now: the session is only followed)
     await refuse(1);
     await w.until(() => shown(w, before).some((t) => t.startsWith("有一条消息没发成：")));

@@ -3,7 +3,7 @@
 
 // A message sent to an attached session while the agent still works on the previous one: it is sent at once and waits on the
 // machine behind that turn (the connector queues it, as Claude Code queues what is typed while it works), the person is told so,
-// and its own turn is read and answered right after the one in front. `/stop` stops the running turn and gives up what waits.
+// and its own turn is read and answered right after the one in front. The session's Stop stops the running turn and gives up what waits.
 // The connector here is the test's: each prompt is only recorded, and the test says what the machine does and when.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -142,17 +142,17 @@ test("past what the machine queues a message is not sent, and the person is told
     await w.send("one too many");
     await w.until(() => w.last() === en.queueFull({ n: QUEUED_PROMPTS_MAX, typed: false }));
     assert.equal(w.server.commandsOf("prompt").length, 1 + QUEUED_PROMPTS_MAX);
-    await w.send("/stop");
+    await w.pressStop();
     await w.idle();
   }));
 
-test("/stop during a turn stops it, drops what was queued behind it, and the next message runs as usual", () =>
+test("Stop during a turn stops it, drops what was queued behind it, and the next message runs as usual", () =>
   remoteWorld(async (w) => {
     const { sid, prompts, script } = await manual(w);
     await firstRunning(w, sid, prompts);
     await w.send("second");
     await w.until(() => w.last() === en.queuedBehind({ n: 1 }));
-    await w.send("/stop"); // (the fake connector ends the running turn as cancelled, naming no prompt, as an older one does)
+    await w.pressStop(); // (the fake connector ends the running turn as cancelled, naming no prompt, as an older one does)
     await w.idle();
     assert.deepEqual(w.server.commandsOf("cancel").length, 1);
     assert.ok(w.said().includes(en.stopping + en.queueDropped({ n: 1 })), w.said().join("\n"));

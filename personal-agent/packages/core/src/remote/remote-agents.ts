@@ -25,7 +25,7 @@ import type { Attachment, RemoteAgentCommand, RemoteChat, RemotePrompt } from ".
 import { StatusBoard } from "./board.js";
 import { groupChatKey, personOf } from "./chat-key.js";
 import { perPerson } from "./context.js";
-import { ChatRegistry, type RemoteTurn } from "./chats.js";
+import { ChatRegistry } from "./chats.js";
 import { StartClicks } from "./clicks-start.js";
 import { MachineClicks } from "./clicks-machine.js";
 import { type Click, SessionClicks, isClickOp } from "./clicks.js";
@@ -80,7 +80,7 @@ export class RemoteAgents implements RemoteChat {
     this.state = new ChatState(ctx, this.chats);
     this.board = new StatusBoard(ctx, this.state);
     this.permissions = new Permissions(ctx, this.state, this.board);
-    const lists = new Lists(ctx);
+    const lists = new Lists(ctx, this.state);
     const ended = new EndedWords(ctx, this.state, lists);
     const show = (
       key: string,
@@ -257,16 +257,6 @@ export class RemoteAgents implements RemoteChat {
   async takesFiles(chatKey: string, credential: string): Promise<boolean> {
     const state = this.enabled ? this.state.attached(chatKey) : null;
     return state !== null && takesFiles(await this.ops.agentOf(credential, state));
-  }
-
-  /** `only`: a Stop card's turn; the press stops nothing once that turn is not the one running (see Prompts.stop). */
-  stop(chat: UserRef, credential: string, conversation: Conversation, only?: RemoteTurn): Promise<boolean> {
-    return this.prompts.stop(chat.id, credential, conversation, only);
-  }
-
-  /** The turn this worker is watching for the chat now, if any (what a phone's Stop card is sent for). */
-  currentTurn(chatKey: string): RemoteTurn | undefined {
-    return this.chats.turns.get(chatKey);
   }
 
   goesOn(userId: string, scope: string): (() => void) | undefined {

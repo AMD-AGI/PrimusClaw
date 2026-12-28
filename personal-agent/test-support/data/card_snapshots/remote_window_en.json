@@ -21,7 +21,7 @@
        "primusclaw": "remote",
        "session_id": "rs-1"
       },
-      "title": "Stop",
+      "title": "Stop the session's turn",
       "type": "Action.Execute",
       "verb": "primusclaw.remote_stop"
      },

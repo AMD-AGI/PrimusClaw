@@ -171,7 +171,7 @@ export async function attachedWith(
   return { cid, sid: state.sessionId ?? "" };
 }
 
-export const STATUS_TITLES = ["Switch", "Back to assistant", "Stop", "Mode"];
+export const STATUS_TITLES = ["Switch", "Back to assistant", "Stop the session's turn", "Mode"];
 export const MODES = ["default", "plan", "bypassPermissions"];
 export const FLAGS: Readonly<Record<string, boolean>> = { default: false, plan: false, bypassPermissions: true };
 

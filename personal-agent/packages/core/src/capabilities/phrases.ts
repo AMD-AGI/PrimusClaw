@@ -57,8 +57,9 @@ export const INTRODUCE = [
 ];
 export const STOP = ["停", "停下", "停止", "停一下", "先停一下", "先停下", "别做了", "不用做了"];
 /**
- * "Stop it" said to a chat attached to an agent's session: that agent's turn is stopped (`/stop`). With the assistant the same words
- * are the assistant's to read, so they are a command only while attached (`naturalCommand`'s `off` carries "stop it" otherwise).
+ * "Stop it" said in a chat attached to an agent's session: read as `/stop`, which stops the assistant and never the session, so
+ * the words do not go to the session. In a chat that is not attached they are the assistant's to read (`naturalCommand`'s `off`
+ * carries "stop it" then).
  */
 export const STOP_IT = [
   "停掉它",
