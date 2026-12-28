@@ -41,6 +41,8 @@ const EXECUTING = ["preparing", "running", "cancelling"] as const;
 
 export const ADMISSION_REJECT_REASONS = [
   "runs_hard_limit",
+  // A run that cannot wait (`admitWithoutQueue`, sessions/dispatch.ts), where another would be queued.
+  "runs_soft_limit",
   "sandboxes_hard_limit",
   "gpu_nodes_hard_limit",
   "tree_nodes_exceeded",

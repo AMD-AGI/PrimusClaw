@@ -14,6 +14,8 @@
  *   R6 only the named service: another one, and a token that is not delegated, are judged as before
  *   R7 a turn that Brain claims from its stored row has the same limits, though the person's stored variables are read at the claim
  *   R8 the service creates sessions, sends turns to those it created, stops them and reads; every other route and field is refused
+ *   R10 what the service's turns write does not reach how the person's own turns run: their model key, memory and saved skills
+ *   R11 the owner's servers are not put in the place of the request's
  *   R9 a deployment whose model calls do not run on the platform key is told so, and nothing is exchanged
  */
 import assert from "node:assert/strict";
@@ -36,7 +38,7 @@ delete process.env.CLAW_DEPLOY_MODE;
 Object.assign(process.env, {
   CLAW_AUTH_PROVIDER: "identity", LLM_KEY_SOURCE: "platformKey", APP_ENV: "production", TASK_DISPATCH_STAGE_TIMEOUT_MS: "500",
   CLAW_IDENTITY_TOKEN_AUTH_ENABLED: "true", MCP_SERVER_ALLOWED_HOSTS: "127.0.0.1",
-  CLAW_TRIGGER_TOOLS_ENABLED: "true", CLAW_TRIGGER_TOOLS_TOKEN_KEY: "k".repeat(40),
+  CLAW_SKILL_AUTO_EVOLUTION_ENABLED: "true", CLAW_USER_SKILLS_ENABLED: "true", APP_RUNS_ENABLED: "true", CLAW_TRIGGER_TOOLS_ENABLED: "true", CLAW_TRIGGER_TOOLS_TOKEN_KEY: "k".repeat(40),
 });
 
 type Mod<T> = T extends Promise<infer U> ? U : never;
@@ -210,6 +212,18 @@ test("R4 a message to a running session is refused, not queued", async () => {
   assert.deepEqual([published.length, await count("claw_pending_messages")], [1, 0]);
 });
 
+test("R4 a turn that would wait for a free slot is refused, and the session is free again", async () => {
+  const { sessionDispatchPorts } = await import("../src/sessions/dispatch.js");
+  const { openDoorbellBarrier } = await import("./doorbell-barrier-stub.js");
+  sessionDispatchPorts.doorbellDispatch = openDoorbellBarrier;
+  sessionDispatchPorts.admit = async () => ({ kind: "queue", position: 1 });
+  const id = await agentSession();
+  const r = await send(id);
+  assert.deepEqual([r.status, r.body.error, r.body.reason], [429, "admission_rejected", "runs_soft_limit"], JSON.stringify(r.body));
+  const [row] = await h.sql("SELECT agent_status FROM claw_sessions WHERE session_id = $1", [id]);
+  assert.deepEqual([row?.agent_status, await count("claw_session_events"), await count("claw_tasks")], ["idle", 0, 0]);
+});
+
 test("R5 the token does not replace a stored key, and a turn on a person's key is not limited", async () => {
   const id = await agentSession();
   assert.equal((await send(id, hi, PERSON)).status, 200, "Alice writes in the session herself");
@@ -224,7 +238,7 @@ test("R5 the token does not replace a stored key, and a turn on a person's key i
 });
 
 test("R6 another service, and a token that is not delegated, are judged as before", async () => {
-  for (const over of [{ client_id: "svc-other", act: { sub: "svc-other" } }, { client_id: "SVC-AGENT" }, { client_id: undefined }, { act: undefined }]) {
+  for (const over of [{ client_id: "svc-other", act: { sub: "svc-other" } }, { client_id: "SVC-AGENT" }, { client_id: undefined }, { act: undefined }, { act: {} }, { act: { sub: " " } }]) {
     const r = await post(bearer(token(over)), "/v1/sessions", { name: "post", message: hi });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const turn = published.at(-1)!;
@@ -298,6 +312,69 @@ test("R8 every other route, session and field is refused, before anything is wri
   // This app serves the first of the reads only: the others are let through to a 404.
   for (const [url, status] of [[`/v1/sessions/${id}`, 200], [`/v1/chat/sessions/${id}/messages`, 404], ["/v1/runs/r-1", 404], ["/v1/me", 403]] as const) {
     assert.equal((await fetch(`${base}${url}`, { headers: bearer(token()) })).status, status, url);
+  }
+});
+
+test("R10 the service's turns do not change how the person's own turns run", async () => {
+  const { getCachedUserLlmKey } = await import("../src/llm/client.js");
+  const { userSkillsServe } = await import("../src/sessions/user-skills.js");
+  const consumer = await import("../src/events/consumer.js");
+  const own = (await post(PERSON, "/v1/sessions", { name: "own" })).body.data.session_id as string;
+  const id = await agentSession();
+  assert.equal(getCachedUserLlmKey("u-alice")?.virtualKey, "ak-alice", "the person's key stays the one of their background tasks");
+  assert.deepEqual([(await configOf(id)).memory, (await configOf(own)).memory], ["off", undefined]);
+  assert.deepEqual([await userSkillsServe(id, "u-alice"), await userSkillsServe(own, "u-alice")], [false, true]);
+
+  const learned: string[] = [];
+  const ports = { ...consumer.completionPorts };
+  const tombstone = { ...consumer.tombstoneReader };
+  Object.assign(consumer.completionPorts, {
+    maybeSummarize: async () => {}, recordSkillFeedback: async () => {}, checkProbationGraduation: async () => {}, maybeAutoDraft: async () => "",
+    maybeRecordTaskPattern: async (sid: string) => { learned.push(`pattern ${sid}`); },
+    enqueueEvolutionJob: async (sid: string) => { learned.push(`evolution ${sid}`); },
+  });
+  Object.assign(consumer.tombstoneReader, { has: async () => false });
+  try {
+    for (const [seq, sid] of [id, own].entries()) {
+      await consumer.consumeEventDelivery({
+        subject: `events.${sid}`, seq: seq + 1, ack: () => {}, nak: () => { throw new Error("nak"); },
+        data: new TextEncoder().encode(JSON.stringify({
+          type: "exec_complete", session_id: sid, user_id: "u-alice", message_id: `m-${seq}`, prompt: "x", final_text: "done",
+          failed: false, error_count: 0, skills_used: {},
+        })),
+      } as never);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    Object.assign(consumer.completionPorts, ports);
+    Object.assign(consumer.tombstoneReader, tombstone);
+  }
+  assert.deepEqual(learned.sort(), [`evolution ${own}`, `pattern ${own}`]);
+});
+
+test("R11 the owner's servers are not put in the place of the request's", async () => {
+  const { applyAppMcpToTask } = await import("../src/sessions/app-mcp.js");
+  const id = await agentSession();
+  assert.equal((await send(id)).status, 200);
+  const mcp_servers = { github: { type: "http", url: "https://127.0.0.1/mcp", token: "<SAFE_API_KEY>" } };
+  const task = { platform_key: published[0]!.platform_key, mcp_servers };
+  const before = h.statements.length;
+  await applyAppMcpToTask(task, id);
+  assert.deepEqual(task.mcp_servers, mcp_servers);
+  assert.equal(h.statements.length, before, "nothing of the owner is looked up for it");
+});
+
+test("R9 a token that is nearly over is replaced, or the turn is a 503", async () => {
+  const { readOnlyCredentialOf } = await import("../src/auth/read-only-credential.js");
+  const { IdentityUnavailableError } = await import("@claw/utils");
+  const issued = (accessToken: string, seconds: number) => ({ accessToken, tokenType: "Bearer", scope: "safe.read safe.llm", expiresAt: Date.now() + seconds * 1000 });
+  for (const [answer, status] of [[async () => issued("new.token.x", 300), "keys"], [async () => { throw new IdentityUnavailableError("exchange", "timeout"); }, "unavailable"]] as const) {
+    const forced: unknown[] = [];
+    const got = await readOnlyCredentialOf({
+      exchange: async (req) => { forced.push(req.forceRefresh); return req.forceRefresh ? answer() : issued("old.token.x", 5); },
+    }, "t", "primus-safe", "platformKey");
+    assert.deepEqual([got.status, forced], [status, [undefined, true]]);
+    if (got.status === "keys") assert.equal(got.platformKey, "new.token.x");
   }
 });
 

@@ -34,12 +34,15 @@ export async function readOnlyCredentialOf(
   if (keySource !== "platformKey") {
     return { status: "misconfigured", message: "CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS needs LLM_KEY_SOURCE=platformKey: the turn's model calls authenticate with its token" };
   }
+  const request: ExchangeRequest = {
+    subjectToken: serviceToken, subjectTokenType: ACCESS_TOKEN_TYPE, audience, scope: READ_ONLY_SCOPES.join(" "),
+    minRemainingMs: MIN_REMAINING_MS,
+  };
   let token: ExchangedToken;
   try {
-    token = await identity.exchange({
-      subjectToken: serviceToken, subjectTokenType: ACCESS_TOKEN_TYPE, audience, scope: READ_ONLY_SCOPES.join(" "),
-      minRemainingMs: MIN_REMAINING_MS,
-    });
+    token = await identity.exchange(request);
+    // The client hands out a held token that is nearly over when the provider does not answer. A turn needs a new one.
+    if (token.expiresAt !== null && token.expiresAt - Date.now() < MIN_REMAINING_MS) token = await identity.exchange({ ...request, forceRefresh: true });
   } catch (err) {
     if (err instanceof IdentityExchangeRefusedError) return { status: "none", reason: `read_only_refused_${err.code}` };
     if (err instanceof IdentityUnavailableError) return { status: "unavailable", source: "identity" };

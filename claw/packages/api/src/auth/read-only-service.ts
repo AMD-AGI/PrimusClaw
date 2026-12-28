@@ -27,6 +27,20 @@ export function readOnlyServiceOf(user: Pick<UserInfo, "delegation"> | null | un
   return clientId && actorSub && identityTokenSettings().readOnlyClientIds.includes(clientId) ? clientId : null;
 }
 
+/** The read-only service that created the session, or null for a session that none did. */
+export async function readOnlyServiceOfSession(sessionId: string): Promise<string | null> {
+  const row = (await db.query(
+    "SELECT config->>$2 AS service FROM claw_sessions WHERE session_id = $1 AND deleted_at IS NULL", [sessionId, READ_ONLY_SERVICE_KEY],
+  )).rows[0] as { service: string | null } | undefined;
+  return row?.service ?? null;
+}
+
+/**
+ * What marks a session that a read-only service creates. `memory: "off"` keeps the person's memory and personal skills out of its
+ * turns: what the service writes there is not the person's conversation.
+ */
+export const readOnlySessionConfig = (service: string): Record<string, unknown> => ({ [READ_ONLY_SERVICE_KEY]: service, memory: "off" });
+
 const refuse = (status: number, error: string, message: string): ReadOnlyRefusal => ({ status, error, message });
 
 function unknownField(body: Record<string, unknown>, known: ReadonlySet<string>): ReadOnlyRefusal | null {
@@ -56,10 +70,7 @@ export async function readOnlyServiceRefusal(
   const session = method === "POST" ? MESSAGES.exec(pathname)?.[1] : undefined;
   if (session === undefined) return refuse(403, "read_only_service", "this route is not available to a read-only service");
 
-  const row = (await db.query(
-    "SELECT config->>$2 AS service FROM claw_sessions WHERE session_id = $1 AND deleted_at IS NULL", [decodeURIComponent(session), READ_ONLY_SERVICE_KEY],
-  )).rows[0] as { service: string | null } | undefined;
-  if (row && row.service !== service) return refuse(403, "read_only_session_required", "a read-only service works only in the sessions it created");
+  if (await readOnlyServiceOfSession(decodeURIComponent(session)) !== service) return refuse(403, "read_only_session_required", "a read-only service works only in the sessions it created");
   const type = String(fields.messageType || fields.message_type || "text").toLowerCase();
   if (type === "interrupt") return null;
   if (type !== "text") return refuse(403, "read_only_service", `a message of type ${type} is not available to a read-only service`);

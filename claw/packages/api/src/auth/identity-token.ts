@@ -355,7 +355,9 @@ export async function verifyIdentityAccessToken(
     // Exactly as signed, not trimmed: an allowlist compares it, and `worker` and
     // `worker ` are two clients (only a blank id is no id).
     const clientId = typeof claims.client_id === "string" && claims.client_id.trim() !== "" ? claims.client_id : "";
-    const readOnly = claims.act !== undefined && clientId !== "" && settings.readOnlyClientIds.includes(clientId);
+    const actorSub = text((claims.act as { sub?: unknown } | undefined)?.sub);
+    // The actor and the client that `readOnlyServiceOf` reads, so that whoever has the read-only credential is held to its routes.
+    const readOnly = actorSub !== "" && clientId !== "" && settings.readOnlyClientIds.includes(clientId);
     const ownKey = readOnly ? undefined : ownKeyPresented(req, claims, clientId, settings);
     const keys = readOnly
       ? await readOnlyCredentialOf(identity, token, settings.delegationAudience)
@@ -384,7 +386,6 @@ export async function verifyIdentityAccessToken(
       // identity_provider is expected in CLAW_AUTH_PROVIDER=identity (no SaFE key exchange); skip the per-request warn.
       logger.warn({ path: pathname, userId: sub, reason: keys.reason }, "auth.identity_token.no_safe_keys");
     }
-    const actorSub = text((claims.act as { sub?: unknown } | undefined)?.sub);
     if (ownKey !== undefined && keys.status === "keys") {
       // A person's own key used on a service's say: the log is where that is visible.
       logger.info({ path: pathname, userId: sub, clientId: clientId.slice(0, MAX_SUBJECT_CHARS) }, "auth.identity_token.own_key_used");

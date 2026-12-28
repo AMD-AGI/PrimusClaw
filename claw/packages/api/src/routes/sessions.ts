@@ -23,7 +23,7 @@ import { kv, nc, sc } from "../infra/nats.js";
 import { buildAnswerMessage, buildDecisionMessage } from "../sessions/decision-message.js";
 import { getUser } from "../auth/middleware.js";
 import { getAuthMethod } from "../auth/request-credential.js";
-import { READ_ONLY_SERVICE_KEY, readOnlyServiceOf } from "../auth/read-only-service.js";
+import { READ_ONLY_SERVICE_KEY, readOnlyServiceOf, readOnlySessionConfig } from "../auth/read-only-service.js";
 import { keylessTurnRefusal } from "../auth/session-credentials.js";
 import {
   canAccessSession,
@@ -1179,7 +1179,7 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
     }
 
     const readOnlyService = readOnlyServiceOf(user);
-    if (readOnlyService !== null) sessionConfig[READ_ONLY_SERVICE_KEY] = readOnlyService;
+    if (readOnlyService !== null) Object.assign(sessionConfig, readOnlySessionConfig(readOnlyService));
 
     // The repository this session is bound to. Checked here, before any row or
     // run exists, so a malformed url or branch leaves nothing behind. The value

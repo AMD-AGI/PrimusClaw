@@ -712,6 +712,12 @@ async function releaseDispatchedFatReconcile(taskId: string): Promise<boolean> {
   }
 }
 
+/** The admission of a read-only turn: refused where another would wait for a free slot, because its token does not outlast the wait. */
+const admitWithoutQueue: typeof decideAdmission = async (...args) => {
+  const decision = await sessionDispatchPorts.admit(...args);
+  return decision.kind === "queue" ? { kind: "reject", reason: "runs_soft_limit" } : decision;
+};
+
 async function dispatchByDoorbell(input: {
   task: Record<string, unknown>;
   sessionId: string;
@@ -747,7 +753,7 @@ async function dispatchByDoorbell(input: {
         { statuses: SWEEPABLE_RUN_STATUSES },
       );
     },
-    admit: sessionDispatchPorts.admit,
+    admit: isReadOnlyCredential(input.task.platform_key) ? admitWithoutQueue : sessionDispatchPorts.admit,
   });
   if (result.kind === "dispatched" || result.kind === "queued" || result.kind === "publish_unknown") {
     rememberTaskId(result.taskId);
