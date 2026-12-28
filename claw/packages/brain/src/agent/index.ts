@@ -231,6 +231,8 @@ export interface ExecuteExtras {
    * is exactly the one a resumed run must not make again.
    */
   onTurnJournal?: (state: CheckpointState) => Promise<void>;
+  /** Collects the environment values of the run's Agent Sandbox calls, a sub-agent's included. */
+  sandboxValues?: import("../events/sandbox-values.js").SandboxValues;
   /** Called when a turn uses the prefix cache, so a SIGTERM mid-tool-batch can
    *  persist a fresher last_cache_use_at than the last turn boundary wrote. */
   onCacheUse?: (at: number | undefined) => void;

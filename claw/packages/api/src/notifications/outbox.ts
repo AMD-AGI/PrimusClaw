@@ -28,7 +28,7 @@ import { CLAW_ASSISTANT_ENABLED, NOTIFY_LINK_BASE, NOTIFY_MIN_RUN_SECONDS, NOTIF
 import { decryptUserEnvValue } from "../crypto/user-env.js";
 import { db, type Querier } from "../infra/db.js";
 import { metrics, type NotificationOutboxHealth } from "../infra/metrics.js";
-import { redactPublicJson } from "../events/redaction.js";
+import { redactPublicJson, sandboxServerOf } from "../events/redaction.js";
 import { approvalTarget, redactCommandSecrets } from "./approval-target.js";
 import { SERVICE_NOTICE_EVENT_TYPE, type NotificationEventType, type NotificationPayload, type OutboundPayload } from "@claw/protocol";
 import { EVENT_ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signPayload } from "./signing.js";
@@ -354,7 +354,7 @@ export async function recordApprovalRequested(
     approval: {
       tool_use_id: toolUseId.slice(0, 200),
       tool: redactCommandSecrets(tool).slice(0, 200),
-      target: approvalTarget(tool, event.input),
+      target: approvalTarget(tool, event.input, sandboxServerOf(event)),
       expires_at: new Date(window.expiresAt).toISOString(),
     },
   };

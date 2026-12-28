@@ -397,3 +397,15 @@ test("a fitted owner-policy answer hides its by summaries", () => {
   const shown = maskToolResult("mcp__agent-sandbox__admin_owner_policy_list", JSON.stringify(fitted));
   assert.ok(!shown.includes(FAKE), shown);
 });
+
+test("the API masks an MCP call by the server its event names, and by the tool's name when it names none", () => {
+  const tool = "mcp__documents__template_create";
+  const input = { spec: { environment: [{ name: "A", value: FAKE }] } };
+  for (const [server, hidden] of [[{ sandbox_server: false }, false], [{ sandbox_server: true }, true], [{}, true]] as const) {
+    assert.equal(!JSON.stringify(redactPublicJson({ tool, input, ...server })).includes(FAKE), hidden);
+    assert.equal(!JSON.stringify(redactPublicJson({ tool, argumentsDetail: { [tool]: input }, ...server })).includes(FAKE), hidden);
+    const known = (server as { sandbox_server?: boolean }).sandbox_server;
+    assert.equal(!approvalTarget(tool, input, known).includes(FAKE), hidden);
+    assert.equal(!approvalAction(tool, input, false, known).action.includes(FAKE), hidden);
+  }
+});

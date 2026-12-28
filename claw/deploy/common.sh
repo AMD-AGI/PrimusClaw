@@ -952,6 +952,7 @@ PY
     ${ADMIT_HARD_GPU_NODES:+--set-string api.admitHardGpuNodes="$ADMIT_HARD_GPU_NODES"} \
     ${ADMIT_TREE_MAX_NODES:+--set-string api.admitTreeMaxNodes="$ADMIT_TREE_MAX_NODES"} \
     ${ADMIT_TREE_MAX_DEPTH:+--set-string api.admitTreeMaxDepth="$ADMIT_TREE_MAX_DEPTH"} \
+    ${SANDBOX_ADMIN_URL:+--set-string secret.sandboxAdminUrl="$SANDBOX_ADMIN_URL"} \
     ${BG_SHELL_ENABLED:+--set-string features.backgroundShell="$BG_SHELL_ENABLED"} \
     ${BASH_MAX_TIMEOUT_SEC:+--set-string brain.bashMaxTimeoutSec="$BASH_MAX_TIMEOUT_SEC"} \
     ${SANDBOX_KEEPALIVE_TARGET_CEILING:+--set-string features.keepaliveTargetCeiling="$SANDBOX_KEEPALIVE_TARGET_CEILING"} \

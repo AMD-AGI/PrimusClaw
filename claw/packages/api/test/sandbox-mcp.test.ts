@@ -6,11 +6,13 @@
  * `globalThis.fetch` is replaced for the Router only.
  */
 import assert from "node:assert/strict";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import test, { after, beforeEach } from "node:test";
 import Fastify from "fastify";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { SandboxClient } from "../src/sandbox-mcp/client.js";
+import { SandboxClient, type SandboxHttpError } from "../src/sandbox-mcp/client.js";
 import { createSandboxMcpServer, registerSandboxMcpRoutes, sandboxMcpSettings } from "../src/sandbox-mcp/mcp.js";
 
 const BASE = "http://router.test";
@@ -289,4 +291,28 @@ test("sandbox_key_create sends optional templates list (1-16) and rejects invali
     assert.equal(bad.isError, true);
   }
   assert.equal(calls.length, 0);
+});
+
+test("a redirect of the Router is not followed, and the key is sent only as a bearer token", async () => {
+  const stub = globalThis.fetch;
+  const reached: string[] = [];
+  const other = http.createServer((_req, res) => { reached.push("other"); res.end("{}"); });
+  await new Promise<void>((r) => other.listen(0, "127.0.0.1", r));
+  const sent: http.IncomingHttpHeaders[] = [];
+  const router = http.createServer((req, res) => {
+    sent.push(req.headers);
+    res.writeHead(307, { location: `http://localhost:${(other.address() as AddressInfo).port}/` }).end();
+  });
+  await new Promise<void>((r) => router.listen(0, "127.0.0.1", r));
+  globalThis.fetch = originalFetch;
+  try {
+    const client = new SandboxClient({ baseUrl: `http://127.0.0.1:${(router.address() as AddressInfo).port}`, apiKey: "ak-test" });
+    await assert.rejects(client.request({ method: "GET", path: "/sandboxes" }), (e: SandboxHttpError) => e.status === 307);
+    assert.deepEqual(reached, [], "the other host is not asked");
+    assert.equal(sent[0]!.authorization, "Bearer ak-test");
+    assert.equal(sent[0]!["x-api-key"], undefined);
+  } finally {
+    globalThis.fetch = stub;
+    for (const s of [router, other]) { s.closeAllConnections(); s.close(); }
+  }
 });

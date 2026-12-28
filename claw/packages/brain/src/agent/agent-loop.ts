@@ -2264,8 +2264,10 @@ class AgentLoopRunner {
     // running the command again.
     const results: Array<Record<string, unknown>> = await Promise.all(toolUses.map(async (tc: any) => {
       const raw = resultByToolId.get(tc.id as string) ?? "(no result)";
+      // The copy in the workspace is masked as an event is: any process of the sandbox can read it.
       const savedAt = spillsWhenCut(raw, tc.name as string)
-        ? await this.router.spillToolResult(tc.id as string, raw) ?? undefined
+        ? await this.router.spillToolResult(tc.id as string, maskToolResult(tc.name as string, raw,
+          isSandboxMcpTool(this.opts.platformMcpClients, tc.name as string, this.sandboxServers))) ?? undefined
         : undefined;
       return {
         type: "tool_result",
@@ -2639,6 +2641,8 @@ class AgentLoopRunner {
     await this.onEvent({
         type: "toolUsed", tool: toolName, actionId: toolId, status: "start",
         argumentsDetail: { [toolName]: maskToolInput(toolName, toolInput, sandbox) },
+        // Which server the call is for, as the API cannot tell it from the tool's name.
+        ...(toolName.startsWith("mcp__") ? { sandbox_server: sandbox } : {}),
       });
     this.totalToolCalls++;
     if (isRead) this.readsCounted++;

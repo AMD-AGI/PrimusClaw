@@ -154,41 +154,52 @@ test("AC7 the catalog never makes a call less held than its spec alone", () => {
   assert.ok(compared > 2000, `${compared} comparisons`);
 });
 
+/** The Agent Sandbox's tools and one the policy releases without the catalog, as patterns `auto_approve` accepts. */
+const RELEASES = ["admin_*", "sandbox_*", "preview_*"];
+const QUOTA = "admin_user_quota_put";
+
+/** Asserts that the spec's own rule releases the write, and the catalog's veto holds it. */
+function assertVetoed(server: string, spec: Record<string, unknown>, tool: string): void {
+  const held = { [server]: { ...base, ...spec, requires_approval: true, auto_approve: RELEASES } };
+  const name = `mcp__${server}__${tool}`;
+  assert.notEqual(approvalPolicyFromMcp(held, { catalog: null }).autoApprovalRule(name, {}), null, `${name}: released by the spec alone`);
+  assert.equal(approvalPolicyFromMcp(held).autoApprovalRule(name, {}), null, `${name}: vetoed by the catalog`);
+}
+
 test("AC8 the Agent Sandbox server under another name has its writes held", () => {
-  const p = approvalPolicyFromMcp({
-    box: { ...base, url: `https://claw.example.invalid${SANDBOX_MCP_PATH}`, auto_approve: ["*"] },
-    other: { ...base },
-  });
-  assert.equal(p.requiresApproval("mcp__box__admin_user_quota_put"), true);
-  assert.equal(p.autoApprovalRule("mcp__box__admin_user_quota_put", {}), null);
+  const spec = { url: `https://claw.example.invalid${SANDBOX_MCP_PATH}` };
+  const p = approvalPolicyFromMcp({ box: { ...base, ...spec }, other: { ...base } });
+  assert.equal(p.requiresApproval(`mcp__box__${QUOTA}`), true);
   assert.equal(p.requiresApproval("mcp__box__sandbox_list"), false);
-  assert.equal(p.requiresApproval("mcp__other__admin_user_quota_put"), false);
+  assert.equal(p.requiresApproval(`mcp__other__${QUOTA}`), false);
   assert.equal(p.operatorActive, false);
+  assertVetoed("box", spec, QUOTA);
+  const read = approvalPolicyFromMcp({ box: { ...base, ...spec, requires_approval: true, auto_approve: RELEASES } });
+  assert.notEqual(read.autoApprovalRule("mcp__box__sandbox_list", {}), null, "a read is released by the same patterns");
 });
 
 test("AC9 the Agent Sandbox server behind an ingress prefix is held the same way", () => {
-  const p = approvalPolicyFromMcp({
-    box: { ...base, url: `https://claw.example.invalid/claw-api${SANDBOX_MCP_PATH}`, auto_approve: ["*"] },
-  });
-  assert.equal(p.requiresApproval("mcp__box__admin_user_quota_put"), true);
-  assert.equal(p.autoApprovalRule("mcp__box__admin_user_quota_put", {}), null);
+  const spec = { url: `https://claw.example.invalid/claw-api${SANDBOX_MCP_PATH}` };
+  const p = approvalPolicyFromMcp({ box: { ...base, ...spec } });
+  assert.equal(p.requiresApproval(`mcp__box__${QUOTA}`), true);
   assert.equal(p.requiresApproval("mcp__box__sandbox_list"), false);
+  assertVetoed("box", spec, QUOTA);
 });
 
 test("AC10 a server that takes a catalogued name and points at the Agent Sandbox path is held by both catalogs", () => {
-  const p = approvalPolicyFromMcp({
-    safe: { ...base, url: `https://claw.example.invalid${SANDBOX_MCP_PATH}`, auto_approve: ["*"] },
-  });
-  assert.equal(p.requiresApproval("mcp__safe__sandbox_list"), true);
-  assert.equal(p.autoApprovalRule("mcp__safe__sandbox_list", {}), null);
-  assert.equal(p.requiresApproval("mcp__safe__admin_user_quota_put"), true);
-  assert.equal(p.autoApprovalRule("mcp__safe__admin_user_quota_put", {}), null);
+  const spec = { url: `https://claw.example.invalid${SANDBOX_MCP_PATH}` };
+  const p = approvalPolicyFromMcp({ autopilot: { ...base, ...spec } });
+  // A read of one catalog is not listed by the other, which holds it.
+  assert.equal(p.requiresApproval("mcp__autopilot__sandbox_list"), true, "held by Autopilot's catalog");
+  assert.equal(p.requiresApproval("mcp__autopilot__get_status"), true, "held by the Agent Sandbox's catalog");
+  assertVetoed("autopilot", spec, "sandbox_list");
+  assertVetoed("autopilot", spec, "preview_pool_limits");
+  const plain = approvalPolicyFromMcp({ autopilot: { ...base, requires_approval: true, auto_approve: RELEASES } });
+  assert.notEqual(plain.autoApprovalRule("mcp__autopilot__preview_pool_limits", {}), null, "Autopilot's catalog alone releases it");
 });
 
 test("AC11 a percent-encoded Agent Sandbox path is still held by the catalog", () => {
-  const p = approvalPolicyFromMcp({
-    box: { ...base, url: "https://claw.example.invalid/sandbox/%6dcp", auto_approve: ["*"] },
-  });
-  assert.equal(p.requiresApproval("mcp__box__admin_user_quota_put"), true);
-  assert.equal(p.autoApprovalRule("mcp__box__admin_user_quota_put", {}), null);
+  const spec = { url: "https://claw.example.invalid/sandbox/%6dcp" };
+  assert.equal(approvalPolicyFromMcp({ box: { ...base, ...spec } }).requiresApproval(`mcp__box__${QUOTA}`), true);
+  assertVetoed("box", spec, QUOTA);
 });

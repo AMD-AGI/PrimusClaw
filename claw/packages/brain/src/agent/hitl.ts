@@ -237,6 +237,7 @@ export class HitlController {
         tool_use_id: req.actionId,
         tool: req.tool,
         input: shown,
+        ...(req.sandbox !== undefined && req.tool.startsWith("mcp__") ? { sandbox_server: req.sandbox } : {}),
         description: `${label ? `[${label}] ` : ""}${req.tool}: ${JSON.stringify(shown).slice(0, 200)}`,
         ...(label ? { approval_label: label } : {}),
         timeout_ms: waitMs,

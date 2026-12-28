@@ -67,7 +67,6 @@ export class SandboxClient {
       out["authorization"] = this.authorization;
     } else if (this.apiKey) {
       out["authorization"] = `Bearer ${this.apiKey}`;
-      out["x-api-key"] = this.apiKey;
     }
     return out;
   }
@@ -104,6 +103,8 @@ export class SandboxClient {
       method: opts.method,
       headers,
       body,
+      // A redirect is answered as an error status: the caller's credential is for the configured Router only.
+      redirect: "manual",
       signal: AbortSignal.timeout(this.timeoutMs),
     });
 

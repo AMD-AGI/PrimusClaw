@@ -525,6 +525,9 @@ export class AgentEngine {
           requiredBudgetMs: MCP_REQUIRED_CONNECT_BUDGET_MS,
         })
       : { clients: new Map(), schemas: [], failed: [], deferred: [], closeAll: async () => {} };
+    for (const [server, client] of extras?.sandboxValues ? mcpResult.clients : []) {
+      if (client.sandbox) mcpResult.clients.set(server, extras!.sandboxValues!.watching(server, client));
+    }
     // A server that is down is said, to the user as a progress line and to the
     // model in the prompt, instead of its tools quietly not being there.
     // A server primus-identity refused to let the run call as the user is not down; the model says why instead.

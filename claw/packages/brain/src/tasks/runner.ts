@@ -103,8 +103,9 @@ import {
 import { transientNatsErrorIn } from "../infra/nats-transient.js";
 import { lockPastSelfFence, pickRunScope, pickShellRun, refreshTaskLock, releaseTaskLock } from "./lock.js";
 import {
-  maskSandboxState, redactEgressPayload, redactPersistedEvent, type RuntimeSecrets,
+  redactEgressPayload, redactPersistedEvent, type RuntimeSecrets,
 } from "../events/redaction.js";
+import { SandboxValues, redactPlainCheckpoint } from "../events/sandbox-values.js";
 import {
   encodeCheckpoint, decodeCheckpoint, type CheckpointEnvelope,
 } from "./checkpoint-codec.js";
@@ -1941,6 +1942,9 @@ class TaskRunner {
     }
   };
 
+  /** The environment values of this run's Agent Sandbox calls, hidden in its plain-text checkpoints. */
+  private readonly sandboxValues = new SandboxValues();
+
   /**
    * Persist a turn caught part-way through its tool calls (`PendingTurn`).
    *
@@ -2653,7 +2657,7 @@ class TaskRunner {
     const encoded = encodeCheckpoint(state, envelope, {
       writeVersion: CHECKPOINT_WRITE_VERSION === 4 ? 4 : 3,
       key: CHECKPOINT_SEAL_KEY,
-      redactV3: (s) => redactEgressPayload(maskSandboxState(s), runtimeSecrets(this.request, this.platformKey)),
+      redactV3: (s) => redactPlainCheckpoint(s, runtimeSecrets(this.request, this.platformKey), this.sandboxValues),
     });
     const serializeSec = (Date.now() - sSerialize) / 1000;
     if (CHECKPOINT_WRITE_VERSION === 4) metrics.onCheckpointSeal(serializeSec);
@@ -3773,6 +3777,7 @@ class TaskRunner {
           recreateHands: this.recreateHands,
           onCheckpoint: this.onCheckpoint,
           onTurnJournal: this.onTurnJournal,
+          sandboxValues: this.sandboxValues,
           onCacheUse: this.onCacheUse,
           resumeCheckpoint: this.resumeCheckpoint,
           attachHands: this.attachHands,

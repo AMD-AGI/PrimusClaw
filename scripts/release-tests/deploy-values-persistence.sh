@@ -566,13 +566,18 @@ PY
 # An upgrade patches a configured management Router into the Secret, and leaves the key alone when none is configured.
 upgrade_patch() {
   : >"$tmp/kubectl.args"
-  env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" KUBECTL_CAPTURE="$tmp/kubectl.args" \
+  : >"$capture"
+  env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" KUBECTL_CAPTURE="$tmp/kubectl.args" HELM_CAPTURE="$capture" \
     MOCK_HELM_STATUS=0 TAG="release-test-endpoint" \
     bash "$repo_root/claw/deploy/upgrade.sh" -n "$default_namespace" --only-api --dry-run \
       >"$tmp/upgrade-endpoint.log" 2>&1 || { command cat "$tmp/upgrade-endpoint.log" >&2; exit 1; }
   grep 'patch secret primus-claw-secrets' "$tmp/kubectl.args" >"$tmp/patch.args"
 }
 upgrade_patch
+if grep -q 'sandboxAdminUrl' "$capture"; then
+  echo "an upgrade without a configured SANDBOX_ADMIN_URL rendered one" >&2
+  exit 1
+fi
 if grep -q 'SANDBOX_ADMIN_URL' "$tmp/patch.args"; then
   echo "an upgrade without a configured SANDBOX_ADMIN_URL patched it" >&2
   exit 1
@@ -581,6 +586,11 @@ sed -i 's|^SANDBOX_ADMIN_URL=.*$|SANDBOX_ADMIN_URL="https://admin.example"|' "$d
 upgrade_patch
 grep -q '"SANDBOX_ADMIN_URL": "https://admin.example"' "$tmp/patch.args" || {
   echo "an upgrade did not patch the configured SANDBOX_ADMIN_URL" >&2
+  exit 1
+}
+# The rendered API Deployment is given the same address, whose checksum starts pods that read the new Secret.
+grep -q 'secret.sandboxAdminUrl=https://admin.example' "$capture" || {
+  echo "an upgrade did not render the configured SANDBOX_ADMIN_URL into the API Deployment" >&2
   exit 1
 }
 

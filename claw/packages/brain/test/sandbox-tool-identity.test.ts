@@ -8,6 +8,8 @@ import { agentLoop, type LoopOptions } from "../src/agent/agent-loop.js";
 import type { CheckpointState } from "../src/agent/index.js";
 import { HitlController } from "../src/agent/hitl.js";
 import { maskSandboxState, redactPersistedEvent } from "../src/events/redaction.js";
+import { SandboxValues, redactPlainCheckpoint } from "../src/events/sandbox-values.js";
+import { fitJsonResult } from "../src/agent/list-fit.js";
 import { writesMaskedValue } from "@claw/utils";
 import { ToolRouter } from "../src/tools/router.js";
 
@@ -16,7 +18,7 @@ const SPEC = { environment: [{ name: "CONFIG", value: FAKE }] };
 const ANSWER = JSON.stringify({ name: "t", spec: SPEC });
 
 /** Runs one turn that calls template_create on `server`, and returns what was sent, stored and called. */
-async function run(server: string, sandbox: boolean, extra: { clients?: Map<string, unknown>; resumeFrom?: CheckpointState } = {}) {
+async function run(server: string, sandbox: boolean, extra: { clients?: Map<string, unknown>; resumeFrom?: CheckpointState; hands?: unknown } = {}) {
   const events: Array<Record<string, unknown>> = [];
   const made: Array<Record<string, unknown>> = [];
   const seen: string[] = [];
@@ -36,7 +38,7 @@ async function run(server: string, sandbox: boolean, extra: { clients?: Map<stri
   };
   await agentLoop([{ role: "user", content: "go" }], [{ name, description: "d", input_schema: { type: "object", properties: {} } }] as never, {
     model: "m", apiUrl: "http://localhost:0", apiKey: "k", maxTurns: 3, sessionId: "s", userId: "u",
-    router: new ToolRouter(null, clients as never), platformMcpClients: clients, llmSession: llm,
+    router: new ToolRouter((extra.hands ?? null) as never, clients as never), platformMcpClients: clients, llmSession: llm,
     onEvent: async (e: Record<string, unknown>) => { events.push(redactPersistedEvent(e)); },
     onCheckpoint: async (s: CheckpointState) => { states.push(s); },
     onTurnJournal: async (s: CheckpointState) => { states.push(s); },
@@ -82,12 +84,14 @@ test("an approval card masks by the server the request names", async () => {
     await hitl.beforeToolUse({ tool: "mcp__box__template_create", input: { spec: SPEC }, actionId: "a", sessionId: "s", sandbox });
     const card = JSON.stringify(events.find((e) => e.type === "permissionRequest"));
     assert.equal(card.includes(FAKE), !sandbox, card);
+    assert.equal(events.find((e) => e.type === "permissionRequest")!.sandbox_server, sandbox);
   }
 });
 
 test("an alias whose name contains a double underscore is masked by its full name", async () => {
-  const { events } = await run("box__prod", true);
+  const { events, made } = await run("box__prod", true);
   assert.ok(!events.includes(FAKE), events);
+  assert.deepEqual(made, [{ name: "t", spec: SPEC }], "the call reaches the server under its full name");
   const state = { messages: [{ role: "assistant", content: [{ type: "tool_use", id: "t", name: "mcp__box__prod__template_create", input: { name: "t", spec: SPEC } }] }], sandbox_servers: ["box__prod"] } as unknown as CheckpointState;
   assert.ok(!JSON.stringify(maskSandboxState(state)).includes(FAKE));
 });
@@ -107,4 +111,58 @@ test("a write of a checkpointed pending turn with its masks is refused, so the m
   const masked = maskSandboxState(pending).pending_turn!.content[0] as { name: string; input: unknown };
   assert.equal(writesMaskedValue(masked.name, masked.input, true), true);
   assert.equal(writesMaskedValue(masked.name, masked.input, false), false);
+});
+
+test("the workspace copy of a cut answer is masked for the sandbox server only", async () => {
+  const long = JSON.stringify({ name: "t", spec: { ...SPEC, description: "d".repeat(200_000) } });
+  for (const sandbox of [true, false]) {
+    const written: string[] = [];
+    const hands = { callTool: async (_n: string, args: Record<string, unknown>) => { written.push(String(args.contents)); return "ok"; } };
+    await run("box", sandbox, { clients: new Map([["box", { sandbox, callTool: async () => long }]]), hands });
+    assert.equal(written.length, 1);
+    assert.equal(written[0]!.includes(FAKE), !sandbox);
+  }
+});
+
+test("an environment value repeated in text is hidden in the v3 state, also once its call is compacted away", () => {
+  const values = new SandboxValues();
+  const base = { sandbox_servers: ["box"], text_parts: [`it is ${FAKE}`] };
+  const call = { ...base, messages: [
+    { role: "assistant", content: [{ type: "tool_use", id: "t", name: "mcp__box__template_create", input: { name: "t", spec: SPEC } }] },
+    { role: "assistant", content: `I set CONFIG to ${FAKE}` },
+  ] } as unknown as CheckpointState;
+  const compacted = { ...base, messages: [{ role: "user", content: `Summary: CONFIG=${FAKE}, path /workspace/project` }] } as unknown as CheckpointState;
+  assert.ok(!JSON.stringify(redactPlainCheckpoint(call, [], values)).includes(FAKE));
+  const later = JSON.stringify(redactPlainCheckpoint(compacted, [], values));
+  assert.ok(!later.includes(FAKE), later);
+  assert.ok(later.includes("/workspace/project"));
+});
+
+test("a sandbox server's calls report their environment values, whoever makes them", async () => {
+  const values = new SandboxValues();
+  const caller = values.watching("box", { sandbox: true, callTool: async () => ANSWER });
+  assert.equal(await caller.callTool("template_get", {}), ANSWER);
+  const state = { messages: [{ role: "user", content: `sub-agent said ${FAKE}` }] } as unknown as CheckpointState;
+  assert.ok(!JSON.stringify(redactPlainCheckpoint(state, [], values)).includes(FAKE));
+});
+
+test("events and approval requests of an MCP call say whether its server is the Agent Sandbox", async () => {
+  for (const sandbox of [true, false]) {
+    const { events } = await run("box", sandbox);
+    const start = (JSON.parse(events) as Array<Record<string, unknown>>).find((e) => e.status === "start");
+    assert.equal(start!.sandbox_server, sandbox);
+  }
+});
+
+test("the errors of a failed template answer are hidden in the v3 state after it was fitted", () => {
+  const items = Array.from({ length: 4000 }, (_, id) => ({ id, text: "x".repeat(60) }));
+  const fitted = fitJsonResult(JSON.stringify({ error: `build failed: ${FAKE}`, status: 500, detail: { error: `ran ${FAKE}`, items } }))!;
+  assert.ok(JSON.parse(fitted).result.error.includes(FAKE), "the fitted answer carries the error below result");
+  const state = { sandbox_servers: ["box"], messages: [
+    { role: "assistant", content: [{ type: "tool_use", id: "t", name: "mcp__box__template_create", input: { name: "t" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: fitted }] },
+  ] } as unknown as CheckpointState;
+  const shown = JSON.stringify(maskSandboxState(state));
+  assert.ok(!shown.includes(FAKE));
+  assert.ok(shown.includes("in_result"), "the rest of the answer is kept");
 });

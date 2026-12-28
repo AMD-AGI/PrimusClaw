@@ -269,13 +269,54 @@ export function maskToolResult(tool: string, text: string, sandbox?: boolean): s
   const json = parsedJson(text);
   if (json === undefined) return /^\s*[[{]/.test(text) ? HIDDEN : text;
   const shown = maskTemplate(json);
-  // A failed create says why in error and in detail: the build's own output can be there, so both are hidden.
-  if (isObject(shown)) {
-    if (shown.error !== undefined) shown.error = HIDDEN;
-    if (isObject(shown.detail) && shown.detail.error !== undefined) shown.detail.error = HIDDEN;
-    if (shown.by !== undefined) shown.by = HIDDEN;
+  // A failed create says why in error and in detail: the build's own output can be there, so both are hidden. An answer
+  // fitted to a turn's size holds the server's answer in result.
+  for (const answer of isObject(shown) ? [shown, shown.result] : []) {
+    if (!isObject(answer)) continue;
+    if (answer.error !== undefined) answer.error = HIDDEN;
+    if (isObject(answer.detail) && answer.detail.error !== undefined) answer.detail.error = HIDDEN;
   }
+  if (isObject(shown) && shown.by !== undefined) shown.by = HIDDEN;
   return JSON.stringify(shown);
+}
+
+/** The environment values below `value`: of variable lists, of single variables and of `env` build steps. */
+function environmentValues(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value.flatMap(environmentValues);
+  if (!isObject(value)) return [];
+  const found: unknown[] = [];
+  if (fieldValues(value, "name").some((n) => typeof n === "string")) found.push(...fieldValues(value, "value"));
+  if (fieldValues(value, "type").some((t) => typeof t === "string" && t.toLowerCase() === "env")) {
+    for (const args of fieldValues(value, "args")) {
+      if (!Array.isArray(args)) continue;
+      const pairs = args.every((a) => typeof a === "string" && a.includes("="));
+      found.push(...(pairs ? args.map((a: string) => a.slice(a.indexOf("=") + 1)) : args.filter((_, i) => i % 2 === 1)));
+    }
+  }
+  for (const child of Object.values(value)) found.push(...environmentValues(child));
+  return found;
+}
+
+/**
+ * The environment values and issued key that an Agent Sandbox call's input (an object) or answer (its text) carries, for a
+ * caller that hides them wherever they are repeated. `sandbox` as in {@link maskToolInput}.
+ */
+export function sandboxEnvironmentValues(tool: string, content: unknown, sandbox?: boolean): string[] {
+  if (!ofSandbox(tool, sandbox)) return [];
+  const found: unknown[] = [];
+  if (typeof content === "string") {
+    const json = parsedJson(content);
+    if (SANDBOX_KEY_ANSWERS.test(tool)) found.push(isObject(json) ? json.key : undefined);
+    else if (SANDBOX_SPEC_ANSWERS.test(tool)) found.push(...environmentValues(json));
+  } else if (isObject(content)) {
+    const name = sandboxToolName(tool, sandbox);
+    for (const field of Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, name) ? SANDBOX_SECRET_ARGUMENTS[name]! : []) {
+      for (const value of fieldValues(content, field.toLowerCase())) {
+        found.push(...(field === "envVars" && isObject(value) ? Object.values(value) : environmentValues(value)));
+      }
+    }
+  }
+  return [...new Set(found.filter((v): v is string => typeof v === "string" && v !== ""))];
 }
 
 /**
