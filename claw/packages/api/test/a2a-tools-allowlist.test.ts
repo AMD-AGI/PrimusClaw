@@ -14,6 +14,7 @@
  *   T6 the answer to a task that waits for input may not carry a list
  *   T7 a first list whose task was never delivered does not hold for the context; one whose delivery is unknown does
  *   T8 the row of a task holds the list the task runs with
+ *   T9 a resent message is its task only if that task may use no tool outside the list the message carries
  */
 
 import assert from "node:assert/strict";
@@ -90,13 +91,13 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
   const query = (sql: string, params: unknown[] = []) => harness.app.db.db.query(sql, params);
 
   /** Sends a message and answers what came back: the task it opened, or the error. */
-  async function send(tools: unknown, contextId?: string, method = "SendMessage", taskId?: string) {
+  async function send(tools: unknown, contextId?: string, method = "SendMessage", taskId?: string, messageId = `m-${++seq}`) {
     const res = await app.inject({
       method: "POST", url: "/a2a", headers: { "a2a-version": "1.0" },
       payload: {
         jsonrpc: "2.0", id: ++seq, method,
         params: {
-          message: { messageId: `m-${++seq}`, role: "ROLE_USER", parts: [{ text: "look" }], ...(contextId ? { contextId } : {}), ...(taskId ? { taskId } : {}) },
+          message: { messageId, role: "ROLE_USER", parts: [{ text: "look" }], ...(contextId ? { contextId } : {}), ...(taskId ? { taskId } : {}) },
           configuration: { returnImmediately: true },
           ...(tools === undefined ? {} : { metadata: { tools_allowlist: tools } }),
         },
@@ -193,7 +194,10 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
       ["nobody took it", async () => { throw noResponders(); }, false, false],
       ["failed before it was sent", "history", false, false],
       ["too large to send", async () => { throw new NatsError("too large", ErrorCode.MaxPayloadExceeded); }, false, false],
-      ["cancelled while it was sent, and nobody took it", async () => { await cancelled(); throw noResponders(); }, false, true],
+      ["refused by JetStream", async () => {
+        throw Object.assign(new NatsError("maximum messages exceeded", "400"), { api_error: { code: 400, err_code: 10077, description: "" } });
+      }, false, false],
+      ["cancelled while it was sent, and nobody took it", async () => { await cancelled(); throw noResponders(); }, false, false],
       ["no answer in time", async () => { throw new NatsError("timeout", ErrorCode.Timeout); }, true, true],
     ] as const) {
       const { task } = await send(undefined);
@@ -204,7 +208,7 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
       assert.ok((await send(["read"], task.contextId)).error, name);
       onPublish = null;
       historyFails = false;
-      // What was certainly not sent leaves the context free. A run that may have been, or that its caller cancelled, ends by itself.
+      // What was certainly not sent leaves the context free. A run that may have been ends by itself.
       if (settles) await query("UPDATE claw_tasks SET status = 'cancelled', completed_at = NOW() WHERE status = 'cancelling'");
       const next = await send(["bash"], task.contextId);
       if (holds) assert.match(next.error?.message ?? next.body, /tools_allowlist/, name);
@@ -241,6 +245,26 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     const free = await send(undefined);
     assert.ok(free.task, free.body);
     assert.deepEqual(await stored(free.task.id), []);
+  });
+
+  test("T9 a resend with a list is answered with its task only if that task is held to the list", async () => {
+    for (const inContext of [true, false]) {
+      const resend = async (first: unknown, again: unknown) => {
+        const messageId = `m-again-${++seq}`;
+        const contextId = inContext ? `ctx-${messageId}` : undefined;
+        const { task } = await send(first, contextId, "SendMessage", undefined, messageId);
+        assert.ok(task);
+        return { task, again: await send(again, contextId, "SendMessage", undefined, messageId) };
+      };
+      for (const [first, again] of [[undefined, ["read"]], [READS, ["mcp__docs__*"]]]) {
+        const r = await resend(first, again);
+        assert.match(r.again.error?.message ?? r.again.body, /tools_allowlist/, JSON.stringify([first, again]));
+      }
+      for (const [first, again] of [[READS, READS], [READS, undefined], [["read"], ["read", "grep"]], [undefined, undefined]]) {
+        const r = await resend(first, again);
+        assert.equal(r.again.task?.id, r.task.id, r.again.body);
+      }
+    }
   });
 
   test("T2 a context that began without a list is held to the first one it is given", async () => {

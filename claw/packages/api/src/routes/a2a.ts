@@ -695,6 +695,12 @@ function toolsWithin(asked: string[], held: string[]): boolean {
   });
 }
 
+/** Whether a message sent again with the list `asked` may be answered with the run it started, which has the list `ran`. */
+function resendWithin(asked: string[] | undefined, ran: string[]): boolean {
+  return !asked || (ran.length > 0 && toolsWithin(ran, asked));
+}
+const RESEND_REFUSED = "metadata.tools_allowlist does not cover the tools of the task this messageId started";
+
 /**
  * The session a context names for this caller, taken for a new run, with the tools that run may use.
  *
@@ -741,11 +747,12 @@ async function resolveContextTarget(
   // A resend of a message this context already ran is that run, whether or not
   // it is still going.
   const same = await q.query(
-    `SELECT task_id FROM claw_tasks
+    `SELECT task_id, tools_allowlist FROM claw_tasks
       WHERE session_id = $1 AND origin = 'a2a' AND metadata->>'message_id' = $2 LIMIT 1`,
     [sessionId, message.messageId],
   );
-  if (same.rows?.[0]) return { dupe: String((same.rows[0] as { task_id: string }).task_id) };
+  const ran = same.rows?.[0] as { task_id: string; tools_allowlist: string[] } | undefined;
+  if (ran) return resendWithin(asked, ran.tools_allowlist) ? { dupe: String(ran.task_id) } : { refused: RESEND_REFUSED };
   const live = await q.query(
     `SELECT task_id FROM claw_tasks
       WHERE session_id = $1 AND origin IN ('a2a','chat')
@@ -757,7 +764,7 @@ async function resolveContextTarget(
   // In the order the tasks took the context: this clock is read under its lock, and `created_at` before it.
   const held = ((await q.query(
     `SELECT tools_allowlist FROM claw_tasks
-      WHERE session_id = $1 AND origin = 'a2a' AND tools_allowlist <> '[]'::jsonb
+      WHERE session_id = $1 AND origin = 'a2a' AND tools_allowlist <> '[]'::jsonb AND metadata->'a2a_unsent' IS NULL
       ORDER BY run_time_epoch_at, task_id LIMIT 1`,
     [sessionId],
   )).rows?.[0] as { tools_allowlist: string[] } | undefined)?.tools_allowlist;
@@ -806,13 +813,16 @@ async function admitAndOpenA2AContextSend(
         [JSON.stringify(["a2a-message", callerId, message.messageId])],
       );
       const sent = (await client.query(
-        `SELECT t.task_id, t.session_id, s.context_id
+        `SELECT t.task_id, t.session_id, t.tools_allowlist, s.context_id
            FROM claw_tasks t JOIN claw_sessions s ON s.session_id = t.session_id
           WHERE t.origin = 'a2a' AND s.a2a_caller_id = $1 AND s.deleted_at IS NULL
             AND t.metadata->>'message_id' = $2
           ORDER BY t.created_at DESC LIMIT 1`,
         [callerId, message.messageId],
-      )).rows?.[0] as { task_id: string; session_id: string; context_id: string } | undefined;
+      )).rows?.[0] as { task_id: string; session_id: string; tools_allowlist: string[]; context_id: string } | undefined;
+      if (sent && !resendWithin(spec.toolsAllowlist, sent.tools_allowlist)) {
+        return { kind: "error", error: makeInvalidParams(rpcId, RESEND_REFUSED).error };
+      }
       if (sent) {
         return {
           kind: "duplicate", taskId: sent.task_id,
@@ -1077,12 +1087,18 @@ async function rollbackA2AAdmission(
       ).catch(() => { /* the row's deadline is the backstop */ });
       return;
     }
-    // A run that never reached Brain gives its context no `tools_allowlist`, also where a cancel keeps its row.
-    await db.query("UPDATE claw_tasks SET tools_allowlist = '[]'::jsonb WHERE task_id = $1 AND origin = 'a2a'", [taskId]);
-    await db.query(
+    const deleted = await db.query(
       "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing'",
       [taskId],
     );
+    // Its caller cancelled it meanwhile. No worker has it to close it, and its `tools_allowlist` is not its context's.
+    if (!deleted.rowCount) {
+      await applyTaskStatusTransition("cancelled", {
+        where: "task_id = $1 AND origin = 'a2a' AND status = 'cancelling'",
+        params: [taskId],
+        extra: { metadata: JSON.stringify({ a2a_unsent: true }) },
+      });
+    }
     if (target.created) {
       await db.query("DELETE FROM claw_sessions WHERE session_id = $1", [target.taskId]);
       return;

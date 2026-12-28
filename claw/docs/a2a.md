@@ -54,9 +54,10 @@ model no other tool and refuses a call of one. A task without the field may use 
 With the switch on, the first list a context is given holds for every later task in it. A message without a list runs
 with it, and a message with one may only name tools within it; any other is refused as invalid params and starts
 nothing. The list of a task that was certainly not handed to Brain does not hold for the context; after a timeout, where
-that is not known, it does. With the switch off a list holds for its own message. A list has 1 to 500 entries of at most
-256 characters, none of them blank. A list on the answer to a task that is `INPUT_REQUIRED` is refused: a task keeps the
-tools it started with.
+that is not known, it does. A resent `messageId` is answered with its task only if that task may use no tool outside the
+list the message carries; otherwise it is refused. With the switch off a list holds for its own message. A list has 1 to
+500 entries of at most 256 characters, none of them blank. A list on the answer to a task that is `INPUT_REQUIRED` is
+refused: a task keeps the tools it started with.
 
 An API replica of a version before this field ignores it and starts a task that may use every tool. Send a list only once
 every replica of the API is upgraded.
