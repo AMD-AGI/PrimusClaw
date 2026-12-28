@@ -46,6 +46,9 @@ export const remoteAgentText = defineCatalog({
       "The connection to this session was closed. What you sent is in the terminal, and the agent goes on with it there.",
     stopFirst:
       "The session is still working. Wait for it to finish, or first press “Stop the session's turn” on its card or in /agents.",
+    /** Another session was asked for while this one works: leaving it ends nothing, so nothing has to be stopped. */
+    leaveFirst:
+      "The session is still working. To use another one, leave this one first with `/agent detach` (it goes on by itself), then try again.",
     notAttached:
       "You are not attached to a remote session. Start one with `/agent new AGENT PATH`, or `/agent attach N`.",
     approvalInactive: "That approval request is no longer active.",
@@ -236,6 +239,7 @@ export const remoteAgentText = defineCatalog({
     notThrough: (p) => `有一条消息没发成：${p.reason}`,
     terminalGoesOn: "和这个会话的连接已关闭。消息已经在终端里，agent 会在那里接着做。",
     stopFirst: "会话还在运行。等它结束，或先在会话卡片或 /agents 里点「停止会话当前任务」。",
+    leaveFirst: "会话还在运行。要换一个，先发 `/agent detach` 离开它（它会照常运行），再试一次。",
     notAttached: "你还没有接入远程会话。用 `/agent new AGENT PATH` 开一个，或者发 `/agent attach N`。",
     approvalInactive: "这个审批请求已经失效了。",
     approvalAnswered: "这个审批已经答复过，或者已经过期了。",

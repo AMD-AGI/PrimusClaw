@@ -276,9 +276,14 @@ test("detach new and attach wait for a running turn", () =>
     const { sid } = await attached(w, script);
     await w.send("long");
     await w.until(() => w.progressTexts().some((t) => t.includes("busy")));
-    for (const text of ["/agent new codex /other", "/agent attach 1", "/agent close"]) {
+    // (another session can be used without stopping this one: it is only left; closing it would end it)
+    for (const [text, refusal] of [
+      ["/agent new codex /other", en.leaveFirst],
+      ["/agent attach 1", en.leaveFirst],
+      ["/agent close", en.stopFirst],
+    ] as const) {
       await w.send(text); // (a turn is running: `say` would wait for it)
-      assert.equal(w.last(), en.stopFirst, text);
+      assert.equal(w.last(), refusal, text);
     }
     assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.sessionId, sid);
     const before = w.server.commands.length;

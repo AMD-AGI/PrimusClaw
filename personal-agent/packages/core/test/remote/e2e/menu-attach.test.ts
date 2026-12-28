@@ -108,7 +108,7 @@ const REFUSED_ATTACH: readonly (readonly [
       return undefined;
     },
     "own",
-    STOP_FIRST,
+    en.leaveFirst,
   ],
   [
     "its machine was disconnected",

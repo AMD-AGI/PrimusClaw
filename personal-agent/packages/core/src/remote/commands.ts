@@ -146,7 +146,7 @@ export class AgentCommands {
       return this.agents(call, remoteAgentText.in("en").newUsage);
     }
     const lang = this.lang(call);
-    if (this.p.state.chats.turns.has(call.chatKey)) return this.say(call, saidIn(lang, "stopFirst"));
+    if (this.p.state.chats.turns.has(call.chatKey)) return this.say(call, saidIn(lang, "leaveFirst"));
     const now = this.p.ctx.clock.epochMs() / 1000;
     const chosen = resolveAgent((await this.p.lists.machines(call.key)).connectors, ref, now, lang);
     if (chosen.kind === "refusal") return this.say(call, chosen.text);
@@ -191,7 +191,7 @@ export class AgentCommands {
   private async attach(call: CommandCall, rest: string): Promise<void> {
     const lang = this.lang(call);
     if (!rest) return this.say(call, saidIn(lang, "attachHow"));
-    if (this.p.state.chats.turns.has(call.chatKey)) return this.say(call, saidIn(lang, "stopFirst"));
+    if (this.p.state.chats.turns.has(call.chatKey)) return this.say(call, saidIn(lang, "leaveFirst"));
     const { connectors } = await this.p.lists.machines(call.key);
     const { sessions } = await this.p.lists.sessions(call.key);
     const listing = this.p.ctx.remoteState.getRemote(call.chatKey)?.listing ?? [];

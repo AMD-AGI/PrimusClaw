@@ -137,7 +137,10 @@ test("no message sent behind a running turn is answered with an offer to /stop, 
     for (const lang of ["en", "zh"] as const) {
       const said = remoteAgentText.in(lang);
       const all = [said.inTerminal, said.notInTerminalYet({ why: "x" }), said.notThrough({ reason: "x" })];
-      all.push(...[1, 2].map((n) => said.queuedBehind({ n })), ...[true, false].map((typed) => said.queueFull({ n: 5, typed })));
+      all.push(
+        ...[1, 2].map((n) => said.queuedBehind({ n })),
+        ...[true, false].map((typed) => said.queueFull({ n: 5, typed })),
+      );
       assert.doesNotMatch(all.join("\n"), /\/stop/, lang);
     }
     for (const cmd of prompts.slice()) await end(w, sid, cmd);

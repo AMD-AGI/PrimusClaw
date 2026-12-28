@@ -67,7 +67,7 @@ export class StartClicks {
       return null;
     };
     const lang = this.c.lang(click);
-    if (this.p.state.chats.turns.has(click.chatKey)) return refused(saidIn(lang, "stopFirst"));
+    if (this.p.state.chats.turns.has(click.chatKey)) return refused(saidIn(lang, "leaveFirst"));
     const named = await this.named(click);
     if (named === null) return null;
     const { connector, agent } = named;
@@ -171,7 +171,7 @@ export class StartClicks {
 
   private async attachOne(click: Click): Promise<void> {
     const lang = this.c.lang(click);
-    if (this.p.state.chats.turns.has(click.chatKey)) return this.c.home(click, saidIn(lang, "stopFirst"));
+    if (this.p.state.chats.turns.has(click.chatKey)) return this.c.home(click, saidIn(lang, "leaveFirst"));
     const wanted = textOf(click.data["session_id"]);
     const session = (await this.p.lists.sessions(click.key)).sessions.find((s) => s.sessionId === wanted);
     if (session === undefined) return this.c.home(click, saidIn(lang, "sessionNotFound"));

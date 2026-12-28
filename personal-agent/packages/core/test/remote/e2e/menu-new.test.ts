@@ -219,7 +219,7 @@ const CANNOT_START: readonly (readonly [string, (w: RemoteWorld, cid: string) =>
     (w) => {
       turnsOf(w).set(AAD, idleTurn());
     },
-    en.stopFirst,
+    en.leaveFirst,
   ],
   [
     "the session limit",
