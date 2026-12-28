@@ -46,7 +46,7 @@ The policy, quota and diagnostics tools use `/v1` routes, which the public Ingre
 
 ## Tools
 
-Read tools carry `readOnlyHint: true`. Tools that remove or replace something carry `destructiveHint: true`. The MCP client asks the user for confirmation; the server does not. Brain holds every write for approval, whatever name the server has in `mcpServers`, and masks environment values in logs, events and approval cards.
+Read tools carry `readOnlyHint: true`. Tools that remove or replace something carry `destructiveHint: true`. The MCP client asks the user for confirmation; the server does not. Brain holds every write for approval, whatever name the server has in `mcpServers`, when the entry's `url` ends in `/sandbox/mcp`, under any ingress prefix. A stdio entry has no `url`: name it `agent-sandbox`, or set `requires_approval` on it, otherwise its writes are not held. Brain masks environment values and Dockerfile text in approval cards, logs and events, and masks the environment values in the logged and evented copies of template and owner-policy answers. The answer returned to the model is not masked.
 
 ### Sandboxes
 

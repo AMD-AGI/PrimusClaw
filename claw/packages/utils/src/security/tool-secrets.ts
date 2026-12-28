@@ -13,13 +13,16 @@ const SECRET_ARGUMENTS: Record<string, "params" | "values"> = {
   addon_update: "values",
 };
 
-/** The Agent Sandbox tools' arguments that hold environment values: a map of them, or a template with them inside. */
-const SANDBOX_SECRET_ARGUMENTS: Record<string, "envVars" | "spec" | "template"> = {
-  sandbox_create: "envVars",
-  template_create: "spec",
-  template_update: "spec",
-  admin_owner_policy_put: "template",
+/** The Agent Sandbox tools' arguments that hold environment values (a map, or a template with them inside) or a Dockerfile. */
+type SandboxSecretField = "envVars" | "spec" | "template" | "dockerfile";
+const SANDBOX_SECRET_ARGUMENTS: Record<string, SandboxSecretField[]> = {
+  sandbox_create: ["envVars"],
+  template_create: ["spec", "dockerfile"],
+  template_update: ["spec"],
+  admin_owner_policy_put: ["template"],
 };
+/** The Agent Sandbox tools whose answers carry template or owner-policy specs, under any server name. */
+const SANDBOX_SPEC_ANSWERS = /^mcp__.+__(template_(?:get|list|create|update)|admin_owner_policy_(?:get|list|put))$/;
 
 const HIDDEN = "<redacted>";
 /** The tools that take a `secret_id`. */
@@ -135,7 +138,7 @@ export function writesMaskedValue(tool: string, input: unknown): boolean {
   }
   const sbName = sandboxToolName(tool);
   if (Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sbName)) {
-    return holdsPlaceholder(input[SANDBOX_SECRET_ARGUMENTS[sbName]!]);
+    return SANDBOX_SECRET_ARGUMENTS[sbName]!.some((field) => holdsPlaceholder(input[field]));
   }
   return false;
 }
@@ -155,6 +158,23 @@ export function restoreArgumentNames(
   return { secret_id: id, ...rest, ...(otherId === undefined ? {} : { [original.id === undefined ? "other_id" : "id"]: otherId }) };
 }
 
+/** A sandbox argument that holds secrets, with its values hidden. */
+function maskSandboxField(field: SandboxSecretField, value: unknown): unknown {
+  if (field === "envVars") return maskParams(undefined, value);
+  if (field === "dockerfile" || !isObject(value)) return HIDDEN;
+  return maskTemplate(value);
+}
+
+/**
+ * The copy of a tool's answer that may be logged or shown as an event: an Agent Sandbox answer that carries template or
+ * owner-policy specs has their environment values hidden. The answer returned to the model is not changed.
+ */
+export function maskToolResult(tool: string, text: string): string {
+  if (!SANDBOX_SPEC_ANSWERS.test(tool)) return text;
+  const json = parsedJson(text);
+  return json === undefined ? text : JSON.stringify(maskTemplate(json));
+}
+
 /**
  * The copy of a tool call's input that may be shown: any other tool's input is returned as it is. Idempotent.
  *
@@ -164,15 +184,15 @@ export function restoreArgumentNames(
  */
 export function maskToolInput(tool: string, input: unknown): unknown {
   const sbName = sandboxToolName(tool);
-  const sbField = Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sbName) ? SANDBOX_SECRET_ARGUMENTS[sbName] : undefined;
-  if (sbField) {
+  if (Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sbName)) {
     if (input === null || input === undefined) return input;
     if (!isObject(input)) return HIDDEN;
     const out: Record<string, unknown> = { ...input };
-    if (out[sbField] !== undefined && out[sbField] !== null && out[sbField] !== "") {
-      const value = out[sbField];
-      delete out[sbField];
-      out[sbField] = sbField === "envVars" ? maskParams(undefined, value) : isObject(value) ? maskTemplate(value) : HIDDEN;
+    for (const field of SANDBOX_SECRET_ARGUMENTS[sbName]!) {
+      const value = out[field];
+      if (value === undefined || value === null || value === "") continue;
+      delete out[field];
+      out[field] = maskSandboxField(field, value);
     }
     return out;
   }

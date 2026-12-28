@@ -4,7 +4,7 @@
 /** A secret's values and an addon's Helm values are not in an approval's words or in an event a client reads. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { maskToolInput, writesMaskedValue } from "@claw/utils";
+import { maskToolInput, maskToolResult, writesMaskedValue } from "@claw/utils";
 import { redactPublicJson } from "../src/events/redaction.js";
 import { approvalAction, approvalTarget } from "../src/notifications/approval-target.js";
 
@@ -190,4 +190,31 @@ test("template fields are read without regard to case, as the Workload Manager r
   assert.deepEqual(maskToolInput(name, masked), masked, "idempotent");
   assert.equal(writesMaskedValue(name, masked), true, name);
   assert.ok(JSON.stringify(spec).includes(FAKE), "the call's own input is not changed");
+});
+
+test("a Dockerfile is hidden in every copy and cannot be written back as a placeholder", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  const input = { name: "t", dockerfile: `FROM img\nENV TOKEN=${FAKE}`, spec: { template: { fromImage: "img" } } };
+  const masked = maskToolInput(name, input) as Record<string, unknown>;
+  assert.equal(masked.dockerfile, "<redacted>");
+  assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+  assert.ok(!JSON.stringify(redactPublicJson({ tool: name, input })).includes(FAKE));
+  assert.equal(writesMaskedValue(name, masked), true, name);
+  assert.equal(writesMaskedValue(name, input), false, name);
+  assert.deepEqual(maskToolInput(name, masked), masked, "idempotent");
+});
+
+test("a template or owner policy answer is shown without its environment values, other answers are not changed", () => {
+  const spec = { template: { fromImage: "img", steps: [{ type: "env", args: [`TOKEN=${FAKE}`] }] }, environment: [{ name: "DB_URL", value: FAKE }] };
+  const answer = JSON.stringify({ namespace: "ns", name: "t", spec });
+  const maskedSpec = (maskToolInput("mcp__agent-sandbox__template_create", { spec }) as { spec: unknown }).spec;
+  for (const tool of ["mcp__agent-sandbox__template_get", "mcp__box__template_list", "mcp__agent-sandbox__admin_owner_policy_get"]) {
+    const shown = maskToolResult(tool, answer);
+    assert.ok(!shown.includes(FAKE), shown);
+    assert.deepEqual(JSON.parse(shown), { namespace: "ns", name: "t", spec: maskedSpec }, tool);
+    assert.equal(maskToolResult(tool, shown), shown, "idempotent");
+  }
+  assert.equal(maskToolResult("mcp__agent-sandbox__sandbox_list", answer), answer);
+  assert.equal(maskToolResult("mcp__agent-sandbox__template_get", "plain error text"), "plain error text");
+  assert.ok(answer.includes(FAKE), "the answer itself is not changed");
 });
