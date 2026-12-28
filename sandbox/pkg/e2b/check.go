@@ -616,6 +616,8 @@ type resolvedTemplate struct {
 	HostPaths bool
 	// EgressControl marks a user template that sets egressControl.
 	EgressControl bool
+	// Missing is what a user template lacks for every create, see grant.UserTemplate.
+	Missing string
 	// MountPaths are the paths a user template mounts into the sandbox.
 	MountPaths []string
 	// Overrides is what a create may replace; nil allows nothing.

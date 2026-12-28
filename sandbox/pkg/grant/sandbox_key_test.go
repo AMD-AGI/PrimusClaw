@@ -191,6 +191,48 @@ func TestSandboxKeyIssueNeedsItsEgressPolicyStored(t *testing.T) {
 	}
 }
 
+// TestSandboxKeyIssueNeedsItsTemplatesStored checks that a key with templates is issued only when its record stores
+// them: where the API server drops the field, as it does with a CRD that lacks it, no key is returned and no record is
+// left. A key without templates is issued there.
+func TestSandboxKeyIssueNeedsItsTemplatesStored(t *testing.T) {
+	dropped := false
+	svc := keyService(t, interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if g, ok := obj.(*runtimev1alpha1.SandboxGrant); ok && dropped && g.Spec.SandboxKey != nil {
+				g.Spec.SandboxKey.Templates = nil
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+	ctx := context.Background()
+	issue := func(templates ...string) (SandboxKeyView, string, error) {
+		return svc.IssueSandboxKey(ctx, SandboxKeyRequest{
+			Token: identity.Token{Subject: "u-123", Username: "alice"}, ParentKey: "ak-test", Workspace: "lab", Templates: templates,
+		})
+	}
+	view, key, err := issue("tpl-a", "tpl-b")
+	if err != nil || key == "" || strings.Join(view.Templates, ",") != "tpl-a,tpl-b" {
+		t.Fatalf("issue = %+v, %v, want a key with two templates", view, err)
+	}
+
+	dropped = true
+	_, key, err = issue("tpl-a")
+	var op, cause *OpError
+	if key != "" || !errors.As(err, &op) || op.Status != http.StatusInternalServerError || op.Reason != "grant_status_failed" {
+		t.Fatalf("issue without the field stored = key %t, %v, want no key and 500 grant_status_failed", key != "", err)
+	}
+	if !errors.As(errors.Unwrap(op), &cause) || cause.Reason != "templates_not_stored" ||
+		!strings.Contains(cause.Detail, "spec.sandboxKey.templates") || !strings.Contains(cause.Detail, "CRD") {
+		t.Fatalf("cause = %v, want templates_not_stored naming the field and the CRD", errors.Unwrap(op))
+	}
+	if listed, err := svc.ListSandboxKeys(ctx, "u-123"); err != nil || len(listed) != 1 {
+		t.Fatalf("%d keys after the refused issue (%v), want 1", len(listed), err)
+	}
+	if _, key, err := issue(); err != nil || key == "" {
+		t.Fatalf("issue without templates: %v", err)
+	}
+}
+
 // TestBeginSandboxChargesAgainAfterAccountRecheck checks the charge of a
 // sandbox whose account passed its quota while the sandbox was charged: it is
 // made again once the account has room, is refused without a further attempt
