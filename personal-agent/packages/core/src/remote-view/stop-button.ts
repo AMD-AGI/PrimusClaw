@@ -4,7 +4,7 @@
 /**
  * The Stop of the session a chat is attached to, on its row in the agents card and the sessions card. `/stop` stops the assistant
  * and never the session, and a direct chat has no status card: there this button is the way to interrupt what was sent from the chat.
- * A terminal's row has it only while something sent from the chat is open there (`ChatState.runsOnlyItsOwn`).
+ * A terminal's row has it only while something sent from the chat is open there (`ChatState.stopReaches`).
  */
 import type { Lang } from "../locales/lang.js";
 import { remoteText } from "../locales/remote.js";

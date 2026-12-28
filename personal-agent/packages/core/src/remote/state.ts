@@ -72,8 +72,21 @@ export class ChatState {
    * and its connector interrupts no such turn for a chat: it answers a `cancel` with an end that names no message.
    */
   runsOnlyItsOwn(chatKey: string, state: RemoteState): boolean {
-    const ours = state.turnOpen || this.chats.turns.has(chatKey) || this.chats.promptsOpen(state.sessionId);
-    return !ours && this.typesIntoTerminal(chatKey, state);
+    return !this.sentOpen(chatKey, state) && this.typesIntoTerminal(chatKey, state);
+  }
+
+  /**
+   * Whether a Stop would reach what runs in the session, as far as is known: something sent from here is open in it, or it is no
+   * terminal's (one that could not be read back after a restart, `knownWatch`, may be).
+   */
+  stopReaches(chatKey: string, state: RemoteState): boolean {
+    if (this.sentOpen(chatKey, state)) return true;
+    return this.chats.knowsWatch(chatKey, state.sessionId ?? "") && !this.typesIntoTerminal(chatKey, state);
+  }
+
+  /** Something sent from this chat is not over in the session. */
+  private sentOpen(chatKey: string, state: RemoteState): boolean {
+    return state.turnOpen || this.chats.turns.has(chatKey) || this.chats.promptsOpen(state.sessionId);
   }
 
   /**

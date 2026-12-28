@@ -177,7 +177,11 @@ export const FLAGS: Readonly<Record<string, boolean>> = { default: false, plan: 
 
 /** The worker's insides a test reaches into, as the Python tests reach into `w.agent._remote`. */
 export interface Insides {
-  readonly chats: { readonly agentTakeover: Map<string, boolean> };
+  readonly chats: {
+    readonly agentTakeover: Map<string, boolean>;
+    readonly readOnlyKnown: Map<string, string>;
+    readonly terminalInput: Map<string, string>;
+  };
   readonly state: { phase(chatKey: string): string };
   readonly board: {
     statusOf(chatKey: string, state: unknown, phase: string): { readonly message: OutMessage };

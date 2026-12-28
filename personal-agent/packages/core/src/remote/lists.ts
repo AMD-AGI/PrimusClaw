@@ -116,8 +116,9 @@ export class Lists {
   }
 
   /** What the row of the chat's own session offers to stop (null: nothing a press here could stop). */
-  private stoppable(chatKey: string, state: RemoteState | null): StoppableSession | null {
-    if (state === null || this.state.watches(chatKey, state) || this.state.runsOnlyItsOwn(chatKey, state)) return null;
+  private async stoppable(chatKey: string, key: string, state: RemoteState | null): Promise<StoppableSession | null> {
+    if (state === null || (await this.state.knownWatch(chatKey, key, state))) return null;
+    if (!this.state.stopReaches(chatKey, state)) return null;
     return { terminal: this.state.typesIntoTerminal(chatKey, state) };
   }
 
@@ -147,7 +148,7 @@ export class Lists {
       connectors,
       sessions,
       attached: state?.sessionId ?? null,
-      stop: this.stoppable(chatKey, state),
+      stop: await this.stoppable(chatKey, key, state),
       now: this.now(),
       lang,
       lead,

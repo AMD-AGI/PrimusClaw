@@ -21,6 +21,7 @@ import {
   buttonsIn,
   dataOf,
   edits,
+  insides,
   press,
   shown,
   tap,
@@ -173,6 +174,8 @@ test("the row of a session that is only watched has no Stop: the terminal runs i
   }));
 
 const STOP_TERMINAL = remoteText.in("zh").stopTerminal;
+const attachedId = (w: RemoteWorld): string => w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
+
 /** The list as it is now, while a turn runs (the chat does not go quiet), and whether the attached session's row offers Stop. */
 async function listNow(w: RemoteWorld): Promise<{ card: Json; stop: boolean }> {
   await w.send("/agents");
@@ -210,6 +213,24 @@ test("a turn started at the terminal has no Stop in the list, and a press on an 
       said.includes("终端里正在跑的任务是在那边发起的，没有打断。要停它，请在终端里按 Esc。"),
       said.join(" | "),
     );
+  }, DIRECT));
+
+test("after a worker restart a terminal's row has no Stop either, whether or not Claw can say that it is a terminal", () =>
+  remoteWorld(async (w) => {
+    await attachedToTerminal(w);
+    // (as after a restart: what a session is, is kept in memory)
+    const forget = (): void => {
+      const { chats } = insides(w);
+      chats.readOnlyKnown.clear();
+      chats.terminalInput.clear();
+    };
+    forget();
+    w.server.failOn("GET", "/events", 500);
+    assert.equal((await listNow(w)).stop, false, "it cannot be read");
+    w.server.fail.clear();
+    forget();
+    assert.equal((await listNow(w)).stop, false, "read back");
+    assert.equal(insides(w).chats.terminalInput.get(AAD), attachedId(w));
   }, DIRECT));
 
 test("only the chat whose session card is its window is windowed", () =>
