@@ -9,6 +9,8 @@ import { sanitizeSessionEvent } from "../events/store.js";
 import { authErrorPayload, getUser } from "../auth/middleware.js";
 import { getAuthMethod } from "../auth/request-credential.js";
 import { canWriteSessionAsOperator, isAdmin, type UserInfo } from "../auth/models.js";
+import { applyReadOnlyTurn } from "../auth/read-only-credential.js";
+import { READ_ONLY_SERVICE_KEY, readOnlyServiceOf, readOnlySessionConfig } from "../auth/read-only-service.js";
 import { resolveUserLlmKey } from "../llm/key-source.js";
 import { getViewablePlugin, pluginLaunchable, resolveTaskPlugin } from "../marketplace/plugins.js";
 import {
@@ -19,12 +21,14 @@ import { applySessionGateTransition, openChatRun } from "../tasks/chat-run.js";
 import { createA2aV2, type A2aV2, type ContextEntry, type OpenRunInput } from "./a2a-v2.js";
 import { resultMessageState } from "./a2a-task-view.js";
 import { a2aContextTasksEnabled, identityCallerMayUseA2a } from "./a2a-flags.js";
+import { readOnlyA2aRefusal } from "./a2a-read-only.js";
 import { applyTaskStatusTransition } from "../tasks/db.js";
 import { toolsAllowlistProblem } from "../tasks/dags/admission.js";
 import { gpuNodesFromSpec, topologyErrors } from "../tasks/run-spec.js";
 import type { EnvironmentTopology } from "@claw/protocol";
 import { CLAW_AGENT_GUIDELINE_ENABLED, CLAW_SKILL_AUTO_EVOLUTION_ENABLED } from "../config.js";
 import { withAgentGuideline } from "../sessions/agent-guideline.js";
+import { vetRequestMcpServers } from "../sessions/request-mcp-servers.js";
 import type { PoolClient } from "pg";
 import { ErrorCode, NatsError } from "nats";
 import pino from "pino";
@@ -390,6 +394,10 @@ interface A2ARunSpec {
   teamRole?: string;
   /** The tools the run may use (`tools_allowlist`, enforced by Brain); absent is no restriction. */
   toolsAllowlist?: string[];
+  /** The read-only service that sends the message: its run has no sandbox, and its context is one it created. */
+  readOnlyService?: string;
+  /** The MCP servers of the message, taken from a read-only service only. */
+  mcpServers?: Record<string, Record<string, unknown>>;
 }
 
 /** Why a peer's request is refused as invalid params, before anything is opened. */
@@ -452,6 +460,13 @@ async function resolveA2ARunSpec(
 
   const hooksProblem = pluginHooksProblem(pluginTools, tools);
   if (hooksProblem) return { invalidParams: hooksProblem };
+
+  const readOnlyService = readOnlyServiceOf(auth);
+  if (readOnlyService !== null) {
+    const vetted = await vetRequestMcpServers(metadata?.mcp_servers);
+    if (!vetted.ok) return { invalidParams: `metadata.${vetted.error}` };
+    return { spec: { messageId, toolsAllowlist: tools, readOnlyService, mcpServers: vetted.servers } };
+  }
 
   // Resolution order, as in routes/sessions.ts: metadata > plugin > default.
   const defaultResourceRow = await MarketplaceDb.resourceFirstByType("default");
@@ -764,23 +779,27 @@ async function resolveContextTarget(
     [JSON.stringify(["a2a-context", callerId, contextId])],
   );
   const found = await q.query(
-    `SELECT session_id, user_id, ${TOUCHED_TARGET_COLUMNS.join(", ")}
+    `SELECT session_id, user_id, config->>$3 AS read_only_service, ${TOUCHED_TARGET_COLUMNS.join(", ")}
        FROM claw_sessions
       WHERE a2a_caller_id = $1 AND context_id = $2 AND deleted_at IS NULL
       ORDER BY created_at DESC LIMIT 1
       FOR UPDATE`,
-    [callerId, contextId],
+    [callerId, contextId, READ_ONLY_SERVICE_KEY],
   );
   const row = found.rows?.[0] as Record<string, unknown> | undefined;
   if (!row) {
     const sessionId = `a2a-${randomUUID()}`;
     await q.query(
       `INSERT INTO claw_sessions
-         (session_id, name, user_id, mode, agent_status, context_id, a2a_caller_id, agent_gate_message_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [sessionId, text.slice(0, 80), auth.userId, "claw", "pending", contextId, callerId, message.messageId],
+         (session_id, name, user_id, mode, agent_status, context_id, a2a_caller_id, agent_gate_message_id, config)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [sessionId, text.slice(0, 80), auth.userId, "claw", "pending", contextId, callerId, message.messageId,
+        JSON.stringify(spec.readOnlyService ? readOnlySessionConfig(spec.readOnlyService) : {})],
     );
     return { target: { taskId: sessionId, contextId, created: true }, tools: asked };
+  }
+  if (spec.readOnlyService && row.read_only_service !== spec.readOnlyService) {
+    return { refused: "message.contextId names a context that this read-only service did not create" };
   }
   const sessionId = String(row.session_id);
   // A resend of a message this context already ran is that run, whether or not
@@ -1109,12 +1128,14 @@ async function publishA2AExecuteTask(
   }
   if (spec.topology) payload.topology = spec.topology;
   if (spec.toolsAllowlist) payload.tools_allowlist = spec.toolsAllowlist;
+  if (spec.mcpServers) payload.mcp_servers = spec.mcpServers;
   // Brain ensureHands requires `sandbox_image` to create a K8s workload, and
   // reads `request.resources` (top-level) for the workload spec.
   if (spec.sandboxImage) {
     payload.sandbox_image = spec.sandboxImage;
     if (spec.resources) payload.resources = spec.resources;
   }
+  applyReadOnlyTurn(payload);
   if (CLAW_AGENT_GUIDELINE_ENABLED) withAgentGuideline(payload);
   await js.publish("tasks.execute", sc.encode(JSON.stringify(payload)));
 }
@@ -1963,6 +1984,16 @@ async function dispatch(
   if (contextTasks && identityCallerRefused(req)) {
     reply.status(403);
     return makeJsonRpcError(id, JSON_RPC_INVALID_REQUEST, "this credential may not use the A2A interface");
+  }
+
+  const readOnlyService = readOnlyServiceOf(user);
+  const refusal = readOnlyService === null ? null : await readOnlyA2aRefusal(readOnlyService, user, method, p, callerId);
+  if (refusal) {
+    logger.warn({ method, clientId: readOnlyService?.slice(0, 128), reason: refusal.reason }, "a2a.read_only_service.refused");
+    if (refusal.forbidden) reply.status(403);
+    return makeJsonRpcError(id, refusal.forbidden ? JSON_RPC_INVALID_REQUEST : JSON_RPC_INVALID_PARAMS, refusal.message, [
+      makeA2AErrorDetail(refusal.reason),
+    ]);
   }
 
   if (pluginId !== undefined

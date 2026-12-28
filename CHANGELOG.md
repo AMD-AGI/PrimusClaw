@@ -138,7 +138,8 @@ release version, and its `appVersion` stays `latest`.
   identity token runs on a read-only token in place of the person's key. The API exchanges the service's token for one for SaFE's
   audience with the scopes `safe.read` and `safe.llm`; the turn's model calls and MCP servers authenticate with it, and it has no
   sandbox and no platform defaults. Such a service creates sessions, sends turns to those it created and reads; every other route is
-  closed to it. Its turns use only the MCP servers in `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` (default none). It works with either `CLAW_AUTH_PROVIDER`. The rules and what the provider has to grant are in
+  closed to it. A service that is also in `CLAW_A2A_IDENTITY_CLIENT_IDS` starts such turns over A2A too, in the contexts it created (see
+  [a2a.md](claw/docs/a2a.md)). Its turns use only the MCP servers in `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` (default none). It works with either `CLAW_AUTH_PROVIDER`. The rules and what the provider has to grant are in
   [identity-client.md](claw/docs/identity-client.md).
 - Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
   as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as

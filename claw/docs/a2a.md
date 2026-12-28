@@ -132,6 +132,34 @@ clients named in `CLAW_A2A_IDENTITY_CLIENT_IDS` (comma separated) may use A2A,
 and an empty list refuses them all with 403. API keys, cookies and the other
 credentials are not asked.
 
+### A service whose tasks only read
+
+A service in `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS` (see "A service whose
+turns only read" in [identity-client.md](identity-client.md)) uses A2A when it is
+in `CLAW_A2A_IDENTITY_CLIENT_IDS` too and the switch is on. Its tasks run on the
+read-only token, with the limits of its session turns: no sandbox and no platform
+defaults, memory or skills.
+
+- **Methods.** `SendMessage`, `SendStreamingMessage`, `GetTask`, `ListTasks`,
+  `SubscribeToTask` and `CancelTask` on `POST /a2a`. Push notifications, the
+  answer to a task (`message.taskId`), plugin agents and `/invoke` are a 403.
+- **Metadata.** `tools_allowlist` and `mcp_servers` only, by the rules of a message
+  to one of its sessions: each tool is one of the message's own servers, and each
+  server takes `type`, `url` and `token`, has a `url` in
+  `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` and the `token` `<SAFE_API_KEY>`. Any
+  other field is refused as invalid params. `mcp_servers` is read from such a
+  service only.
+- **Contexts.** It continues and cancels the contexts it created. It reads the other
+  tasks of the person it acts for.
+- **Errors.** `error.data[0].reason` is the code that the session routes answer
+  with, such as `read_only_tools_required` or `read_only_credential_required`.
+
+```json
+{"message": {"...": "..."}, "metadata": {
+  "tools_allowlist": ["mcp__safe__*"],
+  "mcp_servers": {"safe": {"type": "http", "url": "https://safe.example/mcp", "token": "<SAFE_API_KEY>"}}}}
+```
+
 ## Push notifications
 
 With `CLAW_A2A_PUSH_ENABLED=true` a client registers a webhook for a task

@@ -4,10 +4,12 @@
 /**
  * What a service in `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS` may ask of this API while it acts for a person.
  *
- * It creates a session, sends turns to the sessions it created, stops them and reads. Every other route is closed to it, so that no
+ * It creates a session, sends turns to the sessions it created, stops them and reads. A service that is also in
+ * `CLAW_A2A_IDENTITY_CLIENT_IDS` may do the same over A2A (routes/a2a-read-only.ts). Every other route is closed to it, so that no
  * other way of starting work runs on its token, falls back to a key the person has stored, or gives an approval as the person.
  */
 import { db } from "../infra/db.js";
+import { a2aContextTasksEnabled, identityCallerMayUseA2a } from "../routes/a2a-flags.js";
 import { identityTokenSettings, parseClientIds } from "./identity-token.js";
 import type { UserInfo } from "./models.js";
 
@@ -22,6 +24,7 @@ const SERVER_TYPES: ReadonlySet<unknown> = new Set(["http", "sse", undefined]);
 const TURN_TOKEN = "<SAFE_API_KEY>";
 const READS = /^\/v1\/(sessions|chat\/sessions|runs)(\/|$)/;
 const MESSAGES = /^\/v1\/sessions\/([^/]+)\/messages\/?$/;
+const A2A = /^\/a2a\/?$/;
 
 export interface ReadOnlyRefusal { status: number; error: string; message: string }
 
@@ -59,7 +62,7 @@ function unknownField(body: Record<string, unknown>, known: ReadonlySet<string>)
  * Every tool of the turn has to be one of the MCP servers the request itself carries, and every server is called with the turn's
  * read-only token: a credential in the request would let the model do what the token does not.
  */
-function toolsProblem(body: Record<string, unknown>): ReadOnlyRefusal | null {
+export function readOnlyToolsProblem(body: Record<string, unknown>): ReadOnlyRefusal | null {
   const specs = body.mcp_servers && typeof body.mcp_servers === "object" ? body.mcp_servers as Record<string, Record<string, unknown> | null> : {};
   const servers = Object.keys(specs);
   const other = servers.find((name) => specs[name]?.token !== TURN_TOKEN || !SERVER_TYPES.has(specs[name]?.type) || Object.keys(specs[name] ?? {}).some((k) => !SERVER_FIELDS.has(k)));
@@ -87,6 +90,8 @@ export async function readOnlyServiceRefusal(
   if ((method === "GET" || method === "HEAD") && READS.test(pathname)) return null;
   const fields = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
   if (method === "POST" && /^\/v1\/sessions\/?$/.test(pathname)) return unknownField(fields, CREATE_FIELDS);
+  // The methods of A2A and what they carry are judged where they are dispatched.
+  if (method === "POST" && A2A.test(pathname) && a2aContextTasksEnabled() && identityCallerMayUseA2a("identity_token", service)) return null;
   const session = method === "POST" ? MESSAGES.exec(pathname)?.[1] : undefined;
   if (session === undefined) return refuse(403, "read_only_service", "this route is not available to a read-only service");
 
@@ -94,5 +99,5 @@ export async function readOnlyServiceRefusal(
   const type = String(fields.messageType || fields.message_type || "text").toLowerCase();
   if (type === "interrupt") return null;
   if (type !== "text") return refuse(403, "read_only_service", `a message of type ${type} is not available to a read-only service`);
-  return unknownField(fields, MESSAGE_FIELDS) ?? toolsProblem(fields);
+  return unknownField(fields, MESSAGE_FIELDS) ?? readOnlyToolsProblem(fields);
 }

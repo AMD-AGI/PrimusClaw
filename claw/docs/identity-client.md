@@ -253,7 +253,8 @@ exchanges the service's delegated token for one for SaFE's audience (`CLAW_IDENT
 
 - **What the service can do.** Create a session (`POST /v1/sessions` with `name`, `system_prompt`, `model`, `effort`), send a turn to a
   session it created or interrupt it (`POST /v1/sessions/{id}/messages`), and read (`GET` below `/v1/sessions`, `/v1/chat/sessions`
-  and `/v1/runs`). Every other route is a 403 `read_only_service`, the answer to an approval included, and another session is a 403
+  and `/v1/runs`). A service that is also in `CLAW_A2A_IDENTITY_CLIENT_IDS` may do the same over `POST /a2a`: see "A service whose tasks
+  only read" in [a2a.md](a2a.md). Every other route is a 403 `read_only_service`, the answer to an approval included, and another session is a 403
   `read_only_session_required`. A message takes `content`, `mcp_servers` and `tools_allowlist`, and any other field is a 400. A session
   that is running a turn answers 409 `session_running`, and a turn that would wait for a free slot 429 `runs_soft_limit`: nothing is
   queued.
