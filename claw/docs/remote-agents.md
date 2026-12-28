@@ -93,8 +93,13 @@ that command finished), is streamed as any turn's updates are, and from connecto
 that names no prompt: `cmd_seq` and `cmd_id` `null`, `agent_initiated: true`, and `ended_by` (`result`: the usage the
 agent reports at the end of its model turn; `quiet`; `prompt`: a prompt started; `adapter_exited`). A `cancel` stops such
 a turn and posts its usual end naming no prompt instead; a prompt that starts while a permission request of that turn
-waits takes the turn over and no end of it is posted. Claw ends no prompt with it; for a seat's task it says that
-turn's answer once as a late word of the task whose turn ended before it. An older connector never ends such a turn:
+waits takes the turn over and no end of it is posted. In a conversation the connector types into its terminal the turn is
+read from the transcript: it opens with Claude Code's notification that background work is over, and ends with the end the
+transcript records (`result`, `stopReason: "cancelled"` when it was stopped there) or, when a failed turn left none, with
+the terminal idle (`quiet`). Only work started in the turn of a message sent from here counts: a turn that answers what the
+person at the terminal started has no end, as their own turns have none, and a message taken into such a turn has its one
+end (`whole_reply`). A `cancel` presses no key for such a turn there, and its end still comes. Claw ends no prompt with
+it; for a seat's task it says that turn's answer once as a late word of the task whose turn ended before it. An older connector never ends such a turn:
 Claw reads a session as working for at most five minutes after its last event (35 while a tool call of that turn is
 still running: started, and no update of it says `completed` or `failed`) when every prompt it sent there has a
 `turn_end` (or a refusal) naming its `cmd_seq`. The match is by number, not by order: Claw records a prompt when it

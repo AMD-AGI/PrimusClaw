@@ -748,11 +748,11 @@ describe("which user turns of a terminal's transcript are a person's prompt (wha
     assert.deepEqual(shown(user("/compact")), ["/compact"], "a slash command as typed, from a Claude Code that does not say where it came from");
   });
 
-  test("a background task's notification is nothing (the turn Claude Code takes on its own)", () => {
+  test("a background task's notification is nothing to show: it only tells the session of the turn Claude Code takes on its own", () => {
     const notification = { promptId: "44444444-4444-4444-8444-444444444444", origin: { kind: "task-notification", producer: "session-task", runId: "0abc-def" },
       promptSource: "system", turnOrigin: "task_notification", queueSkipAttachments: true, permissionMode: "bypassPermissions" };
-    assert.deepEqual(shown(user(NOTIFICATION, notification)), []);
-    assert.deepEqual(shown(user(NOTIFICATION, { origin: { kind: "task-notification" } })), [], "by origin alone");
+    assert.deepEqual(shown(user(NOTIFICATION, notification)), ["task_notified"], "never sent on (terminal-own-turn.test.ts)");
+    assert.deepEqual(shown(user(NOTIFICATION, { origin: { kind: "task-notification" } })), ["task_notified"], "by origin alone");
     assert.deepEqual(shown(user(NOTIFICATION, { promptSource: "system" })), [], "by promptSource alone");
     assert.deepEqual(shown(user(NOTIFICATION)), [], "an entry that says nothing: by how it begins");
     assert.deepEqual(shown(user(`\n${NOTIFICATION}`)), [], "(leading blank lines included)");

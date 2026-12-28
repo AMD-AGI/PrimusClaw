@@ -3,6 +3,7 @@
 
 // A chat attached to a conversation open in a terminal, for the tests of what the person reads there. The connector is the test's:
 // each prompt is only recorded, and the test sends the events the real one sends, when it wants.
+import type { Recorded } from "../../../../../test-support/surface.js";
 import assert from "node:assert/strict";
 
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
@@ -104,4 +105,25 @@ export async function attachedToTerminal(w: RemoteWorld): Promise<At> {
   await connect(w);
   await w.idle();
   return atOf(w, script);
+}
+
+export const wordsOf = (r: Recorded): string => {
+  if (!("message" in r)) return "";
+  const { body } = r.message;
+  return body.type === "text" ? body.text : body.type === "rich" ? body.markdown : "";
+};
+
+/** What the chat shows now, top to bottom, from the operation `from` on: edits in place, deleted messages gone, cards left out. */
+export function shown(w: RemoteWorld, from = 0): string[] {
+  const chat: { id: string; text: string }[] = [];
+  for (const r of w.surface.outbox.slice(from)) {
+    if (r.op === "delete") {
+      const at = chat.findIndex((m) => m.id === r.id);
+      if (at >= 0) chat.splice(at, 1);
+    } else if (r.op === "update") {
+      const kept = chat.find((m) => m.id === r.id);
+      if (kept) kept.text = wordsOf(r);
+    } else if (wordsOf(r)) chat.push({ id: "id" in r ? r.id : "", text: wordsOf(r) });
+  }
+  return chat.map((m) => m.text);
 }

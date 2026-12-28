@@ -15,6 +15,20 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.16.7
+
+A patch release over [0.16.6](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.6). It reads the end of a turn that an agent takes by itself in a terminal. No plugin port (core's `src/plugins/`) changed and the store is unchanged.
+
+**Connector:** the late answer is told with connector 0.3.22; upgrade the personal agent first. An older connector works as before.
+**Claw:** nothing newer is needed.
+
+**Incompatible:** none.
+
+### Fixed
+
+- In a chat attached to a session in a terminal, the end of a turn that the agent takes by itself, when work in the background is
+  over, is no longer taken for the end of a message sent meanwhile: what that turn said comes first, then the reply to the message.
+
 ## 0.16.6
 
 A patch release over [0.16.5](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.5). It corrects the chat with an attached agent session: card buttons, message receipts, the small progress text, the session lists and `/stop`. No plugin port (core's `src/plugins/`) changed and the store is unchanged.

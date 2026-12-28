@@ -237,6 +237,8 @@ const BYPASS_HINT = ` (Claude Code offers it to root only with IS_SANDBOX set, a
 
 const MAX_TOOL_OUTPUT_BYTES = 8 * 1024;
 const MAX_QUEUED_PROMPTS = 5;
+/** How many of the background tasks a terminal's messages started are kept for a restart: the newest. */
+const OWN_TASKS_KEPT = 100;
 /** How long after the Esc that stopped a message's turn the box is watched for Claude Code to put the message back. */
 const OWN_TAKE_BACK_MS = 3_000;
 /** How long a prompt waits for an entry the agent is still writing to the transcript to be complete: 8 × 250 ms. */
@@ -274,7 +276,10 @@ export class Session {
    * the agent has taken a turn, and again when it is discarded.
    */
   private ownWriter: string | null = null;
-  /** The background tasks the agent started (their ids), so that only their notifications count as its own. */
+  /**
+   * The background tasks the agent started (their ids), so that only their notifications count as its own. Of a conversation typed into
+   * its terminal: those started in the turns of what was sent from here ({@link noteTask}).
+   */
   private ownTasks = new Set<string>();
   /**
    * Another process was seen holding the conversation open while this connector's own agent was running a turn on
@@ -290,8 +295,10 @@ export class Session {
    * usage the agent reports at the end of every model turn (a `usage_update` with its cost), else once it has been quiet for
    * `agentTurnQuietMs` (`agentTurnToolQuietMs` while a tool call of it runs; never while a permission request waits), and when a prompt
    * starts or the agent exits. Without it Claw reads the session as working for good, and the seat's queue never goes on.
+   * In a conversation typed into its terminal it is read from the transcript instead ({@link noteTask}): it opens with the notification
+   * and ends as a typed message's turn does, by the end the transcript records or an idle terminal (`idleSince`).
    */
-  private agentTurn: { timer: NodeJS.Timeout | undefined; tools: Set<string> } | null = null;
+  private agentTurn: { timer: NodeJS.Timeout | undefined; tools: Set<string>; idleSince: number | null } | null = null;
   /**
    * The connector is going away (stopped, or restarted by its supervisor) and will come back. What this process cannot
    * finish is left recorded for the next run instead of being ended here: the running turn (no `turn_end`), its waiting
@@ -532,6 +539,7 @@ export class Session {
         if (pane.ok && !this.closed) this.terminal = new TerminalInput(pane.pane, tmuxRunner(this.agent.attach?.tmux ?? "tmux", pane.pane.socket), this.env.timing.terminalShowMs);
         else if (!pane.ok) this.audit("terminal_input_lost", { why: pane.why.slice(0, 300) });
       }).finally(() => { this.terminalRestoring = null; });
+      for (const id of this.env.store.get(this.id)?.own_tasks ?? []) this.ownTasks.add(id);
     }
     this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
     this.tail.fromEnd();
@@ -570,6 +578,10 @@ export class Session {
 
   private emitTranscript(u: TranscriptUpdate, replay: boolean): void {
     const open = replay ? [] : this.terminalTurns.filter((t) => !t.end);
+    if (u.type === "task_started" || u.type === "task_notified") {
+      if (!replay) this.noteTask(u, open.some((t) => t.seen));
+      return;
+    }
     if (u.type === "turn_done" || u.type === "turn_interrupted") {
       const how = u.type === "turn_done" ? "end_turn" : "cancelled";
       // (every message that turn took in ends with it; one still in Claude Code's queue does not)
@@ -578,6 +590,7 @@ export class Session {
         // (the turn of a prompt kept in mind ended before the echo wait did: if that prompt is taken as the message's, so is this end)
         else if (t.candidate) t.candidateEnd = how;
       }
+      this.endAgentTurn("result", { stopReason: how });
       return;
     }
     // What Claude Code did with a message submitted while a turn ran: queued it (taken: the echo), took it into that turn (its start
@@ -608,6 +621,8 @@ export class Session {
       return;
     }
     const prompted = u.type === "user_message_chunk" ? String((u.update.content as { text?: unknown } | undefined)?.text ?? "") : null;
+    // (a prompt starts a turn: one Claude Code took by itself that is still open failed, which leaves no end in the transcript)
+    if (prompted !== null) this.endAgentTurn("prompt", { stopReason: "end_turn" });
     // (a prompt of the person's with no message of the phone's to be taken for: out of the queue, or typed at a prompt with nothing queued)
     if (prompted !== null && !open.length && !this.personsFirst(prompted, undefined) && isPersonPrompt({}, prompted)) this.personWaiting = [];
     if (prompted !== null && open.length) {
@@ -672,6 +687,8 @@ export class Session {
    * gets the reply (`folded`).
    */
   private takeInQueued(t: TerminalTurn, absorbed: boolean): void {
+    // (into a turn Claude Code took by itself: its end is this message's now, said once and with all that turn wrote)
+    this.endAgentTurn("prompt", null);
     // (the queue is taken in order: whatever the person had queued before it is out of it as well)
     this.personWaiting = this.personWaiting.filter((p) => t.queuedNo !== undefined && p.no > t.queuedNo);
     t.folded = this.terminalTurns.some((o) => o !== t && !o.end && o.seen);
@@ -679,6 +696,26 @@ export class Session {
     t.absorbed = absorbed;
     t.own = t.behindOwn === true && !this.personQueued;
     t.done();
+  }
+
+  /**
+   * Work put in the background in the terminal, and the turn Claude Code takes by itself when it is notified of it ({@link agentTurn}).
+   * Only work started in the turn of a message typed from here (`inTurn`: one runs), or in such a turn of its own, is followed: a turn
+   * that answers what the person at the terminal started is theirs, and gets no end, as their own turns get none.
+   */
+  private noteTask(u: TranscriptUpdate, inTurn: boolean): void {
+    if (u.type === "task_started") {
+      const task = String(u.update.task);
+      if ((!inTurn && !this.agentTurn) || this.ownTasks.has(task)) return;
+      this.ownTasks.add(task);
+      this.env.store.patch(this.id, { own_tasks: [...this.ownTasks].slice(-OWN_TASKS_KEPT) });
+      return;
+    }
+    // (one before it that is still open failed, as when a prompt starts)
+    this.endAgentTurn("prompt", { stopReason: "end_turn" });
+    if (inTurn || !(u.update.tasks as string[]).some((id) => this.ownTasks.has(id))) return;
+    this.agentTurn = { timer: undefined, tools: new Set(), idleSince: null };
+    this.audit("agent_turn_started", { update: u.type });
   }
 
   // --- typing into the terminal ------------------------------------------------------------
@@ -932,6 +969,10 @@ export class Session {
   private watchTerminalTurn(support: AttachSupport): void {
     const term = this.terminal;
     if (!term) return;
+    // (one Claude Code took by itself that failed: nothing in the transcript says it ended)
+    if (this.agentTurn && this.overThere(this.agentTurn, support.holderStatus(term.ref.pid, this.acpId ?? "", term.ref.procStart))) {
+      this.endAgentTurn("quiet", { stopReason: "end_turn" });
+    }
     for (const turn of this.terminalTurns.filter((t) => !t.end)) {
       const now = Date.now();
       const status = support.holderStatus(term.ref.pid, this.acpId ?? "", term.ref.procStart);
@@ -957,15 +998,16 @@ export class Session {
         }
         continue;
       }
-      if (status === "other") { this.endTerminalTurn(turn, "end_turn"); continue; }
-      // (`unread`: nothing says it is idle; the transcript's own end of the turn, `turn_done`, ends it)
-      if (isIdleStatus(status)) {
-        turn.idleSince ??= now;
-        if (now - turn.idleSince >= this.env.timing.terminalIdleMs) this.endTerminalTurn(turn, "end_turn");
-      } else {
-        turn.idleSince = null;
-      }
+      if (this.overThere(turn, status)) this.endTerminalTurn(turn, "end_turn");
     }
+  }
+
+  /** Whether a turn that ran in the terminal is over by what its process says: on another conversation, or idle for `terminalIdleMs`. */
+  private overThere(turn: { idleSince: number | null }, status: string | null): boolean {
+    if (status === "other") return true;
+    // (`unread`: nothing says it is idle; the transcript's own end of the turn, `turn_done`, ends it)
+    turn.idleSince = isIdleStatus(status) ? turn.idleSince ?? Date.now() : null;
+    return turn.idleSince !== null && Date.now() - turn.idleSince >= this.env.timing.terminalIdleMs;
   }
 
   /** The busy terminal draws the message's paste late: the phone is told it waits for the turn running there, once. */
@@ -1452,7 +1494,7 @@ export class Session {
   /** Something of a turn the agent takes by itself: it opens one when none is open, and its quiet is counted from here. */
   private agentActivity(update: AcpParams | null, type: string | null): void {
     if (!this.agentTurn) {
-      this.agentTurn = { timer: undefined, tools: new Set() };
+      this.agentTurn = { timer: undefined, tools: new Set(), idleSince: null };
       this.audit("agent_turn_started", { update: type });
     }
     const t = this.agentTurn;

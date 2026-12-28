@@ -12,11 +12,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
-import type { Recorded } from "../../../../../test-support/surface.js";
 import { type RemoteWorld, type WorldOptions, remoteWorld } from "../../../../../test-support/remote-world.js";
 import { AAD } from "./helpers.js";
 import { type Json, agentsCard, press, textsIn, titles } from "./menu.js";
-import { type At, attachedToTerminal, connect, connectSecond, quiet } from "./terminal.js";
+import { type At, attachedToTerminal, connect, connectSecond, quiet, shown, wordsOf } from "./terminal.js";
 
 /** The message is in the terminal. */
 const THERE = "已送进终端，agent 做完手上这一步就会读到。";
@@ -29,27 +28,6 @@ const CONNECTED = "→ 现在发给 dev-pod";
 const QUEUED = /排队|排在|第 \d 条/u;
 
 const CHAT: WorldOptions = { direct: true, streaming: true };
-
-const wordsOf = (r: Recorded): string => {
-  if (!("message" in r)) return "";
-  const { body } = r.message;
-  return body.type === "text" ? body.text : body.type === "rich" ? body.markdown : "";
-};
-
-/** What the chat shows now, top to bottom, from the operation `from` on: edits in place, deleted messages gone, cards left out. */
-function shown(w: RemoteWorld, from = 0): string[] {
-  const chat: { id: string; text: string }[] = [];
-  for (const r of w.surface.outbox.slice(from)) {
-    if (r.op === "delete") {
-      const at = chat.findIndex((m) => m.id === r.id);
-      if (at >= 0) chat.splice(at, 1);
-    } else if (r.op === "update") {
-      const kept = chat.find((m) => m.id === r.id);
-      if (kept) kept.text = wordsOf(r);
-    } else if (wordsOf(r)) chat.push({ id: "id" in r ? r.id : "", text: wordsOf(r) });
-  }
-  return chat.map((m) => m.text);
-}
 
 /** Sends one message and says what the chat shows of it once things are quiet. */
 async function sendAndRead(w: RemoteWorld, at: At, text: string): Promise<string[]> {

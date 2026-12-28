@@ -289,6 +289,16 @@ function backgroundTaskId(o: Record<string, unknown>): string | null {
   return isObject(r) && typeof r.backgroundTaskId === "string" && r.backgroundTaskId ? r.backgroundTaskId : null;
 }
 
+/**
+ * The same of any tool, by the id Claude Code's notifications name it with (measured on 2.1.358): a command (one moved to the background
+ * too), a monitor or a workflow (`taskId`), an agent (`agentId`, with `isAsync`).
+ */
+function startedTask(o: Record<string, unknown>): string | null {
+  const r = isObject(o.toolUseResult) ? o.toolUseResult : {};
+  const id = backgroundTaskId(o) ?? r.taskId ?? (r.isAsync === true ? r.agentId : null);
+  return typeof id === "string" && id ? id : null;
+}
+
 export type Resolved = { ok: true; item: Listed } | { ok: false; reason: "unknown_session" | "catalog_unavailable" };
 
 /** The check could not be answered. Attaching is refused: not being able to read it is not "nothing is open". */
@@ -2000,8 +2010,11 @@ export interface TranscriptUpdate {
    * Claude Code put it back into the terminal's box (Esc before anything came back) and the person sent another prompt in its
    * place, so the conversation the terminal shows no longer has it ({@link PromptRewinds}). Sent on, so that a chat that showed it can
    * take it away. Never for a prompt Claude Code went on with.
+   * `task_started`: a call put work in the background (`update.task`, its id). `task_notified`: Claude Code starts a turn by itself on a
+   * notification of such work (`update.tasks`): it finished, or a monitor saw something. Never sent on either.
    */
-  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn" | "user_message_retracted";
+  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn" | "user_message_retracted"
+    | "task_started" | "task_notified";
   update: Record<string, unknown>;
   /**
    * When Claude Code wrote the entry (its `timestamp`, ms since the epoch), absent when the entry does not say. The event goes out
@@ -2152,6 +2165,7 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
   if (doc.type !== "user" && doc.type !== "assistant") return [];
   const msg = isObject(doc.message) ? doc.message : null;
   if (!msg) return [];
+  if (doc.type === "user" && isObject(doc.origin) && doc.origin.kind === TASK_NOTIFICATION) return [{ type: "task_notified", update: { tasks: notifiedTasks(doc) } }];
   const user = doc;
   const text = (type: "user_message_chunk" | "agent_message_chunk", t: string): TranscriptUpdate[] => {
     if (!t.trim()) return [];
@@ -2180,6 +2194,8 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
       } });
     }
   }
+  const task = doc.type === "user" ? startedTask(doc) : null;
+  if (task !== null) out.push({ type: "task_started", update: { task } });
   return out;
 }
 

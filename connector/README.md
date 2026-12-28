@@ -575,7 +575,10 @@ turn ends as any other, with `input_unconfirmed: true` on its `turn_end`. One Cl
 `turn_end`: the reply is the earlier one's, and a client shows nothing for it rather than "no output". The `turn_end` of
 the message whose turn took others in, or of a message taken into a turn already running, says `whole_reply: true`: an
 answer to a message put in midway may be text written before a later tool call, so a client shows all of that turn's text,
-not only its last piece. A
+not only its last piece. When work that the turn of a phone's message put in the background is over, Claude Code answers it with
+a turn of its own (the transcript's `origin.kind: "task-notification"`, naming the task): that turn ends with a `turn_end` that
+names no prompt (`agent_initiated: true`), also after a restart of the connector in between; one that answers work the person at
+the terminal started has none. A
 `cancel` presses Esc in the terminal, once, only for a turn of the phone's own: one its message started (submitted straight at a
 prompt), or one that took in from Claude Code's queue a message sent while such a turn ran (with nothing the person at the
 terminal queued in between). That stops the turn and ends the messages it had taken in as `cancelled`; what the agent had written
