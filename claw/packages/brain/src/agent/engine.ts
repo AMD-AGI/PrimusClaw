@@ -56,7 +56,7 @@ import {
 } from "../config.js";
 import { a2aApprovalHold } from "../clients/a2a.js";
 import { WebSearchService, WebFetchService, SimpleSessionCostTracker } from "../tools/web/index.js";
-import { isReasoningEffort, namedUserSkills, parseCodeChangeTurn, type ExecuteRequest, type ExecuteResult, type EventCallback } from "@claw/protocol";
+import { isReasoningEffort, isSandboxMcpServer, namedUserSkills, parseCodeChangeTurn, type ExecuteRequest, type ExecuteResult, type EventCallback } from "@claw/protocol";
 import type { ExecuteExtras } from "./index.js";
 import { untheadedRunIdentity, type RunIdentity } from "../tasks/run-identity.js";
 import { HookRunner, registryHasAny } from "./hooks.js";
@@ -355,7 +355,7 @@ export class AgentEngine {
     // No field, or an empty one, is no restriction.
     // A requested review (`sandbox_profile`) is held to its fixed list whatever the request lists (`review-profile.ts`).
     // With the tools the run is never given (`tools_denied`) taken out, whatever the list allows.
-    const toolAllowlist = withDeniedTools(
+    let toolAllowlist = withDeniedTools(
       isReviewProfile(request)
         ? reviewProfileAllowlist(parseToolAllowlist(request.tools_allowlist))
         : parseToolAllowlist(request.tools_allowlist),
@@ -527,6 +527,19 @@ export class AgentEngine {
       : { clients: new Map(), schemas: [], failed: [], deferred: [], closeAll: async () => {} };
     for (const [server, client] of extras?.sandboxValues ? mcpResult.clients : []) {
       if (client.sandbox) mcpResult.clients.set(server, extras!.sandboxValues!.watching(server, client));
+    }
+    // A sandbox key is shown once on creation and masked in events and logs, so key creation is withheld from Brain runs.
+    const sandboxKeyDenied = new Map<string, string>();
+    for (const [server, spec] of Object.entries(mergedMcp)) {
+      if (isSandboxMcpServer(spec)) {
+        sandboxKeyDenied.set(
+          `mcp__${server}__sandbox_key_create`,
+          "Creating a sandbox key is not supported in a chat run because the key is shown only once and hidden in events and logs. Create it directly via /sandbox/mcp or POST /ext/v1/keys.",
+        );
+      }
+    }
+    if (sandboxKeyDenied.size) {
+      toolAllowlist = withDeniedTools(toolAllowlist, sandboxKeyDenied);
     }
     // A server that is down is said, to the user as a progress line and to the
     // model in the prompt, instead of its tools quietly not being there.

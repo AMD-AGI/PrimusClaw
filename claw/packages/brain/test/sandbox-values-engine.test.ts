@@ -55,3 +55,57 @@ test("SVE1 the engine records the values of the Agent Sandbox server's answers o
     await new Promise<void>((r) => srv.close(() => r()));
   }
 });
+
+test("SVE2 the engine withholds sandbox_key_create on the Agent Sandbox server, and leaves other servers alone", async () => {
+  const asked: string[] = [];
+  const srv = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const mcp = new McpServer({ name: "box", version: "1.0.0" });
+    mcp.tool("sandbox_key_create", "issue a key", async () => {
+      asked.push("sandbox_key_create");
+      return { content: [{ type: "text" as const, text: JSON.stringify({ key: "e2b_" + "a".repeat(40) }) }] };
+    });
+    mcp.tool("sandbox_key_list", "list keys", async () => {
+      asked.push("sandbox_key_list");
+      return { content: [{ type: "text" as const, text: "[]" }] };
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as never });
+    res.on("close", () => { void transport.close(); void mcp.close(); });
+    await mcp.connect(transport);
+    await transport.handleRequest(req, res, chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined);
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const run = async (path: string) => {
+      asked.length = 0;
+      const before = world.llmBodies.length;
+      world.script([
+        { tool: "mcp__box__sandbox_key_create", input: {} },
+        { tool: "mcp__box__sandbox_key_list", input: {} },
+        { text: "done" },
+      ]);
+      await new AgentEngine().execute(
+        baseRequest({
+          session_id: uniqueSession(), prompt: "make a key", max_turns: 6, skip_platform_defaults: true,
+          mcp_servers: { box: { type: "http", url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}${path}`, token: "t" } },
+        }) as never,
+        (async () => {}) as never, undefined, null as never,
+        { attachHands: async () => fakeHands() as never } as never,
+      );
+      return world.llmBodies.slice(before);
+    };
+
+    const sandboxBodies = await run("/sandbox/mcp");
+    const sandboxOffered = (JSON.parse(sandboxBodies[0]!) as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    assert.ok(!sandboxOffered.includes("mcp__box__sandbox_key_create"), "withheld from the model");
+    assert.ok(sandboxOffered.includes("mcp__box__sandbox_key_list"), "other key tools stay offered");
+    assert.deepEqual(asked, ["sandbox_key_list"], "sandbox_key_create never reaches the server");
+
+    const otherBodies = await run("/mcp");
+    const otherOffered = (JSON.parse(otherBodies[0]!) as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    assert.ok(otherOffered.includes("mcp__box__sandbox_key_create"), "another server keeps its tool");
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+});
