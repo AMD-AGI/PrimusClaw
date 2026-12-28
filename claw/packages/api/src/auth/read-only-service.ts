@@ -16,6 +16,9 @@ export const READ_ONLY_SERVICE_KEY = "read_only_service";
 
 const CREATE_FIELDS: ReadonlySet<string> = new Set(["name", "system_prompt", "model", "effort"]);
 const MESSAGE_FIELDS: ReadonlySet<string> = new Set(["content", "messageType", "message_type", "mcp_servers", "tools_allowlist"]);
+const SERVER_FIELDS: ReadonlySet<string> = new Set(["type", "url", "token"]);
+/** What stands for the turn's own credential in a server's `token` (Brain puts it in). */
+const TURN_TOKEN = "<SAFE_API_KEY>";
 const READS = /^\/v1\/(sessions|chat\/sessions|runs)(\/|$)/;
 const MESSAGES = /^\/v1\/sessions\/([^/]+)\/messages\/?$/;
 
@@ -48,9 +51,17 @@ function unknownField(body: Record<string, unknown>, known: ReadonlySet<string>)
   return field === undefined ? null : refuse(400, "read_only_field_not_available", `${field} is not available to a read-only service`);
 }
 
-/** Every tool of the turn has to be one of the MCP servers the request itself carries. */
+/**
+ * Every tool of the turn has to be one of the MCP servers the request itself carries, and every server is called with the turn's
+ * read-only token: a credential in the request would let the model do what the token does not.
+ */
 function toolsProblem(body: Record<string, unknown>): ReadOnlyRefusal | null {
-  const servers = body.mcp_servers && typeof body.mcp_servers === "object" ? Object.keys(body.mcp_servers) : [];
+  const specs = body.mcp_servers && typeof body.mcp_servers === "object" ? body.mcp_servers as Record<string, Record<string, unknown> | null> : {};
+  const servers = Object.keys(specs);
+  const other = servers.find((name) => specs[name]?.token !== TURN_TOKEN || Object.keys(specs[name] ?? {}).some((k) => !SERVER_FIELDS.has(k)));
+  if (other !== undefined) {
+    return refuse(400, "read_only_server_credential", `mcp_servers.${other} takes type, url and token, and its token is ${TURN_TOKEN}`);
+  }
   const tools = Array.isArray(body.tools_allowlist) ? body.tools_allowlist : [];
   const own = (tool: unknown): boolean => typeof tool === "string" && servers.some((name) => tool.startsWith(`mcp__${name}__`));
   return tools.length > 0 && tools.every(own) ? null : refuse(

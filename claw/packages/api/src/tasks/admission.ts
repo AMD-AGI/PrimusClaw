@@ -41,7 +41,7 @@ const EXECUTING = ["preparing", "running", "cancelling"] as const;
 
 export const ADMISSION_REJECT_REASONS = [
   "runs_hard_limit",
-  // A run that cannot wait (`admitWithoutQueue`, sessions/dispatch.ts), where another would be queued.
+  // A run that cannot wait (`AdmissionAsk.cannotWait`), where another would be queued.
   "runs_soft_limit",
   "sandboxes_hard_limit",
   "gpu_nodes_hard_limit",
@@ -64,6 +64,8 @@ export interface AdmissionAsk {
   treeRootId?: string | null;
   treeNodeCount?: number;
   treeDepth?: number;
+  /** Past a soft ceiling the run is refused, not queued: it holds a credential that does not outlast a wait. */
+  cannotWait?: boolean;
 }
 
 /** A refusal a caller answers with, rather than throws. */
@@ -151,6 +153,7 @@ export function decideFromUsage(
   const hard = hardOverflow(usage, ask, limits);
   if (hard) return { kind: "reject", reason: hard };
   if (softOverflow(usage, ask, limits)) {
+    if (ask.cannotWait) return { kind: "reject", reason: "runs_soft_limit" };
     return { kind: "queue", position: queuedCount + 1 };
   }
   return { kind: "admit" };

@@ -257,7 +257,8 @@ exchanges the service's delegated token for one for SaFE's audience (`CLAW_IDENT
   that is running a turn answers 409 `session_running`, and a turn that would wait for a free slot 429 `runs_soft_limit`: nothing is
   queued.
 - **What the turn can do.** `tools_allowlist` is required, and each entry names tools of the request's own `mcp_servers`
-  (`mcp__<server>__*`). Model calls authenticate with the token, and so does a server whose `token` is `<SAFE_API_KEY>`. SaFE decides by
+  (`mcp__<server>__*`). Model calls authenticate with the token, and so do these servers: each takes `type`, `url` and `token`, and its
+  `token` is `<SAFE_API_KEY>`. SaFE decides by
   the person's rights, allows model calls and `GET` requests, and refuses everything else, so a tool that reads with a `POST`, such as
   `workload_logs` or `workload_events`, is refused too.
 - **What the turn does not have.** A sandbox, neither a new one nor the one of its session; the deployment's default MCP servers and

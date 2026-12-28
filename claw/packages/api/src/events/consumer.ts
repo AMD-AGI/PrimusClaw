@@ -1546,10 +1546,11 @@ async function handleComplete(
   // A review someone asked of the owner learns nothing for the owner: no pattern, no skill evolution from what a stranger's pull request
   // made its model do (`github-review/review-profile.ts`). A session whose profile cannot be read is treated as one.
   // Nor does a session that a read-only service created: its turns are the service's work, and may not change how the person's own run.
-  const learns = !(await reviewProfileSession(sessionId).catch(() => ({ userId: "" })))
-    && (await readOnlyServiceOfSession(sessionId).catch(() => "")) === null;
+  // It is not summarized either, which would call a model with the person's key.
+  const readOnlyService = (await readOnlyServiceOfSession(sessionId).catch(() => "")) !== null;
+  const learns = !readOnlyService && !(await reviewProfileSession(sessionId).catch(() => ({ userId: "" })));
   setImmediate(() => {
-    completionPorts.maybeSummarize(sessionId, userId).catch(err =>
+    if (!readOnlyService) completionPorts.maybeSummarize(sessionId, userId).catch(err =>
       logger.error({ err, sessionId }, "summarize_failed"));
     if (CLAW_SKILL_AUTO_EVOLUTION_ENABLED && learns) {
       completionPorts.maybeRecordTaskPattern(sessionId, userId, event).catch(err =>

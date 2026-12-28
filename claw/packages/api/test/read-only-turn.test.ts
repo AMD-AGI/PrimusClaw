@@ -216,7 +216,11 @@ test("R4 a turn that would wait for a free slot is refused, and the session is f
   const { sessionDispatchPorts } = await import("../src/sessions/dispatch.js");
   const { openDoorbellBarrier } = await import("./doorbell-barrier-stub.js");
   sessionDispatchPorts.doorbellDispatch = openDoorbellBarrier;
-  sessionDispatchPorts.admit = async () => ({ kind: "queue", position: 1 });
+  const { decideFromUsage } = await import("../src/tasks/admission.js");
+  const usage = { runRoots: 1, executingRoots: 1, sandboxes: 0, executingSandboxes: 0, gpuNodes: 0, executingGpuNodes: 0 };
+  const limits = { softRuns: 1, hardRuns: 9, softSandboxes: 0, hardSandboxes: 0, softGpuNodes: 0, hardGpuNodes: 0, treeMaxNodes: 0, treeMaxDepth: 0 };
+  // The decision alone, on a fleet that is past its soft ceiling of runs.
+  sessionDispatchPorts.admit = async (ask) => decideFromUsage(usage, ask, 0, limits);
   const id = await agentSession();
   const r = await send(id);
   assert.deepEqual([r.status, r.body.error, r.body.reason], [429, "admission_rejected", "runs_soft_limit"], JSON.stringify(r.body));
@@ -297,6 +301,10 @@ test("R8 every other route, session and field is refused, before anything is wri
     [`/v1/sessions/${id}/messages`, ask({ tools_allowlist: [] }), 400, "read_only_tools_required"],
     [`/v1/sessions/${id}/messages`, ask({ tools_allowlist: ["mcp__safe__*", "bash"] }), 400, "read_only_tools_required"],
     [`/v1/sessions/${id}/messages`, ask({ tools_allowlist: ["mcp__*"] }), 400, "read_only_tools_required"],
+    [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, token: "ak-alice" } } }), 400, "read_only_server_credential"],
+    [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, headers: { Authorization: "Bearer ak-alice" } } } }), 400, "read_only_server_credential"],
+    [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, api_key: "ak-alice" } } }), 400, "read_only_server_credential"],
+    [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: null } }), 400, "read_only_server_credential"],
     ["/v1/sessions", { name: "post", message: hi }, 400, "read_only_field_not_available"],
     ["/v1/sessions", { name: "post", config: { repo: {} } }, 400, "read_only_field_not_available"],
     [`/v1/sessions/${id}/sandbox`, {}, 403, "read_only_service"],
@@ -329,7 +337,7 @@ test("R10 the service's turns do not change how the person's own turns run", asy
   const ports = { ...consumer.completionPorts };
   const tombstone = { ...consumer.tombstoneReader };
   Object.assign(consumer.completionPorts, {
-    maybeSummarize: async () => {}, recordSkillFeedback: async () => {}, checkProbationGraduation: async () => {}, maybeAutoDraft: async () => "",
+    maybeSummarize: async (sid: string) => { learned.push(`summary ${sid}`); }, recordSkillFeedback: async () => {}, checkProbationGraduation: async () => {}, maybeAutoDraft: async () => "",
     maybeRecordTaskPattern: async (sid: string) => { learned.push(`pattern ${sid}`); },
     enqueueEvolutionJob: async (sid: string) => { learned.push(`evolution ${sid}`); },
   });
@@ -349,7 +357,7 @@ test("R10 the service's turns do not change how the person's own turns run", asy
     Object.assign(consumer.completionPorts, ports);
     Object.assign(consumer.tombstoneReader, tombstone);
   }
-  assert.deepEqual(learned.sort(), [`evolution ${own}`, `pattern ${own}`]);
+  assert.deepEqual(learned.sort(), [`evolution ${own}`, `pattern ${own}`, `summary ${own}`]);
 });
 
 test("R11 the owner's servers are not put in the place of the request's", async () => {
