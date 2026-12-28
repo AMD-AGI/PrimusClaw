@@ -67,6 +67,8 @@ export interface HitlRequest {
   tool: string;
   input: Record<string, unknown>;
   signal?: AbortSignal;
+  /** Whether the tool's server is the Agent Sandbox's; left out when not known. */
+  sandbox?: boolean;
   /**
    * What the loop knows that helps a person read the request (the tool's
    * description, what the agent said, a way to ask the model for a summary).
@@ -209,7 +211,7 @@ export class HitlController {
     // HITL_DECISION_TIMEOUT_MS and the default "allow" on timeout, it would otherwise
     // expire before anyone was asked). It never throws; without it the request below
     // is exactly what it was.
-    const explained = await explainApproval(req.tool, req.input, req.explain, { signal: req.signal });
+    const explained = await explainApproval(req.tool, req.input, req.explain, { signal: req.signal, sandbox: req.sandbox });
     // register() only hears an abort that happens after it, so one that came during
     // the explanation is answered here, the way the abort path answers it.
     if (req.signal?.aborted) return { action: "deny", reason: "aborted", by: "timeout", cause: "aborted" };
@@ -225,7 +227,7 @@ export class HitlController {
     pending.catch(() => { /* consumed below; this only keeps an early failure from being unhandled */ });
 
     // What is shown and stored; the call keeps `req.input`.
-    const shown = maskToolInput(req.tool, req.input) as Record<string, unknown>;
+    const shown = maskToolInput(req.tool, req.input, req.sandbox) as Record<string, unknown>;
     try {
       await this.onEvent({
         type: "permissionRequest",

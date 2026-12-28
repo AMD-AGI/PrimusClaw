@@ -144,7 +144,7 @@ test("template environment values are redacted in every sandbox template tool, u
   };
   const shown = {
     environment: [{ name: "DB_URL", value: "<redacted>" }, { name: "REF", valueFrom: { secretKeyRef: { name: "s", key: "k" } } }],
-    template: { fromImage: "img", steps: [{ type: "env", args: ["TOKEN_A=<redacted>"] }, { type: "ENV", args: ["B", "<redacted>"] }, { type: "run", args: ["make"] }] },
+    template: { fromImage: "img", steps: [{ type: "env", args: ["TOKEN_A=<redacted>"] }, { type: "ENV", args: ["B", "<redacted>"] }, { type: "run", args: "<redacted>" }] },
   };
   for (const server of ["agent-sandbox", "sandbox", "my__box"]) {
     for (const [tool, input, expected] of [
@@ -278,4 +278,58 @@ test("a failed template create's error and its build output are hidden in copies
   assert.equal(parsed.status, 500);
   assert.equal(parsed.detail.code, 1);
   assert.equal(maskToolResult(name, shown), shown, "idempotent");
+});
+
+test("template fields of an unexpected shape, sidecar env entries and script arguments are hidden", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  const step = (type: string, args: unknown) => ({ template: { fromImage: "img", steps: [{ type, args }] } });
+  for (const spec of [
+    { environment: { CONFIG: FAKE } },
+    { environment: FAKE },
+    { environment: [{ name: "A", CONFIG: FAKE }] },
+    { template: { fromImage: "img", sidecars: [{ name: "side", image: "img", env: [{ value: FAKE }] }] } },
+    { template: { fromImage: "img", sidecars: [{ name: "side", image: "img", command: ["sh", "-c", `A=${FAKE} run`], args: [FAKE] }] } },
+    step("env", FAKE),
+    step("env", { CONFIG: FAKE }),
+    step("env", [{ name: "CONFIG", value: FAKE }]),
+    step("env", [{ CONFIG: FAKE }, "x"]),
+    step("run", [`export APP_CONFIG=${FAKE}`]),
+  ]) {
+    const masked = maskToolInput(name, { name: "t", spec });
+    assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+    assert.deepEqual(maskToolInput(name, masked), masked, "idempotent");
+    assert.equal(writesMaskedValue(name, masked), true);
+    assert.ok(!maskToolResult("mcp__agent-sandbox__template_get", JSON.stringify({ spec })).includes(FAKE));
+  }
+  const kept = { name: "t", spec: step("workdir", ["/app"]) };
+  assert.deepEqual(maskToolInput(name, kept), kept);
+});
+
+test("a secret-bearing argument is hidden however its name is cased", () => {
+  for (const [tool, input] of [
+    ["sandbox_create", { EnvVars: { CONFIG: FAKE } }],
+    ["template_create", { SPEC: { environment: [{ name: "A", value: FAKE }] }, DockerFile: `ENV A=${FAKE}` }],
+    ["admin_owner_policy_put", { Template: { spec: { environment: [{ name: "A", value: FAKE }] } } }],
+  ] as Array<[string, Record<string, unknown>]>) {
+    const name = `mcp__agent-sandbox__${tool}`;
+    const masked = maskToolInput(name, input) as Record<string, unknown>;
+    assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+    assert.deepEqual(Object.keys(masked).sort(), Object.keys(input).sort());
+    assert.equal(writesMaskedValue(name, masked), true, name);
+  }
+});
+
+test("a server known not to be the Agent Sandbox keeps its own arguments and answers", () => {
+  const input = { spec: { environment: [{ name: "A", value: "<redacted>" }] } };
+  const answer = JSON.stringify({ name: "title", value: "text", error: "none" });
+  assert.deepEqual(maskToolInput("mcp__documents__template_create", input, false), input);
+  assert.equal(writesMaskedValue("mcp__documents__template_create", input, false), false);
+  assert.equal(maskToolResult("mcp__documents__template_get", answer, false), answer);
+  assert.notEqual(maskToolResult("mcp__box__template_get", answer, true), answer);
+  assert.notEqual(maskToolResult("mcp__agent-sandbox__template_get", answer, false), answer);
+});
+
+test("a template answer that was cut short is hidden whole", () => {
+  const cut = JSON.stringify({ spec: { environment: [{ name: "A", value: FAKE }] } }).slice(0, -3);
+  assert.equal(maskToolResult("mcp__agent-sandbox__template_get", cut), "<redacted>");
 });

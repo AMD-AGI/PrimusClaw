@@ -103,7 +103,7 @@ import {
 import { transientNatsErrorIn } from "../infra/nats-transient.js";
 import { lockPastSelfFence, pickRunScope, pickShellRun, refreshTaskLock, releaseTaskLock } from "./lock.js";
 import {
-  redactEgressPayload, redactPersistedEvent, type RuntimeSecrets,
+  maskSandboxState, redactEgressPayload, redactPersistedEvent, type RuntimeSecrets,
 } from "../events/redaction.js";
 import {
   encodeCheckpoint, decodeCheckpoint, type CheckpointEnvelope,
@@ -2653,7 +2653,7 @@ class TaskRunner {
     const encoded = encodeCheckpoint(state, envelope, {
       writeVersion: CHECKPOINT_WRITE_VERSION === 4 ? 4 : 3,
       key: CHECKPOINT_SEAL_KEY,
-      redactV3: (s) => redactEgressPayload(s, runtimeSecrets(this.request, this.platformKey)),
+      redactV3: (s) => redactEgressPayload(maskSandboxState(s), runtimeSecrets(this.request, this.platformKey)),
     });
     const serializeSec = (Date.now() - sSerialize) / 1000;
     if (CHECKPOINT_WRITE_VERSION === 4) metrics.onCheckpointSeal(serializeSec);

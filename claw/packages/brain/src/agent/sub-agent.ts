@@ -101,7 +101,7 @@ export interface RunSubagentOptions {
   // Wiring from the parent context.
   parentSchemas: ToolSchema[];
   hands: HandsClient;
-  platformMcpClients?: Map<string, { callTool: (name: string, args: Record<string, unknown>) => Promise<string> }>;
+  platformMcpClients?: Map<string, { sandbox?: boolean; callTool: (name: string, args: Record<string, unknown>) => Promise<string> }>;
   /** The parent's approval gate: a sub-agent must not be a way around it. */
   hitl?: import("./hitl.js").HitlController;
   onEvent: EventCallback;
@@ -265,6 +265,7 @@ export async function runSubagent(opts: RunSubagentOptions): Promise<SubagentRes
     apiKey: opts.apiKey,
     maxTurns: opts.maxTurns,
     router,
+    platformMcpClients: opts.platformMcpClients,
     onEvent: bubble,
     signal: opts.signal,
     userId: opts.userId,

@@ -184,12 +184,19 @@ func (p *OwnerPolicyStore) mutateQuota(ctx context.Context, edit func(*ownerPoli
 		if err := p.grants.applyOwnerConfig(ctx, cfg, false); err != nil {
 			return err
 		}
-		if synced {
-			p.mu.Lock()
-			p.applied = sha256.Sum256([]byte(raw))
-			p.rejected, p.lastErr = [sha256.Size]byte{}, ""
-			p.mu.Unlock()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if !synced {
+			// The quota with the earlier templates is no stored policy, so Sync applies whichever is stored next.
+			p.applied = [sha256.Size]byte{}
+			return nil
 		}
+		sum := sha256.Sum256([]byte(raw))
+		if p.registered == beforeSum {
+			p.registered = sum
+		}
+		p.applied = sum
+		p.rejected, p.lastErr = [sha256.Size]byte{}, ""
 		return nil
 	})
 	return rv, err

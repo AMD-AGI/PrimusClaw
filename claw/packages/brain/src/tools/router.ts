@@ -8,7 +8,7 @@ import { isSandboxTool, toolTimeoutCeilingSec } from "./hands.js";
 import { handleA2ACall } from "../clients/a2a.js";
 import { LEASE_LOST_ABORT_REASON, SIGTERM_ABORT_REASON } from "../tasks/abort-registry.js";
 import { callBackendMcpTool } from "../clients/backend-mcp.js";
-import type { McpToolCaller } from "../clients/mcp.js";
+import { isSandboxMcpTool, type McpToolCaller } from "../clients/mcp.js";
 import { getPluginToolScope } from "./scope.js";
 import { toolNotAllowedMessage, type ReadTaint, type ToolAllowlist } from "./allowlist.js";
 import type { RunCitations } from "./citations.js";
@@ -836,7 +836,7 @@ export class ToolRouter {
       const client = this.platformMcp.get(server);
       if (!client) throw new Error(`Unknown MCP server: ${server}`);
       // Checked here, after hooks and an approver's edit: a mask copied into a secret or into Helm values would replace them.
-      if (writesMaskedValue(name, input)) {
+      if (writesMaskedValue(name, input, isSandboxMcpTool(this.platformMcp, name))) {
         return refuse(outcome, "Error: this call was not made: the value is masked in the history; ask the user for it again or leave the field out.");
       }
       // A log read (`log_reads`): asked for no more than its bound, and its answer masked before anything reads it.

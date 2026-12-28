@@ -67,6 +67,8 @@ export interface ApprovalExplanation {
 
 export interface ExplainOptions {
   signal?: AbortSignal;
+  /** Whether the tool's server is the Agent Sandbox's; left out when not known. */
+  sandbox?: boolean;
   /** Overrides, for tests; the deployment's settings otherwise. */
   enabled?: boolean;
   timeoutMs?: number;
@@ -281,7 +283,7 @@ export async function explainApproval(
     if (description) out.tool_description = description;
     // What the agent said, the person's message and so a model's summary of them can each repeat a value of these
     // calls, under no name a rule knows: the card shows the call's masked arguments instead.
-    if (hasSecretArguments(tool)) return out;
+    if (hasSecretArguments(tool, opts.sandbox)) return out;
     const intent = clipIntent(ctx.intent, credentialValues(input));
     if (intent) out.intent = intent;
     if (opts.enabled ?? HITL_SUMMARY_ENABLED) {

@@ -21,7 +21,7 @@ const SANDBOX_SECRET_ARGUMENTS: Record<string, SandboxSecretField[]> = {
   template_update: ["spec"],
   admin_owner_policy_put: ["template"],
 };
-/** The Agent Sandbox tools whose answers carry template or owner-policy specs, under any server name. */
+/** The Agent Sandbox tools whose answers carry template or owner-policy specs. */
 const SANDBOX_SPEC_ANSWERS = /^mcp__.+__(template_(?:get|list|create|update)|admin_owner_policy_(?:get|list|put))$/;
 
 const HIDDEN = "<redacted>";
@@ -30,17 +30,24 @@ const NAMES_SECRET = new Set(["secret_update", "secret_delete"]);
 
 /** SaFE's name in `mcpServers`, as in the tool catalog: another server's tool of the same name takes other arguments. */
 const SAFE_TOOL = /^mcp__safe__(.+)$/;
+/** The Agent Sandbox server's own name in `mcpServers`: its tools are the Sandbox's whatever else is known. */
+const SANDBOX_NAMED = /^mcp__agent-sandbox__/;
 /** An Agent Sandbox tool under any server name: the name in `mcpServers` is the caller's choice. */
 const SANDBOX_TOOL = new RegExp(`^mcp__.+__(${Object.keys(SANDBOX_SECRET_ARGUMENTS).join("|")})$`);
 
 /** The tool's own name if it is one of SaFE's, else "". */
 const safeToolName = (tool: string): string => SAFE_TOOL.exec(tool)?.[1] ?? "";
+/**
+ * Whether a tool is taken as the Agent Sandbox's. `sandbox` says whether its server is the Agent Sandbox's; a caller that
+ * does not know the server leaves it out, and the tool's own name decides.
+ */
+const ofSandbox = (tool: string, sandbox?: boolean): boolean => sandbox !== false || SANDBOX_NAMED.test(tool);
 /** The tool's own name if it is an Agent Sandbox tool that takes environment values, else "". */
-const sandboxToolName = (tool: string): string => SANDBOX_TOOL.exec(tool)?.[1] ?? "";
+const sandboxToolName = (tool: string, sandbox?: boolean): string => (ofSandbox(tool, sandbox) ? SANDBOX_TOOL.exec(tool)?.[1] ?? "" : "");
 
-/** Whether a call of this tool carries values that must not be shown. */
-export function hasSecretArguments(tool: string): boolean {
-  return Object.hasOwn(SECRET_ARGUMENTS, safeToolName(tool)) || Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sandboxToolName(tool));
+/** Whether a call of this tool carries values that must not be shown. `sandbox` as in {@link maskToolInput}. */
+export function hasSecretArguments(tool: string, sandbox?: boolean): boolean {
+  return Object.hasOwn(SECRET_ARGUMENTS, safeToolName(tool)) || Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sandboxToolName(tool, sandbox));
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -59,22 +66,34 @@ function maskParams(type: unknown, params: unknown): unknown {
 
 /**
  * The arguments of an `env` build step with their values hidden. Every argument is `NAME=value`, or names and values
- * alternate; a value at an odd position is hidden whole, since it may hold an equals sign of its own.
+ * alternate; a value at an odd position is hidden whole, since it may hold an equals sign of its own. Anything but a
+ * list of strings is hidden.
  */
-function maskEnvArgs(args: unknown[]): unknown[] {
+function maskEnvArgs(args: unknown): unknown {
+  if (!Array.isArray(args)) return HIDDEN;
   const pairs = args.every((a) => typeof a === "string" && a.includes("="));
   return args.map((a, i) => {
     if (pairs) return `${(a as string).slice(0, (a as string).indexOf("="))}=${HIDDEN}`;
     if (i % 2 === 1) return HIDDEN;
-    return typeof a === "string" && a.includes("=") ? `${a.slice(0, a.indexOf("="))}=${HIDDEN}` : a;
+    if (typeof a !== "string") return HIDDEN;
+    return a.includes("=") ? `${a.slice(0, a.indexOf("="))}=${HIDDEN}` : a;
   });
 }
 
-/** An entry of a template's environment list with its value hidden, whatever its name; a bare entry is hidden whole. */
-function maskEnvironmentEntry(entry: unknown): unknown {
-  if (!isObject(entry)) return HIDDEN;
-  return Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, foldKey(k) === "value" ? HIDDEN : maskTemplate(v)]));
+/** A list of environment variables with only their names and the references they read from; any other shape is hidden. */
+function maskEnvironment(list: unknown): unknown {
+  if (!Array.isArray(list)) return HIDDEN;
+  return list.map((entry) => (!isObject(entry) ? HIDDEN : Object.fromEntries(Object.entries(entry).map(([k, v]) => {
+    const key = foldKey(k);
+    const shown = (key === "name" && typeof v === "string") || (key === "valuefrom" && isObject(v));
+    return [k, shown ? maskTemplate(v) : HIDDEN];
+  }))));
 }
+
+/** The fields that list environment variables: a template's own and a sidecar container's. */
+const ENVIRONMENT_KEYS = new Set(["environment", "env"]);
+/** The build steps whose arguments are paths or a user name. Any other step's, and a container's, can be a script. */
+const PLAIN_STEPS = new Set(["copy", "workdir", "user"]);
 
 /** Keys whose value copies a template's spec or prints its build, so the whole value is hidden. */
 const HIDDEN_TEMPLATE_KEYS = new Set(["kubectl.kubernetes.io/last-applied-configuration", "build_log"]);
@@ -91,13 +110,17 @@ function fieldValues(record: Record<string, unknown>, field: string): unknown[] 
 function maskTemplate(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(maskTemplate);
   if (!isObject(value)) return value;
-  const envStep = fieldValues(value, "type").some((t) => typeof t === "string" && t.toLowerCase() === "env");
+  const types = fieldValues(value, "type").map((t) => (typeof t === "string" ? t.toLowerCase() : ""));
+  const envStep = types.includes("env");
+  const plainStep = types.length > 0 && types.every((t) => PLAIN_STEPS.has(t));
   const variable = fieldValues(value, "name").some((n) => typeof n === "string") && fieldValues(value, "value").length > 0;
   return Object.fromEntries(Object.entries(value).map(([k, v]) => {
     const key = foldKey(k);
     if (HIDDEN_TEMPLATE_KEYS.has(key)) return [k, HIDDEN];
-    if (key === "environment" && Array.isArray(v)) return [k, v.map(maskEnvironmentEntry)];
-    if (envStep && key === "args" && Array.isArray(v)) return [k, maskEnvArgs(v)];
+    if (v === null || v === undefined) return [k, v];
+    if (ENVIRONMENT_KEYS.has(key)) return [k, maskEnvironment(v)];
+    if (key === "command") return [k, HIDDEN];
+    if (key === "args" && !plainStep) return [k, envStep ? maskEnvArgs(v) : HIDDEN];
     return [k, variable && key === "value" ? HIDDEN : maskTemplate(v)];
   }));
 }
@@ -146,17 +169,17 @@ function holdsPlaceholder(value: unknown): boolean {
 
 /**
  * Whether a call would write a mask in place of a value: copied from an earlier call in the history, or sent
- * back by an approver who edited the card. Such a call must not be made.
+ * back by an approver who edited the card. Such a call must not be made. `sandbox` as in {@link maskToolInput}.
  */
-export function writesMaskedValue(tool: string, input: unknown): boolean {
+export function writesMaskedValue(tool: string, input: unknown, sandbox?: boolean): boolean {
   if (!isObject(input)) return false;
   const name = safeToolName(tool);
   if (Object.hasOwn(SECRET_ARGUMENTS, name)) {
     return holdsPlaceholder(input[SECRET_ARGUMENTS[name]!]);
   }
-  const sbName = sandboxToolName(tool);
+  const sbName = sandboxToolName(tool, sandbox);
   if (Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sbName)) {
-    return SANDBOX_SECRET_ARGUMENTS[sbName]!.some((field) => holdsPlaceholder(input[field]));
+    return SANDBOX_SECRET_ARGUMENTS[sbName]!.some((field) => fieldValues(input, field.toLowerCase()).some(holdsPlaceholder));
   }
   return false;
 }
@@ -185,12 +208,13 @@ function maskSandboxField(field: SandboxSecretField, value: unknown): unknown {
 
 /**
  * The copy of a tool's answer that may be logged or shown as an event: an Agent Sandbox answer that carries template or
- * owner-policy specs has their environment values hidden. The answer returned to the model is not changed.
+ * owner-policy specs has their environment values hidden, and one that was cut short is hidden whole. The answer returned
+ * to the model is not changed. `sandbox` as in {@link maskToolInput}.
  */
-export function maskToolResult(tool: string, text: string): string {
-  if (!SANDBOX_SPEC_ANSWERS.test(tool)) return text;
+export function maskToolResult(tool: string, text: string, sandbox?: boolean): string {
+  if (!SANDBOX_SPEC_ANSWERS.test(tool) || !ofSandbox(tool, sandbox)) return text;
   const json = parsedJson(text);
-  if (json === undefined) return text;
+  if (json === undefined) return /^\s*[[{]/.test(text) ? HIDDEN : text;
   const shown = maskTemplate(json);
   // A failed create says why in error and in detail: the build's own output can be there, so both are hidden.
   if (isObject(shown)) {
@@ -206,18 +230,22 @@ export function maskToolResult(tool: string, text: string): string {
  * A secret's `secret_id` is its name, and every key-name rule reads that key as a credential and hides which
  * secret is being changed, so the copy says it as `id`. These tools take no `id` of their own: one that the call
  * carries all the same is shown as `other_id`, so that `id` is always the secret the call changes.
+ *
+ * `sandbox`: whether the tool's server is the Agent Sandbox's, whose arguments are then masked under any server name.
+ * Left out, the server is not known and the tool's own name decides.
  */
-export function maskToolInput(tool: string, input: unknown): unknown {
-  const sbName = sandboxToolName(tool);
+export function maskToolInput(tool: string, input: unknown, sandbox?: boolean): unknown {
+  const sbName = sandboxToolName(tool, sandbox);
   if (Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, sbName)) {
     if (input === null || input === undefined) return input;
     if (!isObject(input)) return HIDDEN;
     const out: Record<string, unknown> = { ...input };
     for (const field of SANDBOX_SECRET_ARGUMENTS[sbName]!) {
-      const value = out[field];
-      if (value === undefined || value === null || value === "") continue;
-      delete out[field];
-      out[field] = maskSandboxField(field, value);
+      for (const [key, value] of Object.entries(out)) {
+        if (foldKey(key) !== field.toLowerCase() || value === undefined || value === null || value === "") continue;
+        delete out[key];
+        out[key] = maskSandboxField(field, value);
+      }
     }
     return out;
   }

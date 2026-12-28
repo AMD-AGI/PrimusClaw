@@ -100,6 +100,8 @@ export interface CheckpointState {
    * tools that are not plain reads. See {@link PendingTurn}.
    */
   pending_turn?: PendingTurn;
+  /** The names this run gives its Agent Sandbox MCP servers, so that a plaintext checkpoint masks their calls and answers. */
+  sandbox_servers?: string[];
 }
 
 /**

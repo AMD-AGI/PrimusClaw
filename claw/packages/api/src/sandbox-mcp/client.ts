@@ -152,8 +152,9 @@ export class SandboxClient {
   }
 }
 
-/** Encodes a single path segment for URL construction. */
+/** Encodes a single path segment for URL construction. A dot segment, which a URL resolves to another path, is refused. */
 export function encodeSegment(value: string): string {
+  if (value === "." || value === "..") throw new Error("an identifier must not be . or ..");
   return encodeURIComponent(value);
 }
 
@@ -163,6 +164,6 @@ export function encodeRelativePath(relPath: string): string {
     .replace(/^\/+/, "")
     .split("/")
     .filter((s) => s.length > 0)
-    .map((s) => encodeURIComponent(s))
+    .map(encodeSegment)
     .join("/");
 }

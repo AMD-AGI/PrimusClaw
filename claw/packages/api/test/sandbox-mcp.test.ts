@@ -245,3 +245,16 @@ test("over HTTP nothing is served while the Router does not authenticate, or wit
   assert.equal((await overHttp({ userId: "u", roles: ["default"], platformKey: "" })).status, 503);
   assert.equal(calls.length, 0);
 });
+
+test("a dot segment in an identifier is refused before the Router is called", async () => {
+  for (const [name, args] of [
+    ["template_get", { namespace: "..", name: "keys" }],
+    ["template_delete", { namespace: "ns", name: ".." }],
+    ["sandbox_get", { sandboxID: "." }],
+    ["admin_user_quota_get", { userID: ".." }],
+  ] as Array<[string, Record<string, unknown>]>) {
+    const r = await call(name, args);
+    assert.equal(r.isError, true, name);
+  }
+  assert.equal(calls.length, 0);
+});

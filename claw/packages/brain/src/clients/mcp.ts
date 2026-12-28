@@ -8,7 +8,7 @@ import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolSchema } from "@claw/protocol";
 import { isIP } from "node:net";
-import { ASSISTANT_MCP_PATH, ASSISTANT_MCP_SERVER, CITE_SOURCES_META } from "@claw/protocol";
+import { ASSISTANT_MCP_PATH, ASSISTANT_MCP_SERVER, CITE_SOURCES_META, isSandboxMcpServer } from "@claw/protocol";
 import { redactSecrets } from "@claw/utils";
 import pino from "pino";
 import { Agent, fetch as undiciFetch } from "undici";
@@ -117,7 +117,17 @@ type CallTool = (
 ) => Promise<string>;
 
 /** A connected server's tools, as a run calls them. */
-export type McpToolCaller = { callTool: CallTool };
+export type McpToolCaller = {
+  callTool: CallTool;
+  /** Whether this is the Agent Sandbox MCP server, by its URL. */
+  sandbox?: boolean;
+};
+
+/** Whether a tool belongs to a connected Agent Sandbox MCP server, whatever name the run gives that server. */
+export function isSandboxMcpTool(clients: ReadonlyMap<string, { sandbox?: boolean }> | undefined, tool: string): boolean {
+  const [scheme, server] = tool.split("__");
+  return scheme === "mcp" && server !== undefined && clients?.get(server)?.sandbox === true;
+}
 
 interface McpClientWrapper {
   /** Whether it may be kept open for a later turn (`mcp-pool.ts`). */
@@ -688,11 +698,14 @@ export async function connectPlatformMcp(
       // A name the server does not list is most likely a typo or a renamed tool: say it to the operator.
       if (unknown.length) logger.warn({ name, unknown }, "mcp_client.tool_filter_names_unknown");
     }
+    const sandbox = isSandboxMcpServer(spec);
     const caller: McpToolCaller = {
+      sandbox,
       callTool: (toolName, args, outcome, meta, signal) => entry.callTool(toolName, args, outcome, meta, signal),
     };
     clients.set(name, filter
       ? {
+          sandbox,
           callTool: (toolName, args, outcome, meta, signal) => filter.allows(toolName)
             ? caller.callTool(toolName, args, outcome, meta, signal)
             : Promise.reject(new Error(`Tool ${toolName} is not enabled on MCP server ${name}`)),

@@ -256,3 +256,43 @@ func TestOwnerPolicyStoreQuotaRefusedBeforeRegistration(t *testing.T) {
 		t.Fatalf("applied gpus after sync = %d, want 9", q.MaxGPUs)
 	}
 }
+
+// A quota write on an in-sync leader keeps it in sync: its templates are the
+// registered ones.
+func TestOwnerPolicyStoreQuotaKeepsLeaderInSync(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newStoreRig(t, storeQuotaPolicy, nil)
+	if err := r.store.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":9}`)); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := r.store.Templates(ctx); err != nil || !st.InSync {
+		t.Fatalf("sync status = %+v, %v; want in sync", st, err)
+	}
+}
+
+// A quota applied over pending templates is neither stored policy, so a
+// follower applies the earlier policy again when it is restored.
+func TestOwnerPolicyStoreFollowerRestoresQuotaAfterRollback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newStoreRig(t, storeQuotaPolicy, nil)
+	r.leader.Store(false)
+	if err := r.store.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.setStored(t, storePendingPolicy)
+	if _, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":9}`)); err != nil {
+		t.Fatal(err)
+	}
+	r.setStored(t, storeQuotaPolicy)
+	if err := r.store.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if q := r.svc.owner.Load().quotaFor("other", false, ""); q.MaxGPUs != 1 {
+		t.Fatalf("applied gpus after the rollback = %d, want 1", q.MaxGPUs)
+	}
+}
