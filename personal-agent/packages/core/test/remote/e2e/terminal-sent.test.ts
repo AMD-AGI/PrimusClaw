@@ -5,9 +5,9 @@
 // message, at once, that says where the message is now (in the terminal, still waiting for it, or not sent and why), and what a
 // detach or a closed connection says of messages the terminal already has.
 //
-// The connector here is the test's: each prompt is only recorded, and the test sends the events the real one sends. It names a wait
-// for the terminal's running turn (`held: "terminal"`) for the first of its open messages only (connector/src/session.ts
-// `tellWorking`), so a message sent behind others comes with no event at all.
+// The connector here is the test's: each prompt is only recorded, and the test sends the events the real one sends. One before 0.3.21
+// says that the terminal has a message (`held: "terminal"`) of the first of its open messages only, so one sent behind others came
+// with no event at all; since then it is said of each (connector/src/session.ts `tellThere`).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -250,9 +250,41 @@ test("a message sent while the one before it still waits for the terminal is sai
     await asked({ reason: "terminal_working", held: "terminal" });
     await w.until(() => shown(w, before).includes(THERE));
     assert.ok(!shown(w, before).some((t) => t.includes("Run this?")), shown(w, before).join("\n"));
+    await at.emit("terminal_input_queued", {
+      reason: "terminal_working",
+      cmd_seq: at.seq(1),
+      queued: 1,
+      held: "terminal",
+    });
+    await w.until(() => shown(w, before).filter((t) => t === THERE).length === 2);
+    assert.ok(!shown(w, before).some((t) => t.includes("前一条还在等")), shown(w, before).join("\n"));
     await at.emit("turn_end", endOf(at.seq(0)));
     await at.emit("turn_end", endOf(at.seq(1), { folded: true }));
     await w.idle();
+    assert.equal(shown(w, before).filter((t) => t === THERE).length, 2);
+  }, CHAT));
+
+test("a machine that never says the second message went in: once it is answered, nothing goes on saying it waits", () =>
+  remoteWorld(async (w) => {
+    const at = await attachedToTerminal(w);
+    const before = w.surface.outbox.length;
+    await w.send("查一下昨天的构建");
+    await w.until(() => at.script.prompts.length === 1);
+    await at.emit("terminal_input_queued", { reason: "terminal_working", cmd_seq: at.seq(0), queued: 1 });
+    await w.until(() => shown(w, before).some((t) => t.startsWith("暂时送不进终端")));
+    const waits = "暂时送不进终端（前一条还在等），能送时会自动送进去。";
+    assert.deepEqual(await sendAndRead(w, at, "顺便看一下测试"), [waits]);
+    await w.server.say(at.sid, "构建没问题。");
+    await at.emit("turn_end", endOf(at.seq(0)));
+    await w.server.say(at.sid, "测试也通过。");
+    await at.emit("turn_end", endOf(at.seq(1)));
+    await w.idle();
+    const said = shown(w, before);
+    assert.ok(!said.some((t) => t.startsWith("暂时送不进终端")), said.join("\n"));
+    assert.ok(
+      said.some((t) => t.includes("测试也通过。")),
+      said.join("\n"),
+    );
   }, CHAT));
 
 test("a message the machine refuses says why in the one text there is of it, before its send was answered and after", () =>

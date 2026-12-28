@@ -64,6 +64,15 @@ export class Receipts {
     await this.drop(chatKey, message);
   }
 
+  /**
+   * The message's turn has ended, so the terminal had it: a text that still says it has not goes (a connector before 0.3.21 tells
+   * that of the first message only). `there`: the text that says it has.
+   */
+  async ran(chatKey: string, message: string, there: string): Promise<void> {
+    const receipt = this.told.get(chatKey)?.get(message);
+    if (receipt !== undefined && receipt.text !== there) await this.drop(chatKey, message);
+  }
+
   /** The end of the message's turn says what became of it (it never ran): its text goes. */
   async drop(chatKey: string, message: string): Promise<void> {
     const receipt = this.take(this.told, chatKey, message);

@@ -220,7 +220,10 @@ export class TurnRunner {
     const neverRan = fold.refused || turn.waitsForTerminal;
     if (mine !== undefined) {
       this.state.chats.promptEnded(sid, mine); // (a machine may not name whose turn ended)
-      if (neverRan) await this.receipts.drop(chatKey, messageKey(sid, mine)); // (the end says what became of it)
+      const message = messageKey(sid, mine);
+      if (neverRan)
+        await this.receipts.drop(chatKey, message); // (the end says what became of it)
+      else await this.receipts.ran(chatKey, message, remoteAgentText.in(this.state.lang(chatKey)).inTerminal);
     }
     const typed = this.state.typesIntoTerminal(chatKey, state);
     const closed = fold.stopReason === "error" && fold.note === SESSION_CLOSED;

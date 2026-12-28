@@ -1171,6 +1171,10 @@ release version, and its `appVersion` stays `latest`.
   2.1.358) writes the assistant's entry seconds after the command started, for a short command only together with its result, so a chat
   showed the step only once it was over. The step is now read from whichever comes first, that entry or the line Claude Code writes at the
   start, and sent once. Words the agent wrote before the call can then come after the step.
+- Connector 0.3.21: once the terminal has a message, the phone is told so for each message (`terminal_input_queued` with
+  `held: "terminal"`), also for one sent behind another and for one that waited for a question or someone's half-typed text and then
+  went in at the prompt. It was said of the first open message only, so a chat went on showing that the others waited. A personal
+  agent before 0.16.6 shows that notice on the answer it is reading, until the next step: upgrade it first.
 - Personal agent 0.16.6, for a chat attached to an agent's session: `/stop` stops the assistant only and never the session, which has a
   Stop button of its own in the lists too; a card button that arrives twice is handled once; each message sent to a busy terminal is
   answered at once with where it is; the small text under an answer says the step that runs now; and `/agents` lists only what

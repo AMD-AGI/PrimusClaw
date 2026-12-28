@@ -543,8 +543,9 @@ transcript reading and no footer decides when it may be typed). That holds for t
 each message is typed as soon as the one before it is recorded (submitted, or in Claude Code's queue), not when its turn ends,
 and at most 5 wait behind the first. Each gets its own `turn_end`, in the order the messages were sent; several that one turn
 took in end together when it does, the reply going with the first of them. When the busy terminal draws the paste late, and once Claude Code has queued it (its `queue-operation` enqueue in the transcript), the phone is told, each at most once (`terminal_input_queued`,
-`reason` `terminal_working`; `held: "terminal"` once it is in Claude Code's queue, where only the terminal can take it back, with ↑;
-said of the first of them only, not of one sent behind another of the phone's). It waits (one notice, `terminal_input_queued`, with `reason`
+`reason` `terminal_working`; `held: "terminal"` once it is in Claude Code's queue, where only the terminal can take it back, with ↑).
+A message that waited, or was sent behind one the terminal did not have yet, gets that `held` notice when it goes in at the prompt
+too, so that what a chat said of its wait can be corrected. It waits (one notice, `terminal_input_queued`, with `reason`
 `terminal_typing`, `terminal_dialog`, `terminal_screen` or `terminal_scrolled`) only while it could not be typed safely: the input
 box holds someone's half-typed text, a question or a menu is on the screen (an Enter there would answer it: on a permission
 question it would approve a tool call), or the pane is scrolled back. A `terminal_dialog` notice also says what the question asks
