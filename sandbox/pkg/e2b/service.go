@@ -339,6 +339,7 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 		MountPaths:    ut.MountPaths,
 		Overrides:     ut.Overrides,
 		EgressControl: ut.EgressControl,
+		Missing:       ut.Missing,
 	}, nil
 }
 

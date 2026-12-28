@@ -49,6 +49,29 @@ type UserTemplate struct {
 	MountPaths []string
 	// Overrides is the image and resources a create may replace; nil allows none.
 	Overrides *TemplateOverrides
+	// Missing is what no create can run without: the image, or a cpu or memory that the
+	// template leaves out and its overrides do not let a create set. Empty when it has all.
+	Missing string
+}
+
+// missingOf returns the Missing of a user template with spec.
+func missingOf(spec runtimev1alpha1.CodeInterpreterSpec) string {
+	if spec.Template == nil || spec.Template.FromImage == "" {
+		return "image"
+	}
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		_, given := spec.Template.Resources.Limits[name]
+		if !given {
+			_, given = spec.Template.Resources.Requests[name]
+		}
+		if !given && spec.Overrides != nil && spec.Overrides.Resources != nil {
+			_, given = spec.Overrides.Resources.Max[name]
+		}
+		if !given {
+			return string(name)
+		}
+	}
+	return ""
 }
 
 // TemplateMountPaths returns the paths tmpl mounts into the sandbox: its volume mounts and its layers.
@@ -156,6 +179,7 @@ func (s *Service) UserTemplate(ctx context.Context, name string) (UserTemplate, 
 		StorageOff: ci.Spec.Template.WorkspaceStorageMode() == runtimev1alpha1.WorkspaceStorageOff,
 		MountPaths: TemplateMountPaths(ci.Spec.Template),
 		Overrides:  ci.Spec.Overrides.DeepCopy(),
+		Missing:    missingOf(ci.Spec),
 	}
 	if ci.Spec.Template != nil {
 		out.EgressControl = ci.Spec.Template.EgressControl

@@ -76,7 +76,7 @@ func TestUserTemplateLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (UserTemplate{Name: "mine", Workspace: "lab", UserID: "u-1", Public: true, GPUs: 2}); !reflect.DeepEqual(got, want) {
+	if want := (UserTemplate{Name: "mine", Workspace: "lab", UserID: "u-1", Public: true, GPUs: 2, Missing: "image"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("UserTemplate = %+v, want %+v", got, want)
 	}
 	for _, name := range []string{"plain", "granted", "absent"} {

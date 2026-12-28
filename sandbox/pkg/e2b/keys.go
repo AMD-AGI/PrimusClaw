@@ -190,8 +190,9 @@ func (s *Service) CreateKey(ctx context.Context, apiKey string, body KeyBody) (K
 	return out, nil
 }
 
-// checkKeyTemplates refuses a sandbox key bound to a template that no create with the key could use,
-// with the error of such a create. A body without a workspace is left to IssueSandboxKey.
+// checkKeyTemplates refuses a sandbox key bound to a template that no create with the key could use:
+// with the error of such a create, or 403 template_not_allowed where the template lacks what every sandbox needs.
+// A body without a workspace is left to IssueSandboxKey.
 func (s *Service) checkKeyTemplates(ctx context.Context, who caller, body KeyBody) error {
 	if len(body.Templates) > maxKeyTemplates {
 		return grant.Op(http.StatusBadRequest, "invalid_key_request", "templates names more than "+strconv.Itoa(maxKeyTemplates)+" templates")
@@ -212,6 +213,10 @@ func (s *Service) checkKeyTemplates(ctx context.Context, who caller, body KeyBod
 		}
 		if _, err := grantWorkspace([]string{body.Workspace}, tpl.Workspace); err != nil {
 			return err
+		}
+		if tpl.Missing != "" {
+			return grant.Op(http.StatusForbidden, "template_not_allowed",
+				"no create can run template "+tpl.ID+": it has no "+tpl.Missing)
 		}
 	}
 	return nil

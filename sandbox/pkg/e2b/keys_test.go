@@ -433,6 +433,29 @@ func TestSandboxKeyTemplates(t *testing.T) {
 	putStorageTemplate(t, cl, "on-tpl", "lab", "u-2", "")
 	putStorageTemplate(t, cl, "prod-tpl", "prod", "u-2", runtimev1alpha1.WorkspaceStorageOff)
 	putStorageTemplate(t, cl, "alice-tpl", "lab", "u-1", runtimev1alpha1.WorkspaceStorageOff)
+	for name, change := range map[string]func(*runtimev1alpha1.CodeInterpreterSpec){
+		"no-image-tpl": func(spec *runtimev1alpha1.CodeInterpreterSpec) { spec.Template.FromImage = "" },
+		"no-cpu-tpl": func(spec *runtimev1alpha1.CodeInterpreterSpec) {
+			delete(spec.Template.Resources.Limits, corev1.ResourceCPU)
+		},
+		"no-memory-tpl": func(spec *runtimev1alpha1.CodeInterpreterSpec) {
+			delete(spec.Template.Resources.Limits, corev1.ResourceMemory)
+		},
+		"sized-by-create-tpl": func(spec *runtimev1alpha1.CodeInterpreterSpec) {
+			spec.Overrides = &runtimev1alpha1.TemplateOverrides{Resources: &runtimev1alpha1.ResourceOverride{Max: spec.Template.Resources.Limits}}
+			spec.Template.Resources = corev1.ResourceRequirements{}
+		},
+	} {
+		putStorageTemplate(t, cl, name, "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+		var ci runtimev1alpha1.CodeInterpreter
+		if err := cl.Get(ctx, types.NamespacedName{Namespace: "agent-sandbox-system", Name: name}, &ci); err != nil {
+			t.Fatal(err)
+		}
+		change(&ci.Spec)
+		if err := cl.Update(ctx, &ci); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	many := make([]string, maxKeyTemplates+1)
 	for i := range many {
@@ -449,6 +472,9 @@ func TestSandboxKeyTemplates(t *testing.T) {
 		{"a template of another account", []string{"alice-tpl"}, "", http.StatusNotFound, "template_not_found"},
 		{"a template of another workspace", []string{"prod-tpl"}, "", http.StatusForbidden, "workspace_not_allowed"},
 		{"workspace storage on", []string{"on-tpl"}, "", http.StatusForbidden, "template_not_allowed"},
+		{"no image", []string{"no-image-tpl"}, "", http.StatusForbidden, "template_not_allowed"},
+		{"no cpu", []string{"no-cpu-tpl"}, "", http.StatusForbidden, "template_not_allowed"},
+		{"no memory", []string{"eval-tpl", "no-memory-tpl"}, "", http.StatusForbidden, "template_not_allowed"},
 		{"no egress control for a key with an egress policy", []string{"eval-tpl"}, "llm-only", http.StatusForbidden, "template_not_allowed"},
 		{"a template named twice", []string{"eval-tpl", "eval-tpl"}, "", http.StatusBadRequest, "invalid_key_request"},
 		{"an empty id", []string{""}, "", http.StatusBadRequest, "invalid_key_request"},
@@ -464,6 +490,11 @@ func TestSandboxKeyTemplates(t *testing.T) {
 	}
 	if keys, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(keys) != 0 {
 		t.Fatalf("refused requests left keys: %+v, %v", keys, err)
+	}
+
+	sized := issueKey(t, plane, KeyBody{Templates: []string{"sized-by-create-tpl"}})
+	if err := plane.DeleteKey(ctx, "ak-bob", sized.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	bound, free := issueKey(t, plane, KeyBody{Templates: []string{"eval-tpl"}}), issueKey(t, plane, KeyBody{})
