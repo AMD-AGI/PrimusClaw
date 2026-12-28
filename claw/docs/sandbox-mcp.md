@@ -15,7 +15,7 @@ The server is in `claw/packages/api/src/sandbox-mcp/`. `PHASE_ONE_TOOLS` in `too
 | `SANDBOX_ADMIN_URL` | Base URL of the in-cluster Agent Sandbox Router. Chart value `secret.sandboxAdminUrl`; the installers set it from `SANDBOX_NAMESPACE` |
 | `SANDBOX_ROUTER_AUTH_ENABLED` | `true` when the Router runs with `--enable-auth`. The endpoint answers `503` otherwise |
 
-Before it serves, the endpoint asks the Router for `/v1/health` without a credential and answers `503 sandbox_mcp_unavailable` unless the Router refuses with `401`. The probe runs again for every request, so a Router that stops refusing callers is not served from an earlier answer.
+Before it serves, the endpoint asks the Router for `/v1/health` without a credential and answers `503 sandbox_mcp_unavailable` unless the Router refuses with `401`. The probe runs again for every request, so a Router that stops refusing callers is not served from an earlier answer. The probe and the tool request may reach different Router replicas: while the replicas are switched to `--enable-auth`, a request can reach a replica that does not authenticate callers, and the sandbox owner check is not applied there. The endpoint is served without this gap once every replica runs with `--enable-auth`.
 
 A caller without a SaFE API key gets `503 router_credentials_unavailable`.
 
