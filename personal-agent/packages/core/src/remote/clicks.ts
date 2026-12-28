@@ -8,13 +8,14 @@
  * with the list again when the tap was about the list (its first line says what it did), with the status card when it was about
  * the session the chat is attached to. A list card is posted anew and the tapped one deleted (a phone does not redraw an edit).
  */
+import { naturalCommand } from "../capabilities/natural.js";
 import { leftLine } from "../direct-chat/direct-chat.js";
 import { errorName } from "../errors.js";
 import type { Lang } from "../locales/lang.js";
 import { remoteAgentText } from "../locales/remote-agents.js";
 import type { RemoteState } from "../ports/store/remote.js";
 import { type Conversation, type OutMessage, richMessage, textMessage } from "../ports/surface.js";
-import { isStopCommand } from "../commands/parse.js";
+import { isStopCommand, menuCommand } from "../commands/parse.js";
 import { isGroupKey } from "./chat-key.js";
 import { backLine } from "./lines.js";
 import { breakLinks } from "./inert.js";
@@ -253,8 +254,9 @@ export class SessionClicks {
       await this.closer(click)(remoteAgentText.in(this.lang(click)).emptySend); // (the card again, at the bottom)
       return;
     }
-    if (isStopCommand(text)) {
-      await this.closer(click)(remoteAgentText.in(this.lang(click)).stopNotSent); // (the assistant's own, in this box too)
+    const group = isGroupKey(click.chatKey);
+    if (isStopCommand(naturalCommand(menuCommand(text, group), group))) {
+      await this.closer(click)(remoteAgentText.in(this.lang(click)).stopNotSent); // (the assistant's own, as in the chat)
       return;
     }
     // (the words stay in the box until the session has them: a refusal leaves them there to send again)

@@ -32,9 +32,10 @@ the card `remoteEarlier`, which a channel of your own has to render.
 
 - `/stop` stops the assistant only. In a chat attached to an agent's session (1:1, or a group bound to one), it interrupted the
   session's running turn and dropped what waited behind it. Now the session gets nothing, stays attached and goes on, and the
-  answer says so, however it is written (`/stop`, `／stop`, `/stop.`, `/stop 。`, "stop", 停止). To interrupt the session, press "Stop the
-  session's turn" on its card or, new, on its row in `/agents` and `/agent sessions`. A turn that was started at the terminal is
-  not interrupted from the chat: its row has no such button, and a press on an older card says so instead of "Stopping the agent."
+  answer says so, however it is written (`/stop`, `／stop`, `/stop.`, `/stop 。`, "stop", 停止), in the text box of
+  the session's card too. To interrupt the session, press "Stop the session's turn" on its card or, new, on its row in `/agents`
+  and `/agent sessions`. A turn that was started at the terminal is not interrupted from the chat: its row has no such button, and
+  a press on an older card says so instead of "Stopping the agent."
 - A command written with a full-width slash or a mark after it (`／new`, `/help?`) is that command, in a group too: it was sent to
   the attached session as a message. A message that only starts with a command (`/stop the build`) goes to the assistant.
 - A card button that arrives twice (a double tap, or a client that sends it twice) is handled once: one new card or message, no
@@ -68,7 +69,7 @@ the card `remoteEarlier`, which a channel of your own has to render.
 - Leaving a session while a message still waits for the terminal takes the message back and removes the text that said it would go
   in.
 - After leaving a session and coming back, the answers to the message from before and to the next one are a paragraph each. They ran
-  together.
+  together, or the first was missing from the final message when the agent used a tool for the second.
 - An answer that is cut off while more of it is on its way to the chat ends with the line that says so. It could stay half written,
   as if the agent was still writing.
 

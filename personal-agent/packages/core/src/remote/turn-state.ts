@@ -17,13 +17,16 @@ export function endedPrompt(step: RemoteStep): number | null {
 /**
  * One turn of a remote agent, folded event by event. The stream is read from the cursor after the previous turn's end, so every
  * message chunk until the turn's end is this turn's. Like Claw's own turns, the answer is the agent's last piece of text: the text
- * before a tool call is narration, shown while it runs. What it holds is bounded, however long a turn runs.
+ * before a tool call is narration, shown while it runs. (A message that was in front of this one and ends while this one is read has
+ * its answer there too, before this one's.) What it holds is bounded, however long a turn runs.
  */
 export class RemoteTurnState {
   /** Event ids already seen, oldest first (at most SEEN_KEPT). */
   readonly seen = new Set<string>();
   /** Message text, one entry per stretch between tool calls (the newest, `dropOld`). */
   readonly segments: string[] = [];
+  /** The answers of the messages in front of this one, which ended while it was read. */
+  private before = "";
   stopReason = "";
   ended = false;
   folded = false;
@@ -51,9 +54,9 @@ export class RemoteTurnState {
     const step = decode(event, this.errors);
     if (step.replay) return step;
     this.noteEnded(step);
-    // (the end of another prompt's turn, one queued in front of this one: not this turn's, only that what it ran is over)
+    // (the end of another prompt's turn, one queued in front of this one: not this turn's, and what it answered is kept)
     if (this.othersEnd(step)) {
-      this.breakText();
+      this.keepAnswer();
       return remoteStep({ endsSeq: step.endsSeq });
     }
     if (step.chunk?.kind === "message") {
@@ -101,24 +104,20 @@ export class RemoteTurnState {
     this.note = note;
   }
 
-  /** The agent's last piece of text, stripped; every piece, for a turn that says its whole text is the reply. */
+  /**
+   * The agent's last piece of text, stripped; every piece, for a turn that says its whole text is the reply. The answers of the
+   * messages in front of this one come first, a paragraph each.
+   */
   get answer(): string {
-    if (this.wholeReply)
-      return this.segments
-        .map((text) => pyStrip(text))
-        .filter(Boolean)
-        .join("\n\n");
-    for (let i = this.segments.length - 1; i >= 0; i -= 1) {
-      const text = pyStrip(this.segments[i] ?? "");
-      if (text) return text;
-    }
-    return "";
+    const said = this.segments.map((text) => pyStrip(text)).filter(Boolean);
+    return [this.before, ...(this.wholeReply ? said : said.slice(-1))].filter(Boolean).join("\n\n");
   }
 
   /** The answer so far, and the text is forgotten (the event ids already seen are not): what a reader that goes on after a
    * piece of the agent's output was delivered folds the next piece from. */
   takeAnswer(): string {
     const text = this.answer;
+    this.before = "";
     this.segments.length = 0;
     this.toolSinceText = true;
     this.ended = false;
@@ -145,10 +144,11 @@ export class RemoteTurnState {
     this.segments.splice(0, from);
   }
 
-  /** What is written next is a paragraph of its own. (The same piece: nothing else says what was written before.) */
-  private breakText(): void {
-    const last = this.segments.length - 1;
-    if (last >= 0 && !this.toolSinceText) this.segments[last] = `${pyStrip(this.segments[last] ?? "")}\n\n`;
+  /** A message in front of this one is over: what it was answered stays, whatever is written next (of too much, the end). */
+  private keepAnswer(): void {
+    this.before = cpSlice(this.answer, -SEGMENT_KEEP_CHARS);
+    this.segments.length = 0;
+    this.toolSinceText = true;
   }
 
   private addText(text: string): void {

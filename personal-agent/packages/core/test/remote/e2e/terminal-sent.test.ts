@@ -112,31 +112,40 @@ test("a message sent after the chat left the session and came back, with earlier
     await w.idle();
   }, CHAT));
 
-for (const streaming of [true, false]) {
-  test(`the answer of a message from before the chat left, and that of the one sent after it came back, are a paragraph each (${streaming ? "streaming" : "progress message"})`, () =>
-    remoteWorld(
-      async (w) => {
-        const at = await attachedToTerminal(w);
-        await w.send("查一下昨天的构建");
-        await w.until(() => at.script.prompts.length === 1);
-        await w.say("/agent detach");
-        await connect(w);
-        const before = w.surface.outbox.length;
-        await w.send("顺便看一下测试");
-        await w.until(() => at.script.prompts.length === 2);
-        await quiet();
-        await w.server.say(at.sid, "构建没问题。");
-        await at.emit("turn_end", endOf(at.seq(0)));
-        await w.server.say(at.sid, "测试也通过。");
-        await at.emit("turn_end", endOf(at.seq(1)));
-        await w.idle();
-        assert.ok(w.answer().endsWith("<br><br>构建没问题。<br><br>测试也通过。"), w.answer());
-        const texts = w.surface.outbox.slice(before).map((r) => ("text" in r ? r.text : wordsOf(r)));
-        assert.doesNotMatch(texts.join("\n"), /构建没问题。测试/u); // (nor while it ran)
-      },
-      { direct: true, streaming },
-    ));
-}
+for (const streaming of [true, false])
+  for (const tools of [false, true]) {
+    const how = `${streaming ? "streaming" : "progress messages"}${tools ? ", a step before each" : ""}`;
+    test(`the answer of a message from before the chat left, and that of the one sent after it came back, are a paragraph each (${how})`, () =>
+      remoteWorld(
+        async (w) => {
+          const at = await attachedToTerminal(w);
+          const step = async (id: string, about: string): Promise<void> => {
+            if (!tools) return;
+            await at.emit("tool_call", running(id, about));
+            await at.emit("tool_call_update", done(id));
+          };
+          await w.send("查一下昨天的构建");
+          await w.until(() => at.script.prompts.length === 1);
+          await w.say("/agent detach");
+          await connect(w);
+          const before = w.surface.outbox.length;
+          await w.send("顺便看一下测试");
+          await w.until(() => at.script.prompts.length === 2);
+          await quiet();
+          await step("t1", "看构建日志");
+          await w.server.say(at.sid, "构建没问题。");
+          await at.emit("turn_end", endOf(at.seq(0)));
+          await step("t2", "跑测试");
+          await w.server.say(at.sid, "测试也通过。");
+          await at.emit("turn_end", endOf(at.seq(1)));
+          await w.idle();
+          assert.ok(w.answer().endsWith("<br><br>构建没问题。<br><br>测试也通过。"), w.answer());
+          const texts = w.surface.outbox.slice(before).map((r) => ("text" in r ? r.text : wordsOf(r)));
+          assert.doesNotMatch(texts.join("\n"), /构建没问题。测试/u); // (nor while it ran)
+        },
+        { direct: true, streaming },
+      ));
+  }
 
 test("a message to a terminal that is idle has its answer's bubble for a sign: no text besides, before it nor after earlier ones ended", () =>
   remoteWorld(async (w) => {
