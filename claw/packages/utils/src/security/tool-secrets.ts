@@ -57,14 +57,21 @@ function maskParams(type: unknown, params: unknown): unknown {
   return Object.fromEntries(Object.entries(params).map(([k, v]) => [k, server && k === "server" && typeof v === "string" ? v : HIDDEN]));
 }
 
-/** The arguments of an `env` build step with the value of every `NAME=value` hidden, and every other argument too. */
+/**
+ * The arguments of an `env` build step with their values hidden. Every argument is `NAME=value`, or names and values
+ * alternate; a value at an odd position is hidden whole, since it may hold an equals sign of its own.
+ */
 function maskEnvArgs(args: unknown[]): unknown[] {
   const pairs = args.every((a) => typeof a === "string" && a.includes("="));
   return args.map((a, i) => {
-    if (typeof a === "string" && a.includes("=")) return `${a.slice(0, a.indexOf("="))}=${HIDDEN}`;
-    return !pairs && i % 2 === 0 ? a : HIDDEN;
+    if (pairs) return `${(a as string).slice(0, (a as string).indexOf("="))}=${HIDDEN}`;
+    if (i % 2 === 1) return HIDDEN;
+    return typeof a === "string" && a.includes("=") ? `${a.slice(0, a.indexOf("="))}=${HIDDEN}` : a;
   });
 }
+
+/** Keys whose value copies a template's spec or prints its build, so the whole value is hidden. */
+const HIDDEN_TEMPLATE_KEYS = new Set(["kubectl.kubernetes.io/last-applied-configuration", "build_log"]);
 
 /** A JSON key folded as the Workload Manager's decoder folds it: case-insensitive, with the long s and the Kelvin sign read as s and k. */
 const foldKey = (key: string): string => key.toLowerCase().replace(/\u017f/g, "s").replace(/\u212a/g, "k");
@@ -82,6 +89,7 @@ function maskTemplate(value: unknown): unknown {
   const variable = fieldValues(value, "name").some((n) => typeof n === "string") && fieldValues(value, "value").length > 0;
   return Object.fromEntries(Object.entries(value).map(([k, v]) => {
     const key = foldKey(k);
+    if (HIDDEN_TEMPLATE_KEYS.has(key)) return [k, HIDDEN];
     if (envStep && key === "args" && Array.isArray(v)) return [k, maskEnvArgs(v)];
     return [k, variable && key === "value" ? HIDDEN : maskTemplate(v)];
   }));

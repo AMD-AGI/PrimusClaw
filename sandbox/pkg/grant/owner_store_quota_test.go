@@ -144,3 +144,40 @@ func TestOwnerPolicyStoreRefusesInvalidStoredQuota(t *testing.T) {
 		}
 	}
 }
+
+// storePendingPolicy is storeQuotaPolicy with a template this replica has not applied.
+const storePendingPolicy = `{"templates":[{"name":"runner","perGpuCount":[1],"spec":` + storeSpec + `},` +
+	`{"name":"pending","perGpuCount":[1],"spec":` + storeSpec + `}],` +
+	`"default":{"maxSandboxes":2},"admin":{"maxGpus":4},"owners":{"other":{"maxGpus":1}}}`
+
+// A quota write applies the quota with the templates in effect, not the stored
+// templates this replica has not applied, and keeps their sync status.
+func TestOwnerPolicyStoreQuotaKeepsPendingTemplatesOut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newStoreRig(t, storeQuotaPolicy, nil)
+	if err := r.store.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.setStored(t, storePendingPolicy)
+	r.store.mu.Lock()
+	r.store.lastErr = "apply failed"
+	r.store.mu.Unlock()
+	templates := r.svc.owner.Load().templates
+	if _, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":9}`)); err != nil {
+		t.Fatal(err)
+	}
+	if q := r.svc.owner.Load().quotaFor("other", false, ""); q.MaxGPUs != 9 {
+		t.Fatalf("applied gpus = %d, want 9", q.MaxGPUs)
+	}
+	if !reflect.DeepEqual(r.svc.owner.Load().templates, templates) {
+		t.Fatal("a quota write changed the applied templates to ones not applied")
+	}
+	st, err := r.store.Templates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.InSync || st.Error != "apply failed" {
+		t.Fatalf("sync status after a quota write = %+v, want out of sync with the earlier error", st)
+	}
+}

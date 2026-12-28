@@ -226,3 +226,35 @@ test("a template or owner policy answer is shown without its environment values,
   assert.equal(maskToolResult("mcp__agent-sandbox__template_get", "plain error text"), "plain error text");
   assert.ok(answer.includes(FAKE), "the answer itself is not changed");
 });
+
+test("an alternating env step hides every value, including one with an equals sign or a URL query", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  for (const [args, shown] of [
+    [["TOKEN", `${FAKE}==`], ["TOKEN", "<redacted>"]],
+    [["URL", `https://user:pass@example.invalid/x?token=${FAKE}`], ["URL", "<redacted>"]],
+    [["A", "B", "C", `${FAKE}=`], ["A", "<redacted>", "C", "<redacted>"]],
+  ] as Array<[string[], string[]]>) {
+    const masked = maskToolInput(name, { name: "t", spec: { template: { fromImage: "img", steps: [{ type: "env", args }] } } }) as {
+      spec: { template: { steps: Array<{ args: string[] }> } };
+    };
+    assert.deepEqual(masked.spec.template.steps[0]!.args, shown, args.join(" "));
+    assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+  }
+});
+
+test("a template answer's copy of its spec and its build log are hidden", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  const answer = {
+    name: "t",
+    metadata: { annotations: { "kubectl.kubernetes.io/last-applied-configuration": JSON.stringify({ spec: { environment: [{ name: "DB", value: FAKE }] } }) } },
+    build_log: `ENV TOKEN=${FAKE}`,
+    error: { detail: { build_log: `step 2: ${FAKE}` } },
+  };
+  const shown = maskToolResult(name, JSON.stringify(answer));
+  assert.ok(!shown.includes(FAKE), shown);
+  const parsed = JSON.parse(shown);
+  assert.equal(parsed.build_log, "<redacted>");
+  assert.equal(parsed.error.detail.build_log, "<redacted>");
+  assert.equal(parsed.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], "<redacted>");
+  assert.equal(maskToolResult(name, shown), shown, "idempotent");
+});

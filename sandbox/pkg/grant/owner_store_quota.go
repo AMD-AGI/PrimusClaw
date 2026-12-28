@@ -153,15 +153,28 @@ func (p *OwnerPolicyStore) quotaView(ctx context.Context, userID, workspace stri
 
 // mutateQuota edits the quotas of the stored policy: validate, store, then
 // apply. Admissions use a quota only once it is stored. The templates are not
-// changed, so none is registered and applying cannot fail.
+// changed, so none is registered and applying cannot fail. When the stored
+// templates are not the applied ones, the applied templates stay in effect and
+// the template-sync status is kept, so the pending change is still applied by Sync.
 func (p *OwnerPolicyStore) mutateQuota(ctx context.Context, edit func(*ownerPolicyDoc) error) (string, error) {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
 	var rv string
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		before, err := p.get(ctx)
+		if err != nil {
+			return err
+		}
+		beforeSum := sha256.Sum256([]byte(before.Data[OwnerPolicyKey]))
 		cm, raw, cfg, err := p.prepareEdit(ctx, edit)
 		if err != nil {
 			return err
+		}
+		p.mu.Lock()
+		synced := p.inSyncLocked(beforeSum)
+		p.mu.Unlock()
+		if cur := p.grants.owner.Load(); !synced && cur != nil {
+			cfg.role, cfg.roleSpec, cfg.templates = cur.role, cur.roleSpec, cur.templates
 		}
 		if err := p.client.Update(ctx, cm); err != nil {
 			return err
@@ -170,10 +183,12 @@ func (p *OwnerPolicyStore) mutateQuota(ctx context.Context, edit func(*ownerPoli
 		if err := p.grants.applyOwnerConfig(ctx, cfg, false); err != nil {
 			return err
 		}
-		p.mu.Lock()
-		p.applied = sha256.Sum256([]byte(raw))
-		p.rejected, p.lastErr = [sha256.Size]byte{}, ""
-		p.mu.Unlock()
+		if synced {
+			p.mu.Lock()
+			p.applied = sha256.Sum256([]byte(raw))
+			p.rejected, p.lastErr = [sha256.Size]byte{}, ""
+			p.mu.Unlock()
+		}
 		return nil
 	})
 	return rv, err

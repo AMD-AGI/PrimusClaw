@@ -174,14 +174,19 @@ func (p *OwnerPolicyStore) Templates(ctx context.Context) (OwnerPolicyTemplates,
 	if out.Templates == nil {
 		out.Templates = []TemplateRequest{}
 	}
-	sum := sha256.Sum256([]byte(raw))
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out.InSync = p.applied == sum && p.lastErr == "" && (!p.leader() || p.registered == sum)
+	out.InSync = p.inSyncLocked(sha256.Sum256([]byte(raw)))
 	if !out.InSync {
 		out.Error = p.lastErr
 	}
 	return out, nil
+}
+
+// inSyncLocked reports whether the policy with digest sum is applied, and
+// registered when this replica leads, with no apply error. mu must be held.
+func (p *OwnerPolicyStore) inSyncLocked(sum [sha256.Size]byte) bool {
+	return p.applied == sum && p.lastErr == "" && (!p.leader() || p.registered == sum)
 }
 
 // PutTemplate adds tpl to the policy, or replaces the template of the same name.
