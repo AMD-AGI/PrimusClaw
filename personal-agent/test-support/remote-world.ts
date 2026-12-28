@@ -261,6 +261,7 @@ export class RemoteWorld {
         if (gate !== null) return gate.then(() => refused(message) ?? to.update(id, message, options));
         return refused(message) ?? to.update(id, message, options);
       },
+      redraw: async (id) => to.redraw?.(id),
       delete: (id) => to.delete(id),
       outgoing: (message) => to.outgoing(message),
       deliver: (envelope) => to.deliver(envelope),

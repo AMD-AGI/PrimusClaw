@@ -22,11 +22,13 @@ import { LinkCommands } from "./link-commands.js";
 import { Onboarding } from "./onboarding.js";
 import { PersonalRouter } from "./personal-router.js";
 import { filesNotReviewed, PersonalText } from "./personal-text.js";
+import { Presses } from "./presses.js";
 import { TurnStarter, type RunningTurn, type StartTurn } from "./turn-start.js";
 
 /**
  * The entry point of every inbound event (the Python `Agent.handle`, `_route`, `_settle_click`, `_dispatch`): idempotent
- * per event id; a message over its sender's rate is dropped before anything is read for it; a group message not addressed
+ * per event id, and a button press per press (`Presses`: one that arrives twice has two ids); a message over its sender's
+ * rate is dropped before anything is read for it; a group message not addressed
  * to the bot goes to the group's observer; a group, a 1:1 chat, anything else is told where the bot works. Whatever a click
  * handler left open is settled here, so a click never stays a "Working on it..." card.
  */
@@ -37,10 +39,12 @@ export class Router {
   readonly commands: CommandTable;
   private readonly text: PersonalText;
   private readonly personal: PersonalRouter;
+  private readonly presses: Presses;
   readonly group: GroupRouter;
 
   constructor(deps: RouterDeps) {
     this.ctx = new RouterContext(deps);
+    this.presses = new Presses(deps.clock, deps.logger);
     this.starter = new TurnStarter(this.ctx);
     const sessions = new SessionCommands(this.ctx, this.starter);
     this.onboarding = new Onboarding(this.ctx, this.starter);
@@ -82,7 +86,13 @@ export class Router {
       await this.vote(event, this.ctx.chatOf(event, scope));
       return;
     }
-    const chat = this.goingOn(event, this.ctx.chatOf(event, scope));
+    const chat = this.ctx.chatOf(event, scope);
+    if (event.type === "message") await this.answer(event, chat);
+    else await this.presses.once(event, chat.conversation, () => this.answer(event, chat));
+  }
+
+  private async answer(event: Exclude<InboundEvent, InboundVote>, to: Chat): Promise<void> {
+    const chat = this.goingOn(event, to);
     try {
       await this.dispatch(event, chat);
     } catch (error) {

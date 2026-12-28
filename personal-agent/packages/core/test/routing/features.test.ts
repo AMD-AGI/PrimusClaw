@@ -13,6 +13,7 @@ import type {
   RemotePrompt,
   UnderstandRequest,
 } from "../../src/routing/features.js";
+import { REPEAT_MS } from "../../src/routing/presses.js";
 import { ALICE } from "./fixtures.js";
 import { clickOf, groupAsked, link, message, said, world } from "./world.js";
 
@@ -323,9 +324,11 @@ test("the bind button looks for the binding: not there yet, the card comes back;
   w.exchange.enabled = true;
   await w.router.handle(clickOf("bind", { action: "confirm" }));
   w.exchange.down = true;
+  await w.clock.advance(REPEAT_MS); // (each press comes after the one before was answered: not one press that arrived twice)
   await w.router.handle(clickOf("bind", { action: "confirm" }));
   w.exchange.down = false;
   w.exchange.tokens.set(ALICE.id, "tok");
+  await w.clock.advance(REPEAT_MS);
   await w.router.handle(clickOf("bind", { action: "confirm" }));
   const lines = said(w);
   assert.ok(lines.includes("<view:binding>"));
