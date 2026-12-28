@@ -3,7 +3,7 @@
 
 /**
  * `metadata.tools_allowlist` of an A2A message, driven through the real routes against a real Postgres, with NATS
- * replaced by this file's own exports (as in a2a-context-tasks.test.ts).
+ * and the history of a context replaced by this file's own exports (as in a2a-context-tasks.test.ts).
  *
  * Coverage:
  *   T1 the list of a message goes to Brain with its task, over SendMessage and SendStreamingMessage
@@ -12,7 +12,7 @@
  *   T4 a value that is no list of tools is refused, an empty list among them
  *   T5 a message without the field is sent as it always was
  *   T6 the answer to a task that waits for input may not carry a list
- *   T7 a first list whose task was never delivered does not stay on the context; one whose delivery is unknown does
+ *   T7 a first list whose task was never delivered does not hold for the context; one whose delivery is unknown does
  *   T8 the row of a task holds the list the task runs with
  */
 
@@ -30,7 +30,7 @@ const A2A_MODULE = new URL("../src/routes/a2a.ts", import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL === A2A_MODULE && specifier === "../infra/nats.js") {
+    if (context.parentURL === A2A_MODULE && ["../infra/nats.js", "../sessions/context-builder.js"].includes(specifier)) {
       return { url: import.meta.url, shortCircuit: true };
     }
     return nextResolve(specifier, context);
@@ -39,11 +39,11 @@ registerHooks({
 
 export const sc = StringCodec();
 const executes: Record<string, unknown>[] = [];
-let publishFailure: Error | null = null;
+let onPublish: (() => Promise<void>) | null = null;
 export const js = {
-  async publish(_subject: string, data: Uint8Array): Promise<void> {
-    if (publishFailure) throw publishFailure;
-    executes.push(JSON.parse(sc.decode(data)));
+  async publish(subject: string, data: Uint8Array): Promise<void> {
+    if (onPublish && subject === "tasks.execute") await onPublish();
+    if (subject === "tasks.execute") executes.push(JSON.parse(sc.decode(data)));
   },
 };
 export const nc = {
@@ -52,6 +52,13 @@ export const nc = {
     return { unsubscribe(): void { /* ends at once */ }, async *[Symbol.asyncIterator]() { /* no events */ } };
   },
 };
+
+/** The history of a context, read before its task is sent. */
+let historyFails = false;
+export async function buildMessages(): Promise<unknown[]> {
+  if (historyFails) throw new Error("history unavailable");
+  return [];
+}
 
 const skip = postgresSkipReason();
 const ALICE = { userId: "u-alice", userName: "alice", roles: ["default"], platformKey: "pk-a", virtualKey: "vk-a" };
@@ -78,7 +85,7 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     await app?.close();
     await harness?.stop();
   });
-  beforeEach(() => { executes.length = 0; publishFailure = null; });
+  beforeEach(() => { executes.length = 0; onPublish = null; historyFails = false; });
 
   const query = (sql: string, params: unknown[] = []) => harness.app.db.db.query(sql, params);
 
@@ -179,30 +186,42 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     assert.equal(executes.length, 1);
   });
 
-  test("T7 a first list stays on the context only if its task may have been delivered", async () => {
-    const logged = async (contextId: string) => (await query(
-      "SELECT config->'a2a_tools_allowlist' AS tools, config->'other' AS other FROM claw_sessions WHERE context_id = $1", [contextId],
-    )).rows[0] as { tools: unknown; other: unknown };
-    for (const [failure, want] of [
-      [new NatsError("no responders", ErrorCode.NoResponders), null],
-      [new NatsError("timeout", ErrorCode.Timeout), ["read"]],
+  test("T7 a first list holds for the context only if its task may have been delivered", async () => {
+    const noResponders = () => new NatsError("no responders", ErrorCode.NoResponders);
+    const cancelled = () => query("UPDATE claw_tasks SET status = 'cancelling' WHERE status = 'preparing'");
+    for (const [name, fail, holds] of [
+      ["nobody took it", async () => { throw noResponders(); }, false],
+      ["failed before it was sent", "history", false],
+      ["too large to send", async () => { throw new NatsError("too large", ErrorCode.MaxPayloadExceeded); }, false],
+      ["cancelled while it was sent, and nobody took it", async () => { await cancelled(); throw noResponders(); }, false],
+      ["no answer in time", async () => { throw new NatsError("timeout", ErrorCode.Timeout); }, true],
     ] as const) {
       const { task } = await send(undefined);
       assert.ok(task);
       await finish(task.id);
-      await query("UPDATE claw_sessions SET config = '{\"other\": 1}' WHERE context_id = $1", [task.contextId]);
-      publishFailure = failure;
-      assert.ok((await send(["read"], task.contextId)).error);
-      publishFailure = null;
-      assert.deepEqual(await logged(task.contextId), { tools: want, other: 1 });
+      if (fail === "history") historyFails = true;
+      else onPublish = fail;
+      assert.ok((await send(["read"], task.contextId)).error, name);
+      onPublish = null;
+      historyFails = false;
+      await query("UPDATE claw_tasks SET status = 'cancelled', completed_at = NOW() WHERE status = 'cancelling'");
+      const next = await send(["bash"], task.contextId);
+      if (holds) assert.match(next.error?.message ?? next.body, /tools_allowlist/, name);
+      else assert.ok(next.task, `${name}: ${next.body}`);
+      if (next.task) await finish(next.task.id);
     }
+  });
+
+  test("T7 a list that failed to go out leaves the one the context has", async () => {
     const { task } = await send(READS);
     assert.ok(task);
     await finish(task.id);
-    publishFailure = new NatsError("no responders", ErrorCode.NoResponders);
+    onPublish = async () => { throw new NatsError("no responders", ErrorCode.NoResponders); };
     assert.ok((await send(["mcp__docs__search"], task.contextId)).error);
-    publishFailure = null;
-    assert.deepEqual((await logged(task.contextId)).tools, READS);
+    onPublish = null;
+    const next = await send(undefined, task.contextId);
+    assert.ok(next.task, next.body);
+    assert.deepEqual(lastTools(), READS);
   });
 
   test("T8 the row of a task holds the list the task runs with", async () => {
@@ -237,11 +256,13 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
   });
 
   test("T4 a value that is no list of tools is refused", async () => {
-    for (const tools of ["bash", { bash: true }, [1], [""], ["bash", " "], []]) {
+    const many = Array.from({ length: 501 }, (_, i) => `tool_${i}`);
+    for (const tools of ["bash", { bash: true }, [1], [""], ["bash", " "], [], many, ["x".repeat(257)]]) {
       const r = await send(tools);
-      assert.match(r.error?.message ?? r.body, /tools_allowlist/, JSON.stringify(tools));
+      assert.match(r.error?.message ?? r.body, /tools_allowlist/, JSON.stringify(tools).slice(0, 80));
     }
     assert.equal(executes.length, 0);
+    assert.ok((await send(many.slice(0, 500))).task);
   });
 
   test("T5 a message without the field carries none", async () => {

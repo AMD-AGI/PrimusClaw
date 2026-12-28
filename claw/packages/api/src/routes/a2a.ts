@@ -226,8 +226,6 @@ interface SendTarget {
   preImage?: Record<string, unknown>;
   /** The marker this send wrote, and the only one it may put back. */
   markerWritten?: string;
-  /** This send gave an existing context its first `tools_allowlist`. */
-  firstTools?: boolean;
 }
 
 // The pre-image SELECT and the rollback UPDATE are generated from this list.
@@ -405,6 +403,10 @@ function a2aInvalidText(r: A2AInvalidRequest): string {
   return "invalidTopology" in r ? r.invalidTopology.join("; ") : r.invalidParams;
 }
 
+/** The largest `tools_allowlist` a message may carry, and the longest entry of it. */
+const MAX_TOOLS = 500;
+const MAX_TOOL_LENGTH = 256;
+
 async function resolveA2ARunSpec(
   messageId: string,
   metadata: Record<string, unknown> | undefined,
@@ -422,8 +424,9 @@ async function resolveA2ARunSpec(
   // Exact tool names, or a prefix ending in `*`. A list that names nothing is refused: Brain reads it as no restriction.
   const toolsAllowlist = metadata?.tools_allowlist as string[] | null | undefined;
   const toolsProblem = toolsAllowlistProblem(toolsAllowlist)
-    ?? (toolsAllowlist && (!toolsAllowlist.length || toolsAllowlist.some((tool) => !tool.trim()))
-      ? "tools_allowlist must name at least one tool, and no blank one" : null);
+    ?? (toolsAllowlist && (!toolsAllowlist.length || toolsAllowlist.length > MAX_TOOLS
+      || toolsAllowlist.some((tool) => !tool.trim() || tool.length > MAX_TOOL_LENGTH))
+      ? `tools_allowlist must have 1 to ${MAX_TOOLS} entries, none of them blank or longer than ${MAX_TOOL_LENGTH} characters` : null);
   if (toolsProblem) return { invalidParams: `metadata.${toolsProblem}` };
   // Trimmed as Brain reads them, so that every comparison is between the entries it enforces.
   const tools = toolsAllowlist?.map((tool) => tool.trim());
@@ -681,9 +684,6 @@ type ContextAdmission =
   | { kind: "deferred" }
   | { kind: "error"; error: JsonRpcResponse };
 
-/** The `config` key of a session that holds the `tools_allowlist` of its context. */
-const CONTEXT_TOOLS_KEY = "a2a_tools_allowlist";
-
 /**
  * Whether `held` allows every tool `asked` does. As in Brain only a final `*` is a wildcard, so the prefix of an entry
  * is compared and not its text: a pattern lies within another whose prefix begins its own.
@@ -698,8 +698,8 @@ function toolsWithin(asked: string[], held: string[]): boolean {
 /**
  * The session a context names for this caller, taken for a new run, with the tools that run may use.
  *
- * The first `tools_allowlist` a context is given holds for every later task in it: a message that names
- * none runs with it, and one that names a tool outside it is refused before the context is taken.
+ * The `tools_allowlist` of the first task that has one holds for every later task in the context: a message that
+ * names none runs with it, and one that names a tool outside it is refused before the context is taken.
  *
  * One transaction-scoped advisory lock per (caller, context) serialises two
  * sends to the same context, so the second reads the first's run row and is
@@ -719,7 +719,7 @@ async function resolveContextTarget(
     [JSON.stringify(["a2a-context", callerId, contextId])],
   );
   const found = await q.query(
-    `SELECT session_id, user_id, config->'${CONTEXT_TOOLS_KEY}' AS context_tools, ${TOUCHED_TARGET_COLUMNS.join(", ")}
+    `SELECT session_id, user_id, ${TOUCHED_TARGET_COLUMNS.join(", ")}
        FROM claw_sessions
       WHERE a2a_caller_id = $1 AND context_id = $2 AND deleted_at IS NULL
       ORDER BY created_at DESC LIMIT 1
@@ -731,12 +731,9 @@ async function resolveContextTarget(
     const sessionId = `a2a-${randomUUID()}`;
     await q.query(
       `INSERT INTO claw_sessions
-         (session_id, name, user_id, mode, agent_status, context_id, a2a_caller_id, agent_gate_message_id, config)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
-      [
-        sessionId, text.slice(0, 80), auth.userId, "claw", "pending", contextId, callerId, message.messageId,
-        JSON.stringify(asked ? { [CONTEXT_TOOLS_KEY]: asked } : {}),
-      ],
+         (session_id, name, user_id, mode, agent_status, context_id, a2a_caller_id, agent_gate_message_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [sessionId, text.slice(0, 80), auth.userId, "claw", "pending", contextId, callerId, message.messageId],
     );
     return { target: { taskId: sessionId, contextId, created: true }, tools: asked };
   }
@@ -757,15 +754,14 @@ async function resolveContextTarget(
     [sessionId],
   );
   if (live.rows?.[0]) return { busy: String((live.rows[0] as { task_id: string }).task_id) };
-  const held = (row.context_tools as string[] | null) ?? undefined;
+  const held = ((await q.query(
+    `SELECT tools_allowlist FROM claw_tasks
+      WHERE session_id = $1 AND origin = 'a2a' AND tools_allowlist <> '[]'::jsonb
+      ORDER BY created_at, task_id LIMIT 1`,
+    [sessionId],
+  )).rows?.[0] as { tools_allowlist: string[] } | undefined)?.tools_allowlist;
   if (held && asked && !toolsWithin(asked, held)) {
     return { refused: `metadata.tools_allowlist names a tool outside the list of this context: ${held.join(", ")}` };
-  }
-  if (!held && asked) {
-    await q.query(
-      "UPDATE claw_sessions SET config = COALESCE(config, '{}'::jsonb) || $2::jsonb WHERE session_id = $1",
-      [sessionId, JSON.stringify({ [CONTEXT_TOOLS_KEY]: asked })],
-    );
   }
   const preImage = Object.fromEntries(TOUCHED_TARGET_COLUMNS.map((c) => [c, row[c]]));
   // A session an earlier version minted under the shared owner becomes the caller's.
@@ -783,10 +779,7 @@ async function resolveContextTarget(
     q: { query: (t: string, p?: unknown[]) => q.query(t, p) },
   });
   return {
-    target: {
-      taskId: sessionId, contextId, created: false, preImage, markerWritten: message.messageId,
-      ...(!held && asked ? { firstTools: true } : {}),
-    },
+    target: { taskId: sessionId, contextId, created: false, preImage, markerWritten: message.messageId },
     tools: asked ?? held,
   };
 }
@@ -915,6 +908,7 @@ async function publishContextRun(
   beforePublish?: () => Promise<void>,
 ): Promise<void> {
   const { target, spec } = entry.internal as ContextOpened;
+  let sent = false;
   try {
     if (beforePublish) await beforePublish();
     // The turns the context already has, so a follow-up in it is a conversation
@@ -923,9 +917,10 @@ async function publishContextRun(
     // adds it itself.
     const { buildMessages } = await import("../sessions/context-builder.js");
     const history = await buildMessages(target.taskId, text, auth.userId);
+    sent = true;
     await publishA2AExecuteTask(target.taskId, text, auth, spec, history);
   } catch (err) {
-    await rollbackA2AAdmission(target, entry.taskId, err);
+    await rollbackA2AAdmission(target, entry.taskId, err, sent);
     await db.query(
       "DELETE FROM claw_session_events WHERE event_id = $1 AND session_id = $2 AND event = 'UserMessage'",
       [spec.messageId, target.taskId],
@@ -1059,13 +1054,24 @@ function publishWasPreDelivery(err: unknown): boolean {
   return err instanceof NatsError && PRE_DELIVERY_ERROR_CODES.has(err.code);
 }
 
+/** Whether a publish certainly stored nothing: no responder, too large to send, or refused by JetStream. */
+function publishWasRefused(err: unknown): boolean {
+  return publishWasPreDelivery(err)
+    || (err instanceof NatsError && (err.code === ErrorCode.MaxPayloadExceeded || err.api_error !== undefined));
+}
+
 // Without this the row holds its slice of every ceiling until its deadline.
 async function rollbackA2AAdmission(
   target: SendTarget,
   taskId: string,
   err: unknown,
+  sent = true,
 ): Promise<void> {
   try {
+    // A run that never reached Brain gives its context no `tools_allowlist`, whatever became of its row meanwhile.
+    if (!sent || publishWasRefused(err)) {
+      await db.query("UPDATE claw_tasks SET tools_allowlist = '[]'::jsonb WHERE task_id = $1 AND origin = 'a2a'", [taskId]);
+    }
     if (!publishWasPreDelivery(err)) {
       // Through the one writer of `status`: its own UPDATE would skip the
       // queued-time accrual every transition carries.
@@ -1078,15 +1084,6 @@ async function rollbackA2AAdmission(
         sc.encode(JSON.stringify({ type: "cancel", session_id: target.taskId })),
       ).catch(() => { /* the row's deadline is the backstop */ });
       return;
-    }
-    // Before the run is deleted: while it is there the context is busy, so no other send has read the list.
-    if (target.firstTools) {
-      await db.query(
-        `UPDATE claw_sessions SET config = config - '${CONTEXT_TOOLS_KEY}'
-          WHERE session_id = $1
-            AND EXISTS (SELECT 1 FROM claw_tasks WHERE task_id = $2 AND origin = 'a2a' AND status = 'preparing')`,
-        [target.taskId, taskId],
-      );
     }
     await db.query(
       "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing'",
