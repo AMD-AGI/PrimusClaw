@@ -504,6 +504,26 @@ describe("seat dispatch", { skip }, () => {
     assert.deepEqual(await prompted(cid), []);
   });
 
+  test("D35b a queued task too long to send fails and is said, and the one behind it goes", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    const long = await create(await userTurn(alice, "第 1 件"), `seat:${seatId}`, "任务 1", "做第 1 件");
+    const next = await create(await userTurn(alice, "第 2 件"), `seat:${seatId}`, "任务 2", "做第 2 件");
+    // As one queued by an earlier version, whose opening line was shorter.
+    await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('brief', $2::text) WHERE item_id = $1",
+      [long.item_id, "x".repeat(protocol.REMOTE_AGENT_LIMITS.maxPromptBytes - 150)]);
+    await beatRoute(cid, [claude(), terminal(1, "idle")]);
+    await dispatch.runErrandSweep("alice");
+    const failed = await until("the long one fails", () => item(long.item_id), (r) => r.last_report_kind === "failed");
+    assert.deepEqual([failed.board_state, failed.params.queued], ["needs_you", undefined]);
+    await dispatch.runErrandSweep("alice");
+    await until("the next one goes", () => item(next.item_id), (r) => r.params.queued === undefined);
+    const went = await prompted(cid);
+    assert.equal(went.length, 1);
+    assert.match(String(went[0]!.payload.text), /做第 2 件$/);
+  });
+
   test("D36 a terminal's queue goes one task at a time, in order, each on the report that frees the seat, and holds at three", async () => {
     const alice = await w.user("alice");
     const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
