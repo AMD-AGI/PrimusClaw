@@ -25,7 +25,7 @@ import {
 } from "../lines.js";
 import { RemoteTurnState } from "../turn-state.js";
 import type { StatusBoard } from "../board.js";
-import { type RemoteTurn, newTurn } from "../chats.js";
+import { type RemoteTurn, messageKey, newTurn } from "../chats.js";
 import type { RemoteContext } from "../context.js";
 import { type EndedWords, type Provider, credentialOf } from "../ended.js";
 import { type RetractContext, drainTakenBack, takeAwayAll } from "../follow/retract.js";
@@ -118,10 +118,10 @@ export class TurnRunner {
   }
 
   /** The machine refused a message while no turn reads the session: the person is told, when the chat was told where it is. */
-  async messageRefused(chatKey: string, cmdSeq: number, reason: string): Promise<void> {
+  async messageRefused(chatKey: string, sid: string, cmdSeq: number, reason: string): Promise<void> {
     const lang = this.state.lang(chatKey);
     const text = remoteAgentText.in(lang).notThrough({ reason: describe(reason, lang) });
-    await this.receipts.failed(chatKey, cmdSeq, text);
+    await this.receipts.failed(chatKey, messageKey(sid, cmdSeq), text);
   }
 
   /** Stop reading the chat's turn only (it will have none): the turn of the next queued message, if any, is read instead. */
@@ -220,7 +220,7 @@ export class TurnRunner {
     const neverRan = fold.refused || turn.waitsForTerminal;
     if (mine !== undefined) {
       this.state.chats.promptEnded(sid, mine); // (a machine may not name whose turn ended)
-      if (neverRan) await this.receipts.drop(chatKey, mine); // (the end says what became of it)
+      if (neverRan) await this.receipts.drop(chatKey, messageKey(sid, mine)); // (the end says what became of it)
     }
     const typed = this.state.typesIntoTerminal(chatKey, state);
     const closed = fold.stopReason === "error" && fold.note === SESSION_CLOSED;
@@ -371,13 +371,12 @@ export class TurnRunner {
    * that interrupted nothing.
    */
   private async sayRefused(request: TurnRequest, step: RemoteStep, display: TurnDisplay): Promise<void> {
-    const { chatKey, to } = request;
     const rejected = step.rejected;
     if (rejected === null || (rejected.type === "prompt" && rejected.cmdSeq === request.cmdSeq?.())) return;
     if (rejected.type === "prompt" && rejected.cmdSeq !== null)
-      await this.queuedRefused(chatKey, to, rejected.cmdSeq, rejected.reason, display);
+      await this.queuedRefused(request, rejected.cmdSeq, rejected.reason, display);
     else if (rejected.type === "cancel" && rejected.reason === NOT_INTERRUPTED)
-      await this.sayNotInterrupted(chatKey, to, display);
+      await this.sayNotInterrupted(request.chatKey, request.to, display);
   }
 
   /** What the terminal's own doing says to the chat while this turn reads the session: a prompt it took back, a registry row it cannot read. */
@@ -433,16 +432,17 @@ export class TurnRunner {
    * send has not answered yet has no number to match: the refusal is kept for that send (`Prompts.queueBehind`).
    */
   private async queuedRefused(
-    chatKey: string,
-    to: Conversation,
+    request: TurnRequest,
     cmdSeq: number,
     reason: string,
     display: TurnDisplay,
   ): Promise<void> {
+    const { chatKey, to } = request;
+    const message = messageKey(request.state.sessionId, cmdSeq);
     const taken = this.state.chats.takeQueuedSeq(chatKey, cmdSeq) !== undefined;
     // (one no turn here is read for, too: it was sent before the chat left the session and came back)
-    if (!taken && !this.receipts.has(chatKey, cmdSeq)) {
-      this.state.chats.noteRefusal(chatKey, cmdSeq, reason);
+    if (!taken && !this.receipts.has(chatKey, message)) {
+      this.state.chats.noteRefusal(chatKey, message, reason);
       return;
     }
     display.movedOn?.();
@@ -450,7 +450,7 @@ export class TurnRunner {
     const words = remoteAgentText.in(lang);
     const why = { reason: describe(reason, lang) };
     if (this.state.typesIntoTerminal(chatKey, this.state.attached(chatKey)))
-      return this.receipts.failed(chatKey, cmdSeq, words.notThrough(why), to);
+      return this.receipts.failed(chatKey, message, words.notThrough(why), to);
     try {
       await to.send(textMessage(words.queuedRefused(why)));
     } catch (error) {
@@ -497,12 +497,13 @@ export class TurnRunner {
     let text = words.notInTerminalYet({ why: queuedWhy(reason, lang) });
     if (step.queuedHeld) text = words.inTerminal;
     else if (reason === "terminal_dialog") text = queuedNote(reason, step.dialog, lang);
-    if (cmdSeq !== request.cmdSeq?.()) return this.receipts.note(chatKey, cmdSeq, text, step.queuedHeld);
-    if (!this.receipts.has(chatKey, cmdSeq)) {
+    const message = messageKey(request.state.sessionId, cmdSeq);
+    if (cmdSeq !== request.cmdSeq?.()) return this.receipts.note(chatKey, message, text, step.queuedHeld);
+    if (!this.receipts.has(chatKey, message)) {
       if (!asks && !BUSY_REASONS.has(reason)) return;
       display.movedOn?.(); // (said below the turn's stream: its answer must come below this too)
     }
-    await this.receipts.tell(chatKey, to, cmdSeq, text, step.queuedHeld);
+    await this.receipts.tell(chatKey, to, message, text, step.queuedHeld);
   }
 
   /**

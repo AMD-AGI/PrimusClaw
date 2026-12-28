@@ -55,6 +55,11 @@ export const REFUSALS_KEPT = 20;
 /** Of how many sessions it is kept which prompts are over: those a prompt was sent to, or ended in, last. */
 export const PROMPT_SESSIONS_KEPT = 500;
 
+/** A chat's message by its session and Claw's number of it, which is counted per machine: two sessions can have the same one. */
+export function messageKey(sessionId: string | null, cmdSeq: number): string {
+  return `${sessionId ?? ""} ${String(cmdSeq)}`;
+}
+
 /** A turn about to be watched (its task is set right after). */
 export function newTurn(): RemoteTurn {
   return {
@@ -91,8 +96,8 @@ export class ChatRegistry {
   readonly turns = new Map<string, RemoteTurn>();
   /** The messages sent while the chat's turn ran, oldest first: each one's turn is read after the one in front. */
   private readonly queuedPrompts = new Map<string, QueuedPrompt[]>();
-  /** Prompt refusals (Claw's number -> the reason) that came before any queued message had that number. */
-  private readonly refusals = new Map<string, Map<number, string>>();
+  /** Prompt refusals (`messageKey` -> the reason) that came before any queued message had that number. */
+  private readonly refusals = new Map<string, Map<string, string>>();
   private readonly prompts = new Map<string, SessionPrompts>();
   /** A short watch (`/agent new` waiting for the agent, `/agent mode` for its answer). */
   readonly watchers = new Map<string, Task>();
@@ -153,9 +158,9 @@ export class ChatRegistry {
   }
 
   /** A prompt refusal no queued message has the number of yet (its send has not answered): kept for that send. */
-  noteRefusal(chatKey: string, cmdSeq: number, reason: string): void {
-    const kept = this.refusals.get(chatKey) ?? new Map<number, string>();
-    kept.set(cmdSeq, reason);
+  noteRefusal(chatKey: string, message: string, reason: string): void {
+    const kept = this.refusals.get(chatKey) ?? new Map<string, string>();
+    kept.set(message, reason);
     for (const oldest of kept.keys()) {
       if (kept.size <= REFUSALS_KEPT) break;
       kept.delete(oldest);
@@ -163,11 +168,11 @@ export class ChatRegistry {
     this.refusals.set(chatKey, kept);
   }
 
-  /** The reason the machine refused the prompt `cmdSeq` before its send answered, taken (undefined: not refused). */
-  takeRefusal(chatKey: string, cmdSeq: number): string | undefined {
+  /** The reason the machine refused the prompt `message` before its send answered, taken (undefined: not refused). */
+  takeRefusal(chatKey: string, message: string): string | undefined {
     const kept = this.refusals.get(chatKey);
-    const reason = kept?.get(cmdSeq);
-    if (reason !== undefined) kept?.delete(cmdSeq);
+    const reason = kept?.get(message);
+    if (reason !== undefined) kept?.delete(message);
     return reason;
   }
 

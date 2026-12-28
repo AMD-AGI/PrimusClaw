@@ -43,6 +43,8 @@ the card `remoteEarlier`, which a channel of your own has to render.
 - A message sent to a session in a terminal while the agent works there is answered at once, with one text that says where it is:
   in the terminal, not in it yet and why, or not sent and why. The text changes in place when that changes. It was called queued
   although the terminal had it, and after leaving the session and coming back it was met with silence.
+- With sessions on two machines, a message is not said to be dropped any more because the message with the same number on the
+  other machine was.
 - Leaving a session, or a closed connection to it, no longer says that messages the terminal already has were interrupted, taken
   back or failed.
 - The small text under a running answer says the step running now, or the one just done, in the chat's language (for a command,

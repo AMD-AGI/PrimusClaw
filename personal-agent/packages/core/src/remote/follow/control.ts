@@ -27,7 +27,7 @@ export interface FollowHooks {
     to: import("../../ports/surface.js").Conversation,
   ): Promise<void>;
   /** The machine refused a message of the chat's that no turn is read for (it was sent before the chat left the session and came back). */
-  messageRefused(chatKey: string, cmdSeq: number, reason: string): Promise<void>;
+  messageRefused(chatKey: string, sessionId: string, cmdSeq: number, reason: string): Promise<void>;
 }
 
 export class FollowControl {
@@ -86,8 +86,9 @@ export class FollowControl {
       credential: () => this.ctx.credentialFor(personOf(chatKey)),
       newTurn: () =>
         new RemoteTurnState(this.ctx.errors, undefined, (seq, refused) => {
-          chats.promptEnded(attached.sessionId ?? "", seq);
-          if (refused !== null) void this.hooks.messageRefused(chatKey, seq, refused);
+          const sid = attached.sessionId ?? "";
+          chats.promptEnded(sid, seq);
+          if (refused !== null) void this.hooks.messageRefused(chatKey, sid, seq, refused);
         }),
     });
     chats.followers.set(chatKey, follower);

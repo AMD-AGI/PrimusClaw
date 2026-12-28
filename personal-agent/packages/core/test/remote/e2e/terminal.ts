@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, type RemoteWorld, Script } from "../../../../../test-support/remote-world.js";
 import { AAD } from "./helpers.js";
-import { ATTACH_AGENT, type Json, agentsCard, attachCaps, press } from "./menu.js";
+import { ATTACH_AGENT, type Json, agentsCard, attachCaps, buttonsIn, dataOf, press } from "./menu.js";
 
 export const quiet = (ms = 150): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -28,7 +28,7 @@ export class Terminal extends Script {
   protected override async handle(srv: FakeRemote, cmd: FakeCommand): Promise<void> {
     if (cmd.type === "prompt") {
       this.prompts.push(cmd);
-      await this.atOnce?.(srv, cmd, srv.commands.indexOf(cmd) + 1);
+      await this.atOnce?.(srv, cmd, srv.seqOf(cmd));
     }
     if (cmd.type !== "session.new") return;
     await srv.emit(cmd.session_id, "session_started", {
@@ -68,6 +68,32 @@ export async function connect(w: RemoteWorld): Promise<void> {
   await press(w, await agentsCard(w), "连上（终端照常用）");
 }
 
+/** What a test does with the session the chat is attached to now. */
+function atOf(w: RemoteWorld, script: Terminal): At {
+  const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
+  assert.ok(sid, w.said().join("\n"));
+  return {
+    sid,
+    script,
+    emit: (type, data) => w.server.emit(sid, type, data),
+    seq: (i) => w.server.seqOf(script.prompts[i] as FakeCommand),
+  };
+}
+
+/** The person's second machine, with a terminal of its own: the chat, which has left `at`, connects to that one. */
+export async function connectSecond(w: RemoteWorld, at: At): Promise<At> {
+  const caps = typingCaps(w);
+  for (const row of (caps["claude-attach"]?.["resumable"] ?? []) as Json[]) row["ref"] = `laptop-${String(row["ref"])}`;
+  const cid = w.server.addConnector(ALICE, "laptop", ATTACH_AGENT, { caps });
+  const there = buttonsIn(await agentsCard(w)).find(
+    (b) => b["title"] === "连上（终端照常用）" && dataOf(b)["connector_id"] === cid,
+  );
+  assert.ok(there);
+  await w.click(dataOf(there));
+  await w.idle();
+  return atOf(w, at.script);
+}
+
 /** A chat (in Chinese) attached to a conversation open in a terminal. */
 export async function attachedToTerminal(w: RemoteWorld): Promise<At> {
   neverPastAMinute(w);
@@ -77,12 +103,5 @@ export async function attachedToTerminal(w: RemoteWorld): Promise<At> {
   w.server.onCommand = script.hook;
   await connect(w);
   await w.idle();
-  const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
-  assert.ok(sid, w.said().join("\n"));
-  return {
-    sid,
-    script,
-    emit: (type, data) => w.server.emit(sid, type, data),
-    seq: (i) => w.server.commands.indexOf(script.prompts[i] as FakeCommand) + 1,
-  };
+  return atOf(w, script);
 }

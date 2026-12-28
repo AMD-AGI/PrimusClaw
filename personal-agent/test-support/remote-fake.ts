@@ -336,6 +336,12 @@ export class FakeRemote {
     return this.commands.filter((c) => c.type === type);
   }
 
+  /** Claw's number of a command: its place among its machine's, from 1 (each connector's commands are counted apart). */
+  seqOf(command: FakeCommand): number {
+    const machine = (c: FakeCommand): string | undefined => this.sessions.get(c.session_id)?.connector_id;
+    return this.commands.filter((c) => machine(c) === machine(command)).indexOf(command) + 1;
+  }
+
   // --- routes ------------------------------------------------------------------------------------------------------
 
   private mine(user: string, sid: string): FakeSession | undefined {
@@ -485,19 +491,13 @@ export class FakeRemote {
     }
     this.idem.set(cmdId, body);
     if (type === "close") s.status = "closed";
-    await this.hook({
-      user,
-      session_id: s.session_id,
-      type,
-      body,
-      cmd_id: cmdId,
-      idempotency_key: idempotency,
-    });
+    const command = { user, session_id: s.session_id, type, body, cmd_id: cmdId, idempotency_key: idempotency };
+    await this.hook(command);
     return reply(202, {
       ok: true,
       data: {
         cmd_id: cmdId,
-        cmd_seq: this.commands.length,
+        cmd_seq: this.seqOf(command),
         connector_online: c.online,
         ...this.filesCount(type, body),
       },

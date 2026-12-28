@@ -11,15 +11,15 @@ import { test } from "node:test";
 import { remoteAgentText } from "../../../src/locales/remote-agents.js";
 import { QUEUED_PROMPTS_MAX } from "../../../src/remote/chats.js";
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
-import { type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, attached, en, oneTurn } from "./helpers.js";
+import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
+import { AAD, TWO_AGENTS, attached, en, oneTurn } from "./helpers.js";
 
 const zh = remoteAgentText.in("zh");
 
-/** Claw's number of a command, as the fake answers it (its place among every command the server took, from 1). */
+/** Claw's number of a command, as the fake answers it. */
 function seqOf(w: RemoteWorld, cmd: FakeCommand | undefined): number {
   assert.ok(cmd);
-  return w.server.commands.indexOf(cmd) + 1;
+  return w.server.seqOf(cmd);
 }
 
 /** The turn of `cmd` ends on the machine, naming its prompt as the connector does. */
@@ -28,8 +28,10 @@ function endOf(w: RemoteWorld, sid: string, cmd: FakeCommand | undefined, reason
 }
 
 /** A session whose prompts the test runs by hand: `prompts` gets each one as Claw hands it to the machine. */
-async function manual(w: RemoteWorld): Promise<{ sid: string; prompts: FakeCommand[]; script: Script }> {
-  const script = new Script();
+async function manual(
+  w: RemoteWorld,
+  script = new Script(),
+): Promise<{ sid: string; prompts: FakeCommand[]; script: Script }> {
   const prompts: FakeCommand[] = [];
   script.onPrompt = (_srv: FakeRemote, _sid: string, cmd: FakeCommand) => {
     prompts.push(cmd);
@@ -273,4 +275,35 @@ test("the queued message's turn is not ended by the end of the turn in front of 
     await endOf(w, sid, prompts[1]);
     await w.idle();
     assert.equal(w.answer(), "Second answer.");
+  }));
+
+test("a message given up by a Stop is not taken for the one with the same number on another machine", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await manual(w, new Script({ cancelEnds: false }));
+    await firstRunning(w, sid, prompts);
+    await w.send("second");
+    await w.until(() => w.last() === en.queuedBehind({ n: 1 }));
+    await w.pressStop();
+    await w.server.emit(sid, "command_rejected", {
+      type: "prompt",
+      reason: "cancelled",
+      cmd_id: prompts[1]?.cmd_id ?? null,
+      cmd_seq: seqOf(w, prompts[1]),
+    });
+    await endOf(w, sid, prompts[0], "cancelled");
+    await w.idle();
+    w.server.addConnector(ALICE, "laptop", TWO_AGENTS);
+    await w.say("/agent new laptop/claude /home/me/other");
+    const there = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
+    await w.send("write the summary");
+    await w.until(() => prompts.length === 3);
+    await w.send("and a title");
+    await w.until(() => prompts.length === 4);
+    assert.equal(seqOf(w, prompts[3]), seqOf(w, prompts[1]));
+    await w.until(() => w.last() === en.queuedBehind({ n: 1 }));
+    await endOf(w, there, prompts[2]);
+    await w.server.say(there, "The title is set.");
+    await endOf(w, there, prompts[3]);
+    await w.idle();
+    assert.equal(w.answer(), "The title is set.");
   }));

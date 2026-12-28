@@ -16,7 +16,7 @@ import type { Recorded } from "../../../../../test-support/surface.js";
 import { type RemoteWorld, type WorldOptions, remoteWorld } from "../../../../../test-support/remote-world.js";
 import { AAD } from "./helpers.js";
 import type { Json } from "./menu.js";
-import { type At, attachedToTerminal, connect, quiet } from "./terminal.js";
+import { type At, attachedToTerminal, connect, connectSecond, quiet } from "./terminal.js";
 
 /** The message is in the terminal. */
 const THERE = "已送进终端，agent 做完手上这一步就会读到。";
@@ -181,6 +181,29 @@ test("a message sent behind another that cannot be typed now says why, in one te
     await w.idle();
   }, CHAT));
 
+test("messages with the same number on two machines have a text each: the later one is said too, and the older text stays as it is", () =>
+  remoteWorld(async (w) => {
+    const first = await attachedToTerminal(w);
+    await w.send("查一下昨天的构建");
+    await w.until(() => first.script.prompts.length === 1);
+    const before = w.surface.outbox.length;
+    assert.deepEqual(await sendAndRead(w, first, "顺便看一下测试"), [THERE]);
+    await w.say("/agent detach");
+    const second = await connectSecond(w, first);
+    await w.send("看一下这台的磁盘");
+    await w.until(() => first.script.prompts.length === 3);
+    assert.deepEqual(await sendAndRead(w, second, "也看下内存"), [THERE]);
+    assert.equal(second.seq(3), first.seq(1)); // (each machine's messages are counted from 1)
+    await second.emit("terminal_input_queued", { reason: "terminal_typing", cmd_seq: second.seq(3), queued: 1 });
+    await w.until(() => shown(w, before).includes(WAITS));
+    assert.deepEqual(
+      shown(w, before).filter((t) => t === THERE || t === WAITS),
+      [THERE, WAITS],
+    );
+    for (const i of [2, 3]) await second.emit("turn_end", endOf(second.seq(i)));
+    await w.idle();
+  }, CHAT));
+
 test("a message sent while the one before it still waits for the terminal is said to wait as well", () =>
   remoteWorld(async (w) => {
     const at = await attachedToTerminal(w);
@@ -262,6 +285,42 @@ test("a message whose turn is over before its send was answered leaves nothing o
     at.script.atOnce = null;
     assert.deepEqual(await sendAndRead(w, at, "再查一次"), []);
     await at.emit("turn_end", endOf(at.seq(1)));
+    await w.idle();
+  }, CHAT));
+
+test("a message whose end is read while the chat waits for the answer to a mode switch is over too", () =>
+  remoteWorld(async (w) => {
+    const at = await attachedToTerminal(w);
+    await w.send("查一下昨天的构建");
+    await w.until(() => at.script.prompts.length === 1);
+    await w.say("/agent detach");
+    await connect(w);
+    await w.send("/agent mode plan");
+    await at.emit("turn_end", endOf(at.seq(0)));
+    await at.emit("command_rejected", { type: "set_mode", reason: "terminal_session" });
+    await w.idle();
+    // (nothing runs in the terminal now: the answer's bubble is the sign)
+    assert.deepEqual(await sendAndRead(w, at, "再查一次"), []);
+    await at.emit("turn_end", endOf(at.seq(1)));
+    await w.idle();
+  }, CHAT));
+
+test("a text that cannot be changed is said anew, and the one that is not true any more goes", () =>
+  remoteWorld(async (w) => {
+    const at = await attachedToTerminal(w);
+    await w.send("查一下昨天的构建");
+    await w.until(() => at.script.prompts.length === 1);
+    const before = w.surface.outbox.length;
+    assert.deepEqual(await sendAndRead(w, at, "顺便看一下测试"), [THERE]);
+    const refused = Promise.reject(new Error("Teams said no"));
+    refused.catch(() => undefined);
+    w.gate = refused; // (every edit fails)
+    await at.emit("terminal_input_queued", { reason: "terminal_typing", cmd_seq: at.seq(1), queued: 1 });
+    await w.until(() => shown(w, before).includes(WAITS));
+    await quiet();
+    w.gate = null;
+    assert.deepEqual(shown(w, before), [WAITS]);
+    for (const i of [0, 1]) await at.emit("turn_end", endOf(at.seq(i)));
     await w.idle();
   }, CHAT));
 

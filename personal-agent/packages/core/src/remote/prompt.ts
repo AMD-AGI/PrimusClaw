@@ -25,7 +25,7 @@ import type { Provider } from "./ended.js";
 import type { FollowControl } from "./follow/control.js";
 import { failureText, idempotencyKey, saidIn } from "./refusals.js";
 import type { SessionStarts } from "./sessions.js";
-import { QUEUED_PROMPTS_MAX, type QueuedPrompt, type RemoteTurn } from "./chats.js";
+import { QUEUED_PROMPTS_MAX, type QueuedPrompt, type RemoteTurn, messageKey } from "./chats.js";
 import { type ChatState, isTransport } from "./state.js";
 import type { TurnRequest, TurnRunner } from "./turns/runner.js";
 import type { Watches } from "./watches.js";
@@ -118,7 +118,7 @@ export class Prompts {
     const sent = await this.send(p, state);
     if (!sent) return;
     // (said before its turn is shown, which then stands below it)
-    if (atWork && !sent.duplicate) await this.inTerminal(p, sent.cmdSeq);
+    if (atWork && !sent.duplicate) await this.inTerminal(p, state, sent.cmdSeq);
     this.started(p, state, source, { cmdSeq: () => sent.cmdSeq, running });
   }
 
@@ -146,12 +146,17 @@ export class Prompts {
   }
 
   /** The person is told that the message Claw just took is in the terminal, or that it waits as the one in front does. */
-  private async inTerminal(p: Prompt, cmdSeq: number | undefined, frontWaits = false): Promise<void> {
+  private async inTerminal(
+    p: Prompt,
+    state: RemoteState,
+    cmdSeq: number | undefined,
+    frontWaits = false,
+  ): Promise<void> {
     const words = remoteAgentText.in(this.state.lang(p.chatKey));
     const text = frontWaits ? words.notInTerminalYet({ why: words.frontWaits }) : words.inTerminal;
     // (a Claw that gave it no number: nothing more can be said of it)
     if (cmdSeq === undefined) return this.say(p.to, text);
-    await this.runner.receipts.tell(p.chatKey, p.to, cmdSeq, text);
+    await this.runner.receipts.tell(p.chatKey, p.to, messageKey(state.sessionId, cmdSeq), text);
   }
 
   /**
@@ -188,7 +193,7 @@ export class Prompts {
     const sent = await this.send(p, state);
     if (sent) cmdSeq = sent.cmdSeq;
     // (refused on the machine before the send answered: the refusal went by while it had no number)
-    const refused = cmdSeq === undefined ? undefined : this.state.chats.takeRefusal(p.chatKey, cmdSeq);
+    const refused = cmdSeq === undefined ? undefined : this.state.chats.takeRefusal(p.chatKey, messageKey(sid, cmdSeq));
     // Not sent, a redelivery of a message Claw already has (its turn is read already), or refused: it waits no more, and a reader
     // started for it meanwhile would wait for a turn that never comes.
     if (!sent || sent.duplicate || refused !== undefined) {
@@ -200,7 +205,7 @@ export class Prompts {
     if (!this.state.chats.isQueued(p.chatKey, queued)) return; // (a Stop or a detach meanwhile gave it up, and said so)
     if (source === "card") this.state.view(p.chatKey, state).draft = ""; // (taken: the card's box is empty again)
     // (typed at once whatever runs there: it is in the terminal, not queued here, unless the one in front could not be typed yet)
-    if (typed) await this.inTerminal(p, cmdSeq, this.state.chats.turns.get(p.chatKey)?.waitsForTerminal);
+    if (typed) await this.inTerminal(p, state, cmdSeq, this.state.chats.turns.get(p.chatKey)?.waitsForTerminal);
     else await this.say(p.to, text.queuedBehind({ n: waiting + 1 }));
   }
 

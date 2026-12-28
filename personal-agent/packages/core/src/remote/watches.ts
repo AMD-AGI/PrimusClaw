@@ -24,6 +24,7 @@ import type { FollowControl } from "./follow/control.js";
 import { saysModes } from "./follow/follower.js";
 import { saidIn } from "./refusals.js";
 import { type ChatState, isTransport, modeFlagOf } from "./state.js";
+import { endedPrompt } from "./turn-state.js";
 import { Task } from "./tasks.js";
 
 /** How long `/agent new` waits to say the agent is ready. */
@@ -102,6 +103,8 @@ export class Watches {
         const step = decode(event, this.ctx.errors);
         if (event.id) cursor = event.id;
         if (step.replay) continue;
+        const over = endedPrompt(step); // (a message of the chat's sent before the watch: no other reader sees its end)
+        if (over !== null) this.state.chats.promptEnded(sessionId, over);
         if (saysModes(step)) this.ctx.remoteState.setRemoteModes(chatKey, sessionId, step);
         if (step.closed !== null || wanted(step)) return step;
       }

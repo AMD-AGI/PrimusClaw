@@ -92,7 +92,7 @@ export class RemoteAgents implements RemoteChat {
       showPermission: show,
       describeEnd: (chatKey, connectorId, reason) =>
         ended.sessionEnded(chatKey, "", () => this.readKey(chatKey), connectorId, reason, true),
-      messageRefused: (chatKey, cmdSeq, reason) => this.runner.messageRefused(chatKey, cmdSeq, reason),
+      messageRefused: (chatKey, sid, cmdSeq, reason) => this.runner.messageRefused(chatKey, sid, cmdSeq, reason),
     });
     this.runner = new TurnRunner(ctx, this.state, this.board, this.follow, ended, show, (request, signer) =>
       this.display(request, signer),
