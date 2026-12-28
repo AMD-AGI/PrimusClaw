@@ -109,6 +109,7 @@ export class RemoteLiveView {
     } else if (step.endsSeq !== null && !step.finished) {
       this.active.clear(); // (the turn in front is over, and with it what it ran: this one has run nothing yet)
       this.past = "";
+      this.split = true;
     } else if (step.plan) this.setPlan(step.plan);
     else if (step.note) {
       this.blocks.push({ kind: "note", text: step.note });

@@ -21,6 +21,8 @@ export class WindowTurn implements TurnDisplay {
   readonly showsWaits = true;
   private readonly segments: string[] = [];
   private newSegment = true;
+  /** The id of the step the card says. */
+  private stepShown = "";
   private closed = false;
 
   constructor(
@@ -76,11 +78,18 @@ export class WindowTurn implements TurnDisplay {
     }
     if (step.tool) {
       this.newSegment = true;
-      const over = step.tool.status === "completed" || step.tool.status === "failed";
-      view.step = over ? "" : stepWords(step.tool, this.state.lang(this.chatKey)) || view.step;
+      const { id, status } = step.tool;
+      const words = stepWords(step.tool, this.state.lang(this.chatKey));
+      if (status === "completed" || status === "failed") {
+        if (id === this.stepShown) view.step = ""; // (another one's end leaves the step shown)
+      } else if (words) {
+        view.step = words;
+        this.stepShown = id;
+      }
       return true;
     }
     if (step.endsSeq === null || step.finished) return false;
+    this.newSegment = true;
     view.step = ""; // (the turn in front is over, and what it ran with it)
     return true;
   }

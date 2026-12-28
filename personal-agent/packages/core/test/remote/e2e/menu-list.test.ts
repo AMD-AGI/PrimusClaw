@@ -4,6 +4,7 @@
 // What the lists show first: what the person can use now, each once and by its name. The rest is behind "Earlier sessions".
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
@@ -202,6 +203,40 @@ test("Disconnect while the terminal is at work leaves it at work and the list is
       await w.click(tap(list, DISCONNECT)); // (the old card)
       assert.ok(textsIn(lastCard(w)).some((t) => t.startsWith("Disconnected from “api”.")));
       assert.equal(w.server.commandsOf("close").length, closes);
+    },
+    { direct: true },
+  ));
+
+test("Disconnect with other sessions on the same terminal says once that it is disconnected, and not that a session ended", () =>
+  remoteWorld(
+    async (w) => {
+      const cid = machine(w, "dev-pod", conversations(w));
+      const terminal = new Terminal();
+      w.server.onCommand = terminal.hook;
+      await press(w, await agentsCard(w), CONNECT);
+      const sid = attachedTo(w);
+      const copy = joined(w, cid, "ref-api", "api");
+      await w.say("/agents");
+      const before = w.surface.outbox.length;
+      w.server.onCommand = async (srv, cmd) => {
+        if (cmd.type !== "close") return terminal.hook(srv, cmd);
+        // (the machine closes the first one, and says so, while the other is being closed)
+        if (cmd.session_id === copy) await sleep(300);
+        else void sleep(50).then(() => srv.emit(cmd.session_id, "session_closed", { reason: "closed" }));
+      };
+      await w.click(tap(lastCard(w), DISCONNECT));
+      await w.idle();
+      assert.deepEqual(
+        w.server.commandsOf("close").map((c) => c.session_id),
+        [sid, copy],
+      );
+      const told = w.surface.outbox.slice(before).flatMap((r) => ("message" in r ? [r.message.body] : []));
+      assert.deepEqual(
+        told.filter((b) => b.type !== "view"),
+        [],
+        "the list says it, and nothing else",
+      );
+      assert.ok(textsIn(lastCard(w)).some((t) => t.startsWith("Disconnected from “api”.")));
     },
     { direct: true },
   ));

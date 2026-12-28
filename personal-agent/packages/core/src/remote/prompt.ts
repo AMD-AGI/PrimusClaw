@@ -88,7 +88,8 @@ export class Prompts {
     const source: SentFrom = p.source || (first.window === "card" && p.quotesWindow ? "quote" : "chat");
     if (this.state.watches(p.chatKey, first)) return this.watched(p, first);
     if (this.state.chats.turns.has(p.chatKey)) return this.queueBehind(p, first, source);
-    this.watches.cancel(p.chatKey);
+    // (a session still being opened keeps its watch: that is what says the chat is connected, or could not be)
+    if (this.state.chats.opening.get(p.chatKey) !== first.sessionId) this.watches.cancel(p.chatKey);
     const followed = await this.follow.stop(p.chatKey); // what the agent said on its own is said first, apart from this turn
     const state = this.state.attached(p.chatKey) ?? first; // (a turn end it read closed an open turn)
     if (state.turnOpen) return this.lostTrack(p, state);

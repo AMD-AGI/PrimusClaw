@@ -106,7 +106,7 @@ export class TurnRunner {
 
   /** Watch the turn that is open on the chat's session. */
   start(request: TurnRequest): void {
-    const turn = newTurn();
+    const turn = newTurn(request.cmdSeq);
     this.state.chats.turns.set(request.chatKey, turn);
     turn.task = new Task((signal) => this.guarded(request, turn, signal), this.ctx.logger, "a remote turn");
   }
@@ -353,6 +353,7 @@ export class TurnRunner {
     else display.progress(step);
     if (turn !== undefined && step.tool !== null) endBefore(turn.before, step.tool, display);
     await this.terminalNotes(chatKey, sid, to, step, display, signal);
+    if (step.readOnly !== null) this.state.learned(chatKey, sid, step.readOnly, step.terminal === true);
     if (saysModes(step)) this.ctx.remoteState.setRemoteModes(chatKey, sid, step);
     if (step.permission !== null) {
       display.movedOn?.(); // (its card goes below the turn's stream: the answer must come below it too)

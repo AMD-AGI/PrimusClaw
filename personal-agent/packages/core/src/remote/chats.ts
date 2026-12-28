@@ -25,6 +25,8 @@ export interface RemoteTurn {
   task: Task | null;
   stopRequested: boolean;
   stopAskedAt: number;
+  /** Claw's number of its message (undefined: not known). */
+  readonly cmdSeq: () => number | undefined;
   /** Its message waits for the machine's terminal and has not been typed there yet. */
   waitsForTerminal: boolean;
   /** The steps the session ran when the turn began, by id, until they are over. */
@@ -61,11 +63,12 @@ export function messageKey(sessionId: string | null, cmdSeq: number): string {
 }
 
 /** A turn about to be watched (its task is set right after). */
-export function newTurn(): RemoteTurn {
+export function newTurn(cmdSeq: () => number | undefined = () => undefined): RemoteTurn {
   return {
     task: null,
     stopRequested: false,
     stopAskedAt: 0,
+    cmdSeq,
     waitsForTerminal: false,
     before: new Map(),
     display: null,
@@ -133,6 +136,12 @@ export class ChatRegistry {
       return turn ? [turn] : [];
     }
     return [...this.turns].filter(([chatKey]) => groupConversationOf(chatKey) === scope).map(([, turn]) => turn);
+  }
+
+  /** Claw's numbers of the message whose turn the chat reads and of those that wait behind it. */
+  messagesRead(chatKey: string): number[] {
+    const seqs = [this.turns.get(chatKey)?.cmdSeq(), ...(this.queuedPrompts.get(chatKey) ?? []).map((q) => q.cmdSeq)];
+    return seqs.filter((seq) => seq !== undefined);
   }
 
   /** How many messages wait behind the chat's running turn. */
@@ -252,10 +261,6 @@ export class ChatRegistry {
   /** Whether this process has learned (from an event, or by reading back) whether the session only watches. */
   knowsWatch(chatKey: string, sessionId: string): boolean {
     return this.readOnlyKnown.get(chatKey) === sessionId;
-  }
-
-  learnedWatch(chatKey: string, sessionId: string): void {
-    this.readOnlyKnown.set(chatKey, sessionId);
   }
 
   markReadOnly(chatKey: string, sessionId: string, readOnly: boolean): void {

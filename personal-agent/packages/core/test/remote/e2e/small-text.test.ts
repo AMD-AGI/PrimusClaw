@@ -90,6 +90,29 @@ test("the small text says the step running now and, between two steps, the one j
     assert.equal(small(w).length, over);
   }, CHAT));
 
+test("the small text of a step that writes an item says what the step does, not what the item says", () =>
+  remoteWorld(async (w) => {
+    const at = await attachedToTerminal(w);
+    const about = "把修好的版本发布到生产环境，".repeat(20); // (longer than a title: the connector cuts it)
+    const said = await replay(w, at, [
+      ["tool_call", step("t1", "TaskCreate", { subject: "发布", description: about }, `${about.slice(0, 80)}…`)],
+      ["tool_call_update", ended("t1")],
+      ["tool_call", step("t2", "mcp__tracker__create_issue", { description: "用户表清空了" }, "用户表清空了")],
+      ["tool_call_update", ended("t2")],
+      ["tool_call", step("t3", "Agent", { description: "查用户表", prompt: "x" }, "查用户表")],
+    ]);
+    assert.deepEqual(said, [
+      "思考中…",
+      "⏳ 处理中：task create",
+      "✓ 处理中：task create · 思考中…",
+      "⏳ 处理中：tracker create issue",
+      "✓ 处理中：tracker create issue · 思考中…",
+      "⏳ 查用户表",
+    ]);
+    await at.emit("turn_end", { stopReason: "end_turn", cmd_seq: at.seq(0) });
+    await w.idle();
+  }, CHAT));
+
 test("a message sent while a step runs shows that step at once, and not a step of an earlier message's turn once that is over", () =>
   remoteWorld(async (w) => {
     const at = await attachedToTerminal(w);

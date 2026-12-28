@@ -94,7 +94,7 @@ export class ChatState {
   /**
    * `watches`, with the marker read back from the session itself the first time this process is asked (a worker that restarted
    * knows its chats' sessions, not which of them only watch): the newest `session_started`/`session_resumed` among its first events
-   * says. When that cannot be read the marker as it is answers.
+   * says. When that cannot be read, or the session has not said it yet, the marker as it is answers.
    */
   async knownWatch(chatKey: string, key: string, state: RemoteState): Promise<boolean> {
     const sid = state.sessionId ?? "";
@@ -107,14 +107,18 @@ export class ChatState {
         throw error;
       }
       const said = rows.filter((r) => r.type === "session_started" || r.type === "session_resumed").at(-1);
-      if (said) {
-        this.chats.markReadOnly(chatKey, sid, said.data?.["read_only"] === true);
-        // (and whether what is sent is typed into a terminal: the follower's timings, `follow/control.ts`)
-        this.chats.markTerminal(chatKey, sid, said.data?.["input"] === "terminal");
-      }
-      this.chats.learnedWatch(chatKey, sid);
+      if (said) this.learned(chatKey, sid, said.data?.["read_only"] === true, said.data?.["input"] === "terminal");
     }
     return this.watches(chatKey, state);
+  }
+
+  /**
+   * The session said what it is: whether it only watches, and whether what is sent is typed into a terminal (the follower's timings,
+   * `follow/control.ts`, and what the chat says of a message).
+   */
+  learned(chatKey: string, sid: string, readOnly: boolean, terminal: boolean): void {
+    this.chats.markReadOnly(chatKey, sid, readOnly);
+    this.chats.markTerminal(chatKey, sid, terminal);
   }
 
   /** The watched session has ended (the terminal let the conversation go). False when it is on, or cannot be read now. */

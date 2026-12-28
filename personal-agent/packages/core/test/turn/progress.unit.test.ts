@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import type { OutMessage } from "../../src/ports/surface.js";
+import { ok } from "../../src/result.js";
 import { LiveView } from "../../src/turn/live-view.js";
 import { plainMessage } from "../../src/turn/progress/answer-messages.js";
 import { StatusMessage, STREAM_CLOSE_SECONDS, turnStatusMessage } from "../../src/turn/progress/status-message.js";
@@ -50,6 +51,39 @@ it("a turn cancelled while its stream is open closes the stream with Interrupted
       ["finish", "已中断。"],
     ],
   );
+});
+
+it("a turn cancelled while more of its words are on their way closes the bubble after those words", async () => {
+  const clock = new Timeline();
+  const bus = new Bus(clock);
+  const open = bus.openStream.bind(bus);
+  // (the chat takes half a second to answer an update, and shows its words whatever becomes of the turn)
+  bus.openStream = async (replyTo, first) => {
+    const opened = await open(replyTo, first);
+    if (!opened.ok) return opened;
+    const emit = opened.value.emit.bind(opened.value);
+    return ok({ ...opened.value, emit: (text) => clock.sleep(500).then(() => emit(text)) });
+  };
+  const status = turnStatusMessage(bus, {
+    clock,
+    log: new RecordingLogger(),
+    lang: "en",
+    streamReplyTo: "act-1",
+    streamText: true,
+  });
+  status.begin();
+  status.progress({ partial: "The first part." });
+  await clock.advanceTo(clock.start + 2.5);
+  status.progress({ partial: "The first part. And the second." });
+  await clock.advanceTo(clock.start + 3.75);
+  assert.deepEqual(bus.streamOps.map((o) => o.text).slice(1), ["The first part."]); // (the second is on its way)
+  status.close(true);
+  await clock.drain();
+  assert.deepEqual(bus.streamOps.map((o) => [o.op, o.text]).slice(1), [
+    ["emit", "The first part."],
+    ["emit", "The first part. And the second."],
+    ["finish", "The first part. And the second.\n\nInterrupted."],
+  ]);
 });
 
 it("a turn cancelled before its stream opened closes it as soon as it opens, and a refused close is only logged", async () => {

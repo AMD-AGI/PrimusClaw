@@ -438,14 +438,16 @@ export class StatusMessage<S> {
 
   /**
    * Stop sending progress. A sleeping flusher is cancelled; one that is mid-send finishes that one send, unless the turn
-   * itself was cancelled (`hard`). When the turn is cancelled, what shows it is ended in the background: a stream still open
-   * is closed with `cancelledLine` (the floating status must not spin until the chat's limit), and the progress message is
-   * retired (no answer follows it, so it must not stay in the chat as stale progress).
+   * itself was cancelled (`hard`) and it is an edit (the stream's close waits for an update of it: `interrupt`). When the
+   * turn is cancelled, what shows it is ended in the background: a stream still open is closed with `cancelledLine` (the
+   * floating status must not spin until the chat's limit), and the progress message is retired (no answer follows it, so it
+   * must not stay in the chat as stale progress).
    */
   close(hard = false): void {
     this.closed = true;
     this.stopPreparingTimer();
-    if (this.flusher && !this.flusher.done && (hard || !this.sending)) this.flusher.cancel();
+    const finishes = this.sending && (!hard || this.streaming());
+    if (this.flusher && !this.flusher.done && !finishes) this.flusher.cancel();
     if (hard) this.cancelled();
   }
 
@@ -463,6 +465,7 @@ export class StatusMessage<S> {
   }
 
   private async interrupt(stream: StreamHandle): Promise<void> {
+    if (this.flusher && !this.flusher.done) await this.flusher.settled(); // (an update on its way: the bubble shows its words)
     // (after the words the bubble shows, as `endStream` does)
     const closed = await stream.final(
       plainMessage(stream.streamed ? `${stream.streamed}\n\n${this.cancelledLine}` : this.cancelledLine),

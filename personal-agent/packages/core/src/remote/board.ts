@@ -396,6 +396,7 @@ export class StatusBoard {
           lead,
         });
     const [title, value] = backReply(lang, this.ctx.settings.botName);
+    this.state.chats.movedOn(chatKey); // (a message sent while the session was opened: its answer comes below this)
     await to.send({ ...textMessage(line), suggestions: [{ title, value }] });
   }
 
@@ -410,6 +411,7 @@ export class StatusBoard {
     this.ctx.remoteState.setRemoteStatusCard(chatKey, "");
     const folder = state.cwd ? `\`${neutral(state.cwd, 120)}\`` : "";
     const what = { label: neutral(state.agentLabel, 80), host: neutral(state.host, 80), folder };
+    this.state.chats.movedOn(chatKey);
     await to.send(textMessage(joins ? words.connecting(what) : words.starting(what)));
   }
 

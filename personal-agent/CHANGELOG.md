@@ -61,6 +61,14 @@ the card `remoteEarlier`, which a channel of your own has to render.
   turn first. "Back to ..." after leaving names the session and returns to that terminal, not to another one of the same agent.
 - Asking for another session while the attached one works says to leave that one first, which does not stop it, instead of to
   stop it.
+- A message sent right after "Connect", before the machine has said that the session is open, no longer keeps the chat from being
+  told that it is connected, nor makes it take the terminal for a session of its own from then on.
+- Leaving a session while a message still waits for the terminal takes the message back and removes the text that said it would go
+  in.
+- After leaving a session and coming back, the answers to the message from before and to the next one are a paragraph each. They ran
+  together.
+- An answer that is cut off while more of it is on its way to the chat ends with the line that says so. It could stay half written,
+  as if the agent was still writing.
 
 ## 0.16.5
 

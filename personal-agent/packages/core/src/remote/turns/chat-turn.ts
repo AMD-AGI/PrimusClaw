@@ -80,8 +80,8 @@ export class RemoteStatusPolicy implements StatusPolicy<RemoteStep> {
       const last = this.segments.length - 1;
       this.segments[last] = (this.segments[last] ?? "") + step.chunk.text;
       changed = true;
-    } else if (step.tool) {
-      this.newSegment = true;
+    } else if (step.tool || step.endsSeq !== null) {
+      this.newSegment = true; // (or the turn in front is over: what follows is this one's)
     }
     return changed;
   }

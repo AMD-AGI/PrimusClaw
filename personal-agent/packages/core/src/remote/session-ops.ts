@@ -9,6 +9,7 @@ import { remoteText } from "../locales/remote.js";
 import type { RemoteState } from "../ports/store/remote.js";
 import type { Conversation } from "../ports/surface.js";
 import { startsUnattended, withdraws } from "./agents.js";
+import { messageKey } from "./chats.js";
 import type { StatusPhase } from "./lines.js";
 import { neutral } from "../text/neutral.js";
 import type { Shown, StatusBoard } from "./board.js";
@@ -72,10 +73,16 @@ export class SessionOps {
     const turn = this.state.chats.turns.get(chatKey);
     if (turn === undefined && !state.turnOpen) return "";
     const waiting = turn?.waitsForTerminal ?? false;
+    const sent = this.state.chats.messagesRead(chatKey);
     this.runner.cancel(chatKey); // (its reader stops; nothing more of the turn is shown here)
     if (state.sessionId) this.ctx.remoteState.setRemoteTurn(chatKey, state.sessionId, false);
     const words = remoteText.in(this.state.lang(chatKey));
-    if (waiting) return (await this.withdraw(key, state)) ? words.leftWithdrawn : words.leftQueued;
+    if (waiting) {
+      if (!(await this.withdraw(key, state))) return words.leftQueued;
+      // (what the chat was told of them, that they go in when they can, is not true any more)
+      for (const seq of sent) await this.runner.receipts.drop(chatKey, messageKey(state.sessionId, seq));
+      return words.leftWithdrawn;
+    }
     return this.state.typesIntoTerminal(chatKey, state) ? words.leftRunningTerminal : words.leftRunning;
   }
 
@@ -92,7 +99,7 @@ export class SessionOps {
     return true;
   }
 
-  /** The chat leaves its session for good (its machine went): nothing reads it any more. */
+  /** The chat leaves its session for good (it is closed, or its machine went): nothing reads it any more. */
   leave(chatKey: string): void {
     this.runner.cancel(chatKey);
     const watcher = this.state.chats.watchers.get(chatKey);
@@ -175,13 +182,10 @@ export class SessionOps {
       if (left) this.follow.ensure(chatKey, true); // (still attached: the turn that was let go of is heard again)
       throw error;
     }
+    if (mine) this.leave(chatKey); // (before the others are closed: its reader would tell of the end that was asked for here)
     for (const copy of targets.slice(1)) await this.closeCopy(key, copy);
     const said = this.closedText(lang, names.get(target), session, known.number);
     if (!mine) return { done: true, text: said };
-    const watcher = this.state.chats.watchers.get(chatKey);
-    this.state.chats.watchers.delete(chatKey);
-    watcher?.cancel();
-    this.follow.detach(chatKey);
     const back = remoteAgentText.in(lang).closedBack({ bot: this.ctx.settings.botName });
     return { done: true, text: said + back + (left && lang === "en" ? " " : "") + left };
   }

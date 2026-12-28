@@ -154,29 +154,31 @@ export function stepKind(tool: string, lang: Lang): string {
 }
 
 /**
- * A step of a coding agent on the person's machine, in words: what the agent says it is for (`about`, a command's description), else
- * the tool's label with what its title names ("Read: /src/a.ts": "Reading a file: a.ts"; a file goes by its name), else the title an
- * agent words itself. '' when the event names nothing.
+ * A step of a coding agent on the person's machine, in words: what the agent says it is for (`about`, the description of a command or
+ * of a sub-agent's task; another tool's is the text of the item it writes, and says nothing of the step), else the tool's label with
+ * what its title names ("Read: /src/a.ts": "Reading a file: a.ts"; a file goes by its name), else the title an agent words itself. ''
+ * when the event names nothing.
  */
 export function stepWords(
   step: { readonly title: string; readonly name?: string; readonly about?: string },
   lang: Lang,
 ): string {
-  if (step.about) return step.about;
-  const { title, name = "" } = step;
-  if (name && (!title || title === name)) return labelFor(name, undefined, lang).one;
+  const { title, name = "", about = "" } = step;
+  const kind = own(PLAIN, name.toLowerCase());
+  if (about && (kind === "shell" || kind === "task")) return about;
+  // (a terminal's connector puts the description, cut, after the tool's name)
+  const item = about !== "" && title.startsWith(`${name}: `);
+  if (name && (!title || title === name || item)) return labelFor(name, undefined, lang).one;
   const label = title.startsWith(`${name}: `) ? knownLabel(name, lang, noIntegrations)?.one : undefined;
   if (label === undefined) return title;
-  const what = pyStrip(title.slice(name.length + 1));
-  const kind = own(PLAIN, name.toLowerCase());
-  const file = kind === "read" || kind === "edit";
-  const named = file
-    ? what
-        .split(/[\\/]+/u)
-        .filter(Boolean)
-        .at(-1)
-    : undefined;
-  return stepText.in(lang).detailed({ label, detail: named ?? what });
+  return stepText.in(lang).detailed({ label, detail: namedIn(kind, pyStrip(title.slice(name.length + 1))) });
+}
+
+/** What a step's title names after its tool: a file goes by its name. */
+function namedIn(kind: Kind | undefined, what: string): string {
+  if (kind !== "read" && kind !== "edit") return what;
+  const parts = what.split(/[\\/]+/u).filter(Boolean);
+  return parts.at(-1) ?? what;
 }
 
 /**

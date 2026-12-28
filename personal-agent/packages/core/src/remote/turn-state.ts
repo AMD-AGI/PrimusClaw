@@ -52,7 +52,10 @@ export class RemoteTurnState {
     if (step.replay) return step;
     this.noteEnded(step);
     // (the end of another prompt's turn, one queued in front of this one: not this turn's, only that what it ran is over)
-    if (this.othersEnd(step)) return remoteStep({ endsSeq: step.endsSeq });
+    if (this.othersEnd(step)) {
+      this.breakText();
+      return remoteStep({ endsSeq: step.endsSeq });
+    }
     if (step.chunk?.kind === "message") {
       this.addText(step.chunk.text);
     } else if (step.tool) {
@@ -140,6 +143,12 @@ export class RemoteTurnState {
     let from = this.segments.length;
     while (from > 0 && kept < SEGMENT_KEEP_CHARS) kept += cpLength(this.segments[(from -= 1)] ?? "");
     this.segments.splice(0, from);
+  }
+
+  /** What is written next is a paragraph of its own. (The same piece: nothing else says what was written before.) */
+  private breakText(): void {
+    const last = this.segments.length - 1;
+    if (last >= 0 && !this.toolSinceText) this.segments[last] = `${pyStrip(this.segments[last] ?? "")}\n\n`;
   }
 
   private addText(text: string): void {

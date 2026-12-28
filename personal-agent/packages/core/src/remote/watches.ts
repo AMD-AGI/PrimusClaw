@@ -4,7 +4,8 @@
 /**
  * Short watches: what `/agent new` waits for (the agent's first word, at most WATCH_SECONDS) and what `/agent mode` waits for (the
  * mode the agent reports, or the connector's refusal). A watch reads the session from where the chat left it and moves the read
- * position past what it read; once it is over the follower reads on.
+ * position past what it read; once it is over the follower reads on. A message sent while the agent has not said its first word yet
+ * has its turn read beside the watch.
  */
 import { ClawError } from "../claw/errors.js";
 import { errorName } from "../errors.js";
@@ -156,6 +157,7 @@ export class Watches {
 
   private async couldNotStart(w: StartWatch, state: RemoteState, reason: string): Promise<void> {
     this.ctx.guard.giveBack(w.chatKey, "remote_agent", w.ticket);
+    if (this.state.chats.turns.has(w.chatKey)) return; // (a message was sent meanwhile: the end of its turn says so)
     const lang = this.state.lang(w.chatKey);
     // (the folder it was asked to start in, so that a folder that is not there is seen to be the one typed)
     const lead = state.cwd ? remoteLeads.couldNotStartIn(`\`${neutral(state.cwd, 120)}\``) : remoteLeads.couldNotStart;
@@ -211,7 +213,7 @@ export class Watches {
       return this.board.sayEntered(w.chatKey, w.to, state, undefined, lead, warning);
     }
     // Ready is what the status card says (in place): a new message only when there is no card, or for the switch's outcome.
-    if (await this.board.settleStatus(w.chatKey, w.to, state, "idle", switched.trim())) {
+    if (await this.board.settleStatus(w.chatKey, w.to, state, this.state.phase(w.chatKey), switched.trim())) {
       if (switched) await w.to.send(textMessage(switched.trim()));
       return;
     }
@@ -224,7 +226,7 @@ export class Watches {
     const lead = remoteAgentText.in(lang).notReportedLead;
     if (state !== null && this.state.direct(w.chatKey))
       return this.board.sayEntered(w.chatKey, w.to, state, undefined, lead);
-    if (state === null || !(await this.board.settleStatus(w.chatKey, w.to, state, "idle", lead))) {
+    if (state === null || !(await this.board.settleStatus(w.chatKey, w.to, state, this.state.phase(w.chatKey), lead))) {
       await w.to.send(textMessage(saidIn(lang, "notReported")));
     }
   }
