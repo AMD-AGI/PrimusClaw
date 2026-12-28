@@ -307,6 +307,8 @@ test("R8 every other route, session and field is refused, before anything is wri
     [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, api_key: "ak-alice" } } }), 400, "read_only_server_credential"],
     ...["https://elsewhere.example/mcp", "https://127.0.0.1/mcp?token=<SAFE_API_KEY>", "https://127.0.0.1/mcp/<SAFE_API_KEY>", "https://u:p@127.0.0.1/mcp", undefined].map(
       (url): [string, unknown, number, string] => [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, url } } }), 400, "read_only_server_not_allowed"]),
+    ...["<SAFE_API_KEY>", "stdio"].map((type): [string, unknown, number, string] => [
+      `/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, type } } }), 400, "read_only_server_credential"]),
     [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: null } }), 400, "read_only_server_credential"],
     ["/v1/sessions", { name: "post", message: hi }, 400, "read_only_field_not_available"],
     ["/v1/sessions", { name: "post", config: { repo: {} } }, 400, "read_only_field_not_available"],
