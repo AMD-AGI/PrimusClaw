@@ -9,7 +9,7 @@ import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolSchema } from "@claw/protocol";
 import { isIP } from "node:net";
 import { ASSISTANT_MCP_PATH, ASSISTANT_MCP_SERVER, CITE_SOURCES_META, isSandboxMcpServer } from "@claw/protocol";
-import { redactSecrets } from "@claw/utils";
+import { redactSecrets, serverOfTool } from "@claw/utils";
 import pino from "pino";
 import { Agent, fetch as undiciFetch } from "undici";
 import { mcpToolFilter, type McpToolFilter } from "./mcp-tool-filter.js";
@@ -123,10 +123,17 @@ export type McpToolCaller = {
   sandbox?: boolean;
 };
 
-/** Whether a tool belongs to a connected Agent Sandbox MCP server, whatever name the run gives that server. */
-export function isSandboxMcpTool(clients: ReadonlyMap<string, { sandbox?: boolean }> | undefined, tool: string): boolean {
-  const [scheme, server] = tool.split("__");
-  return scheme === "mcp" && server !== undefined && clients?.get(server)?.sandbox === true;
+/**
+ * Whether a tool belongs to an Agent Sandbox MCP server, whatever name the run gives it: a connected one, or one that the
+ * run's checkpoint recorded as such while it is down. `recorded` is the names the checkpoint gave those servers.
+ */
+export function isSandboxMcpTool(
+  clients: ReadonlyMap<string, { sandbox?: boolean }> | undefined,
+  tool: string,
+  recorded: readonly string[] = [],
+): boolean {
+  const server = serverOfTool([...(clients?.keys() ?? []), ...recorded], tool);
+  return server !== undefined && (clients?.get(server)?.sandbox === true || recorded.includes(server));
 }
 
 interface McpClientWrapper {

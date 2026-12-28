@@ -35,6 +35,18 @@ const SANDBOX_NAMED = /^mcp__agent-sandbox__/;
 /** An Agent Sandbox tool under any server name: the name in `mcpServers` is the caller's choice. */
 const SANDBOX_TOOL = new RegExp(`^mcp__.+__(${Object.keys(SANDBOX_SECRET_ARGUMENTS).join("|")})$`);
 
+/**
+ * The configured server a tool belongs to: the longest of `names` whose `mcp__<name>__` prefix the tool carries, since a
+ * server's name may itself contain `__`. Undefined when no name matches.
+ */
+export function serverOfTool(names: Iterable<string>, tool: string): string | undefined {
+  let best: string | undefined;
+  for (const name of names) {
+    if (tool.startsWith(`mcp__${name}__`) && (best === undefined || name.length > best.length)) best = name;
+  }
+  return best;
+}
+
 /** The tool's own name if it is one of SaFE's, else "". */
 const safeToolName = (tool: string): string => SAFE_TOOL.exec(tool)?.[1] ?? "";
 /**
@@ -80,19 +92,42 @@ function maskEnvArgs(args: unknown): unknown {
   });
 }
 
+/** The reference kinds an environment variable may read its value from, with the fields of each: names only, no value. */
+const VALUE_FROM_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  secretKeyRef: ["name", "key", "optional"],
+  configMapKeyRef: ["name", "key", "optional"],
+  fieldRef: ["apiVersion", "fieldPath"],
+  resourceFieldRef: ["containerName", "resource", "divisor"],
+};
+
+/** A `valueFrom` with only the known reference kinds and their scalar fields; anything else is hidden. */
+function maskValueFrom(value: unknown): unknown {
+  if (!isObject(value)) return HIDDEN;
+  const out: Record<string, unknown> = {};
+  for (const [kind, ref] of Object.entries(value)) {
+    const fields = Object.hasOwn(VALUE_FROM_FIELDS, kind) ? VALUE_FROM_FIELDS[kind] : undefined;
+    if (!fields || !isObject(ref)) return HIDDEN;
+    const known = Object.entries(ref).every(([f, x]) => fields.includes(f) && (x === null || ["string", "number", "boolean"].includes(typeof x)));
+    if (!known) return HIDDEN;
+    out[kind] = ref;
+  }
+  return out;
+}
+
 /** A list of environment variables with only their names and the references they read from; any other shape is hidden. */
 function maskEnvironment(list: unknown): unknown {
   if (!Array.isArray(list)) return HIDDEN;
   return list.map((entry) => (!isObject(entry) ? HIDDEN : Object.fromEntries(Object.entries(entry).map(([k, v]) => {
     const key = foldKey(k);
-    const shown = (key === "name" && typeof v === "string") || (key === "valuefrom" && isObject(v));
-    return [k, shown ? maskTemplate(v) : HIDDEN];
+    if (key === "name" && typeof v === "string") return [k, v];
+    if (key === "valuefrom") return [k, maskValueFrom(v)];
+    return [k, HIDDEN];
   }))));
 }
 
 /** The fields that list environment variables: a template's own and a sidecar container's. */
 const ENVIRONMENT_KEYS = new Set(["environment", "env"]);
-/** The build steps whose arguments are paths or a user name. Any other step's, and a container's, can be a script. */
+/** The build steps whose arguments are paths or a user name. Any other step's can be a script. */
 const PLAIN_STEPS = new Set(["copy", "workdir", "user"]);
 
 /** Keys whose value copies a template's spec or prints its build, so the whole value is hidden. */
@@ -106,9 +141,12 @@ function fieldValues(record: Record<string, unknown>, field: string): unknown[] 
   return Object.entries(record).filter(([k]) => foldKey(k) === field).map(([, v]) => v);
 }
 
-/** A sandbox template with the names of its environment variables and no value, at any depth. */
-function maskTemplate(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(maskTemplate);
+/**
+ * A sandbox template with the names of its environment variables and no value, at any depth. `step` is set for one entry of
+ * `steps`, the only place whose `args` are build-step arguments; anywhere else `args` and `command` are hidden.
+ */
+function maskTemplate(value: unknown, step = false): unknown {
+  if (Array.isArray(value)) return value.map((item) => maskTemplate(item, step));
   if (!isObject(value)) return value;
   const types = fieldValues(value, "type").map((t) => (typeof t === "string" ? t.toLowerCase() : ""));
   const envStep = types.includes("env");
@@ -120,7 +158,12 @@ function maskTemplate(value: unknown): unknown {
     if (v === null || v === undefined) return [k, v];
     if (ENVIRONMENT_KEYS.has(key)) return [k, maskEnvironment(v)];
     if (key === "command") return [k, HIDDEN];
-    if (key === "args" && !plainStep) return [k, envStep ? maskEnvArgs(v) : HIDDEN];
+    if (key === "steps" && Array.isArray(v)) return [k, v.map((s) => (isObject(s) ? maskTemplate(s, true) : HIDDEN))];
+    if (key === "args") {
+      if (!step) return [k, HIDDEN];
+      if (plainStep) return [k, Array.isArray(v) && v.every((a) => typeof a === "string") ? v : HIDDEN];
+      return [k, envStep ? maskEnvArgs(v) : HIDDEN];
+    }
     return [k, variable && key === "value" ? HIDDEN : maskTemplate(v)];
   }));
 }

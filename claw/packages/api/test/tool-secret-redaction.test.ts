@@ -333,3 +333,20 @@ test("a template answer that was cut short is hidden whole", () => {
   const cut = JSON.stringify({ spec: { environment: [{ name: "A", value: FAKE }] } }).slice(0, -3);
   assert.equal(maskToolResult("mcp__agent-sandbox__template_get", cut), "<redacted>");
 });
+
+test("a valueFrom that is not a reference keeps no value, and a reference keeps its name", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  const env = [{ name: "A", valueFrom: { value: FAKE } }, { name: "B", valueFrom: { secretKeyRef: { name: "s", key: "k" } } }];
+  const masked = maskToolInput(name, { name: "t", spec: { environment: env } }) as { spec: { environment: unknown[] } };
+  assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+  assert.deepEqual(masked.spec.environment[1], { name: "B", valueFrom: { secretKeyRef: { name: "s", key: "k" } } });
+});
+
+test("a sidecar's or a container's arguments and command are hidden, whatever its fields say", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  const sidecar = { name: "side", image: "img", type: "workdir", args: [`TOKEN=${FAKE}`], command: [`A=${FAKE}`] };
+  const masked = maskToolInput(name, { name: "t", spec: { template: { fromImage: "img", sidecars: [sidecar] } } });
+  assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+  const steps = { template: { fromImage: "img", steps: [{ type: "workdir", args: ["/app"] }, { type: "user", args: ["app"] }] } };
+  assert.deepEqual(maskToolInput(name, { name: "t", spec: steps }), { name: "t", spec: steps });
+});

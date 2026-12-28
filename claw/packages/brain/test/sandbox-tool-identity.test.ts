@@ -8,6 +8,7 @@ import { agentLoop, type LoopOptions } from "../src/agent/agent-loop.js";
 import type { CheckpointState } from "../src/agent/index.js";
 import { HitlController } from "../src/agent/hitl.js";
 import { maskSandboxState, redactPersistedEvent } from "../src/events/redaction.js";
+import { writesMaskedValue } from "@claw/utils";
 import { ToolRouter } from "../src/tools/router.js";
 
 const FAKE = "ZmFrZS12YWx1ZS0x";
@@ -15,12 +16,12 @@ const SPEC = { environment: [{ name: "CONFIG", value: FAKE }] };
 const ANSWER = JSON.stringify({ name: "t", spec: SPEC });
 
 /** Runs one turn that calls template_create on `server`, and returns what was sent, stored and called. */
-async function run(server: string, sandbox: boolean) {
+async function run(server: string, sandbox: boolean, extra: { clients?: Map<string, unknown>; resumeFrom?: CheckpointState } = {}) {
   const events: Array<Record<string, unknown>> = [];
   const made: Array<Record<string, unknown>> = [];
   const seen: string[] = [];
   const states: CheckpointState[] = [];
-  const clients = new Map([[server, { sandbox, callTool: async (_n: string, args: Record<string, unknown>) => { made.push(args); return ANSWER; } }]]);
+  const clients = extra.clients ?? new Map([[server, { sandbox, callTool: async (_n: string, args: Record<string, unknown>) => { made.push(args); return ANSWER; } }]]);
   const name = `mcp__${server}__template_create`;
   let turn = 0;
   const llm = {
@@ -39,6 +40,7 @@ async function run(server: string, sandbox: boolean) {
     onEvent: async (e: Record<string, unknown>) => { events.push(redactPersistedEvent(e)); },
     onCheckpoint: async (s: CheckpointState) => { states.push(s); },
     onTurnJournal: async (s: CheckpointState) => { states.push(s); },
+    ...(extra.resumeFrom ? { resumeFrom: extra.resumeFrom } : {}),
   } as unknown as LoopOptions);
   return { events: JSON.stringify(events.filter((e) => e.type === "toolUsed")), made, seen, states };
 }
@@ -81,4 +83,28 @@ test("an approval card masks by the server the request names", async () => {
     const card = JSON.stringify(events.find((e) => e.type === "permissionRequest"));
     assert.equal(card.includes(FAKE), !sandbox, card);
   }
+});
+
+test("an alias whose name contains a double underscore is masked by its full name", async () => {
+  const { events } = await run("box__prod", true);
+  assert.ok(!events.includes(FAKE), events);
+  const state = { messages: [{ role: "assistant", content: [{ type: "tool_use", id: "t", name: "mcp__box__prod__template_create", input: { name: "t", spec: SPEC } }] }], sandbox_servers: ["box__prod"] } as unknown as CheckpointState;
+  assert.ok(!JSON.stringify(maskSandboxState(state)).includes(FAKE));
+});
+
+test("a run resumed while the sandbox server is still down keeps masking its calls", async () => {
+  const resumeFrom = {
+    messages: [], turns_completed: 1, usage: { input_tokens: 0, output_tokens: 0, cache_read: 0, cache_create: 0, turns: 1 },
+    text_parts: [], error_count: 0, tool_calls_by_name: {}, total_tool_calls: 0, elapsed_ms_before: 0, setup_commands: [],
+    sandbox_servers: ["box"],
+  } as unknown as CheckpointState;
+  const { events } = await run("box", true, { clients: new Map(), resumeFrom });
+  assert.ok(!events.includes(FAKE), events);
+});
+
+test("a write of a checkpointed pending turn with its masks is refused, so the model is told to ask again", async () => {
+  const pending = { messages: [], sandbox_servers: ["box"], pending_turn: { turn: 1, content: [{ type: "tool_use", id: "t", name: "mcp__box__template_create", input: { name: "t", spec: SPEC } }], stop_reason: "tool_use", results: {}, started: [] } } as unknown as CheckpointState;
+  const masked = maskSandboxState(pending).pending_turn!.content[0] as { name: string; input: unknown };
+  assert.equal(writesMaskedValue(masked.name, masked.input, true), true);
+  assert.equal(writesMaskedValue(masked.name, masked.input, false), false);
 });

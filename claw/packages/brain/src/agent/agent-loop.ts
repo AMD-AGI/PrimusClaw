@@ -2604,7 +2604,7 @@ class AgentLoopRunner {
       const toolName = tc.name as string;
       const toolId = tc.id as string;
       const toolInput = tc.input as Record<string, unknown>;
-      const sandbox = isSandboxMcpTool(this.opts.platformMcpClients, toolName);
+      const sandbox = isSandboxMcpTool(this.opts.platformMcpClients, toolName, this.sandboxServers);
 
       // Log the tool call input, redacted and truncated to keep logs readable.
       // Inputs routinely carry credentials: a `write` of a config file, or a

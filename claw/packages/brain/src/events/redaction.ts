@@ -5,7 +5,7 @@
 // duplicated: both passes mask the same agent-loop events (here on the way into
 // NATS, there on the way out over SSE), and a sensitive name added to one copy
 // would have left the other leaking.
-import { isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets } from "@claw/utils";
+import { isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets, serverOfTool } from "@claw/utils";
 import type { CheckpointState } from "../agent/index.js";
 
 /**
@@ -467,9 +467,8 @@ export function redactEgressPayload<T>(
  * plain text. The state given is not changed.
  */
 export function maskSandboxState(state: CheckpointState): CheckpointState {
-  const servers = new Set(state.sandbox_servers);
   const tools = new Map<string, string>();
-  const isSandbox = (tool: string): boolean => servers.has(tool.split("__")[1] ?? "");
+  const isSandbox = (tool: string): boolean => serverOfTool(state.sandbox_servers ?? [], tool) !== undefined;
   const maskText = (id: unknown, text: string): string => {
     const tool = tools.get(id as string);
     return tool === undefined ? text : maskToolResult(tool, text, isSandbox(tool));
