@@ -165,12 +165,15 @@ func (p *OwnerPolicyStore) mutateQuota(ctx context.Context, edit func(*ownerPoli
 		if err != nil {
 			return err
 		}
+		cur := p.grants.owner.Load()
+		if cur == nil {
+			return opErr(http.StatusServiceUnavailable, "owner_policy_not_applied", "the owner policy is not applied yet, so a quota cannot take effect")
+		}
 		beforeSum := sha256.Sum256([]byte(before))
 		p.mu.Lock()
 		synced := p.inSyncLocked(beforeSum)
 		p.mu.Unlock()
-		cur := p.grants.owner.Load()
-		if cur != nil && !synced {
+		if !synced {
 			cfg.role, cfg.roleSpec, cfg.templates = cur.role, cur.roleSpec, cur.templates
 		}
 		// Update carries the resourceVersion of the read above, so a concurrent edit conflicts and retries.
@@ -178,11 +181,8 @@ func (p *OwnerPolicyStore) mutateQuota(ctx context.Context, edit func(*ownerPoli
 			return err
 		}
 		rv = cm.ResourceVersion
-		// With no applied policy the quota is only stored: Sync registers the templates and then applies it.
-		if cur != nil {
-			if err := p.grants.applyOwnerConfig(ctx, cfg, false); err != nil {
-				return err
-			}
+		if err := p.grants.applyOwnerConfig(ctx, cfg, false); err != nil {
+			return err
 		}
 		if synced {
 			p.mu.Lock()

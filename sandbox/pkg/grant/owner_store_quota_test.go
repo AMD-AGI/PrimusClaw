@@ -229,27 +229,27 @@ func TestOwnerPolicyStoreQuotaSeesOneSnapshot(t *testing.T) {
 	}
 }
 
-// Before any template is registered, a quota is stored and waits for Sync
-// instead of being published without its CodeInterpreters.
-func TestOwnerPolicyStoreQuotaWaitsForRegistration(t *testing.T) {
+// Before any policy is applied, a quota write is refused and stores nothing, so
+// a write never reports success for a quota that is not in effect.
+func TestOwnerPolicyStoreQuotaRefusedBeforeRegistration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newStoreRig(t, storeQuotaPolicy, nil)
-	if _, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":9}`)); err != nil {
-		t.Fatal(err)
+	before := r.decoded(t)
+	_, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":9}`))
+	if got := opStatus(err); got != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d (%v), want 503", got, err)
 	}
 	if r.svc.owner.Load() != nil {
-		t.Fatal("a quota was published before any template was registered")
+		t.Fatal("a refused quota write published a policy")
 	}
-	view, err := r.store.OwnerQuota(ctx, "other", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stored OwnerQuota
-	if err := json.Unmarshal(view.Quota, &stored); err != nil || stored.MaxGPUs != 9 {
-		t.Fatalf("stored quota = %s, %v; want 9 gpus", view.Quota, err)
+	if !reflect.DeepEqual(r.decoded(t), before) {
+		t.Fatal("a refused quota write changed the stored policy")
 	}
 	if err := r.store.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":9}`)); err != nil {
 		t.Fatal(err)
 	}
 	if q := r.svc.owner.Load().quotaFor("other", false, ""); q.MaxGPUs != 9 {
