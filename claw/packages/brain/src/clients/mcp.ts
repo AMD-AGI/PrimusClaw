@@ -8,7 +8,7 @@ import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolSchema } from "@claw/protocol";
 import { isIP } from "node:net";
-import { ASSISTANT_MCP_PATH, ASSISTANT_MCP_SERVER, CITE_SOURCES_META, isSandboxMcpServer } from "@claw/protocol";
+import { ASSISTANT_MCP_PATH, ASSISTANT_MCP_SERVER, CITE_SOURCES_META, isAgentSandboxServer } from "@claw/protocol";
 import { redactSecrets, serverOfTool } from "@claw/utils";
 import pino from "pino";
 import { Agent, fetch as undiciFetch } from "undici";
@@ -705,7 +705,7 @@ export async function connectPlatformMcp(
       // A name the server does not list is most likely a typo or a renamed tool: say it to the operator.
       if (unknown.length) logger.warn({ name, unknown }, "mcp_client.tool_filter_names_unknown");
     }
-    const sandbox = isSandboxMcpServer(spec);
+    const sandbox = isAgentSandboxServer(name, spec);
     const caller: McpToolCaller = {
       sandbox,
       callTool: (toolName, args, outcome, meta, signal) => entry.callTool(toolName, args, outcome, meta, signal),

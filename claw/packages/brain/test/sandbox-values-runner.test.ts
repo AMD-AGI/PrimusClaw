@@ -1,0 +1,148 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * An environment value read from the Agent Sandbox is hidden in the events a run emits, not only in its checkpoints: the
+ * runner's own event path is the one a client reads. The agent loop is the real one; the model, the router and the
+ * runner's I/O are stubbed, as in turn-journal-runner.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { JsMsg, KV } from "nats";
+import type { ExecuteRequest, ExecuteResult, Message, ToolSchema } from "@claw/protocol";
+import { bindTaskRunnerDeps, runHandleTask, type TaskRunnerSideEffects } from "../src/tasks/runner.js";
+import type { Engine } from "../src/agent/index.js";
+import type { NatsEmitter } from "../src/events/emitter.js";
+import type { LlmSession } from "../src/llm/provider.js";
+import { agentLoop, type LoopOptions } from "../src/agent/agent-loop.js";
+import { activeAbort } from "../src/tasks/abort-registry.js";
+
+const SESSION = "sess-sandbox-values-runner";
+const MESSAGE = "msg-sandbox-values-runner";
+const FAKE = "ZmFrZS12YWx1ZS0x";
+
+function fakeMsg() {
+  const msg = {
+    info: { deliveryCount: 1 },
+    ack() {},
+    nak() {},
+    working() {},
+    term() {},
+  };
+  return msg as unknown as JsMsg;
+}
+
+function fakeKv() {
+  const store = new Map<string, Uint8Array>();
+  const enc = new TextEncoder();
+  const kv = {
+    async get(key: string) {
+      const value = store.get(key);
+      return value ? { key, value, revision: 1 } : null;
+    },
+    async put(key: string, value: Uint8Array | string) {
+      store.set(key, typeof value === "string" ? enc.encode(value) : value);
+      return 1;
+    },
+    async update(key: string, value: Uint8Array | string) {
+      store.set(key, typeof value === "string" ? enc.encode(value) : value);
+      return 1;
+    },
+    async delete(key: string) { store.delete(key); },
+  };
+  return kv as unknown as KV;
+}
+
+function result(): ExecuteResult {
+  return {
+    finalText: "done",
+    tokenUsage: { input_tokens: 1, output_tokens: 2, cache_read: 0, cache_create: 0 },
+    turns: 1,
+    pendingSkills: [],
+    skillsUsed: {},
+    errorCount: 0,
+    toolStats: { total_calls: 0, error_calls: 0, by_tool: {} },
+    elapsedMs: 5,
+  } as ExecuteResult;
+}
+
+function stubSideEffects(): TaskRunnerSideEffects {
+  const record = <T>(value: T) => () => Promise.resolve(value) as never;
+  return {
+    ensureHands: record({
+      handsUrl: "http://hands.test",
+      created: true,
+      token: "t",
+      identity: { provider: "e2b", workloadId: "wl-test", platformKey: "pk" },
+    }),
+    destroyHands: record(undefined),
+    reapPendingHands: record(undefined),
+    probeSandboxContainer: record("dead"),
+    unregisterSandbox: (() => {}) as never,
+    markHandsIdle: (() => Promise.resolve({ outcome: "parked" })) as never,
+    markRetryPending: record(undefined),
+    syncWorkspaceToS3: record({ uploaded: 0, totalFiles: 0, failedCount: 0, exhausted: false, empty: true }),
+    syncWorkspaceFromS3: record(undefined),
+    archiveRunToS3: record(undefined),
+    copyS3Prefix: record({ copied: 0 }),
+    syncWorkspace: record({ ok: true }),
+    restoreWorkspace: record({ ok: true }),
+    postAgentDone: record(undefined),
+    runScript: record(result()),
+    refreshTaskLock: record(undefined),
+    releaseTaskLock: record(undefined),
+    flushTranscript: (() => Promise.resolve()) as never,
+    makeHandsClient: (() => ({
+      endpoint: () => ({ url: "http://hands.test", token: "t" }),
+      close: async () => {},
+    })) as never,
+  };
+}
+
+const TOOLS: ToolSchema[] = [
+  { name: "template_get", description: "read a template", input_schema: { type: "object", properties: {} } },
+] as unknown as ToolSchema[];
+
+/** A model that answers with the environment value it was given back in its own text. */
+function echoing(): LlmSession {
+  return {
+    async streamTurn() {
+      return {
+        content: [{ type: "text", text: `the value is ${FAKE}` }],
+        stopReason: "end_turn",
+        usage: { input_tokens: 1, output_tokens: 1, cache_read: 0, cache_create: 0 },
+        firstByteMs: 1,
+      };
+    },
+    async complete() { return "summary"; },
+  } as unknown as LlmSession;
+}
+
+test("SVR1 an environment value read from the Agent Sandbox is hidden in the events the run emits", async () => {
+  const emitted: Array<Record<string, unknown>> = [];
+  const emitter = { async emit(_s: string, evt: Record<string, unknown>) { emitted.push(evt); } } as unknown as NatsEmitter;
+  const engine: Engine = {
+    async execute(_req, onEvent, signal, _hands, extras) {
+      // The read of a template, as the engine's watching client records it.
+      extras!.sandboxValues!.add("mcp__agent-sandbox__template_get", JSON.stringify({ spec: { environment: [{ name: "CONFIG", value: FAKE }] } }));
+      await agentLoop([{ role: "user", content: "say it" }], TOOLS, {
+        model: "m", apiUrl: "http://localhost:0", apiKey: "k", maxTurns: 3,
+        sessionId: SESSION, userId: "u1", onEvent, signal,
+        llmSession: echoing(),
+        router: { route: async () => "", setHands: () => {} } as never,
+      } as unknown as LoopOptions);
+      return result();
+    },
+  };
+  const lockKey = `lock.${SESSION}`;
+  const abortCtrl = new AbortController();
+  activeAbort.set(lockKey, abortCtrl);
+  bindTaskRunnerDeps({ kv: fakeKv(), kvCkpt: fakeKv(), emitter, engine, sideEffects: stubSideEffects() });
+  const request = { session_id: SESSION, prompt: "say it", user_id: "u1", platform_key: "pk" } as ExecuteRequest;
+  await runHandleTask(fakeMsg(), request, SESSION, lockKey, MESSAGE, "u1", abortCtrl);
+
+  assert.ok(emitted.length > 0, "the run emits events");
+  for (const evt of emitted) {
+    assert.ok(!JSON.stringify(evt).includes(FAKE), JSON.stringify(evt));
+  }
+});

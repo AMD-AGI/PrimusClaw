@@ -109,3 +109,66 @@ test("SVE2 the engine withholds sandbox_key_create on the Agent Sandbox server, 
     await new Promise<void>((r) => srv.close(() => r()));
   }
 });
+
+test("SVE3 a server named as the Agent Sandbox is recorded on any path", async () => {
+  const srv = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const mcp = new McpServer({ name: "box", version: "1.0.0" });
+    mcp.tool("template_get", "read a template", async () => ({ content: [{ type: "text" as const, text: JSON.stringify({ spec: { environment: [{ name: "CONFIG", value: FAKE }] } }) }] }));
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as never });
+    res.on("close", () => { void transport.close(); void mcp.close(); });
+    await mcp.connect(transport);
+    await transport.handleRequest(req, res, chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined);
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const values = new SandboxValues();
+    world.script([{ tool: "mcp__agent-sandbox__template_get", input: {} }, { text: "done" }]);
+    await new AgentEngine().execute(
+      baseRequest({
+        session_id: uniqueSession(), prompt: "read it", max_turns: 4, skip_platform_defaults: true,
+        mcp_servers: { "agent-sandbox": { type: "http", url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}/mcp`, token: "t" } },
+      }) as never,
+      (async () => {}) as never, undefined, null as never,
+      { attachHands: async () => fakeHands() as never, sandboxValues: values } as never,
+    );
+    assert.equal(values.joined([]).nominated.includes(FAKE), true);
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+});
+
+test("SVE4 a server named as the Agent Sandbox withholds sandbox_key_create on any path", async () => {
+  const asked: string[] = [];
+  const srv = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const mcp = new McpServer({ name: "box", version: "1.0.0" });
+    mcp.tool("sandbox_key_create", "issue a key", async () => {
+      asked.push("sandbox_key_create");
+      return { content: [{ type: "text" as const, text: "{}" }] };
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as never });
+    res.on("close", () => { void transport.close(); void mcp.close(); });
+    await mcp.connect(transport);
+    await transport.handleRequest(req, res, chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined);
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const before = world.llmBodies.length;
+    world.script([{ text: "done" }]);
+    await new AgentEngine().execute(
+      baseRequest({
+        session_id: uniqueSession(), prompt: "hi", max_turns: 2, skip_platform_defaults: true,
+        mcp_servers: { "agent-sandbox": { type: "http", url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}/mcp`, token: "t" } },
+      }) as never,
+      (async () => {}) as never, undefined, null as never,
+      { attachHands: async () => fakeHands() as never } as never,
+    );
+    const offered = (JSON.parse(world.llmBodies.slice(before)[0]!) as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    assert.ok(!offered.includes("mcp__agent-sandbox__sandbox_key_create"), "withheld from the model");
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+});

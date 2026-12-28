@@ -280,6 +280,31 @@ export function maskToolResult(tool: string, text: string, sandbox?: boolean): s
   return JSON.stringify(shown);
 }
 
+/** The value after the first `=` of an argument, or the argument itself when it has none. */
+const assignedValue = (arg: unknown): unknown => (typeof arg === "string" ? arg.slice(arg.indexOf("=") + 1) : arg);
+
+/** A value with its surrounding quotes taken off, as a Dockerfile reads it. */
+const unquoted = (value: string): string => value.replace(/^(["'])(.*)\1$/s, "$2");
+
+/**
+ * The values a Dockerfile's ENV instructions set: `ENV KEY=VALUE ...` in any number of pairs, or the legacy `ENV KEY VALUE`
+ * whose value is the rest of the line. A `\` at a line's end continues it.
+ */
+function dockerfileEnvValues(dockerfile: string): string[] {
+  const found: string[] = [];
+  for (const line of dockerfile.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+    const rest = /^\s*ENV\s+(.+?)\s*$/i.exec(line)?.[1];
+    if (rest === undefined) continue;
+    const legacy = /^[^\s=]+\s+(.*)$/.exec(rest);
+    if (legacy) {
+      found.push(unquoted(legacy[1]!));
+      continue;
+    }
+    for (const pair of rest.matchAll(/([^\s=]+)=("(?:[^"\\]|\\.)*"|'[^']*'|\S*)/g)) found.push(unquoted(pair[2]!));
+  }
+  return found;
+}
+
 /** The environment values below `value`: of variable lists, of single variables and of `env` build steps. */
 function environmentValues(value: unknown): unknown[] {
   if (Array.isArray(value)) return value.flatMap(environmentValues);
@@ -289,8 +314,9 @@ function environmentValues(value: unknown): unknown[] {
   if (fieldValues(value, "type").some((t) => typeof t === "string" && t.toLowerCase() === "env")) {
     for (const args of fieldValues(value, "args")) {
       if (!Array.isArray(args)) continue;
-      const pairs = args.every((a) => typeof a === "string" && a.includes("="));
-      found.push(...(pairs ? args.map((a: string) => a.slice(a.indexOf("=") + 1)) : args.filter((_, i) => i % 2 === 1)));
+      // The same shapes as maskEnvArgs: NAME, VALUE pairs keep their values at the odd places; any other list may hold a value anywhere.
+      const pairsOnly = args.length % 2 === 0 && args.every((a, i) => typeof a === "string" && (i % 2 === 1 || !a.includes("=")));
+      found.push(...(pairsOnly ? args.filter((_, i) => i % 2 === 1) : args.map(assignedValue)));
     }
   }
   for (const child of Object.values(value)) found.push(...environmentValues(child));
@@ -312,7 +338,11 @@ export function sandboxEnvironmentValues(tool: string, content: unknown, sandbox
     const name = sandboxToolName(tool, sandbox);
     for (const field of Object.hasOwn(SANDBOX_SECRET_ARGUMENTS, name) ? SANDBOX_SECRET_ARGUMENTS[name]! : []) {
       for (const value of fieldValues(content, field.toLowerCase())) {
-        found.push(...(field === "envVars" && isObject(value) ? Object.values(value) : environmentValues(value)));
+        if (field === "dockerfile") {
+          if (typeof value === "string") found.push(...dockerfileEnvValues(value));
+        } else {
+          found.push(...(field === "envVars" && isObject(value) ? Object.values(value) : environmentValues(value)));
+        }
       }
     }
   }

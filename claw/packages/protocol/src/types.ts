@@ -908,6 +908,11 @@ export function isSandboxMcpServer(spec: Record<string, unknown> | undefined): b
   }
 }
 
+/** Whether an MCP server entry is the Agent Sandbox's, by its configured name or by its URL path. */
+export function isAgentSandboxServer(name: string, spec: Record<string, unknown> | undefined): boolean {
+  return name === SANDBOX_MCP_SERVER || isSandboxMcpServer(spec);
+}
+
 /** Whether an MCP server entry is one the API adds itself (the trigger tools, the GitHub tools). */
 export function isPlatformMcpServer(name: string, spec: Record<string, unknown> | undefined): boolean {
   return serverAt(Object.hasOwn(PLATFORM_MCP_PATHS, name) ? PLATFORM_MCP_PATHS[name] : undefined, spec);

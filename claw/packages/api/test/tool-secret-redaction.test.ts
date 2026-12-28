@@ -4,7 +4,7 @@
 /** A secret's values and an addon's Helm values are not in an approval's words or in an event a client reads. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { maskToolInput, maskToolResult, redactSecrets, writesMaskedValue } from "@claw/utils";
+import { maskToolInput, maskToolResult, redactSecrets, sandboxEnvironmentValues, writesMaskedValue } from "@claw/utils";
 import { redactPublicJson } from "../src/events/redaction.js";
 import { approvalAction, approvalTarget } from "../src/notifications/approval-target.js";
 
@@ -407,5 +407,19 @@ test("the API masks an MCP call by the server its event names, and by the tool's
     const known = (server as { sandbox_server?: boolean }).sandbox_server;
     assert.equal(!approvalTarget(tool, input, known).includes(FAKE), hidden);
     assert.equal(!approvalAction(tool, input, false, known).action.includes(FAKE), hidden);
+  }
+});
+
+test("an env step's values are collected whatever its argument list holds", () => {
+  const input = { name: "t", spec: { template: { fromImage: "img", steps: [{ type: "env", args: ["CONFIG=fake-config-value", "ignored"] }] } } };
+  const values = sandboxEnvironmentValues("mcp__agent-sandbox__template_create", input);
+  assert.ok(values.includes("fake-config-value"), JSON.stringify(values));
+});
+
+test("a Dockerfile's ENV values are collected in both forms, across continued lines", () => {
+  const dockerfile = "FROM img\nENV CONFIG=fake-config-value TOKEN=\"fake-token-value\"\nENV LEGACY fake legacy value\nENV MULTI=fake-multi-value \\\n  OTHER=fake-other-value\n";
+  const values = sandboxEnvironmentValues("mcp__agent-sandbox__template_create", { name: "t", dockerfile });
+  for (const v of ["fake-config-value", "fake-token-value", "fake legacy value", "fake-multi-value", "fake-other-value"]) {
+    assert.ok(values.includes(v), `${v} in ${JSON.stringify(values)}`);
   }
 });

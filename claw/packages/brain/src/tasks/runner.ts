@@ -1795,7 +1795,7 @@ class TaskRunner {
   ): Promise<void> => {
     const safeEvent = redactPersistedEvent(
       evt,
-      runtimeSecrets(this.request, this.platformKey),
+      this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey)),
     );
     if (this.messageId) safeEvent.message_id = this.messageId;
     if (evt.type === "ResultMessage" && !evt.subagent_id) this.turnEndAnnounced = true;
@@ -4027,7 +4027,7 @@ class TaskRunner {
       ...(saveId ? { [WORKSPACE_SAVE_PENDING_FIELD]: WORKSPACE_SAVE_PENDING, [WORKSPACE_SAVE_ID_FIELD]: saveId } : {}),
       ...runIdentity(this.request, this.claimed ? this.attempt.claimCount : undefined),
     };
-    const secrets = runtimeSecrets(this.request, this.platformKey);
+    const secrets = this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey));
     const handoff = redactEgressPayload<ExecuteResult>(
       this.withPlatformFacts(result),
       secrets,
@@ -4585,7 +4585,7 @@ class TaskRunner {
     const partialSummary = ckptState?.text_parts?.length
       ? redactEgressPayload(
         ckptState.text_parts.join("\n\n"),
-        runtimeSecrets(this.request, this.platformKey),
+        this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey)),
       ).slice(-4000)
       : "";
     const interruptMarker = `[Interrupted by user${turnsCompleted ? ` after ${turnsCompleted} turns` : " before any turn completed"}]`;
@@ -4682,7 +4682,7 @@ class TaskRunner {
           abortReason: "cancelled",
           failureReason: "cancelled by user",
         }),
-        runtimeSecrets(this.request, this.platformKey),
+        this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey)),
       ),
       this.coverageReport()?.runTime,
     );
@@ -4983,7 +4983,7 @@ class TaskRunner {
           ...(failureMessage ? { failureMessage } : {}),
           ...(err instanceof AppRunFailedError && err.captures ? { captures: err.captures } : {}),
         }),
-        runtimeSecrets(this.request, this.platformKey),
+        this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey)),
       ),
       this.coverageReport()?.runTime,
     );
