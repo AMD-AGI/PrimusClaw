@@ -107,6 +107,8 @@ export class ChatRegistry {
   readonly agentUnattended = new Map<string, boolean>();
   /** Whether the agent of the attached session can take over a conversation a terminal has open. */
   readonly agentTakeover = new Map<string, boolean>();
+  /** Whether the conversation of the attached session is a run of a single prompt, which no terminal has. */
+  readonly oneShot = new Map<string, boolean>();
   private readonly typed = new Map<string, Map<string, { path: string; until: number }>>();
   /** The messages that show what was typed at the terminal the chat shares, to take one away when the terminal takes its prompt back. */
   private readonly echoes = new Map<string, TypedEchoes>();

@@ -142,15 +142,16 @@ function agentItem(
     return sessionRow(listed, counters.listing.length, input);
   });
   // (stable: waiting first, else newest)
-  const open = listing.open
-    .filter((c) => c.connector === connector && c.agent === agent)
-    .sort((a, b) => Number(!needsYou(a.entry)) - Number(!needsYou(b.entry)));
+  const ofAgent = (c: ListedConversation): boolean => c.connector === connector && c.agent === agent;
+  const open = listing.open.filter(ofAgent).sort((a, b) => Number(!needsYou(a.entry)) - Number(!needsYou(b.entry)));
   let said = "";
   for (const listed of open) {
     counters.conversations += 1;
     rows.push(...conversationRows(listed, input, counters.conversations, said));
     said = shareNote(agent, listed.entry, lang);
   }
+  const more = listing.openMore.filter(ofAgent).length;
+  if (more > 0) rows.push({ kind: "note", text: remoteText.in(lang).olderSessions({ n: more }) });
   if (rows.length === 0) return null;
   counters.agents += 1;
   return { kind: "agent", rowId: counters.agents, title: `${icon} ${lit(agent.name, 60) || label}`, rows };

@@ -41,6 +41,7 @@ export function shareButton(
   lang: Lang,
 ): { title: string; style: "positive" | null } {
   const words = remoteText.in(lang);
+  if (entry.oneShot) return { title: words.watchRun, style: null };
   return typesInto(agent, entry)
     ? { title: words.shareConnect, style: "positive" }
     : { title: words.shareWatch, style: null };

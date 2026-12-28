@@ -334,7 +334,7 @@ test("conversations are hidden one at a time or all the idle ones and the hidden
     .map((b) => [b["title"], data(b)]);
   assert.deepEqual(hide, [
     ...["h0", "h1", "h2", "u1"].map((ref) => ["Hide", { ...from, view: "earlier", ref }]),
-    ["Hide all 3 earlier conversations", { ...from, all: "idle" }],
+    ["Hide these 3 earlier conversations", { ...from, refs: "h0\nh1\nh2", view: "earlier" }],
   ]);
   assert.ok(textsOf(card).includes("2 conversations hidden (nothing deleted)."));
   assert.deepEqual(

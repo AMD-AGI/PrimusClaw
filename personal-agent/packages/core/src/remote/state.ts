@@ -8,10 +8,12 @@
  */
 import { ClawError, ClawUnreachable } from "../claw/errors.js";
 import type { Lang } from "../locales/lang.js";
+import { remoteText } from "../locales/remote.js";
 import type { RemotePermission, RemoteState } from "../ports/store/remote.js";
 import { groupConversationOf, isGroupKey, personOf } from "./chat-key.js";
 import type { ChatRegistry } from "./chats.js";
 import type { RemoteContext } from "./context.js";
+import { readOnlyRefused } from "./lines.js";
 import { isTerminalPermission } from "./terminal-asks.js";
 import { WindowView } from "./window/view.js";
 
@@ -130,6 +132,13 @@ export class ChatState {
   offersTakeover(chatKey: string): boolean {
     const state = this.attached(chatKey);
     return Boolean(state?.conversationRef) && (this.chats.agentTakeover.get(chatKey) ?? true);
+  }
+
+  /** What a message to the watched session is answered with: it was not sent, and what makes sending possible. */
+  readOnlyLine(chatKey: string): string {
+    const lang = this.lang(chatKey);
+    if (this.chats.oneShot.get(chatKey)) return remoteText.in(lang).readOnlyRun;
+    return readOnlyRefused(lang, this.offersTakeover(chatKey));
   }
 
   phase(chatKey: string): ChatPhase {

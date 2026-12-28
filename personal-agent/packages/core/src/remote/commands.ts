@@ -13,7 +13,7 @@ import { AGENT_USAGE } from "../locales/commands.js";
 import { remoteAgentText } from "../locales/remote-agents.js";
 import { type Conversation, type OutMessage, richMessage, textMessage } from "../ports/surface.js";
 import { startsUnattended } from "./agents.js";
-import { backLine, readOnlyRefused } from "./lines.js";
+import { backLine } from "./lines.js";
 import { agentsText } from "./listing.js";
 import { neutral } from "../text/neutral.js";
 import type { StatusBoard } from "./board.js";
@@ -270,7 +270,7 @@ export class AgentCommands {
     const state = this.p.state.attached(call.chatKey);
     if (state === null) return saidIn(lang, "notAttached");
     if (await this.p.state.knownWatch(call.chatKey, call.key, state)) {
-      return readOnlyRefused(lang, this.p.state.offersTakeover(call.chatKey)); // (the terminal's session: nothing here changes it)
+      return this.p.state.readOnlyLine(call.chatKey); // (the terminal's session: nothing here changes it)
     }
     const refused = this.p.ops.modeRefusal(call.chatKey, state, mode, lang);
     if (refused) return refused;

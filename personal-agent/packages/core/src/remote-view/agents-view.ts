@@ -20,6 +20,7 @@ import { healthLines } from "../remote/health.js";
 import { lit, neutral, plain } from "../remote/inert.js";
 import { AGENT_BLOCKS_MAX, ROOT_MAX, SUBFOLDER_MAX } from "../remote/limits.js";
 import {
+  type ListedConversation,
   type ListedSession,
   type Listing,
   activityMark,
@@ -137,8 +138,10 @@ function agentBlock(
 ): AgentBlock {
   const lang = input.lang ?? "en";
   const { icon, label } = kindLabel(agent.kind);
-  const open = listing.open.filter((c) => c.connector === connector && c.agent === agent);
-  const conversations = conversationItems(open, input.now, lang);
+  const ofAgent = (c: ListedConversation): boolean => c.connector === connector && c.agent === agent;
+  const conversations = conversationItems(listing.open.filter(ofAgent), input.now, lang);
+  const more = listing.openMore.filter(ofAgent).length;
+  if (more > 0) conversations.push({ kind: "more", text: remoteText.in(lang).olderSessions({ n: more }) });
   return {
     kind: "agent",
     slot,

@@ -16,7 +16,7 @@ import { remoteAgentText } from "../locales/remote-agents.js";
 import type { RemoteState } from "../ports/store/remote.js";
 import type { JsonObject } from "../json.js";
 import { type Conversation, type FetchedFile, textMessage } from "../ports/surface.js";
-import { READ_ONLY_REASONS, readOnlyRefused, sessionTitle, terminalClosedLine } from "./lines.js";
+import { READ_ONLY_REASONS, sessionTitle, terminalClosedLine } from "./lines.js";
 import { describe } from "./connector/reasons.js";
 import type { StatusBoard } from "./board.js";
 import type { RemoteContext } from "./context.js";
@@ -83,7 +83,6 @@ export class Prompts {
 
   /** Plain text from a chat that is attached: it is the agent's, not the assistant's. */
   async prompt(p: Prompt): Promise<void> {
-    const lang = this.state.lang(p.chatKey);
     const first = this.state.attached(p.chatKey);
     if (first === null) return;
     const source: SentFrom = p.source || (first.window === "card" && p.quotesWindow ? "quote" : "chat");
@@ -102,7 +101,7 @@ export class Prompts {
       // (one this process had not read back yet: it restarted)
       this.follow.ensure(p.chatKey);
       this.board.touchStatus(p.chatKey, p.to, "watching");
-      return this.say(p.to, readOnlyRefused(lang, this.state.offersTakeover(p.chatKey)));
+      return this.say(p.to, this.state.readOnlyLine(p.chatKey));
     }
     await this.sendNow(p, state, source, running);
   }
@@ -231,7 +230,7 @@ export class Prompts {
       this.follow.detach(p.chatKey);
       return this.say(p.to, terminalClosedLine(lang, this.ctx.settings.botName));
     }
-    await this.say(p.to, readOnlyRefused(lang, this.state.offersTakeover(p.chatKey)));
+    await this.say(p.to, this.state.readOnlyLine(p.chatKey));
   }
 
   /**
@@ -258,7 +257,7 @@ export class Prompts {
         this.state.chats.markReadOnly(p.chatKey, sid, true);
         this.follow.ensure(p.chatKey);
         this.board.touchStatus(p.chatKey, p.to, "watching");
-        await this.say(p.to, readOnlyRefused(lang, this.state.offersTakeover(p.chatKey)));
+        await this.say(p.to, this.state.readOnlyLine(p.chatKey));
         return false;
       }
       if (error instanceof ClawError && error.status === 409 && error.code === "session_closed") {

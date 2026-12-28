@@ -27,6 +27,9 @@ export const OPTION_ID_MAX = 128;
 export const AGENT_BLOCKS_MAX = 6;
 /** Sessions the cards list under "Your sessions": the one the chat is attached to, then the newest. */
 export const SESSION_CARD_MAX = 5;
+/** Conversations open in a terminal that one card lists, and what one lists behind "Earlier sessions", the newest first: each takes
+ * about 1 KB of the card, and a chat refuses a card that is too big (Teams: above about 28 KB). */
+export const CARD_ROWS_MAX = 15;
 /** A session nobody has used for this long is no longer in the first view: its connector ended its idle agent long before. */
 export const QUIET_SESSION_SECONDS = 86_400;
 /** Folders a connector reports per agent. */

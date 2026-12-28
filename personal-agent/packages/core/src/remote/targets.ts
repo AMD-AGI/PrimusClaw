@@ -16,6 +16,7 @@ import {
   TAKEOVER_STATES,
   WATCH_STATE,
   cleanSubfolder,
+  inTerminal,
   joinPath,
   resumableOf,
 } from "./conversations.js";
@@ -119,7 +120,7 @@ export class Targets {
     const root = agentRoots(agent)[0];
     if (root !== undefined && agent.kind !== "attach")
       return { kind: "start", connector, agent, entry: null, path: root };
-    const live = watchesLive(agent) ? entries.find((e) => e.state === WATCH_STATE) : undefined;
+    const live = watchesLive(agent) ? entries.find(inTerminal) : undefined;
     if (live) return { kind: "start", connector, agent, entry: live, path: live.cwd }; // all it has is open in a terminal: watched
     return refusal(remoteText.in(lang).noSessionYet({ ref: neutral(agentRefOf(connector, agent), 120) }));
   }

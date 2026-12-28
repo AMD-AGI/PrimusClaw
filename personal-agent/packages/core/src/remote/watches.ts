@@ -15,7 +15,7 @@ import { remoteText } from "../locales/remote.js";
 import type { RemoteState } from "../ports/store/remote.js";
 import { type Conversation, textMessage } from "../ports/surface.js";
 import { type RemoteStep, decode } from "./events.js";
-import { noAskLine, readOnlyRefused, rowUnreadableLine } from "./lines.js";
+import { noAskLine, rowUnreadableLine } from "./lines.js";
 import { neutral } from "../text/neutral.js";
 import type { StatusBoard } from "./board.js";
 import type { RemoteContext } from "./context.js";
@@ -176,9 +176,11 @@ export class Watches {
     if (state?.sessionId !== w.sessionId) return;
     if (this.state.direct(w.chatKey)) return this.board.sayEntered(w.chatKey, w.to, state);
     if (await this.board.settleStatus(w.chatKey, w.to, state, "watching")) return;
-    const lang = this.state.lang(w.chatKey);
-    const head = remoteAgentText.in(lang).watchingHead({ label: state.agentLabel, host: state.host });
-    await w.to.send(textMessage(`${head} ${readOnlyRefused(lang, this.state.offersTakeover(w.chatKey))}`));
+    const words = remoteAgentText.in(this.state.lang(w.chatKey));
+    const where = { label: state.agentLabel, host: state.host };
+    const run = this.state.chats.oneShot.get(w.chatKey);
+    const said = run ? words.watchingRun(where) : `${words.watchingHead(where)} ${this.state.readOnlyLine(w.chatKey)}`;
+    await w.to.send(textMessage(said));
   }
 
   /** What a person is told, once, of the terminal the session is in ("": nothing). */

@@ -1342,6 +1342,8 @@ export class AttachSupport {
     const holders = live.filter((e) => e.sessionId.toLowerCase() === want && !e.foreign);
     const pids = [...new Set(holders.map((e) => e.pid))];
     if (pids.length !== 1) return { ok: false, why: pids.length ? `${pids.length} processes have it open` : "no process has it open" };
+    // (a run started from a terminal inherits its pane, where a message would reach the session that started the run)
+    if (holders.some((e) => e.oneShot)) return { ok: false, why: "it is a run of a single prompt, which no terminal has" };
     const pid = pids[0]!;
     if (!(await this.provenLocalHolders(want)).has(pid)) return { ok: false, why: `cannot tell that process ${pid} on this machine is the one holding it` };
     const owner = processUid(pid);

@@ -13,7 +13,7 @@ import { type Conversation, type ConversationState, inTerminal, needsYou, resuma
 import { healthLines } from "./health.js";
 import { lit, neutral } from "./inert.js";
 import { MARKS } from "./marks.js";
-import { QUIET_SESSION_SECONDS, SESSION_CARD_MAX, SESSIONS_SHOWN, WAITING_FOR_MAX } from "./limits.js";
+import { CARD_ROWS_MAX, QUIET_SESSION_SECONDS, SESSION_CARD_MAX, SESSIONS_SHOWN, WAITING_FOR_MAX } from "./limits.js";
 import type { Agent, Connector, Session } from "./model.js";
 import type { ConnectorSetupWords } from "./setup.js";
 import { ago, agoEpoch, parseIsoSeconds, stamp } from "./time.js";
@@ -79,8 +79,10 @@ export interface ListedConversation {
 export interface Listing {
   /** "Your sessions": the one the chat is attached to, then the newest. */
   readonly shown: readonly ListedSession[];
-  /** What a terminal has open now and this chat is not attached to. */
+  /** What a terminal has open now and this chat is not attached to: those that wait for their person, then the newest. */
   readonly open: readonly ListedConversation[];
+  /** The ones of them a card has no room for. */
+  readonly openMore: readonly ListedConversation[];
   /** Behind "Earlier sessions": sessions nobody has used for a day, and conversations no terminal has open now. */
   readonly earlier: {
     readonly sessions: readonly ListedSession[];
@@ -160,11 +162,27 @@ export function listSessions(from: Listable): Listing {
   const offered = [...all.values()]
     .filter((c) => c.entry.state !== "attached" && !listed.has(c.entry.ref))
     .map((c) => ({ ...c, left: left.get(c.entry.ref) }));
+  const inTerminals = offered.filter((c) => inTerminal(c.entry));
+  const open = fitting(inTerminals, (c) => (needsYou(c.entry) ? Number.MAX_VALUE : usedAt(c)));
   return {
     shown,
-    open: offered.filter((c) => inTerminal(c.entry)),
+    open,
+    openMore: inTerminals.filter((c) => !open.includes(c)),
     earlier: { sessions: quiet, conversations: offered.filter((c) => !inTerminal(c.entry)) },
   };
+}
+
+/** Of `rows`, the `CARD_ROWS_MAX` with the highest `rank`, in the order they came. */
+export function fitting<T>(rows: readonly T[], rank: (row: T) => number): T[] {
+  const best = new Set([...rows].sort((a, b) => rank(b) - rank(a)).slice(0, CARD_ROWS_MAX));
+  return rows.filter((row) => best.has(row));
+}
+
+/** When a listed session or conversation was last used, in seconds since the epoch; 0 when nothing says. */
+export function usedAt(listed: ListedSession | ListedConversation): number {
+  if ("connector" in listed) return listed.entry.updatedAt ?? 0;
+  const inItsTerminal = listed.terminal ? (listed.entry?.updatedAt ?? null) : null;
+  return inItsTerminal ?? parseIsoSeconds(listed.session.updatedAt) ?? 0;
 }
 
 function isQuiet(session: Session, now: number): boolean {

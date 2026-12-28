@@ -94,6 +94,11 @@ export function inTerminal(entry: Conversation): boolean {
   return entry.state === WATCH_STATE && !entry.oneShot;
 }
 
+/** The agent reports `ref` as a run of a single prompt. */
+export function isOneShot(agent: Agent, ref: string): boolean {
+  return resumableOf(agent).some((e) => e.ref === ref && e.oneShot === true);
+}
+
 /** Its terminal waits for its person. */
 export function needsYou(entry: Conversation): boolean {
   return entry.activity === "waiting";

@@ -52,7 +52,8 @@ the card `remoteEarlier`, which a channel of your own has to render.
   an earlier message.
 - `/agents` and `/agent sessions` list what can be used now, each once and by its name: the conversations a terminal has open and
   the sessions used in the last day. Conversations that have ended, runs of a single prompt (`claude -p`) and older sessions are
-  behind the new button "Earlier sessions". A machine that is offline is one line that says since when, in the person's time
+  behind the new button "Earlier sessions". Of either kind a card lists the 15 newest (terminals that wait for you before the
+  others) and says how many more there are. A machine that is offline is one line that says since when, in the person's time
   zone.
 - Disconnect works while the terminal is busy: the turn goes on there, and the list comes back and says so. It asked to stop the
   turn first. "Back to ..." after leaving names the session and returns to that terminal, not to another one of the same agent.

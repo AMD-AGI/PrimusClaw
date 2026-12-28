@@ -380,8 +380,10 @@ export class StatusBoard {
     const lang = this.state.lang(chatKey);
     const unattendedNow = unattended ?? state.unattended ?? this.state.chats.agentUnattended.get(chatKey) ?? false;
     this.ctx.remoteState.setRemoteStatusCard(chatKey, "");
+    const words = remoteAgentText.in(lang);
+    const watching = this.state.chats.oneShot.get(chatKey) ? words.watchingRun : words.watchingOnly;
     const line = this.state.watches(chatKey, state)
-      ? remoteAgentText.in(lang).watchingOnly({ label: neutral(state.agentLabel, 80), host: neutral(state.host, 80) })
+      ? watching({ label: neutral(state.agentLabel, 80), host: neutral(state.host, 80) })
       : enteredLine({
           label: state.agentLabel,
           host: state.host,

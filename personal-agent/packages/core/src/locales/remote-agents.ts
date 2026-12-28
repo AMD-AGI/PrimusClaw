@@ -166,6 +166,9 @@ export const remoteAgentText = defineCatalog({
     /** The whole message of a chat that is the agent's window: what it shows, that it takes nothing, and how it would. */
     watchingOnly: (p: { label: string; host: string }) =>
       `${p.label} on ${p.host} is open in a terminal: you can watch it here, but not write to it. To write from here, open the conversation in tmux, then send /agents and tap Connect (the terminal keeps working).`,
+    /** The same for a run of a single prompt, which no terminal has. */
+    watchingRun: (p: { label: string; host: string }) =>
+      `${p.label} on ${p.host} is running a single prompt: you can watch it here, but not write to it. Once it has ended, send /agents and take it over under Earlier sessions to go on with it here.`,
     readyMode: (p: { mode: string }) => ` Mode: \`${p.mode}\`.`,
     readyUnattended: (p: { note: string }) => ` ⚠️ ${p.note}.`,
     ready: (p: { label: string; host: string; mode: string; unattended: string; switched: string }) =>
@@ -339,6 +342,8 @@ export const remoteAgentText = defineCatalog({
     watchingHead: (p) => `${p.label}（${p.host}）正在终端里打开着：只读旁观。`,
     watchingOnly: (p) =>
       `${p.label}（${p.host}）正在终端里用着：这里只能看，不能发消息。要在这里发：先在 tmux 里打开这个会话，再发 /agents，点「连上（终端照常用）」。`,
+    watchingRun: (p) =>
+      `${p.label}（${p.host}）在做一次性运行：这里只能看，不能发消息。等它结束，发 /agents，在「较早的会话」里接管它，就能在这里接着聊。`,
     readyMode: (p) => `模式：\`${p.mode}\`。`,
     readyUnattended: (p) => `${p.note}。`,
     ready: (p) => `${p.label} 已在 ${p.host} 上就绪。${p.mode}${p.unattended}${p.switched}直接发消息就行。`,

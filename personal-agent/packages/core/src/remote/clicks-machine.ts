@@ -35,20 +35,17 @@ export class MachineClicks {
     return found ?? null;
   }
 
-  /** Hide one conversation (`ref`), or every one no process runs (`all: idle`; of one agent, when the button names it). */
+  /** Hide one conversation (`ref`), or the ones the card listed that no process runs (`refs`), as far as none runs them now. */
   async hide(click: Click): Promise<void> {
     const connector = await this.ownConnector(click);
     if (connector === null) return;
     const lang = this.c.lang(click);
-    let entries;
-    if (click.data["all"] === "idle") {
-      const agentId = textOf(click.data["agent_id"]);
-      const agents = connector.agents.filter((a) => !agentId || a.agentId === agentId);
-      entries = agents.flatMap(resumableOf).filter((e) => e.state === "idle");
-    } else {
-      const ref = textOf(click.data["ref"]);
-      entries = connector.agents.flatMap((a) => resumableOf(a).filter((e) => e.ref === ref)).slice(0, 1);
-    }
+    const reported = connector.agents.flatMap(resumableOf);
+    const refs = textOf(click.data["refs"]);
+    const entries = (refs || textOf(click.data["ref"])).split("\n").flatMap((ref) => {
+      const said = reported.filter((e) => e.ref === ref); // (two agents that share a directory both report it)
+      return refs && said.some((e) => e.state !== "idle") ? [] : said.slice(0, 1);
+    });
     if (entries.length === 0) return this.c.home(click, saidIn(lang, "conversationGone"));
     const out = await this.p.ctx.claw.hide(
       click.key,

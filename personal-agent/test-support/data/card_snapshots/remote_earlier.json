@@ -6,12 +6,13 @@
     "actions": [
      {
       "data": {
-       "all": "idle",
        "connector_id": "c1",
        "op": "hide",
-       "primusclaw": "remote"
+       "primusclaw": "remote",
+       "refs": "r-1\nr-2",
+       "view": "earlier"
       },
-      "title": "隐藏全部 2 段历史对话",
+      "title": "隐藏这 2 段历史对话",
       "type": "Action.Execute",
       "verb": "primusclaw.remote_hide"
      },
@@ -271,7 +272,7 @@
          "resume": "r-4",
          "view": "earlier"
         },
-        "title": "只看（终端照常用）",
+        "title": "只看",
         "type": "Action.Execute",
         "verb": "primusclaw.remote_new"
        }

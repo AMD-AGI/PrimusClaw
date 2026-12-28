@@ -98,6 +98,7 @@ export const remoteText = defineCatalog({
     exitItFirst: "⏸ Still open in a terminal - exit it first.",
     earlierSessions: (p: { n: number }) => `Earlier sessions (${String(p.n)})`,
     earlierTitle: (p: { machine: string }) => `Earlier sessions on ${p.machine}`,
+    olderSessions: (p: { n: number }) => `${String(p.n)} older sessions not shown.`,
     folder: "Folder",
     subfolder: "Subfolder (optional)",
     subfolderExample: "for example src/app",
@@ -113,7 +114,7 @@ export const remoteText = defineCatalog({
     close: "Close",
     disconnectTerminal: "Disconnect (the terminal keeps it)",
     hide: "Hide",
-    hideAllIdle: (p: { n: number }) => `Hide all ${String(p.n)} earlier conversations`,
+    hideThese: (p: { n: number }) => `Hide these ${String(p.n)} earlier conversations`,
     hiddenCount: (p: { n: number }) => `${String(p.n)} conversations hidden (nothing deleted).`,
     showHidden: "Show hidden sessions",
     unhide: "Unhide",
@@ -155,6 +156,8 @@ export const remoteText = defineCatalog({
       `To talk to ${p.bot}: start the message with @${p.bot}, or use a ${p.bot} / command. Requests sent on your behalf by your coordinator are handled by ${p.bot} too and never go to this session.`,
     readOnly:
       "It is in use in a terminal, so you can only watch; your message was not sent. To send from here without disturbing the terminal, open the conversation in tmux (this machine's connector needs 0.1.9 or newer), then tap Connect (the terminal keeps working) in the sessions list: messages are typed into that terminal.",
+    readOnlyRun:
+      "It is a run of a single prompt that has not ended yet, so you can only watch; your message was not sent. Once it has ended, send /agents and take it over under Earlier sessions to go on with it here.",
     readOnlyTakeoverTail: " Take over… on the status card also works, but it ends the terminal's session for it.",
     typedInTerminal: (p: { quoted: string }) => `🖥 **Typed in the terminal:**
 
@@ -163,6 +166,7 @@ ${p.quoted}`,
     typedTakenBack: "🖥 _Taken back in the terminal._",
     shareConnect: "Connect (the terminal keeps working)",
     shareWatch: "Watch only (the terminal keeps working)",
+    watchRun: "Watch only",
     shareNoteTyped:
       "Open in a terminal: once connected, what you send here is typed into that terminal, and its replies and what is typed there show up here; the terminal keeps working, and you can leave at any time",
     shareNoteNoTmux:
@@ -316,6 +320,7 @@ It installs the connector, pairs the machine with you and keeps it running. I wi
     exitItFirst: "⏸ 还在终端里开着，先在终端里退出它。",
     earlierSessions: (p) => `较早的会话（${String(p.n)}）`,
     earlierTitle: (p) => `${p.machine} 上较早的会话`,
+    olderSessions: (p) => `还有 ${String(p.n)} 个较早的会话没列出。`,
     folder: "目录",
     subfolder: "子目录（可选）",
     subfolderExample: "例如 src/app",
@@ -331,7 +336,7 @@ It installs the connector, pairs the machine with you and keeps it running. I wi
     close: "关闭",
     disconnectTerminal: "断开（终端照常用）",
     hide: "隐藏",
-    hideAllIdle: (p) => `隐藏全部 ${String(p.n)} 段历史对话`,
+    hideThese: (p) => `隐藏这 ${String(p.n)} 段历史对话`,
     hiddenCount: (p) => `已隐藏 ${String(p.n)} 段对话（不删除）。`,
     showHidden: "显示隐藏的会话",
     unhide: "取消隐藏",
@@ -371,6 +376,8 @@ It installs the connector, pairs the machine with you and keeps it running. I wi
       `要跟 ${p.bot} 说：消息以 @${p.bot} 开头，或用 ${p.bot} 的 / 命令；协调者代发的请求也由 ${p.bot} 处理，不会发给这个会话。`,
     readOnly:
       "终端里正在用，这里只能看，你的消息没有发出去。要在手机上发消息又不影响终端：在 tmux 里打开这个会话（这台机器的连接器要 0.1.9 或更新），再到会话列表里点「连上（终端照常用）」，消息会打进那个终端。",
+    readOnlyRun:
+      "这是一次性运行，还没结束，这里只能看，你的消息没有发出去。等它结束，发 /agents，在「较早的会话」里接管它，就能在这里接着聊。",
     readOnlyTakeoverTail: "状态卡上的「接管…」也能用，但它会结束终端里的这个会话。",
     typedInTerminal: (p) => `🖥 **终端里输入：**
 
@@ -378,6 +385,7 @@ ${p.quoted}`,
     typedTakenBack: "🖥 _终端里已撤回。_",
     shareConnect: "连上（终端照常用）",
     shareWatch: "只看（终端照常用）",
+    watchRun: "只看",
     shareNoteTyped:
       "终端里正在用：连上后，你在这里发的消息会作为输入打进那个终端，回复和终端里敲的内容都会出现在这里；终端照常用，随时可以断开",
     shareNoteNoTmux:

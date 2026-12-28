@@ -212,6 +212,7 @@ function lines(lang: Lang): string {
     remoteDomain.terminalClosedLine(lang, "PrimusClaw Assistant"),
     remoteDomain.readOnlyRefused(lang),
     remoteDomain.readOnlyRefused(lang, true),
+    remoteView.remoteText.in(lang).readOnlyRun,
     remoteDomain.botLine(lang, "PrimusClaw Assistant"),
     remoteDomain.typedLine("修复一下", lang),
     remoteDomain.typedTakenBackLine(lang),
@@ -370,6 +371,18 @@ function earlierCards(lang: Lang): Record<string, Rendered> {
     "earlier card": view("c-on", { connectors: connectors(), sessions: sessions(), lead: "说明" }),
     "earlier card, hidden": view("c-hid", { connectors: [hiding()], sessions: [] }),
     "earlier card, one-shot runs": view("c-at", { connectors: [runs()], sessions: [] }),
+    "earlier card, more than fit": view("c-hid", {
+      connectors: [hiding()],
+      sessions: Array.from({ length: 20 }, (_, n) =>
+        session({
+          sessionId: `old-${String(n)}`,
+          connectorId: "c-hid",
+          agentId: "at",
+          cwd: "/srv/proj",
+          status: "active",
+        }),
+      ),
+    }),
   };
 }
 

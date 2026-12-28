@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { AAD, seen } from "./helpers.js";
-import { type Json, agentsCard, buttonsIn, dataOf, press, starts, tap, textsIn, titles } from "./menu.js";
+import { type Json, Watching, agentsCard, buttonsIn, dataOf, press, starts, tap, textsIn, titles } from "./menu.js";
 
 const CONNECT = "Connect (the terminal keeps working)";
 const DISCONNECT = "Disconnect (the terminal keeps it)";
@@ -268,7 +268,7 @@ test("Earlier sessions: what is over can be taken up again, hidden and shown aga
     assert.deepEqual(titles(card), [
       ...["Attach", "Close"],
       ...["Take over", "Hide", "Take over", "Hide"],
-      ...["Hide all 2 earlier conversations", "Back to the list"],
+      ...["Hide these 2 earlier conversations", "Back to the list"],
     ]);
 
     card = await press(w, card, "Hide");
@@ -342,4 +342,125 @@ test("when the machine cannot tell what is open, the card says so and offers not
     assert.equal(count(card, "infra"), 0);
     const earlier = await press(w, card, "Earlier sessions (2)");
     assert.deepEqual(titles(earlier), ["Hide", "Hide", "Back to the list"]);
+  }));
+
+/** What each request to hide asks for, from now on. */
+function hides(w: RemoteWorld): Json[] {
+  const asked: Json[] = [];
+  const answer = w.server.setHidden.bind(w.server);
+  w.server.setHidden = (user, cid, body) => {
+    asked.push(body);
+    return answer(user, cid, body);
+  };
+  return asked;
+}
+
+test("Earlier sessions lists the newest that fit in a card and how many more there are, and Hide these hides those", () =>
+  remoteWorld(async (w) => {
+    const agents = ["a", "b", "c"].map((id) => [id, "attach", `Claude Code ${id}`] as const);
+    const caps = Object.fromEntries(
+      ["a", "b", "c"].map((id, i) => {
+        const rows = Array.from({ length: 12 }, (_, n) =>
+          ended(w, `ref-${id}${String(n)}`, `${id}${String(n)}`, 3 * DAY + n * 60 + i),
+        );
+        return [id, { watch_live: true, resumable: rows }];
+      }),
+    );
+    const cid = w.server.addConnector(ALICE, "dev-pod", agents, { version: "0.3.21", caps });
+    for (let n = 0; n < 15; n += 1) {
+      const sid = w.server.addSession(ALICE, cid, "a", { cwd: "/home/me", updatedAt: seen((n < 3 ? 2 : 50) * DAY) });
+      w.test.store.remoteSessionNames.nameRemoteSession(AAD, sid, { title: `s${String(n)}`, conversationRef: "" });
+    }
+    let card = await press(w, await agentsCard(w), "Earlier sessions (51)");
+    const listed = textsIn(card).filter((t) => /^[abcs]\d+$/u.test(t));
+    const newest = ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3", "c0", "c1", "c2", "c3"];
+    assert.deepEqual([...listed].sort(), [...newest, "s0", "s1", "s2"]);
+    assert.ok(textsIn(card).includes("36 older sessions not shown."), textsIn(card).join("\n"));
+
+    const asked = hides(w);
+    card = await press(w, card, "Hide these 12 earlier conversations");
+    assert.deepEqual(asked, [{ refs: newest.map((t) => `ref-${t}`), hidden: true }]);
+    assert.equal(count(card, "Hid 12 conversations"), 1);
+    assert.equal(textsIn(card)[0], "🗂️ Earlier sessions on dev-pod", "the next ones are listed");
+    assert.ok(textsIn(card).includes("a4") && !textsIn(card).includes("a3"), textsIn(card).join("\n"));
+  }));
+
+test("Hide these leaves alone what its card did not list, and what a terminal has opened since", () =>
+  remoteWorld(async (w) => {
+    const [shared, back, over, last] = ["ref-shared", "ref-back", "ref-over", "ref-last"];
+    // two agents report the directory; the first cannot see that a terminal has a conversation open
+    const rows = [
+      ended(w, shared, "api", 60),
+      ended(w, back, "mesh", 60),
+      ended(w, over, "infra", 60),
+      ended(w, last, "docs", 60),
+    ];
+    const second = [open(w, shared, "api", 60), ended(w, over, "infra", 60)];
+    const agents = [
+      ["claude-sessions", "attach", "Claude Code"],
+      ["other-sessions", "attach", "Claude Code (other)"],
+    ] as const;
+    const caps = { watch_live: true, terminal_input: true };
+    const cid = w.server.addConnector(ALICE, "dev-pod", agents, {
+      version: "0.3.21",
+      caps: { "claude-sessions": { ...caps, resumable: rows }, "other-sessions": { ...caps, resumable: second } },
+    });
+    joined(w, cid, back, "mesh"); // (its terminal is gone, the session on it is listed first)
+    const card = await press(w, await agentsCard(w), "Earlier sessions (2)");
+    const before = titles(card).find((t) => t.startsWith("Hide these")) ?? "";
+    assert.equal(before, "Hide these 2 earlier conversations");
+    second.push(open(w, last, "docs", 1)); // (somebody opens it before the press)
+    const asked = hides(w);
+    await press(w, card, before);
+    assert.deepEqual(asked, [{ refs: [over], hidden: true }]);
+  }));
+
+for (const how of ["/agents", "/agent sessions"]) {
+  test(`${how} lists the newest terminals that fit in a card, the ones that wait for their person first of all`, () =>
+    remoteWorld(async (w) => {
+      for (const m of ["a", "b", "c"]) {
+        const rows = Array.from({ length: 12 }, (_, n) => open(w, `ref-${m}${String(n)}`, `${m}${String(n)}`, n * 60));
+        if (m === "c") rows[11] = { ...rows[11], activity: "waiting" };
+        machine(w, `pod-${m}`, rows);
+      }
+      await w.say(how);
+      const card = lastCard(w);
+      const five = (m: string): string[] => [0, 1, 2, 3, 4].map((n) => `ref-${m}${String(n)}`);
+      assert.deepEqual(
+        [...connects(card)].sort(),
+        [...five("a"), ...five("b"), ...five("c").slice(0, 4), "ref-c11"].sort(),
+      );
+      assert.equal(count(card, "7 older sessions not shown."), 3, textsIn(card).join("\n"));
+      assert.equal(count(card, "No terminal session is open") + count(card, "No session"), 0);
+    }));
+}
+
+for (const direct of [true, false]) {
+  test(`a run of one prompt is watched, and nothing sends the person to a terminal it does not have: ${direct ? "the chat is its window" : "a status card"}`, () =>
+    remoteWorld(
+      async (w) => {
+        const run = open(w, "ref-script", "Read the notes", 1, { one_shot: true, input: null, activity: "working" });
+        machine(w, "dev-pod", [run]);
+        w.server.onCommand = new Watching().hook;
+        const card = await press(w, await agentsCard(w), "Earlier sessions (1)");
+        assert.deepEqual(titles(card), ["Watch only", "Back to the list"]);
+        await w.click(tap(card, "Watch only"));
+        await w.idle();
+        assert.equal(starts(w).at(-1)?.["resume_ref"], "ref-script");
+        if (direct) assert.match(w.last(), /is running a single prompt: you can watch it here/u);
+        await w.say("and the log too");
+        assert.match(w.last(), /^It is a run of a single prompt .*; your message was not sent\./u);
+        assert.deepEqual(w.server.commandsOf("prompt"), []);
+        assert.doesNotMatch(w.said().join("\n"), /tmux|open in a terminal/u);
+      },
+      { direct },
+    ));
+}
+
+test("an agent's name does not mean a run of one prompt, also when that is all it has", () =>
+  remoteWorld(async (w) => {
+    machine(w, "dev-pod", [open(w, "ref-script", "Read the notes", 1, { one_shot: true, input: null })]);
+    await w.say("/agent attach dev-pod/claude-sessions");
+    assert.deepEqual(starts(w), []);
+    assert.match(w.last(), /has no session yet/u);
   }));

@@ -3,8 +3,8 @@
 
 /**
  * What is behind "Earlier sessions" of one machine: the sessions nobody has used for a day, the conversations no process runs (Take
- * over, Hide), those the connector cannot tell, and last the runs of a single prompt, which never were a terminal's. Then Hide all,
- * the hidden ones, and back to the list.
+ * over, Hide), those the connector cannot tell, and last the runs of a single prompt, which never were a terminal's. Only the newest
+ * are listed (`CARD_ROWS_MAX`), and how many more there are. Then Hide these, the hidden ones, and back to the list.
  */
 import type { SessionsInput } from "../remote/ports.js";
 import type { Lang } from "../locales/lang.js";
@@ -12,7 +12,14 @@ import { remoteText } from "../locales/remote.js";
 import { type RemoteButton, remoteButton } from "../remote/actions.js";
 import { kindLabel } from "../remote/agents.js";
 import { lit, neutral, plain } from "../remote/inert.js";
-import { type ListedConversation, type ListedSession, lastUsed, listSessions } from "../remote/listing.js";
+import {
+  type ListedConversation,
+  type ListedSession,
+  fitting,
+  lastUsed,
+  listSessions,
+  usedAt,
+} from "../remote/listing.js";
 import { type Connector, agentById, connectorById } from "../remote/model.js";
 import { type ConversationItem, conversationHeading, hiddenCount, openButton } from "./conversations-view.js";
 
@@ -90,9 +97,14 @@ export function earlierView(connectorId: string, input: SessionsInput): EarlierV
   const words = remoteText.in(lang);
   const connector = connectorById(input.connectors, connectorId);
   const { earlier } = listSessions(input);
-  const sessions = earlier.sessions.filter((s) => s.session.connectorId === connectorId);
-  const conversations = earlier.conversations.filter((c) => c.connector.connectorId === connectorId);
-  if (connector === undefined || sessions.length + conversations.length === 0) return null;
+  const all = [
+    ...earlier.sessions.filter((s) => s.session.connectorId === connectorId),
+    ...earlier.conversations.filter((c) => c.connector.connectorId === connectorId),
+  ];
+  if (connector === undefined || all.length === 0) return null;
+  const shown = new Set(fitting(all, usedAt));
+  const sessions = earlier.sessions.filter((s) => shown.has(s));
+  const conversations = earlier.conversations.filter((c) => shown.has(c));
   const items: ConversationItem[] = sessions.flatMap((s) => sessionItems(connector, s, input));
   const groups: [string, (c: ListedConversation) => boolean][] = [
     [words.idleGroup, (c) => !c.entry.oneShot && c.entry.state === "idle"],
@@ -101,13 +113,17 @@ export function earlierView(connectorId: string, input: SessionsInput): EarlierV
   ];
   for (const [label, wanted] of groups)
     items.push(...groupItems(label, conversations.filter(wanted), items.length > 0, input.now, lang));
-  const idle = conversations.filter((c) => c.entry.state === "idle").length;
+  if (all.length > shown.size) items.push({ kind: "more", text: words.olderSessions({ n: all.length - shown.size }) });
+  const idle = conversations.filter((c) => c.entry.state === "idle").map((c) => c.entry.ref);
   const hidden = connector.agents.reduce((n, a) => n + hiddenCount(a), 0);
   if (hidden > 0) items.push({ kind: "more", text: words.hiddenCount({ n: hidden }) });
   const cid = connector.connectorId;
   const actions: RemoteButton[] = [];
-  if (idle > 1)
-    actions.push(remoteButton(words.hideAllIdle({ n: idle }), "hide", null, { connector_id: cid, all: "idle" }));
+  if (idle.length > 1) {
+    // (it names the ones listed here: one a line, as a ref has no control character)
+    const fields = { refs: idle.join("\n"), ...here(connector) };
+    actions.push(remoteButton(words.hideThese({ n: idle.length }), "hide", null, fields));
+  }
   if (hidden > 0) actions.push(remoteButton(words.showHidden, "hidden", null, { connector_id: cid }));
   actions.push(remoteButton(words.backToList, "list"));
   return {

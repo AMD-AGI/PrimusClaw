@@ -16,6 +16,7 @@ import { decode } from "./events.js";
 import { neutral } from "../text/neutral.js";
 import { personOf } from "./chat-key.js";
 import type { RemoteContext } from "./context.js";
+import { isOneShot } from "./conversations.js";
 import type { FollowControl } from "./follow/control.js";
 import type { Lists } from "./lists.js";
 import { conversationOf, offlineText, reconnecting } from "./machines.js";
@@ -169,6 +170,7 @@ export class SessionStarts {
       window: this.newWindow(chatKey),
     });
     this.state.chats.agentTakeover.set(chatKey, canTakeOver(start.agent));
+    this.state.chats.oneShot.set(chatKey, isOneShot(start.agent, resumed));
     this.state.chats.agentUnattended.set(chatKey, startsUnattended(start.agent));
     // What the session is called on /agents: the conversation's title, or (a new one) its first message.
     this.ctx.sessionNames.nameRemoteSession(chatKey, session.sessionId, {
@@ -324,6 +326,7 @@ export class SessionStarts {
       window: this.newWindow(chatKey),
     });
     this.state.chats.agentTakeover.set(chatKey, agent ? canTakeOver(agent) : false);
+    this.state.chats.oneShot.set(chatKey, agent ? isOneShot(agent, named.ref) : false);
     this.state.chats.markReadOnly(chatKey, session.sessionId, readOnly);
     this.state.chats.markTerminal(chatKey, session.sessionId, tail.terminal);
   }
