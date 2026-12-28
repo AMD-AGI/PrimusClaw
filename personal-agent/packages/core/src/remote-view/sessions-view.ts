@@ -2,25 +2,33 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The sessions card: every session the user has, per machine (an offline one says since when) and per agent: its active sessions
- * with "Switch to it" (the one the chat is on says so) and Close, then the conversations it offers; one a terminal has open says
- * how it is shared. Whatever needs the user comes first and says so: a session with an approval card open (`waiting`) and a
- * conversation whose terminal waits for its person; a line under the title counts them.
+ * The sessions card: per machine (an offline one says since when) and per agent, the user's sessions with "Switch to it" (the one
+ * the chat is on says so) and Close, or Disconnect for a terminal's, then the conversations a terminal has open and how each is
+ * shared (`listSessions` says which; the rest is behind "Earlier sessions"). Whatever needs the user comes first and says so: a
+ * session with an approval card open (`waiting`) and a conversation whose terminal waits for its person; a line under the title
+ * counts them.
  */
 import type { SessionsInput } from "../remote/ports.js";
 import type { Lang } from "../locales/lang.js";
 import { remoteText } from "../locales/remote.js";
 import { type RemoteButton, remoteButton } from "../remote/actions.js";
 import { kindLabel, watchesLive } from "../remote/agents.js";
-import { type Conversation, WATCH_STATE, needsYou, resumableOf } from "../remote/conversations.js";
-import { shareButton, shareNote } from "./conversations-view.js";
+import { needsYou } from "../remote/conversations.js";
+import { moreButtons, openButton, shareNote } from "./conversations-view.js";
 import { lit } from "../remote/inert.js";
-import { CONVERSATIONS_PER_AGENT, SESSIONS_PER_AGENT } from "../remote/limits.js";
-import { activeSessions, conversationLine, newestFirst, offlineSince } from "../remote/listing.js";
+import {
+  type ListedConversation,
+  type ListedSession,
+  type Listing,
+  activityMark,
+  conversationLine,
+  lastUsed,
+  listSessions,
+  offlineSince,
+} from "../remote/listing.js";
 import { MARKS } from "../remote/marks.js";
-import type { Agent, Connector, Session } from "../remote/model.js";
+import type { Agent, Connector } from "../remote/model.js";
 import type { ConnectSteps } from "../remote/setup.js";
-import { ago } from "../remote/time.js";
 
 export type AgentRow =
   /** A session of the user's, numbered (`row-session-N`), and its buttons. */
@@ -30,8 +38,7 @@ export type AgentRow =
       readonly line: string;
       readonly buttons: readonly RemoteButton[];
     }
-  | { readonly kind: "more"; readonly text: string }
-  /** A conversation the agent offers (`row-conv-N`, N counted over the whole card). */
+  /** A conversation a terminal has open (`row-conv-N`, N counted over the whole card). */
   | { readonly kind: "conversation"; readonly rowId: number; readonly line: string }
   | { readonly kind: "buttons"; readonly buttons: readonly RemoteButton[] }
   | { readonly kind: "note"; readonly text: string };
@@ -44,6 +51,8 @@ export type SessionsItem =
   | { readonly kind: "subtle"; readonly text: string }
   /** One agent (`row-agent-N`): its title and rows. */
   | { readonly kind: "agent"; readonly rowId: number; readonly title: string; readonly rows: readonly AgentRow[] }
+  /** What of a machine is not listed: its earlier sessions, the hidden ones. */
+  | { readonly kind: "more"; readonly buttons: readonly RemoteButton[] }
   | { readonly kind: "connect"; readonly steps: ConnectSteps };
 
 export interface SessionsView {
@@ -62,131 +71,111 @@ interface Counters {
   agents: number;
 }
 
-function needCount(input: SessionsInput, active: readonly Session[]): number {
-  const waiting = input.waiting ?? new Set<string>();
-  const open = new Set(active.map((s) => s.sessionId));
-  const sessions = [...open].filter((sid) => waiting.has(sid)).length;
-  const terminals = input.connectors
-    .filter((c) => c.online)
-    .flatMap((c) => c.agents)
-    .flatMap((a) => resumableOf(a))
-    .filter((e) => e.state !== "attached" && needsYou(e)).length;
-  return sessions + terminals;
+/** What needs the user among what is listed: an approval card open, or a terminal that waits for them. */
+function needCount(listing: Listing, waiting: ReadonlySet<string>): number {
+  const sessions = listing.shown.filter(
+    (s) => waiting.has(s.session.sessionId) || (s.entry !== null && s.terminal && needsYou(s.entry)),
+  );
+  return sessions.length + listing.open.filter((c) => needsYou(c.entry)).length;
 }
 
-function hasEntries(agent: Agent, connectorId: string, active: readonly Session[]): boolean {
-  const ofAgent = active.some((s) => s.connectorId === connectorId && s.agentId === agent.agentId);
-  return ofAgent || resumableOf(agent).some((e) => e.state !== "attached");
-}
-
-/** An agent with nothing to list is left out when another agent of the machine has something: one "no session" line at most. */
-function listedAgents(agents: readonly Agent[], connectorId: string, active: readonly Session[]): Agent[] {
-  const listed = agents.filter((a) => hasEntries(a, connectorId, active));
-  const quiet = agents.filter((a) => !listed.includes(a));
-  if (listed.length > 0 && quiet.length > 0) return listed;
-  return quiet.length > 0 ? quiet.slice(0, 1) : [...agents];
-}
-
-function sessionRows(mine: readonly Session[], input: SessionsInput, counters: Counters): AgentRow[] {
+function sessionRow(listed: ListedSession, number: number, input: SessionsInput): AgentRow {
   const lang = input.lang ?? "en";
   const words = remoteText.in(lang);
-  const waiting = input.waiting ?? new Set<string>();
-  const rows: AgentRow[] = [];
-  for (const session of mine.slice(0, SESSIONS_PER_AGENT)) {
-    const sid = session.sessionId;
-    counters.listing.push(sid);
-    const when = ago(input.now, session.updatedAt, lang);
-    let line = `${String(counters.listing.length)}. ${lit(session.cwd, 80)}` + (when ? ` · ${when}` : "");
-    if (waiting.has(sid)) line = words.waitingApprovalMark({ mark: MARKS.needsYou }) + line;
-    const close = remoteButton(words.close, "close", "destructive", { session_id: sid, view: "sessions" });
-    const current = sid === input.attached; // (no switching to it: it is the one; closing it is still one tap)
-    rows.push({
-      kind: "session",
-      number: counters.listing.length,
-      line: current ? line + words.current : line,
-      buttons: current
-        ? [close]
-        : [remoteButton(words.switchToIt, "attach", "positive", { session_id: sid, view: "sessions" }), close],
-    });
-  }
-  if (mine.length > SESSIONS_PER_AGENT)
-    rows.push({ kind: "more", text: words.olderSessions({ n: mine.length - SESSIONS_PER_AGENT }) });
-  return rows;
+  const { session, name, entry, terminal } = listed;
+  const sid = session.sessionId;
+  const mark =
+    input.waiting?.has(sid) === true
+      ? words.waitingApprovalMark({ mark: MARKS.needsYou })
+      : activityMark(terminal ? entry : null, lang);
+  const what = [
+    `**${lit(name, 60) || words.newConversation}**`,
+    lit(session.cwd, 80),
+    lastUsed(listed, input.now, lang),
+  ];
+  const line = `${String(number)}. ${mark}${what.filter(Boolean).join(" · ")}`;
+  const close = terminal
+    ? remoteButton(words.disconnectTerminal, "close", "default", { session_id: sid, view: "sessions" })
+    : remoteButton(words.close, "close", "destructive", { session_id: sid, view: "sessions" });
+  const current = sid === input.attached; // (no switching to it: it is the one; closing it is still one tap)
+  return {
+    kind: "session",
+    number,
+    line: current ? line + words.current : line,
+    buttons: current
+      ? [close]
+      : [remoteButton(words.switchToIt, "attach", "positive", { session_id: sid, view: "sessions" }), close],
+  };
 }
 
-function conversationRows(
-  connector: Connector,
-  agent: Agent,
-  entry: Conversation,
-  input: SessionsInput,
-  rowId: number,
-): AgentRow[] {
+function conversationRows(listed: ListedConversation, input: SessionsInput, rowId: number, said: string): AgentRow[] {
   const lang = input.lang ?? "en";
-  const words = remoteText.in(lang);
-  const online = connector.online;
-  const fields = { connector_id: connector.connectorId, agent_id: agent.agentId, resume: entry.ref, view: "sessions" };
-  const rows: AgentRow[] = [{ kind: "conversation", rowId, line: conversationLine(entry, input.now, lang) }];
-  if (entry.state === "idle" && online) {
-    rows.push({ kind: "buttons", buttons: [remoteButton(words.takeOverSwitch, "new", null, fields)] });
-  } else if (entry.state === WATCH_STATE && !(online && watchesLive(agent))) {
-    rows.push({ kind: "note", text: words.terminalOnly });
-  } else if (entry.state === WATCH_STATE) {
-    // shared with the phone: typed into, or watched; never taken from the terminal
-    const { title, style } = shareButton(agent, entry, lang);
-    rows.push(
-      { kind: "note", text: shareNote(agent, entry, lang) },
-      { kind: "buttons", buttons: [remoteButton(title, "new", style, fields)] },
-    );
-  }
-  return rows;
+  const { agent, entry } = listed;
+  const row: AgentRow = { kind: "conversation", rowId, line: conversationLine(entry, input.now, lang) };
+  if (!watchesLive(agent)) return [row, { kind: "note", text: remoteText.in(lang).terminalOnly }];
+  // shared with the phone: typed into, or watched; never taken from the terminal (what that does is said once, under the first)
+  const note = shareNote(agent, entry, lang);
+  return [
+    row,
+    ...(note === said ? [] : [{ kind: "note" as const, text: note }]),
+    { kind: "buttons", buttons: [openButton(listed, lang, "sessions")] },
+  ];
 }
 
+/** One agent with what it lists, or null when that is nothing. */
 function agentItem(
   connector: Connector,
   agent: Agent,
-  active: readonly Session[],
+  listing: Listing,
   input: SessionsInput,
   counters: Counters,
-): SessionsItem {
+): SessionsItem | null {
   const lang = input.lang ?? "en";
   const waiting = input.waiting ?? new Set<string>();
   const { icon, label } = kindLabel(agent.kind);
-  const mine = active
-    .filter((s) => s.connectorId === connector.connectorId && s.agentId === agent.agentId)
-    .sort((a, b) => Number(!waiting.has(a.sessionId)) - Number(!waiting.has(b.sessionId)));
-  const rows = sessionRows(mine, input, counters);
-  // (stable: waiting first, else newest; one a session of the user's has open is listed above, as that session)
-  const offered = [...resumableOf(agent)]
-    .sort((a, b) => Number(!needsYou(a)) - Number(!needsYou(b)))
-    .filter((e) => e.state !== "attached")
-    .slice(0, CONVERSATIONS_PER_AGENT);
-  for (const entry of offered) {
+  const mine = listing.shown
+    .filter(({ session: s }) => s.connectorId === connector.connectorId && s.agentId === agent.agentId)
+    .sort((a, b) => Number(!waiting.has(a.session.sessionId)) - Number(!waiting.has(b.session.sessionId)));
+  const rows = mine.map((listed) => {
+    counters.listing.push(listed.session.sessionId);
+    return sessionRow(listed, counters.listing.length, input);
+  });
+  // (stable: waiting first, else newest)
+  const open = listing.open
+    .filter((c) => c.connector === connector && c.agent === agent)
+    .sort((a, b) => Number(!needsYou(a.entry)) - Number(!needsYou(b.entry)));
+  let said = "";
+  for (const listed of open) {
     counters.conversations += 1;
-    rows.push(...conversationRows(connector, agent, entry, input, counters.conversations));
+    rows.push(...conversationRows(listed, input, counters.conversations, said));
+    said = shareNote(agent, listed.entry, lang);
   }
-  if (mine.length === 0 && offered.length === 0) rows.push({ kind: "note", text: remoteText.in(lang).noSession });
+  if (rows.length === 0) return null;
   counters.agents += 1;
   return { kind: "agent", rowId: counters.agents, title: `${icon} ${lit(agent.name, 60) || label}`, rows };
 }
 
 function machineItems(
   connector: Connector,
-  active: readonly Session[],
+  listing: Listing,
   input: SessionsInput,
   counters: Counters,
 ): SessionsItem[] {
   const lang = input.lang ?? "en";
   const words = remoteText.in(lang);
   const online = connector.online;
-  const state = online ? words.online : offlineSince(connector, lang);
-  const items: SessionsItem[] = [{ kind: "machine", text: `**${lit(connector.name, 80)}** (${state})`, online }];
+  const state = online ? words.online : offlineSince(connector, lang, input.zone);
+  const text = words.machineLine({ name: lit(connector.name, 80), state });
+  const items: SessionsItem[] = [{ kind: "machine", text, online }];
   const note = input.setup.versionNote(connector, lang);
   if (note) items.push({ kind: "versionNote", text: note });
-  const agents = connector.agents;
-  if (agents.length === 0) items.push({ kind: "subtle", text: words.noAgentReportedShort });
-  for (const agent of listedAgents(agents, connector.connectorId, active)) {
-    items.push(agentItem(connector, agent, active, input, counters));
-  }
+  const agents = connector.agents.flatMap((agent) => agentItem(connector, agent, listing, input, counters) ?? []);
+  items.push(...agents);
+  if (!online) return items; // (nothing on it can be used until it is back: only the session the chat is on is listed)
+  if (connector.agents.length === 0) items.push({ kind: "subtle", text: words.noAgentReportedShort });
+  else if (agents.length === 0) items.push({ kind: "subtle", text: words.noSession });
+  const buttons = moreButtons(connector, listing, lang);
+  if (buttons.length > 0) items.push({ kind: "more", buttons });
   return items;
 }
 
@@ -195,11 +184,11 @@ export function sessionsView(input: SessionsInput): SessionsView {
   const lang = input.lang ?? "en";
   const words = remoteText.in(lang);
   const items: SessionsItem[] = input.lead ? [{ kind: "lead", text: input.lead }] : [];
-  const active = newestFirst(activeSessions(input.sessions));
-  const need = needCount(input, active);
+  const listing = listSessions(input);
+  const need = needCount(listing, input.waiting ?? new Set<string>());
   if (need) items.push({ kind: "badge", text: words.nWaiting({ mark: MARKS.needsYou, n: need }) });
   const counters: Counters = { listing: [], conversations: 0, agents: 0 };
-  for (const connector of input.connectors) items.push(...machineItems(connector, active, input, counters));
+  for (const connector of input.connectors) items.push(...machineItems(connector, listing, input, counters));
   if (input.connectors.length === 0) items.push({ kind: "connect", steps: input.setup.connectSteps(lang) });
   const actions = [remoteButton(words.refresh, "switch", null, { session_id: input.attached ?? "" })];
   if (input.attached) actions.unshift(remoteButton(words.backButton, "row", null, { session_id: input.attached }));

@@ -493,6 +493,8 @@ export class AssistantChat {
               agentLabel: state.agentLabel,
               host: state.host,
               agentId: state.agentId,
+              conversation: state.conversation,
+              conversationRef: state.conversationRef,
             };
       },
     };

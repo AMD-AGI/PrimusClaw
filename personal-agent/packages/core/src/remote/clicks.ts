@@ -60,6 +60,7 @@ export const CLICK_OPS = [
   "hide",
   "hidden",
   "unhide",
+  "earlier",
 ] as const;
 export type ClickOp = (typeof CLICK_OPS)[number];
 
@@ -84,7 +85,8 @@ export class SessionClicks {
   }
 
   /**
-   * End a tap with the card it came from again (the sessions card, or the agents card), `lead` on top. In a group the lists are
+   * End a tap with the card it came from again (the sessions card, the earlier sessions of a machine while there are any, or the
+   * agents card), `lead` on top. In a group the lists are
    * never shown (they are the presser's own sessions and machines): the tap ends with its line alone.
    */
   async home(click: Click, lead: string): Promise<void> {
@@ -95,12 +97,7 @@ export class SessionClicks {
     }
     let view: OutMessage | string;
     try {
-      if (click.data["view"] === "sessions")
-        view = await this.p.lists.sessionsView(click.chatKey, click.key, this.lang(click), lead);
-      else {
-        const answer = await this.p.lists.agentsView(click.chatKey, click.key, this.lang(click), lead);
-        view = answer.kind === "card" ? answer.message : answer.text;
-      }
+      view = await this.listOf(click, lead);
     } catch (error) {
       if (refusalOf(error, this.p.ctx, this.lang(click)) === null) throw error;
       await this.end(click, lead);
@@ -108,6 +105,18 @@ export class SessionClicks {
     }
     if (typeof view === "string") await this.end(click, view, lead);
     else await this.repost(click, view, lead);
+  }
+
+  private async listOf(click: Click, lead: string): Promise<OutMessage | string> {
+    const { chatKey, key, data } = click;
+    const lang = this.lang(click);
+    if (data["view"] === "sessions") return this.p.lists.sessionsView(chatKey, key, lang, lead);
+    if (data["view"] === "earlier") {
+      const earlier = await this.p.lists.earlierView(chatKey, key, textOf(data["connector_id"]), lang, lead);
+      if (earlier !== null) return earlier;
+    }
+    const answer = await this.p.lists.agentsView(chatKey, key, lang, lead);
+    return answer.kind === "card" ? answer.message : answer.text;
   }
 
   /**
@@ -323,8 +332,8 @@ export class SessionClicks {
     const before = this.p.state.attached(click.chatKey);
     const listing = this.p.ctx.remoteState.getRemote(click.chatKey)?.listing ?? [];
     const number = listing.indexOf(wanted) + 1; // (the number the card showed it under)
-    const { done, text } = await this.p.ops.close(click.chatKey, click.key, wanted, session.cwd, number);
-    if (done && before?.sessionId === wanted) {
+    const { done, text } = await this.p.ops.close(click.chatKey, click.key, wanted, { sessions, number });
+    if (done && before !== null && this.p.state.attached(click.chatKey) === null) {
       await this.p.board.editStatus(click.chatKey, click.to, this.p.board.statusOf(click.chatKey, before, "ended"));
     }
     const state = this.p.state.attached(click.chatKey);
@@ -337,6 +346,11 @@ export class SessionClicks {
 
   async list(click: Click): Promise<void> {
     await this.home(click, "");
+  }
+
+  /** Earlier sessions of one machine: what is not in the list because nobody uses it now. */
+  async earlier(click: Click): Promise<void> {
+    await this.home({ ...click, data: { ...click.data, view: "earlier" } }, "");
   }
 }
 

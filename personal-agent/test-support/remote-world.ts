@@ -558,7 +558,7 @@ function textOf(activity: Json): string {
   return words.filter(Boolean).join(" ");
 }
 
-const STAMP = /^(?:Updated|更新于) \d\d:\d\d:\d\dZ$/u;
+const STAMP = /^(?:Updated|更新于) \d\d:\d\d:\d\d$/u;
 
 /** The activity is the chat's status card (it says when it was last true). */
 export function isStatusCard(activity: Json): boolean {

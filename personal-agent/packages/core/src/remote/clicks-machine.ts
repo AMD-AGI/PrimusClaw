@@ -35,15 +35,16 @@ export class MachineClicks {
     return found ?? null;
   }
 
-  /** Hide one conversation (`ref`), or every one no process runs of one agent (`all: idle`), from the list. */
+  /** Hide one conversation (`ref`), or every one no process runs (`all: idle`; of one agent, when the button names it). */
   async hide(click: Click): Promise<void> {
     const connector = await this.ownConnector(click);
     if (connector === null) return;
     const lang = this.c.lang(click);
     let entries;
     if (click.data["all"] === "idle") {
-      const agent = connector.agents.find((a) => a.agentId === textOf(click.data["agent_id"]));
-      entries = (agent ? resumableOf(agent) : []).filter((e) => e.state === "idle");
+      const agentId = textOf(click.data["agent_id"]);
+      const agents = connector.agents.filter((a) => !agentId || a.agentId === agentId);
+      entries = agents.flatMap(resumableOf).filter((e) => e.state === "idle");
     } else {
       const ref = textOf(click.data["ref"]);
       entries = connector.agents.flatMap((a) => resumableOf(a).filter((e) => e.ref === ref)).slice(0, 1);

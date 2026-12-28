@@ -41,7 +41,7 @@
      {
       "color": "good",
       "separator": true,
-      "text": "**robin-dev** (在线)",
+      "text": "**robin-dev**（在线）",
       "type": "TextBlock",
       "wrap": true
      },
@@ -58,7 +58,7 @@
        {
         "id": "row-session-1",
         "spacing": "Small",
-        "text": "1. /home/robin/work/active · 5 分钟前（当前）",
+        "text": "1. **新会话** · /home/robin/work/active · 5 分钟前（当前）",
         "type": "TextBlock",
         "wrap": true
        },
@@ -86,31 +86,9 @@
      {
       "isSubtle": true,
       "separator": true,
-      "text": "**laptop** (离线)",
+      "text": "**laptop**（离线）",
       "type": "TextBlock",
       "wrap": true
-     },
-     {
-      "id": "row-agent-2",
-      "items": [
-       {
-        "spacing": "Small",
-        "text": "⬛ Codex",
-        "type": "TextBlock",
-        "weight": "Bolder",
-        "wrap": true
-       },
-       {
-        "isSubtle": true,
-        "size": "Small",
-        "spacing": "None",
-        "text": "没有会话",
-        "type": "TextBlock",
-        "wrap": true
-       }
-      ],
-      "spacing": "Small",
-      "type": "Container"
      }
     ],
     "type": "AdaptiveCard",

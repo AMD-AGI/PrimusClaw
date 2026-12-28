@@ -25,6 +25,7 @@ import {
   Watching,
   agentsCard,
   attachCaps,
+  earlierCard,
   insides,
   press,
   starts,
@@ -107,7 +108,7 @@ for (const how of ["the Watch button", "a Take over tapped after a terminal open
       if (how === "the Watch button") {
         done = await press(w, await agentsCard(w), WATCH_ONLY);
       } else if (how.startsWith("a Take over")) {
-        const card = await agentsCard(w);
+        const card = await earlierCard(w);
         const first = resumable(caps)[0];
         if (first) first["state"] = "live";
         const agent = w.server.connector(cid).agents[0];

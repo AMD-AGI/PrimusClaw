@@ -73,6 +73,7 @@ export class StatusBoard {
       phase,
       at: this.ctx.clock.epochMs() / 1000,
       lang,
+      zone: this.state.zone(chatKey),
       hasModes: state.modes.length > 0,
       unattended: unattendedNow,
       lead,
@@ -95,7 +96,6 @@ export class StatusBoard {
         ...input,
         view: this.state.view(chatKey, state),
         approvals,
-        zone: this.state.zone(chatKey),
         group: isGroupKey(chatKey),
       });
     }
@@ -420,9 +420,7 @@ export class StatusBoard {
     const reader = {
       remoteState: (key: string) => {
         const found = this.ctx.remoteState.getRemote(key);
-        return found
-          ? { sessionId: found.sessionId ?? "", agentLabel: found.agentLabel, host: found.host, agentId: found.agentId }
-          : undefined;
+        return found ? { ...found, sessionId: found.sessionId ?? "" } : undefined;
       },
     };
     return this.ctx.directChat

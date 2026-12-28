@@ -12,7 +12,8 @@ import type { ButtonFields, DecisionButton } from "./actions.js";
 import type { Conversation } from "./conversations.js";
 import type { RemoteStep } from "./events.js";
 import type { StatusPhase } from "./lines.js";
-import type { Agent, Connector, Session } from "./model.js";
+import type { Listable } from "./listing.js";
+import type { Agent, Connector } from "./model.js";
 import type { PermissionOption } from "./options.js";
 import type { ConnectorSetupWords } from "./setup.js";
 import type { WindowView } from "./window/view.js";
@@ -25,9 +26,11 @@ export interface StatusInput {
   readonly mode: string | null;
   readonly sessionId: string;
   readonly phase: StatusPhase;
-  /** When the phase was last true, seconds since the epoch (shown as UTC, so a phone that did not redraw shows its age). */
+  /** When the phase was last true, seconds since the epoch (shown as a time, so a phone that did not redraw shows its age). */
   readonly at: number;
   readonly lang?: Lang;
+  /** The person's time zone (an IANA name). */
+  readonly zone?: string;
   /** The agent said its modes: Mode is offered. */
   readonly hasModes?: boolean;
   readonly unattended?: boolean;
@@ -42,33 +45,17 @@ export interface StatusInput {
   readonly bot: string;
 }
 
-export interface AgentsInput {
-  readonly connectors: readonly Connector[];
-  readonly sessions: readonly Session[];
-  /** The session the chat is attached to. */
-  readonly attached: string | null;
-  readonly now: number;
+export interface SessionsInput extends Listable {
+  readonly lang?: Lang;
   /** One line on top: what the tap that brought the card back did, or why it did not. */
   readonly lead?: string;
-  readonly machines?: boolean;
-  readonly lang?: Lang;
-  /** Session id -> (title, the ref of the terminal conversation it joined, "" for none) of the sessions this chat started. */
-  readonly names?: ReadonlyMap<string, { readonly title: string; readonly ref: string }>;
-  /** Session id -> the machine's conversation id of this chat's own sessions. */
-  readonly own?: ReadonlyMap<string, string>;
+  /** The person's time zone (an IANA name). */
+  readonly zone?: string;
   readonly setup: ConnectorSetupWords;
 }
 
-export interface SessionsInput {
-  readonly connectors: readonly Connector[];
-  readonly sessions: readonly Session[];
-  readonly attached: string | null;
-  readonly now: number;
-  readonly lang?: Lang;
-  readonly lead?: string;
-  readonly setup: ConnectorSetupWords;
-  /** Session ids with an approval card open. */
-  readonly waiting?: ReadonlySet<string>;
+export interface AgentsInput extends SessionsInput {
+  readonly machines?: boolean;
 }
 
 /** One approval the session waits on: the tool, when it runs out, and the agent's own options as buttons. */
@@ -156,6 +143,8 @@ export interface RemoteViews {
     ticket: string,
   ): OutMessage;
   hidden(connector: Connector, now: number, lang: Lang): OutMessage;
+  /** What is behind "Earlier sessions" of one machine; null when there is nothing (any more). */
+  earlier(connectorId: string, input: SessionsInput): OutMessage | null;
   /** A permission request's buttons (the ones its card shows). */
   optionButtons(
     options: readonly PermissionOption[],

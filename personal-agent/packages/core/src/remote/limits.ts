@@ -25,16 +25,14 @@ export const BLOCK_KEEP_CHARS = 3000;
 export const OPTION_ID_MAX = 128;
 /** Online agents that get a "New session" block on the agents card. */
 export const AGENT_BLOCKS_MAX = 6;
-/** Sessions the agents card lists, newest first. */
+/** Sessions the cards list under "Your sessions": the one the chat is attached to, then the newest. */
 export const SESSION_CARD_MAX = 5;
+/** A session nobody has used for this long is no longer in the first view: its connector ended its idle agent long before. */
+export const QUIET_SESSION_SECONDS = 86_400;
 /** Folders a connector reports per agent. */
 export const ROOTS_MAX = 8;
 export const ROOT_MAX = 300;
 export const SUBFOLDER_MAX = 200;
-/** Conversations of one agent the agents card offers to take over (a connector reports at most twelve). */
-export const RESUMABLE_SHOWN = 5;
-/** Of them, the ones no process runs (listed after those a terminal has open, in a group of their own). */
-export const IDLE_SHOWN = 2;
 /** What Claw accepts as a resume_ref. */
 export const RESUME_REF_MAX = 128;
 /** Conversations a connector reports per agent. */
@@ -45,7 +43,3 @@ export const TYPED_LINES_MAX = 40;
 export const HEALTH_LINES_MAX = 4;
 /** Problems read from one agent's report (Claw caps capabilities at 4 KiB; this bounds the rest). */
 export const HEALTH_READ_MAX = 16;
-/** Sessions of one agent the sessions card lists, newest first. */
-export const SESSIONS_PER_AGENT = 5;
-/** Conversations of one agent the sessions card offers to take over. */
-export const CONVERSATIONS_PER_AGENT = 3;

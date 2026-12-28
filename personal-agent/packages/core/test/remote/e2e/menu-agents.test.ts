@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { AGENT_BLOCKS_MAX } from "../../../src/remote/limits.js";
 import { assertValidCard } from "../card-schema.js";
 import { ALICE, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, BOB, TWO_AGENTS } from "./helpers.js";
+import { AAD, BOB, TWO_AGENTS, seen } from "./helpers.js";
 import { CAPS, ROOTS, agentsCard, buttonsIn, dataOf, inputsIn, textsIn, titles } from "./menu.js";
 import { own } from "../../../src/own.js";
 
@@ -28,7 +28,7 @@ test("agents answers with one card with a block per online agent and nothing for
     assertValidCard(card);
     const text = textsIn(card).join(" | ");
     assert.ok(text.includes("**dev-pod** (online)") && text.includes("**laptop** (offline)"), text);
-    assert.ok(text.includes("Cursor (offline)") && !text.includes("bobs-box"), text);
+    assert.ok(!text.includes("Cursor") && !text.includes("bobs-box"), text);
     // per online agent: a choice among the folders it reported, a subfolder to type, one button; the offline agent has none
     const inputs = inputsIn(card);
     assert.deepEqual(Object.keys(inputs), ["root0", "dir0", "root1", "dir1"]);
@@ -65,14 +65,14 @@ test("the sessions below are the users active ones newest first with the right b
     const old = w.server.addSession(ALICE, cid, "codex", { cwd: "/home/me/a" });
     const recent = w.server.addSession(ALICE, cid, "claude", { cwd: "/home/me/b" });
     const gone = w.server.addSession(ALICE, cid, "codex", { cwd: "/home/me/closed", status: "closed" });
-    w.server.session(recent).updated_at = "2026-10-29T07:00:00.000Z";
+    w.server.session(old).updated_at = seen(60);
     w.server.addSession(BOB, bobs, "codex", { cwd: "/home/bob/secret" });
     let card = await agentsCard(w);
     const lines = textsIn(card).filter((t) => ["1.", "2.", "3."].includes(t.slice(0, 2)));
-    // each by its name (a session started elsewhere has none here: "New session"), its agent, the folder's last part, the machine
+    // each by its name first (a session started elsewhere has none here: "New session"), its agent, the folder's last part, the machine
     assert.equal(lines.length, 2);
-    assert.ok(lines[0]?.startsWith("1. 🟠 Claude Code · **New session** · b · dev-pod ("), lines[0] ?? "");
-    assert.ok(lines[1]?.startsWith("2. ⬛ Codex · **New session** · a · dev-pod ("), lines[1] ?? "");
+    assert.ok(lines[0]?.startsWith("1. **New session** · Claude Code · b · dev-pod ("), lines[0] ?? "");
+    assert.ok(lines[1]?.startsWith("2. **New session** · Codex · a · dev-pod ("), lines[1] ?? "");
     assert.ok(!textsIn(card).join(" ").includes("/home/bob/secret"));
     assert.ok(!textsIn(card).join(" ").includes("closed"));
     assert.deepEqual(sessionButtons(card), [
@@ -83,14 +83,14 @@ test("the sessions below are the users active ones newest first with the right b
     ]);
     assert.ok(!JSON.stringify(card).includes(gone));
     assert.deepEqual(w.test.store.remoteState.getRemote(AAD)?.listing, [recent, old]); // (`/agent attach 1` still works)
-    // the one the chat is attached to offers Detach instead of Attach
+    // the one the chat is attached to comes first and offers Detach instead of Attach
     await w.say("/agent attach 2");
     card = await agentsCard(w);
     assert.deepEqual(sessionButtons(card), [
-      ["Attach", recent],
-      ["Close", recent],
       ["Detach", old],
       ["Close", old],
+      ["Attach", recent],
+      ["Close", recent],
     ]);
   }));
 

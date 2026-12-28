@@ -204,6 +204,7 @@ export class AgentCommands {
       ref,
       this.p.ctx.clock.epochMs() / 1000,
       lang,
+      this.p.ctx.sessionNames.remoteSessionNames(call.chatKey),
     );
     if (target.kind === "refusal") return this.say(call, target.text);
     if (target.kind === "start") return this.start(call, target); // nothing to go back to: a session is started
@@ -300,8 +301,9 @@ export class AgentCommands {
     if (!rest && state === null) return this.say(call, saidIn(lang, "notAttached"));
     const target = rest ? await this.pickSession(call, rest) : (state?.sessionId ?? null);
     if (target === null) return;
-    const { done, text } = await this.p.ops.close(call.chatKey, call.key, target);
-    if (done && state?.sessionId === target) {
+    const { sessions } = await this.p.lists.sessions(call.key);
+    const { done, text } = await this.p.ops.close(call.chatKey, call.key, target, { sessions });
+    if (done && state !== null && this.p.state.attached(call.chatKey) === null) {
       await this.p.board.editStatus(call.chatKey, call.to, this.p.board.statusOf(call.chatKey, state, "ended"));
     }
     await this.say(call, text);

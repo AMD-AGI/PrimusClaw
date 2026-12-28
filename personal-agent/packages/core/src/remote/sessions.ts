@@ -287,11 +287,14 @@ export class SessionStarts {
     before: RemoteState | null,
   ): void {
     const kept = before?.sessionId === session.sessionId && before.conversation !== "";
+    const joined = this.ctx.sessionNames.remoteSessionNames(chatKey).get(session.sessionId);
     const named = kept
       ? { title: before.conversation, ref: before.conversationRef }
-      : agent
-        ? conversationOf(agent, session, readOnly)
-        : { title: "", ref: "" };
+      : joined?.conversationRef // (this chat opened it on that conversation: several may be open in one folder)
+        ? { title: joined.title, ref: joined.conversationRef }
+        : agent
+          ? conversationOf(agent, session, readOnly)
+          : { title: "", ref: "" };
     this.ctx.remoteState.attachRemote(chatKey, {
       sessionId: session.sessionId,
       connectorId: connector.connectorId,

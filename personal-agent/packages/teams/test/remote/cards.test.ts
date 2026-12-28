@@ -10,7 +10,7 @@ import { remoteDomain, remoteView } from "@primusclaw/personal-agent";
 import { buttonsOf, cardOf, elements, textsOf } from "../../../../test-support/adaptive-card.js";
 import { assertValidCard } from "./card-schema.js";
 import { hiddenCard, machineChoiceCard, modeCard } from "../../src/views/remote/index.js";
-import { CONNECTORS, SESSIONS, agent, agents, connector, sessions, status } from "./fixtures.js";
+import { CONNECTORS, SESSIONS, agent, agents, connector, earlier, sessions, status } from "./fixtures.js";
 
 type Json = Record<string, unknown>;
 const data = (b: Json): Json => b["data"] as Json;
@@ -20,19 +20,19 @@ const AGENTS_CASES: [string, Parameters<typeof agents>[0], string[]][] = [
   [
     "machines and sessions",
     { connectors: CONNECTORS, sessions: SESSIONS, attached: "s1", now: NOW },
-    ["s2", "s1", "s3"],
+    ["s1", "s2"], // (the one the chat is on first; one of a machine that is not connected any more is not listed)
   ],
   [
     "with a line on top",
     { connectors: CONNECTORS, sessions: SESSIONS, attached: null, now: NOW, lead: "Closed the session." },
-    ["s2", "s1", "s3"],
+    ["s2", "s1"],
   ],
   ["no sessions", { connectors: CONNECTORS, sessions: [], attached: null, now: NOW }, []],
-  ["no machines", { connectors: [], sessions: SESSIONS, attached: null, now: NOW }, ["s2", "s1", "s3"]],
+  ["no machines", { connectors: [], sessions: SESSIONS, attached: null, now: NOW }, []],
   [
     "the sessions part alone",
     { connectors: CONNECTORS, sessions: SESSIONS, attached: "s2", now: NOW, machines: false },
-    ["s2", "s1", "s3"],
+    ["s2", "s1"],
   ],
   [
     "the sessions part alone, none active",
@@ -163,6 +163,7 @@ test("the status card says where the chat is and its buttons are the system oper
     sessionId: "s1",
     phase: "idle",
     at: 1_762_444_265.0,
+    zone: "Asia/Shanghai",
   });
   const actions = card["actions"] as Json[];
   assert.deepEqual(
@@ -174,9 +175,7 @@ test("the status card says where the chat is and its buttons are the system oper
     actions.map((a) => data(a)["op"]),
     ["switch", "detach", "stop"],
   );
-  assert.ok(
-    textsOf(card).includes("🔌 Connected to dev-pod · ⬛ Codex") && textsOf(card).includes("Updated 15:51:05Z"),
-  );
+  assert.ok(textsOf(card).includes("🔌 Connected to dev-pod · ⬛ Codex") && textsOf(card).includes("Updated 23:51:05"));
   card = status({
     label: "⬛ Codex",
     host: "dev-pod",
@@ -280,17 +279,24 @@ test("at most twelve conversations are read and the card with them validates", (
     state: ["idle", "live", "attached", "unknown"][n % 4],
   }));
   const a = agent({ agentId: "a", kind: "attach", name: "Attach", capabilities: { resumable: many, roots: ["/a"] } });
-  const { card } = agents({
+  const input = {
     connectors: [connector({ connectorId: "c1", name: "dev-pod", online: true, agents: [a] })],
     sessions: [],
     attached: null,
     now: 1_761_700_100.0,
-  });
+  };
+  const { card } = agents(input);
   assertValidCard(card);
   const items = [...elements(card["body"])];
   assert.ok(!items.some((i) => String(i["type"]).startsWith("Input."))); // an agent of kind attach starts nothing of its own
-  const takeOver = buttonsOf(card).filter((b) => b["title"] === "Take over");
-  assert.equal(takeOver.length, remoteDomain.IDLE_SHOWN);
+  assert.equal(textsOf(card).filter((t) => /^T\d/u.test(t)).length, 3); // (the live ones)
+  const past = earlier("c1", input);
+  assertValidCard(past);
+  assert.deepEqual(
+    textsOf(past).filter((t) => /^T\d/u.test(t)),
+    ["T0", "T4", "T8", "T3", "T7", "T11"],
+  );
+  assert.equal(buttonsOf(past).filter((b) => b["title"] === "Take over").length, 3);
 });
 
 test("conversations are hidden one at a time or all the idle ones and the hidden come back from show hidden", () => {
@@ -303,23 +309,32 @@ test("conversations are hidden one at a time or all the idle ones and the hidden
       state: "idle",
     })),
     { ref: "u1", title: "unsure", cwd: "/w", state: "unknown" },
-    { ref: "old", title: "gone", cwd: "/w", state: "idle", hidden: true },
   ];
-  const a = agent({ agentId: "at", kind: "attach", name: "at-main", capabilities: { hidden_count: 2, resumable } });
-  const c = connector({ connectorId: "c-hid", name: "devbox-8", online: true, agents: [a] });
-  const { card } = agents({ connectors: [c], sessions: [], attached: null, now: NOW });
+  const listing = (listed: Json[]) => {
+    const capabilities = { hidden_count: 2, resumable: listed };
+    const a = agent({ agentId: "at", kind: "attach", name: "at-main", capabilities });
+    return connector({ connectorId: "c-hid", name: "devbox-8", online: true, agents: [a] });
+  };
+  const c = listing(resumable);
+  const input = { connectors: [c], sessions: [], attached: null, now: NOW };
+  assert.deepEqual(
+    buttonsOf(agents(input).card)
+      .slice(0, 2)
+      .map((b) => [b["title"], data(b)["op"]]),
+    [
+      ["Earlier sessions (4)", "earlier"],
+      ["Show hidden sessions", "hidden"],
+    ],
+  );
+  const card = earlier("c-hid", input);
   assertValidCard(card);
+  const from = { primusclaw: "remote", op: "hide", connector_id: "c-hid" };
   const hide = buttonsOf(card)
     .filter((b) => data(b)["op"] === "hide")
     .map((b) => [b["title"], data(b)]);
   assert.deepEqual(hide, [
-    ["Hide", { primusclaw: "remote", op: "hide", connector_id: "c-hid", ref: "h0" }],
-    ["Hide", { primusclaw: "remote", op: "hide", connector_id: "c-hid", ref: "h1" }],
-    ["Hide", { primusclaw: "remote", op: "hide", connector_id: "c-hid", ref: "u1" }],
-    [
-      "Hide all 4 earlier conversations",
-      { primusclaw: "remote", op: "hide", connector_id: "c-hid", agent_id: "at", all: "idle" },
-    ],
+    ...["h0", "h1", "h2", "u1"].map((ref) => ["Hide", { ...from, view: "earlier", ref }]),
+    ["Hide all 3 earlier conversations", { ...from, all: "idle" }],
   ]);
   assert.ok(textsOf(card).includes("2 conversations hidden (nothing deleted)."));
   assert.deepEqual(
@@ -328,7 +343,9 @@ test("conversations are hidden one at a time or all the idle ones and the hidden
       .map(data),
     [{ primusclaw: "remote", op: "hidden", connector_id: "c-hid" }],
   );
-  const hidden = cardOf(hiddenCard(remoteView.hiddenView(c, NOW, "zh")));
+  // (what the hidden card reads: the listing with the hidden ones in it, marked)
+  const all = listing([...resumable, { ref: "old", title: "gone", cwd: "/w", state: "idle", hidden: true }]);
+  const hidden = cardOf(hiddenCard(remoteView.hiddenView(all, NOW, "zh")));
   assertValidCard(hidden);
   assert.ok(textsOf(hidden).includes("🗂️ devbox-8 上隐藏的会话") && textsOf(hidden).includes("gone"));
   assert.deepEqual(

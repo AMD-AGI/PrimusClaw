@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { CODEX_OPTIONS, type FakeCommand, type FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, BOB, TWO_AGENTS, attached, oneTurn } from "./helpers.js";
+import { AAD, BOB, TWO_AGENTS, attached, oneTurn, seen } from "./helpers.js";
 
 // --- /stop --------------------------------------------------------------------------------------------------------------
 
@@ -142,12 +142,13 @@ test("sessions are listed numbered and only mine", () =>
     const bobs = w.server.addConnector(BOB, "bobs-box", TWO_AGENTS);
     const mine = w.server.addSession(ALICE, cid, "codex", { cwd: "/home/me/a" });
     const other = w.server.addSession(ALICE, cid, "claude", { cwd: "/home/me/b" });
-    w.server.session(other).updated_at = "2026-10-29T07:00:00.000Z";
+    w.server.session(mine).updated_at = seen(60);
     w.server.addSession(BOB, bobs, "codex", { cwd: "/home/bob/secret" });
     await w.say("/agent sessions");
     assert.ok(!w.last().includes("/home/bob/secret"));
     assert.ok(
-      w.last().includes("⬛ Codex 1. /home/me/a") && w.last().includes("\u{1f7e0} Claude Code 2. /home/me/b"),
+      w.last().includes("⬛ Codex 1. **New session** · /home/me/a") &&
+        w.last().includes("\u{1f7e0} Claude Code 2. **New session** · /home/me/b"),
       w.last(),
     );
     assert.deepEqual(w.test.store.remoteState.getRemote(AAD)?.listing, [mine, other]);
@@ -214,7 +215,7 @@ test("an id whose first characters are all digits is still an id and a short num
     const cid = w.server.addConnector(ALICE, "dev-pod", TWO_AGENTS);
     const digits = w.server.addSession(ALICE, cid, "codex", { cwd: "/a", sid: "12345678-0000-4000-8000-000000000001" });
     const other = w.server.addSession(ALICE, cid, "codex", { cwd: "/b", sid: "87654321-0000-4000-8000-000000000002" });
-    w.server.session(other).updated_at = "2026-10-29T09:00:00.000Z";
+    w.server.session(digits).updated_at = seen(60);
     w.server.onCommand = new Script().hook;
     await w.say("/agent sessions");
     assert.deepEqual(w.test.store.remoteState.getRemote(AAD)?.listing, [other, digits]);
@@ -230,7 +231,8 @@ test("attach to a session on an offline machine works but sends no resume", () =
     const cid = w.server.addConnector(ALICE, "dev-pod", TWO_AGENTS, { online: false });
     const sid = w.server.addSession(ALICE, cid, "codex");
     await w.say("/agent sessions");
-    await w.say("/agent attach 1");
+    assert.deepEqual(w.test.store.remoteState.getRemote(AAD)?.listing, []); // (nothing on it can be used now)
+    await w.say(`/agent attach ${sid.slice(0, 8)}`);
     assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.sessionId, sid);
     assert.ok(w.last().includes("the machine is offline"), w.last());
     assert.equal(w.server.commandsOf("resume").length, 0);
@@ -358,8 +360,7 @@ test("close by number closes that one and keeps the attachment", () =>
   remoteWorld(async (w) => {
     const { cid, sid } = await attached(w);
     const other = w.server.addSession(ALICE, cid, "claude", { cwd: "/elsewhere" });
-    w.server.session(other).updated_at = "2026-10-29T01:00:00.000Z";
-    w.server.session(sid).updated_at = "2026-10-29T09:00:00.000Z";
+    w.server.session(other).updated_at = seen(60);
     await w.say("/agent sessions");
     await w.say("/agent close 2");
     assert.equal(w.server.session(other).status, "closed");

@@ -14,8 +14,11 @@ import { remoteAgentText } from "../locales/remote-agents.js";
 import { pairText } from "./lines.js";
 import { agentsText, sessionsText } from "./listing.js";
 import { ConnectorSetup, pairCommand, setupFrom } from "./connector/setup.js";
+import { personOf } from "./chat-key.js";
 import type { RemoteContext } from "./context.js";
 import { type Connector, type Session, connectorFrom, sessionFrom } from "./model.js";
+import type { SessionsInput } from "./ports.js";
+import { validZone } from "./state.js";
 
 /** Claw answered 404 to a route that exists whenever remote agents are on: they are off on this PrimusClaw. */
 export class RemoteOff extends Error {
@@ -114,6 +117,36 @@ export class Lists {
     return lead ? `${lead}\n\n${line}` : line;
   }
 
+  /** What every list of the person's sessions is made of, read now. */
+  private async listable(
+    chatKey: string,
+    key: string,
+    lang: Lang,
+    lead: string,
+    connectors: readonly Connector[],
+  ): Promise<Omit<SessionsInput, "setup">> {
+    const { sessions } = await this.sessions(key);
+    const state = this.ctx.remoteState.attachedRemote(chatKey);
+    const names = new Map(
+      [...this.ctx.sessionNames.remoteSessionNames(chatKey)].map(([sid, n]) => [
+        sid,
+        { title: n.title, ref: n.conversationRef },
+      ]),
+    );
+    return {
+      connectors,
+      sessions,
+      attached: state?.sessionId ?? null,
+      now: this.now(),
+      lang,
+      lead,
+      zone: validZone(this.ctx.prefs.getPrefs(personOf(chatKey)).timezone),
+      names,
+      own: this.ctx.sessionNames.remoteSessionAcps(chatKey),
+      waiting: this.ctx.permissions.waitingRemoteSessions(chatKey),
+    };
+  }
+
   /**
    * What `/agents` shows: the agents card (`machines` false: its sessions part alone), or a text when there is nothing to tap.
    * The sessions listed are remembered as the numbers of `/agent attach N`. `lead` is one line on top.
@@ -127,28 +160,10 @@ export class Lists {
       const steps = agentsText([], await this.setup(key), lang);
       return { kind: "rich", text: (lead ? `${lead}\n\n` : "") + steps };
     }
-    const { sessions } = await this.sessions(key);
-    const state = this.ctx.remoteState.attachedRemote(chatKey);
-    const attached = state?.sessionId ?? null;
-    const card = this.ctx.views.agents({
-      connectors: listed.connectors,
-      sessions,
-      attached,
-      now: this.now(),
-      lead,
-      machines,
-      lang,
-      names: new Map(
-        [...this.ctx.sessionNames.remoteSessionNames(chatKey)].map(([sid, n]) => [
-          sid,
-          { title: n.title, ref: n.conversationRef },
-        ]),
-      ),
-      own: this.ctx.sessionNames.remoteSessionAcps(chatKey),
-      setup: this.ctx.setup,
-    });
+    const input = await this.listable(chatKey, key, lang, lead, listed.connectors);
+    const card = this.ctx.views.agents({ ...input, machines, setup: this.ctx.setup });
     if (!machines && card.listing.length === 0) {
-      const { text, listing } = sessionsText(sessions, listed.connectors, attached, this.now(), lang);
+      const { text, listing } = sessionsText(input.sessions, input.connectors, input.attached, input.now, lang);
       this.ctx.remoteState.setRemoteListing(chatKey, listing);
       return { kind: "text", text: (lead ? `${lead}\n\n` : "") + text };
     }
@@ -156,7 +171,23 @@ export class Lists {
     return { kind: "card", message: card.message };
   }
 
-  /** Every session the user has, on every machine; its active ones are the numbers of `/agent attach N` from now on. */
+  /**
+   * What is behind "Earlier sessions" of the machine `connectorId`; null when that is nothing (any more), or no machine of theirs
+   * that is online. Its sessions have no numbers: those stay the ones of the list the person came from.
+   */
+  async earlierView(
+    chatKey: string,
+    key: string,
+    connectorId: string,
+    lang: Lang,
+    lead = "",
+  ): Promise<import("../ports/surface.js").OutMessage | null> {
+    const { connectors } = await this.machines(key);
+    const input = await this.listable(chatKey, key, lang, lead, connectors);
+    return this.ctx.views.earlier(connectorId, { ...input, setup: this.ctx.setup });
+  }
+
+  /** The user's sessions on every machine; the ones it lists are the numbers of `/agent attach N` from now on. */
   async sessionsView(
     chatKey: string,
     key: string,
@@ -164,18 +195,9 @@ export class Lists {
     lead = "",
   ): Promise<import("../ports/surface.js").OutMessage> {
     const listed = await this.machines(key);
-    const { sessions } = await this.sessions(key);
-    const state = this.ctx.remoteState.attachedRemote(chatKey);
-    const card = this.ctx.views.sessions({
-      connectors: listed.connectors,
-      sessions,
-      attached: state?.sessionId ?? null,
-      now: this.now(),
-      lang,
-      lead,
-      waiting: this.ctx.permissions.waitingRemoteSessions(chatKey),
-      setup: listed.connectors.length === 0 ? await this.setup(key) : this.ctx.setup,
-    });
+    const input = await this.listable(chatKey, key, lang, lead, listed.connectors);
+    const setup = listed.connectors.length === 0 ? await this.setup(key) : this.ctx.setup;
+    const card = this.ctx.views.sessions({ ...input, setup });
     this.ctx.remoteState.setRemoteListing(chatKey, card.listing);
     return card.message;
   }

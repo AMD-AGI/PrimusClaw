@@ -31,6 +31,8 @@ export interface Conversation {
   readonly waitingFor?: string;
   /** Its connector types what is sent into that terminal (only for one a terminal has open). */
   readonly input?: "terminal";
+  /** Its connector says it is a run of a single prompt (`claude -p`, the SDK): nobody has a terminal with it, even while it runs. */
+  readonly oneShot?: true;
 }
 
 /** What a connector says about a conversation that may be taken over now. */
@@ -81,9 +83,15 @@ export function resumableOf(agent: Agent): Conversation[] {
       updatedAt: typeof when === "number" ? when : null,
       state,
       ...terminalFacts(item, state),
+      ...(item["one_shot"] === true ? { oneShot: true as const } : {}),
     });
   }
   return entries.slice(0, RESUMABLE_READ_MAX);
+}
+
+/** A terminal has it open now: what the lists show first. */
+export function inTerminal(entry: Conversation): boolean {
+  return entry.state === WATCH_STATE && !entry.oneShot;
 }
 
 /** Its terminal waits for its person. */

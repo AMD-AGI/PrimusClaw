@@ -474,6 +474,7 @@ export class RemoteAgents implements RemoteChat {
       hide: (c) => this.machine.hide(c),
       hidden: (c) => this.machine.hidden(c),
       unhide: (c) => this.machine.unhide(c),
+      earlier: (c) => this.clicks.earlier(c),
     };
     const handler = own(handlers, op);
     return handler ? handler(click) : Promise.resolve();

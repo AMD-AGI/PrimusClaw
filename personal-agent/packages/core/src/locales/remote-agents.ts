@@ -184,6 +184,9 @@ export const remoteAgentText = defineCatalog({
     closedNumber: (p: { number: number; where: string }) => `Closed session ${String(p.number)}${p.where}.`,
     closedSession: (p: { where: string }) => `Closed the session${p.where}.`,
     closedIn: (p: { folder: string }) => ` in ${p.folder}`,
+    /** Leaving a terminal's conversation: it goes on there. */
+    disconnectedFrom: (p: { name: string }) => `Disconnected from “${p.name}”.`,
+    closedAlready: "That session is closed already.",
     closedBack: (p: { bot: string }) => ` Your messages go to ${p.bot} again.`,
     newUsage:
       "Use `/agent new AGENT PATH`, for example `/agent new codex /home/me/repo`, or pick a folder here and tap New session.",
@@ -348,6 +351,8 @@ export const remoteAgentText = defineCatalog({
     closedNumber: (p) => `已关闭会话 ${String(p.number)}${p.where}。`,
     closedSession: (p) => `已关闭会话${p.where}。`,
     closedIn: (p) => `（${p.folder}）`,
+    disconnectedFrom: (p) => `已断开「${p.name}」。`,
+    closedAlready: "那个会话已经关闭了。",
     closedBack: (p) => `你的消息会重新发给 ${p.bot}。`,
     // (said in English, as the worker did)
     newUsage:

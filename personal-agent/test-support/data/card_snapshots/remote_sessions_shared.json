@@ -31,7 +31,7 @@
      {
       "color": "good",
       "separator": true,
-      "text": "**robin-dev** (在线)",
+      "text": "**robin-dev**（在线）",
       "type": "TextBlock",
       "wrap": true
      },

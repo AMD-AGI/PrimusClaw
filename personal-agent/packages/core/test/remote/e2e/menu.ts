@@ -135,6 +135,12 @@ export async function press(
   return replaced(w);
 }
 
+/** What is behind the "Earlier sessions" of the agents card's first machine. */
+export async function earlierCard(w: RemoteWorld): Promise<Json> {
+  const card = await agentsCard(w);
+  return press(w, card, titles(card).find((t) => t.startsWith("Earlier sessions")) ?? "Earlier sessions");
+}
+
 /** A press of a button the card never had (a stale or forged one). */
 export async function pressData(
   w: RemoteWorld,
@@ -179,7 +185,7 @@ export interface Insides {
 }
 export const insides = (w: RemoteWorld): Insides => w.remote as unknown as Insides;
 
-const STAMP = /^(?:Updated|更新于) \d\d:\d\d:\d\dZ$/u;
+const STAMP = /^(?:Updated|更新于) \d\d:\d\d:\d\d$/u;
 
 /** The status card as the chat shows it now: the last one sent or edited in. */
 export function lastStatus(w: RemoteWorld): Json {

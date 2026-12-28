@@ -1,0 +1,345 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// What the lists show first: what the person can use now, each once and by its name. The rest is behind "Earlier sessions".
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
+import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
+import { AAD, seen } from "./helpers.js";
+import { type Json, agentsCard, buttonsIn, dataOf, press, starts, tap, textsIn, titles } from "./menu.js";
+
+const CONNECT = "Connect (the terminal keeps working)";
+const DISCONNECT = "Disconnect (the terminal keeps it)";
+const HOUR = 3600;
+const DAY = 86_400;
+
+/** The two agents a machine's connector reports for one Claude Code: the one that starts sessions, the one that lists its own. */
+const AGENTS = [
+  ["claude", "claude", "Claude Code (dev pod, /home/me/work)"],
+  ["claude-sessions", "attach", "Claude Code (dev pod, /home/me/work) (existing sessions)"],
+] as const;
+
+const nowOf = (w: RemoteWorld): number => w.test.clock.epochMs() / 1000;
+
+/** A conversation a terminal has open, whose terminal can be typed into. */
+const open = (w: RemoteWorld, ref: string, title: string, ago: number, more: Json = {}): Json => ({
+  ref,
+  title,
+  cwd: "/home/me",
+  updated_at: nowOf(w) - ago,
+  state: "live",
+  input: "terminal",
+  activity: "idle",
+  ...more,
+});
+
+/** One whose process has ended. */
+const ended = (w: RemoteWorld, ref: string, title: string, ago: number, more: Json = {}): Json => ({
+  ref,
+  title,
+  cwd: "/home/me",
+  updated_at: nowOf(w) - ago,
+  state: "idle",
+  ...more,
+});
+
+/** Four terminals open, between them what ran and ended: one prompt from a script, a conversation of last week. */
+const conversations = (w: RemoteWorld): Json[] => [
+  open(w, "ref-api", "api", 5, { activity: "working" }),
+  open(w, "ref-infra", "infra", 30),
+  ended(w, "ref-script", "Read the notes in the inbox and answer them", 60),
+  open(w, "ref-mesh", "mesh", 2400),
+  ended(w, "ref-weekly", "weekly report", 5 * DAY),
+  open(w, "ref-search", "search", 43 * HOUR),
+];
+
+function machine(w: RemoteWorld, name: string, resumable: Json[], options: { online?: boolean; seen?: string } = {}) {
+  const claude = {
+    roots: ["/home/me/work"],
+    modes: ["default", "bypassPermissions"],
+    ask_mode: "bypassPermissions",
+    unattended: true,
+    unattended_allowed: true,
+  };
+  return w.server.addConnector(ALICE, name, AGENTS, {
+    online: options.online ?? true,
+    lastSeenAt: options.seen ?? null,
+    version: "0.3.20",
+    caps: { claude, "claude-sessions": { watch_live: true, terminal_input: true, takeover: true, resumable } },
+  });
+}
+
+/** A session of this chat's from before: on conversation `ref` of the machine's (none: one the chat started). */
+function joined(w: RemoteWorld, cid: string, ref: string, title: string, options: Json = {}): string {
+  const agent = ref ? "claude-sessions" : "claude";
+  const sid = w.server.addSession(ALICE, cid, agent, { cwd: "/home/me", ...options });
+  w.test.store.remoteSessionNames.nameRemoteSession(AAD, sid, { title, conversationRef: ref });
+  return sid;
+}
+
+/** A connector that types what it is sent into the terminal that has the conversation open; a turn there does not end. */
+class Terminal extends Script {
+  protected override async handle(srv: FakeRemote, cmd: FakeCommand): Promise<void> {
+    if (cmd.type !== "session.new") return;
+    const ref = cmd.body["resume_ref"];
+    await srv.emit(cmd.session_id, "session_started", {
+      acp_session_id: typeof ref === "string" ? ref : "acp-1",
+      attached: true,
+      live_terminal: true,
+      input: "terminal",
+      modes: [],
+      currentMode: null,
+    });
+  }
+}
+
+/** How often the card says `words`. */
+const count = (card: Json, words: string): number => textsIn(card).join("\n").split(words).length - 1;
+const connects = (card: Json): unknown[] =>
+  buttonsIn(card)
+    .filter((b) => b["title"] === CONNECT)
+    .map((b) => dataOf(b)["resume"] ?? dataOf(b)["session_id"]);
+const lastCard = (w: RemoteWorld): Json => {
+  const card = w.cards().at(-1);
+  assert.ok(card);
+  return card;
+};
+const attachedTo = (w: RemoteWorld): string => w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
+
+for (const how of ["/agents", "/agent sessions"]) {
+  test(`${how} lists each conversation a terminal has open, once and by its name, and nothing that is over`, () =>
+    remoteWorld(async (w) => {
+      const cid = machine(w, "dev-pod", conversations(w));
+      const left = joined(w, cid, "ref-mesh", "mesh"); // (left without disconnecting)
+      joined(w, cid, "ref-mesh", "mesh"); // (a second one on the same terminal)
+      joined(w, cid, "", "", { updatedAt: seen(50 * DAY) }); // (started here weeks ago)
+      const gone = machine(w, "old-laptop", [open(w, "ref-old", "gone with its machine", 10)]);
+      joined(w, gone, "ref-old", "gone with its machine");
+      w.server.connector(gone).revoked = true;
+      await w.say(how);
+      const card = lastCard(w);
+      const texts = textsIn(card).join("\n");
+      for (const name of ["api", "infra", "mesh", "search"])
+        assert.equal(textsIn(card).filter((t) => t.includes(name) && !t.includes("dev pod")).length, 1, texts);
+      assert.deepEqual(connects(card), ["ref-api", "ref-infra", left, "ref-search"]);
+      assert.match(texts, /Working · api/u);
+      for (const over of ["Read the notes", "weekly report", "gone with its machine", "New conversation", "days ago"])
+        assert.equal(count(card, over), 0, `${over} in ${texts}`);
+      assert.deepEqual(
+        titles(card).filter((t) => ["Take over", "Hide", "Attach", "Switch to it", "Close", DISCONNECT].includes(t)),
+        [],
+      );
+      assert.ok(titles(card).includes("Earlier sessions (3)"), titles(card).join(", "));
+      assert.equal(count(card, "once connected, what you send here is typed"), 1, "what connecting does is said once"); // (not under every one)
+    }));
+}
+
+test("a machine that is down says since when, in the person's time zone, and lists nothing", () =>
+  remoteWorld(async (w) => {
+    machine(w, "dev-pod", [open(w, "ref-api", "api", 5)]);
+    const down = machine(w, "gpu-pod", [open(w, "ref-gpu", "training", 5)], {
+      online: false,
+      seen: "2026-12-27T20:42:11Z",
+    });
+    joined(w, down, "", "tuning");
+    for (const how of ["/agents", "/agent sessions"]) {
+      await w.say(how);
+      const texts = textsIn(lastCard(w));
+      assert.ok(texts.includes("**gpu-pod** (offline, last seen 12-28 04:42)"), texts.join("\n"));
+      assert.equal(texts.filter((t) => /training|tuning/u.test(t)).length, 0, texts.join("\n"));
+    }
+  }));
+
+test("the conversation the chat is connected to is listed once, by its name, with the one way to leave it", () =>
+  remoteWorld(async (w) => {
+    machine(w, "dev-pod", conversations(w));
+    w.server.onCommand = new Terminal().hook;
+    await press(w, await agentsCard(w), CONNECT);
+    const card = await agentsCard(w);
+    const rows = textsIn(card).filter((t) => t.includes("api"));
+    assert.deepEqual(rows, ["1. ⏳ Working · **api** · me · dev-pod (attached)"]);
+    assert.deepEqual(connects(card), ["ref-infra", "ref-mesh", "ref-search"]);
+    assert.deepEqual(
+      buttonsIn(card)
+        .filter((b) => dataOf(b)["session_id"] === attachedTo(w))
+        .map((b) => b["title"]),
+      [DISCONNECT],
+    );
+    await w.say("/agent sessions");
+    const sessions = textsIn(lastCard(w)).filter((t) => t.includes("api"));
+    assert.deepEqual(sessions, ["1. ⏳ Working · **api** · /home/me · just now (current)"]);
+    assert.deepEqual(connects(lastCard(w)), ["ref-infra", "ref-mesh", "ref-search"]);
+  }));
+
+test("Disconnect while the terminal is at work leaves it at work and the list is there again; a second press says so", () =>
+  remoteWorld(
+    async (w) => {
+      const cid = machine(w, "dev-pod", conversations(w));
+      w.server.onCommand = new Terminal().hook;
+      await press(w, await agentsCard(w), CONNECT);
+      const sid = attachedTo(w);
+      const copy = joined(w, cid, "ref-api", "api"); // (another session of this chat's on the same terminal)
+      await w.send("run the tests");
+      await w.until(() => w.server.commandsOf("prompt").length === 1);
+      await w.send("/agents");
+      const list = lastCard(w);
+      await w.click(tap(list, DISCONNECT));
+      assert.equal(attachedTo(w), "");
+      assert.deepEqual(w.server.commandsOf("cancel"), [], "the terminal is not interrupted");
+      assert.deepEqual(
+        w.server.commandsOf("close").map((c) => c.session_id),
+        [sid, copy],
+      );
+      const after = lastCard(w);
+      const lead = textsIn(after).find((t) => t.startsWith("Disconnected from")) ?? "";
+      assert.match(lead, /^Disconnected from “api”\./u, textsIn(after).join("\n"));
+      assert.match(lead, /goes on in the terminal/u);
+      assert.deepEqual(connects(after), ["ref-api", "ref-infra", "ref-mesh", "ref-search"]);
+
+      const closes = w.server.commandsOf("close").length;
+      await w.click(tap(list, DISCONNECT)); // (the old card)
+      assert.ok(textsIn(lastCard(w)).some((t) => t.startsWith("Disconnected from “api”.")));
+      assert.equal(w.server.commandsOf("close").length, closes);
+    },
+    { direct: true },
+  ));
+
+test("a Disconnect that Claw does not take leaves the chat connected, still hearing the terminal", () =>
+  remoteWorld(
+    async (w) => {
+      machine(w, "dev-pod", conversations(w));
+      w.server.onCommand = new Terminal().hook;
+      await press(w, await agentsCard(w), CONNECT);
+      const sid = attachedTo(w);
+      await w.send("run the tests");
+      await w.until(() => w.server.commandsOf("prompt").length === 1);
+      await w.send("/agents");
+      w.server.failOn("POST", `/sessions/${sid}/commands`, 503);
+      await w.click(tap(lastCard(w), DISCONNECT));
+      assert.equal(attachedTo(w), sid);
+      assert.equal(count(lastCard(w), "Disconnected"), 0);
+      w.server.fail.clear();
+      await w.server.say(sid, "All 40 tests passed.");
+      await w.server.end(sid);
+      await w.until(() => w.said().some((t) => t.includes("All 40 tests passed.")));
+    },
+    { direct: true },
+  ));
+
+test("the way back after leaving is to the same terminal, by its name", () =>
+  remoteWorld(
+    async (w) => {
+      const cid = machine(w, "dev-pod", conversations(w));
+      joined(w, cid, "ref-mesh", "mesh"); // (another one left open here before)
+      w.server.onCommand = new Terminal().hook;
+      await press(w, await agentsCard(w), CONNECT, { nth: 1 });
+      const sid = attachedTo(w);
+      await w.say("/agent detach");
+      const said = w.surface.outbox.at(-1);
+      const replies = said !== undefined && "message" in said ? (said.message.suggestions ?? []) : [];
+      assert.deepEqual(replies, [{ title: "Back to infra", value: "/agent attach ref-infra" }]);
+      await w.say(replies[0]?.value ?? "");
+      assert.equal(attachedTo(w), sid);
+
+      // once disconnected, it is that conversation again, not the last one that ended
+      await w.say("/agents");
+      await w.click(tap(lastCard(w), DISCONNECT));
+      await w.say("/agent attach ref-infra");
+      assert.equal(starts(w).at(-1)?.["resume_ref"], "ref-infra");
+      assert.notEqual(attachedTo(w), "");
+    },
+    { direct: true },
+  ));
+
+test("Earlier sessions: what is over can be taken up again, hidden and shown again, and the card is itself again after each", () =>
+  remoteWorld(async (w) => {
+    const cid = machine(w, "dev-pod", conversations(w));
+    const quiet = joined(w, cid, "", "fix the parser", { updatedAt: seen(50 * DAY) });
+    w.server.onCommand = new Script().hook;
+    const list = await agentsCard(w);
+    assert.equal(textsIn(list).filter((t) => t.includes("fix the parser")).length, 0);
+    let card = await press(w, list, "Earlier sessions (3)");
+    let texts = textsIn(card);
+    assert.equal(texts[0], "🗂️ Earlier sessions on dev-pod");
+    for (const name of ["fix the parser", "Read the notes in the inbox and answer them", "weekly report"])
+      assert.equal(texts.filter((t) => t === name).length, 1, texts.join("\n"));
+    assert.deepEqual(titles(card), [
+      ...["Attach", "Close"],
+      ...["Take over", "Hide", "Take over", "Hide"],
+      ...["Hide all 2 earlier conversations", "Back to the list"],
+    ]);
+
+    card = await press(w, card, "Hide");
+    texts = textsIn(card);
+    assert.equal(texts[0], "🗂️ Earlier sessions on dev-pod", "the card it was pressed on is there again");
+    assert.equal(count(card, "Read the notes"), 0);
+    assert.ok(titles(card).includes("Show hidden sessions"));
+    const old = card;
+    card = await press(w, card, "Close");
+    assert.equal(w.server.session(quiet).status, "closed");
+    assert.equal(count(card, "fix the parser"), 0);
+    card = await press(w, card, "Hide"); // (the last one: nothing earlier is left, so it is the list)
+    assert.ok(
+      textsIn(card).some((t) => t.includes("Your agents")),
+      textsIn(card).join("\n"),
+    );
+    assert.equal(titles(card).filter((t) => t.startsWith("Earlier sessions")).length, 0);
+
+    // presses on the card from before: each is answered with what is so now
+    card = await press(w, old, "Take over");
+    assert.ok(
+      textsIn(card).some((t) => t.includes("not on the agent's list any more")),
+      textsIn(card).join("\n"),
+    );
+    card = await press(w, old, "Close");
+    assert.ok(
+      textsIn(card).some((t) => t.includes("closed already")),
+      textsIn(card).join("\n"),
+    );
+
+    card = await press(w, card, "Show hidden sessions");
+    await press(w, card, "Unhide all");
+    card = await press(w, await agentsCard(w), "Earlier sessions (2)");
+    await press(w, card, "Take over", { nth: 1 });
+    assert.equal(starts(w).at(-1)?.["resume_ref"], "ref-weekly");
+
+    // the machine goes down under the card
+    w.server.connector(cid).online = false;
+    card = await press(w, old, "Back to the list");
+    assert.equal(titles(card).filter((t) => t.startsWith("Earlier sessions")).length, 0);
+  }));
+
+test("a run of one prompt that is still going is not a terminal's: it is behind Earlier sessions, and says it is running", () =>
+  remoteWorld(async (w) => {
+    machine(w, "dev-pod", [
+      open(w, "ref-api", "api", 5),
+      open(w, "ref-script", "Read the notes", 1, { one_shot: true, input: null, activity: "working" }),
+      ended(w, "ref-before", "Write the summary", 60, { one_shot: true }),
+    ]);
+    const card = await agentsCard(w);
+    assert.deepEqual(connects(card), ["ref-api"]);
+    assert.equal(count(card, "Read the notes") + count(card, "Write the summary"), 0);
+    const earlier = await press(w, card, "Earlier sessions (2)");
+    const texts = textsIn(earlier);
+    assert.ok(texts.includes("Runs of a single prompt (no terminal):"), texts.join("\n"));
+    assert.ok(texts.includes("still running"), texts.join("\n"));
+    // (and the agent's name never means one of them)
+    w.server.onCommand = new Terminal().hook;
+    await w.say("/agent attach dev-pod/claude-sessions");
+    assert.equal(starts(w).at(-1)?.["resume_ref"], "ref-api");
+  }));
+
+test("when the machine cannot tell what is open, the card says so and offers nothing to connect to", () =>
+  remoteWorld(async (w) => {
+    machine(w, "dev-pod", [
+      ended(w, "ref-a", "api", 5, { state: "unknown" }),
+      ended(w, "ref-b", "infra", 5, { state: "unknown" }),
+    ]);
+    const card = await agentsCard(w);
+    assert.equal(count(card, "Cannot tell right now"), 1, textsIn(card).join("\n"));
+    assert.equal(count(card, "infra"), 0);
+    const earlier = await press(w, card, "Earlier sessions (2)");
+    assert.deepEqual(titles(earlier), ["Hide", "Hide", "Back to the list"]);
+  }));
