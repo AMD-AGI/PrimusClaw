@@ -238,7 +238,7 @@ export class TurnRunner {
         // (of several messages the terminal has when the connection is closed, the first says so)
         folded: fold.folded || (goesOn && !this.state.chats.firstClosed(chatKey, sid)),
         goesOn,
-        wholeReply: fold.wholeReply,
+        wholeReply: fold.keepsEnd,
       },
       {
         label: state.agentLabel,

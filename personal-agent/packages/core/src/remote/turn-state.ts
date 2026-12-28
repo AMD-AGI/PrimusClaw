@@ -56,8 +56,8 @@ export class RemoteTurnState {
     this.noteEnded(step);
     // (the end of another prompt's turn, one queued in front of this one: not this turn's, and what it answered is kept)
     if (this.othersEnd(step)) {
-      this.keepAnswer();
-      return remoteStep({ endsSeq: step.endsSeq });
+      this.keepAnswer(step.wholeReply);
+      return remoteStep({ endsSeq: step.endsSeq, wholeReply: this.keepsEnd });
     }
     if (step.chunk?.kind === "message") {
       this.addText(step.chunk.text);
@@ -109,8 +109,17 @@ export class RemoteTurnState {
    * messages in front of this one come first, a paragraph each.
    */
   get answer(): string {
-    const said = this.segments.map((text) => pyStrip(text)).filter(Boolean);
-    return [this.before, ...(this.wholeReply ? said : said.slice(-1))].filter(Boolean).join("\n\n");
+    return this.said(this.wholeReply);
+  }
+
+  /** Of an answer too long for the chat the end is kept: it holds more than one message's, or all the agent wrote is the reply. */
+  get keepsEnd(): boolean {
+    return this.wholeReply || this.before !== "";
+  }
+
+  private said(whole: boolean): string {
+    const pieces = this.segments.map((text) => pyStrip(text)).filter(Boolean);
+    return [this.before, ...(whole ? pieces : pieces.slice(-1))].filter(Boolean).join("\n\n");
   }
 
   /** The answer so far, and the text is forgotten (the event ids already seen are not): what a reader that goes on after a
@@ -144,9 +153,12 @@ export class RemoteTurnState {
     this.segments.splice(0, from);
   }
 
-  /** A message in front of this one is over: what it was answered stays, whatever is written next (of too much, the end). */
-  private keepAnswer(): void {
-    this.before = cpSlice(this.answer, -SEGMENT_KEEP_CHARS);
+  /**
+   * A message in front of this one is over: what it was answered stays, whatever is written next (of too much, the end). `whole`:
+   * its turn took other messages in, this one perhaps, and all it wrote is the reply.
+   */
+  private keepAnswer(whole: boolean): void {
+    this.before = cpSlice(this.said(whole), -SEGMENT_KEEP_CHARS);
     this.segments.length = 0;
     this.toolSinceText = true;
   }

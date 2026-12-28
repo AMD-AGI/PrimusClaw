@@ -147,6 +147,32 @@ for (const streaming of [true, false])
       ));
   }
 
+for (const streaming of [true, false]) {
+  test(`after the chat left and came back, the turn that takes the next message in is answered whole (${streaming ? "streaming" : "progress messages"})`, () =>
+    remoteWorld(
+      async (w) => {
+        const at = await attachedToTerminal(w);
+        await w.send("查一下昨天的构建");
+        await w.until(() => at.script.prompts.length === 1);
+        await w.say("/agent detach");
+        await connect(w);
+        await w.send("顺便看一下测试");
+        await w.until(() => at.script.prompts.length === 2);
+        await quiet();
+        await w.server.say(at.sid, "测试也通过。");
+        await at.emit("tool_call", running("t1", "看构建日志"));
+        await at.emit("tool_call_update", done("t1"));
+        await w.server.say(at.sid, "构建没问题。");
+        // (one turn for both: the machine says that all of it is the reply, at the end of the first message)
+        await at.emit("turn_end", endOf(at.seq(0), { whole_reply: true }));
+        await at.emit("turn_end", endOf(at.seq(1), { folded: true }));
+        await w.idle();
+        assert.ok(w.answer().endsWith("测试也通过。<br><br>构建没问题。"), w.answer());
+      },
+      { direct: true, streaming },
+    ));
+}
+
 test("a message to a terminal that is idle has its answer's bubble for a sign: no text besides, before it nor after earlier ones ended", () =>
   remoteWorld(async (w) => {
     const at = await attachedToTerminal(w);
