@@ -9,6 +9,7 @@
  * and the MCP servers of the turn authenticate with it, and SaFE refuses every write made with it.
  */
 import { ACCESS_TOKEN_TYPE, IdentityExchangeRefusedError, IdentityUnavailableError, type ExchangedToken, type ExchangeRequest } from "@claw/utils";
+import { LLM_KEY_SOURCE, type LlmKeySource } from "../config.js";
 import type { SaFeKeys } from "./delegated-keys.js";
 import { isApiKey } from "./safe-client.js";
 
@@ -28,7 +29,11 @@ export function isReadOnlyCredential(platformKey: unknown): boolean {
 /** Exchanges the access token a service sent for a person for that person's read-only credential. */
 export async function readOnlyCredentialOf(
   identity: { exchange(req: ExchangeRequest): Promise<ExchangedToken> }, serviceToken: string, audience: string,
+  keySource: LlmKeySource = LLM_KEY_SOURCE,
 ): Promise<SaFeKeys> {
+  if (keySource !== "platformKey") {
+    return { status: "misconfigured", message: "CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS needs LLM_KEY_SOURCE=platformKey: the turn's model calls authenticate with its token" };
+  }
   let token: ExchangedToken;
   try {
     token = await identity.exchange({
@@ -40,9 +45,9 @@ export async function readOnlyCredentialOf(
     if (err instanceof IdentityUnavailableError) return { status: "unavailable", source: "identity" };
     throw err;
   }
-  // The provider says what it granted. A token that can do more, or does not say, is not a read-only one.
-  const granted = token.scope?.split(/\s+/).filter(Boolean) ?? [];
-  if (!granted.length || granted.some((s) => !READ_ONLY_SCOPES.includes(s))) return { status: "none", reason: "read_only_scope_not_granted" };
+  // The provider says what it granted. A token that can do more, or less, or does not say, is not the one a turn runs on.
+  const granted = new Set(token.scope?.split(/\s+/).filter(Boolean));
+  if (granted.size !== READ_ONLY_SCOPES.length || !READ_ONLY_SCOPES.every((s) => granted.has(s))) return { status: "none", reason: "read_only_scope_not_granted" };
   if (!isReadOnlyCredential(token.accessToken)) return { status: "none", reason: "read_only_token_malformed" };
   return { status: "keys", platformKey: token.accessToken, virtualKey: "" };
 }
@@ -56,5 +61,5 @@ export function applyReadOnlyTurn(task: Record<string, unknown>): void {
   if (!isReadOnlyCredential(task.platform_key)) return;
   task.sandbox_spec = "none";
   task.skip_platform_defaults = true;
-  for (const field of ["sandbox_image", "resources", "topology", "user_env", "session_env"]) delete task[field];
+  for (const field of ["sandbox_image", "resources", "user_env"]) delete task[field];
 }

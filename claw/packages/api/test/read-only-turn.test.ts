@@ -8,11 +8,13 @@
  *
  *   R1 the turn carries the read-only token as its only credential, no sandbox and no platform defaults, and what its request carries
  *   R2 an `x-api-key` beside the token is not read, whatever other list names the service
- *   R3 no read-only token, or one that can do more: the turn is refused and nothing is created; a provider that is down is a 503
- *   R4 a queued message is replayed with the same limits
+ *   R3 no read-only token, or one that can do more or less: the turn is refused and nothing is written; a provider that is down is a 503
+ *   R4 a message to a running session is refused, not queued
  *   R5 the token does not replace the key stored on a session, and a turn on a person's key keeps its sandbox and defaults
  *   R6 only the named service: another one, and a token that is not delegated, are judged as before
  *   R7 a turn that Brain claims from its stored row has the same limits, though the person's stored variables are read at the claim
+ *   R8 the service creates sessions, sends turns to those it created, stops them and reads; every other route and field is refused
+ *   R9 a deployment whose model calls do not run on the platform key is told so, and nothing is exchanged
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -48,7 +50,6 @@ let published: Turn[] = [];
 let exchanged: DelegationRequest[] = [];
 let originalConnect: unknown;
 let pristinePorts: Record<string, unknown> = {};
-let pristinePending: Record<string, unknown> = {};
 
 before(async () => {
   fake = await FakeIdentity.start();
@@ -71,7 +72,6 @@ before(async () => {
   ]) await h.sql(`ALTER TABLE claw_pending_messages ADD COLUMN IF NOT EXISTS ${column}`);
   db = (await import("../src/infra/db.js")).db;
   pristinePorts = { ...(await import("../src/sessions/dispatch.js")).sessionDispatchPorts };
-  pristinePending = { ...(await import("../src/tasks/pending-dispatch.js")).pendingDispatchPorts };
   originalConnect = db.pool.connect;
   db.pool.connect = (async () => ({ query: (text: string, params?: unknown[]) => db.query(text, params), release: () => {} })) as unknown as typeof db.pool.connect;
 
@@ -105,7 +105,6 @@ beforeEach(async () => {
 
 after(async () => {
   Object.assign((await import("../src/sessions/dispatch.js")).sessionDispatchPorts, pristinePorts);
-  Object.assign((await import("../src/tasks/pending-dispatch.js")).pendingDispatchPorts, pristinePending);
   if (originalConnect) db.pool.connect = originalConnect as typeof db.pool.connect;
   await app?.close();
   await h?.close();
@@ -141,89 +140,85 @@ function assertReadOnly(turn: Turn): void {
   assert.deepEqual([claims.sub, claims.aud, claims.scope, claims.act], ["u-alice", "primus-safe", "safe.read safe.llm", { sub: CLAW, act: { sub: SERVICE } }]);
   assert.equal(turn.llm_api_key, turn.platform_key, "model calls authenticate with the same token");
   assert.deepEqual([turn.sandbox_spec, turn.skip_platform_defaults], ["none", true]);
-  for (const field of ["sandbox_image", "resources", "topology", "user_env", "session_env"]) assert.equal(turn[field], undefined, field);
+  for (const field of ["sandbox_image", "resources", "user_env"]) assert.equal(turn[field], undefined, field);
   assert.equal(turn.mcp_servers?.[TRIGGERS], undefined, "no tools that schedule runs as the person");
   for (const secret of ["ak-alice", STORED]) assert.ok(!JSON.stringify(turn).includes(secret), `${secret} is in the turn`);
 }
 
+const ASK = {
+  ...hi, tools_allowlist: ["mcp__safe__*"],
+  mcp_servers: { safe: { type: "http", url: "https://127.0.0.1/mcp", token: "<SAFE_API_KEY>" } },
+};
+const MARK = "read_only_service";
+
+/** A session the service creates for Alice, as an agent does before its first turn. */
+async function agentSession(headers = bearer(token())): Promise<string> {
+  const made = await post(headers, "/v1/sessions", { name: "post", system_prompt: "Read only." });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  return made.body.data.session_id as string;
+}
+const send = (id: string, body: unknown = ASK, headers: Record<string, string> = bearer(token())) => post(headers, `/v1/sessions/${id}/messages`, body);
+const idle = (id: string) => h.sql("UPDATE claw_sessions SET agent_status = 'idle', agent_gate_message_id = NULL WHERE session_id = $1", [id]);
+
 test("R1 the turn runs on the read-only token, without a sandbox or platform defaults, with what its request carries", async () => {
   const sent = token();
-  const made = await post(bearer(sent), "/v1/sessions", { name: "post" });
-  const r = await post(bearer(sent), `/v1/sessions/${made.body.data.session_id}/messages`, {
-    ...hi, tools_allowlist: ["mcp__safe__*"], env: { A: "b" }, image: "img:1",
-    mcp_servers: { safe: { type: "http", url: "https://127.0.0.1/mcp", headers: { Authorization: "Bearer <SAFE_API_KEY>" } } },
-  });
+  const id = await agentSession(bearer(sent));
+  const r = await send(id, ASK, bearer(sent));
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(published.length, 1);
   assertReadOnly(published[0]!);
   assert.deepEqual(published[0]!.tools_allowlist, ["mcp__safe__*"]);
-  assert.equal(published[0]!.mcp_servers.safe.headers.Authorization, "Bearer <SAFE_API_KEY>");
+  assert.equal(published[0]!.mcp_servers.safe.token, "<SAFE_API_KEY>");
   assert.deepEqual(exchanged.map((e) => [e.subjectToken, e.audience, e.scope]), [[sent, "primus-safe", "safe.read safe.llm"]], "one exchange for the token's requests");
+  assert.equal((await configOf(id))[MARK], SERVICE);
 });
 
 test("R2 an x-api-key beside the token is not read, whatever other list names the service", async () => {
   process.env.CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS = SERVICE;
   process.env.CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS = SERVICE;
-  const r = await post({ ...bearer(token()), ...PERSON }, "/v1/sessions", { name: "post", message: hi });
+  const r = await send(await agentSession(), ASK, { ...bearer(token()), ...PERSON });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assertReadOnly(published[0]!);
 });
 
-test("R3 without a read-only token the turn is refused and nothing is created", async () => {
-  const signed = (scope: string) => signJwt({ key: es, claims: { iss: fake.issuer, aud: "primus-safe", sub: "u-alice", scope, exp: nowSec() + 300 } });
+test("R3 without the read-only token the turn is refused and nothing is written", async () => {
+  const id = await agentSession();
+  const signed = signJwt({ key: es, claims: { iss: fake.issuer, aud: "primus-safe", sub: "u-alice", exp: nowSec() + 300 } });
+  const granted = (scope?: string, access_token = signed) => () => ({ body: { access_token, token_type: "Bearer", expires_in: 300, ...(scope === undefined ? {} : { scope }) } });
   const answers: Array<[string, () => { status?: number; body: Record<string, unknown> }]> = [
     ["the provider refuses", () => ({ status: 400, body: { error: "invalid_scope" } })],
-    ["a wider scope is granted", () => ({ body: { access_token: signed("safe.api"), token_type: "Bearer", expires_in: 300, scope: "safe.read safe.llm safe.api" } })],
-    ["the granted scope is not stated", () => ({ body: { access_token: signed("safe.api"), token_type: "Bearer", expires_in: 300 } })],
-    ["what is issued is an API key", () => ({ body: { access_token: "ak-alice", token_type: "Bearer", expires_in: 300, scope: "safe.read" } })],
+    ["a wider scope is granted", granted("safe.read safe.llm safe.api")],
+    ["only a part is granted", granted("safe.read")],
+    ["the granted scope is not stated", granted()],
+    ["what is issued is an API key", granted("safe.read safe.llm", "ak-alice")],
   ];
   for (const [name, answer] of answers) {
     fake.token = answer as typeof fake.token;
-    const r = await post(bearer(token()), "/v1/sessions", { name: "post", message: hi });
+    const r = await send(id);
     assert.deepEqual([r.status, r.body.error], [403, "read_only_credential_required"], `${name}: ${JSON.stringify(r.body)}`);
   }
   fake.token = (() => ({ status: 503, body: {} })) as typeof fake.token;
-  const down = await post(bearer(token()), "/v1/sessions", { name: "post", message: hi });
-  assert.equal(down.status, 503, JSON.stringify(down.body));
-  assert.deepEqual([published.length, await count("claw_sessions")], [0, 0]);
+  assert.equal((await send(id)).status, 503);
+  assert.deepEqual([published.length, await count("claw_session_events")], [0, 0]);
 });
 
-test("R4 a queued message is replayed with the same limits", async () => {
-  const { pendingDispatchPorts } = await import("../src/tasks/pending-dispatch.js");
-  const { closedDoorbellBarrier } = await import("./doorbell-barrier-stub.js");
-  const replayed: Turn[] = [];
-  Object.assign(pendingDispatchPorts, {
-    doorbellDispatch: closedDoorbellBarrier, admit: async () => ({ kind: "admit" }), bindWorkspace: async () => "kws_1",
-    requireWorkspaceBinding: (id?: string) => id, publishSessionEvent: async () => {},
-    openChatRun: async () => ({ taskId: "run-1", workspaceId: "kws_1", lease: { url: "http://api/lease", token: "t" } }),
-    publish: async (_subject: string, payload: string) => replayed.push(JSON.parse(payload) as Turn),
-  });
-  const id = (await post(bearer(token()), "/v1/sessions", { name: "post", message: hi })).body.data.session_id as string;
-  const next = await post(bearer(token()), `/v1/sessions/${id}/messages`, { content: "go on", env: { A: "b" } });
-  assert.equal(next.status, 200, JSON.stringify(next.body));
-  assert.equal(await count("claw_pending_messages"), 1);
-  await h.sql("UPDATE claw_sessions SET agent_status = 'idle', agent_gate_message_id = NULL WHERE session_id = $1", [id]);
-  const query = db.query;
-  // The run row is what the stubbed `openChatRun` answers with, not one that exists.
-  db.query = (async (text: string, params: unknown[] = []) => (
-    /^\s*UPDATE claw_tasks/.test(text) ? { rows: [], rowCount: 1 } : query(text, params))) as typeof db.query;
-  try {
-    await (await import("../src/events/consumer.js")).drainOldestPendingMessage(id, "u-alice");
-  } finally {
-    db.query = query;
-  }
-  assert.equal(replayed.length, 1);
-  assertReadOnly(replayed[0]!);
+test("R4 a message to a running session is refused, not queued", async () => {
+  const id = await agentSession();
+  assert.equal((await send(id)).status, 200);
+  const r = await send(id);
+  assert.deepEqual([r.status, r.body.error], [409, "session_running"], JSON.stringify(r.body));
+  assert.deepEqual([published.length, await count("claw_pending_messages")], [1, 0]);
 });
 
 test("R5 the token does not replace a stored key, and a turn on a person's key is not limited", async () => {
-  const id = (await post(PERSON, "/v1/sessions", { name: "own", message: hi })).body.data.session_id as string;
-  assert.deepEqual([published[0]!.platform_key, published[0]!.sandbox_spec, published[0]!.skip_platform_defaults], ["ak-alice", undefined, undefined]);
-  assert.deepEqual([published[0]!.user_env, Boolean(published[0]!.mcp_servers?.[TRIGGERS])], [{ GITHUB_TOKEN: STORED }, true]);
+  const id = await agentSession();
+  assert.equal((await send(id, hi, PERSON)).status, 200, "Alice writes in the session herself");
+  const own = published[0]!;
+  assert.deepEqual([own.platform_key, own.sandbox_spec, own.skip_platform_defaults], ["ak-alice", undefined, undefined]);
+  assert.deepEqual([own.user_env, Boolean(own.mcp_servers?.[TRIGGERS])], [{ GITHUB_TOKEN: STORED }, true]);
   const stored = await configOf(id);
-  await h.sql("UPDATE claw_sessions SET agent_status = 'idle', agent_gate_message_id = NULL WHERE session_id = $1", [id]);
-  const r = await post(bearer(token()), `/v1/sessions/${id}/messages`, hi);
-  assert.equal(r.status, 200, JSON.stringify(r.body));
+  await idle(id);
+  assert.equal((await send(id)).status, 200);
   assertReadOnly(published[1]!);
   assert.deepEqual(await configOf(id), stored);
 });
@@ -234,33 +229,82 @@ test("R6 another service, and a token that is not delegated, are judged as befor
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const turn = published.at(-1)!;
     assert.deepEqual([turn.platform_key, turn.sandbox_spec, turn.skip_platform_defaults], ["", undefined, undefined], JSON.stringify(over));
+    assert.equal((await configOf(r.body.data.session_id as string))[MARK], undefined);
   }
   assert.equal(exchanged.length, 0);
 });
 
-test("R7 a turn that Brain claims from its stored row has the same limits", async () => {
+test("R7 a turn that Brain claims from its stored row has the same limits", async (t) => {
   const { sessionDispatchPorts } = await import("../src/sessions/dispatch.js");
   const { openDoorbellBarrier } = await import("./doorbell-barrier-stub.js");
   const { seedRun } = await import("./scenario-harness.js");
   const { claimRunById } = await import("../src/tasks/run-claim.js");
-  let spec: Turn = {};
+  const { MarketplaceDb } = await import("../src/infra/db.js");
+  const resourceFirstByType = MarketplaceDb.resourceFirstByType;
+  t.after(() => { MarketplaceDb.resourceFirstByType = resourceFirstByType; });
+  MarketplaceDb.resourceFirstByType = (async () => ({ image: "img:default", resource: { cpu: "1" } })) as unknown as typeof resourceFirstByType;
+  let opened: Turn = {};
   sessionDispatchPorts.doorbellDispatch = openDoorbellBarrier;
   sessionDispatchPorts.admit = async () => ({ kind: "admit" });
-  sessionDispatchPorts.openChatRun = (async (args: { spec: Turn }) => {
-    spec = args.spec;
+  sessionDispatchPorts.openChatRun = (async (args: Turn) => {
+    opened = args;
     return { taskId: "run-1" };
   }) as unknown as typeof sessionDispatchPorts.openChatRun;
-  const claim = async (headers: Record<string, string>): Promise<Turn> => {
-    const made = await post(headers, "/v1/sessions", { name: "post", message: hi });
-    assert.equal(made.status, 200, JSON.stringify(made.body));
+  const claim = async (id: string, body: unknown, headers: Record<string, string>): Promise<Turn> => {
+    const r = await send(id, body, headers);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
     await h.sql("DELETE FROM claw_tasks WHERE task_id = 'run-1'");
-    await seedRun(h, "run-1", made.body.data.session_id as string, { spec, prompt: "hi" });
-    await h.sql("UPDATE claw_tasks SET input = $1::jsonb WHERE task_id = 'run-1'", [JSON.stringify(spec)]);
+    await seedRun(h, "run-1", id, { spec: opened.spec, prompt: "hi" });
+    await h.sql("UPDATE claw_tasks SET input = $1::jsonb WHERE task_id = 'run-1'", [JSON.stringify(opened.spec)]);
     const claimed = await claimRunById("run-1", "brain-1");
     assert.ok(typeof claimed === "object" && "request" in claimed, JSON.stringify(claimed));
     return (claimed as { request: Turn }).request;
   };
-  assertReadOnly(await claim(bearer(token())));
-  const own = await claim(PERSON);
+  assertReadOnly(await claim(await agentSession(), ASK, bearer(token())));
+  assert.equal(opened.sandboxImage, undefined, "the run is not counted as one that holds a sandbox");
+  const own = await claim(await agentSession(), hi, PERSON);
   assert.deepEqual([own.platform_key, own.user_env, Boolean(own.mcp_servers?.[TRIGGERS])], ["ak-alice", { GITHUB_TOKEN: STORED }, true]);
+  assert.deepEqual([own.sandbox_image, opened.sandboxImage], ["img:default", "img:default"]);
+});
+
+test("R8 every other route, session and field is refused, before anything is written", async () => {
+  const id = await agentSession();
+  const own = (await post(PERSON, "/v1/sessions", { name: "own" })).body.data.session_id as string;
+  const forged = await post(PERSON, "/v1/sessions", { name: "own", config: { [MARK]: SERVICE } });
+  assert.equal(forged.status, 400, "the mark is not the caller's to set");
+  const ask = (over: Record<string, unknown>) => ({ ...ASK, ...over });
+  const refusals: Array<[string, unknown, number, string]> = [
+    [`/v1/sessions/${own}/messages`, ASK, 403, "read_only_session_required"],
+    [`/v1/sessions/${own}/messages`, { messageType: "interrupt" }, 403, "read_only_session_required"],
+    [`/v1/sessions/${id}/messages`, { messageType: "decision", decision: "approve" }, 403, "read_only_service"],
+    [`/v1/sessions/${id}/messages`, ask({ plugin_id: 1 }), 400, "read_only_field_not_available"],
+    [`/v1/sessions/${id}/messages`, ask({ image: "img:1" }), 400, "read_only_field_not_available"],
+    [`/v1/sessions/${id}/messages`, hi, 400, "read_only_tools_required"],
+    [`/v1/sessions/${id}/messages`, ask({ tools_allowlist: [] }), 400, "read_only_tools_required"],
+    [`/v1/sessions/${id}/messages`, ask({ tools_allowlist: ["mcp__safe__*", "bash"] }), 400, "read_only_tools_required"],
+    [`/v1/sessions/${id}/messages`, ask({ tools_allowlist: ["mcp__*"] }), 400, "read_only_tools_required"],
+    ["/v1/sessions", { name: "post", message: hi }, 400, "read_only_field_not_available"],
+    ["/v1/sessions", { name: "post", config: { repo: {} } }, 400, "read_only_field_not_available"],
+    [`/v1/sessions/${id}/sandbox`, {}, 403, "read_only_service"],
+    [`/anthropic/v1/sessions/${id}/events`, {}, 403, ""],
+    ["/v1/tasks", {}, 403, "read_only_service"],
+  ];
+  for (const [url, body, status, error] of refusals) {
+    const r = await post(bearer(token()), url, body);
+    assert.equal(r.status, status, `${url} ${JSON.stringify(body)}: ${JSON.stringify(r.body)}`);
+    if (error) assert.equal(r.body.error, error, url);
+  }
+  assert.deepEqual([published.length, await count("claw_session_events"), await count("claw_sessions")], [0, 0, 2]);
+  // This app serves the first of the reads only: the others are let through to a 404.
+  for (const [url, status] of [[`/v1/sessions/${id}`, 200], [`/v1/chat/sessions/${id}/messages`, 404], ["/v1/runs/r-1", 404], ["/v1/me", 403]] as const) {
+    assert.equal((await fetch(`${base}${url}`, { headers: bearer(token()) })).status, status, url);
+  }
+});
+
+test("R9 model calls that do not run on the platform key are a configuration error", async () => {
+  const { readOnlyCredentialOf } = await import("../src/auth/read-only-credential.js");
+  let asked = 0;
+  const identity = { exchange: async () => { asked += 1; throw new Error("unexpected"); } };
+  assert.equal((await readOnlyCredentialOf(identity, "t", "primus-safe", "virtualKey")).status, "misconfigured");
+  assert.equal(asked, 0);
 });

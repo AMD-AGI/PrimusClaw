@@ -41,6 +41,7 @@ import { resolveUserLlmKey } from "../llm/key-source.js";
 import { RUN_DOORBELL_DISPATCH } from "../config.js";
 import { holdPluginReference, PluginGoneError } from "../marketplace/plugin-expiry.js";
 import { canAccessSession, isSystemAdmin, type UserInfo } from "../auth/models.js";
+import { isReadOnlyCredential } from "../auth/read-only-credential.js";
 import { loadUserEnvForSession } from "../github-review/session-tools.js";
 import { pendingSecretColumns } from "../tasks/run-secrets.js";
 import { queuedMessageId, releaseSessionGateForTurn, takeSessionGate } from "../tasks/chat-run.js";
@@ -161,6 +162,8 @@ export type SubmitSessionMessageResult =
   | { kind: "not_owner" }
   /** `refuse` gave a reason; nothing was written. */
   | { kind: "refused"; reason: string }
+  /** The message would have to wait, and it runs on a read-only token, which does not outlast a wait. Nothing was written. */
+  | { kind: "busy" }
   /**
    * Written to `claw_pending_messages`. No run exists yet and none is named: the
    * row is opened later by the drain, which may yet refuse it.
@@ -331,6 +334,12 @@ export async function submitSessionMessage(
     // The last turn's workspace save is still running: this message waits for it here, in the queue, not on Brain's
     // workspace lock, where its wait is bounded. The save's finish drains it (sessions/save-hold.ts).
     const saveHeld = lockResult.rows[0].save_held === true;
+    const mustWait = status === "running" || mode === "enqueue" || drainUnderWay || saveHeld;
+    const readOnly = isReadOnlyCredential(user?.platformKey);
+    if (readOnly && mustWait) {
+      await client.query("ROLLBACK");
+      return { kind: "busy" };
+    }
     // Snapshot per-user env at message creation time. Decrypted once here,
     // frozen on the pending_messages row (queue path) or NATS task body
     // (immediate path) so Brain reads plaintext without touching the
@@ -341,8 +350,8 @@ export async function submitSessionMessage(
     // connections stuck "idle in transaction" holding claw_sessions locks
     // and blocking ALTER TABLE / reads cluster-wide.
     // None for a session that acts as a user: its sandbox is given none of its owner's stored variables (see `loadUserEnvForSession`).
-    const userEnvSnapshot = await loadUserEnvForSession(client, userId, sessionId, logger);
-    if (status === "running" || mode === "enqueue" || drainUnderWay || saveHeld) {
+    const userEnvSnapshot = readOnly ? {} : await loadUserEnvForSession(client, userId, sessionId, logger);
+    if (mustWait) {
       const secrets = pendingSecretColumns({
         llmKey: resolveUserLlmKey(user) || "",
         platformKey: user?.platformKey || "",

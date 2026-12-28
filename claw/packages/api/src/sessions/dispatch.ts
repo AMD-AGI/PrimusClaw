@@ -301,7 +301,8 @@ export async function dispatchTaskToBrain(
     const defaultImage = String(defaultResourceRow?.image ?? "").trim() || undefined;
 
     const finalResources = requestResource || pluginResource || defaultResource || {};
-    const finalSandboxImage = requestImage || pluginImage || defaultImage;
+    // A read-only turn has no sandbox, so its run is not counted as one that holds one.
+    const finalSandboxImage = isReadOnlyCredential(user?.platformKey) ? undefined : requestImage || pluginImage || defaultImage;
 
     if (finalSandboxImage || sandboxImageMatch?.[1]) {
       await db.query("UPDATE claw_sessions SET mode = 'local', updated_at = NOW() WHERE session_id = $1 AND deleted_at IS NULL", [sessionId]);

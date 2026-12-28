@@ -250,20 +250,25 @@ exchanges the service's delegated token for one for SaFE's audience (`CLAW_IDENT
 `safe.read safe.llm`, and the turn has that token wherever another turn has the person's platform key. This works with either
 `CLAW_AUTH_PROVIDER`.
 
-- **What the turn can do.** Model calls and MCP servers authenticate with the token (`<SAFE_API_KEY>` in the request's `mcp_servers`
-  stands for it). SaFE decides by the person's rights, allows model calls and `GET` requests, and refuses everything else, so a tool
-  that reads with a `POST`, such as `workload_logs` or `workload_events`, is refused too.
+- **What the service can do.** Create a session (`POST /v1/sessions` with `name`, `system_prompt`, `model`, `effort`), send a turn to a
+  session it created or interrupt it (`POST /v1/sessions/{id}/messages`), and read (`GET` below `/v1/sessions`, `/v1/chat/sessions`
+  and `/v1/runs`). Every other route is a 403 `read_only_service`, the answer to an approval included, and another session is a 403
+  `read_only_session_required`. A message takes `content`, `mcp_servers` and `tools_allowlist`, and any other field is a 400. A session
+  that is running a turn answers 409 `session_running`: the message is not queued.
+- **What the turn can do.** `tools_allowlist` is required, and each entry names tools of the request's own `mcp_servers`
+  (`mcp__<server>__*`). Model calls authenticate with the token, and so does a server whose `token` is `<SAFE_API_KEY>`. SaFE decides by
+  the person's rights, allows model calls and `GET` requests, and refuses everything else, so a tool that reads with a `POST`, such as
+  `workload_logs` or `workload_events`, is refused too.
 - **What the turn does not have.** A sandbox, neither a new one nor the one of its session; the deployment's default MCP servers and
-  skills; the person's stored variables; the tools that schedule runs. Send `tools_allowlist` (`["mcp__<server>__*"]`) so that the model is not offered the sandbox
-  tools. An `x-api-key` beside the token is not read.
-- **When there is no token.** A provider that refuses the exchange, or grants another scope, leaves the turn refused with 403
-  `read_only_credential_required`; one that cannot be reached is a 503.
+  skills; the person's stored variables; the tools that schedule runs. An `x-api-key` beside the token is not read.
+- **When there is no token.** A provider that refuses the exchange, or grants other scopes than these two, leaves the turn refused with
+  403 `read_only_credential_required`; one that cannot be reached is a 503.
 - **How long it lasts.** The token lives as long as this API's client allows (`tokenTtlSeconds`, at most 15 minutes in
-  `primus-identity`) and is not renewed during a turn. A turn that is longer, or that waited in the queue for longer, fails at its next
-  model call.
-- **What has to be set up.** In the provider, this API's client needs `safe.read` and `safe.llm` in `allowedScopes`, and SaFE's audience
-  has to grant `safe.llm` (`EXCHANGE_SCOPES` in `primus-identity`). In Claw, `LLM_KEY_SOURCE=platformKey` with SaFE's LLM proxy as the
-  model endpoint, and `BRAIN_LAZY_SANDBOX` left on.
+  `primus-identity`) and is not renewed during a turn. A turn that is longer fails at its next model call.
+- **What has to be set up.** In the provider, this API's client needs `safe.read` and `safe.llm` in `allowedScopes` and `claw-api` in
+  `subjectAudiences`, and SaFE's audience has to grant `safe.llm` (`EXCHANGE_SCOPES` in `primus-identity`). In Claw,
+  `LLM_KEY_SOURCE=platformKey` (with another value the service's requests are a 500 `authentication_misconfigured`) with SaFE's LLM
+  proxy as the model endpoint, and `BRAIN_LAZY_SANDBOX` left on.
 
 What has to be set up for the keys of a token's user, and what is not done:
 

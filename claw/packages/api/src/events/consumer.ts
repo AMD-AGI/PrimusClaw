@@ -54,7 +54,6 @@ import { dispatchPendingMessage } from "../tasks/pending-dispatch.js";
 import {
   CREDENTIALS_UNREADABLE, quarantineUnsendablePending, recordPendingDrainFailure,
 } from "../tasks/pending-quarantine.js";
-import { applyReadOnlyTurn } from "../auth/read-only-credential.js";
 import { applySealedCredentials, RunCredentialFault } from "../tasks/run-secrets.js";
 import { randomUUID } from "node:crypto";
 import { redactStoredText, redactStoredValue } from "@claw/utils";
@@ -1894,8 +1893,6 @@ async function dispatchQueuedRow(
   const credentialsReadable = await applyPendingCredentials(task, pending, {
     sessionId, userId: pendingUserId, messageId: pendingMessageId,
   });
-  // After the credentials, which are what tells a read-only turn.
-  applyReadOnlyTurn(task);
   // A queued turn is a run like any other, so it gets the same row, lease and
   // workspace binding the immediate path gives one. Without them a replayed
   // turn is invisible to lease-based recovery: its worker can die and no
