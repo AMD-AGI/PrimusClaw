@@ -3,9 +3,16 @@
 
 import type { SseEvent } from "../claw/model.js";
 import type { PublicErrors } from "../public-error/public-errors.js";
-import { type RemoteStep, NOTHING, decode } from "./events.js";
+import { type RemoteStep, NOTHING, decode, remoteStep } from "./events.js";
 import { SEEN_KEPT, SEGMENT_KEEP_CHARS } from "./limits.js";
 import { cpLength, cpSlice, pyStrip } from "../text/py-text.js";
+
+/** Claw's number of the prompt an event says is over (its turn ended, or the machine refused it), null when it says neither. */
+export function endedPrompt(step: RemoteStep): number | null {
+  if (step.replay) return null;
+  if (step.finished) return step.endsSeq;
+  return step.rejected?.type === "prompt" ? step.rejected.cmdSeq : null;
+}
 
 /**
  * One turn of a remote agent, folded event by event. The stream is read from the cursor after the previous turn's end, so every
@@ -23,6 +30,8 @@ export class RemoteTurnState {
   wholeReply = false;
   closed: string | null = null;
   note: string | null = null;
+  /** The machine refused this turn's own prompt: it never ran. */
+  refused = false;
   private toolSinceText = true;
 
   constructor(
@@ -32,6 +41,8 @@ export class RemoteTurnState {
      * answered): the connector's refusal of it ends the turn (no `turn_end` follows one).
      */
     private readonly seqOf: () => number | undefined = () => undefined,
+    /** Told of every prompt of the session that is over, this turn's or not (`endedPrompt`), and why the machine refused it. */
+    private readonly onEnded: (cmdSeq: number, refused: string | null) => void = () => undefined,
   ) {}
 
   feed(event: SseEvent): RemoteStep {
@@ -39,8 +50,9 @@ export class RemoteTurnState {
     if (event.id) this.remember(event.id);
     const step = decode(event, this.errors);
     if (step.replay) return step;
-    // (the end of another prompt's turn, one queued in front of this one: not this turn's, and nothing to show)
-    if (this.othersEnd(step)) return NOTHING;
+    this.noteEnded(step);
+    // (the end of another prompt's turn, one queued in front of this one: not this turn's, only that what it ran is over)
+    if (this.othersEnd(step)) return remoteStep({ endsSeq: step.endsSeq });
     if (step.chunk?.kind === "message") {
       this.addText(step.chunk.text);
     } else if (step.tool) {
@@ -50,8 +62,16 @@ export class RemoteTurnState {
     this.mark(step);
     if (step.closed !== null) this.closed = step.closed;
     // (the connector refused this turn's own prompt: no turn_end follows that)
-    if (this.refusedOwn(step)) this.end("error", step.rejected?.reason ?? null);
+    if (this.refusedOwn(step)) {
+      this.refused = true;
+      this.end("error", step.rejected?.reason ?? null);
+    }
     return step;
+  }
+
+  private noteEnded(step: RemoteStep): void {
+    const over = endedPrompt(step);
+    if (over !== null) this.onEnded(over, step.rejected?.reason ?? null);
   }
 
   /** What a turn's end says of how its reply is told. */

@@ -12,6 +12,7 @@
  */
 import { errorName } from "../../errors.js";
 import { type Lang, toLang } from "../../locales/lang.js";
+import { remoteText } from "../../locales/remote.js";
 import { turnText } from "../../locales/turn.js";
 import type { Logger } from "../../ports/logger.js";
 import type { Clock } from "../../ports/clock.js";
@@ -200,6 +201,8 @@ export class ChatTurn implements TurnDisplay {
       policy,
       streamReplyTo: options.replyTo,
       editSeconds: REMOTE_EDIT_SECONDS,
+      // (a reader that stops ends nothing on the machine, `TurnRunner.cancel`)
+      cancelledLine: remoteText.in(toLang(options.lang)).noLongerShown,
     });
   }
 

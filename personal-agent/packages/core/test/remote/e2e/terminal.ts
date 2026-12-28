@@ -1,0 +1,83 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// A chat attached to a conversation open in a terminal, for the tests of what the person reads there. The connector is the test's:
+// each prompt is only recorded, and the test sends the events the real one sends, when it wants.
+import assert from "node:assert/strict";
+
+import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
+import { ALICE, type RemoteWorld, Script } from "../../../../../test-support/remote-world.js";
+import { AAD } from "./helpers.js";
+import { ATTACH_AGENT, type Json, agentsCard, attachCaps, press } from "./menu.js";
+
+export const quiet = (ms = 150): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A connector that types into the terminal of the conversation it holds open, and can take back what it has not typed. */
+function typingCaps(w: RemoteWorld): Record<string, Json> {
+  const caps = attachCaps(w.test.clock.epochMs() / 1000, { change: { terminal_input: true, withdraw: true } });
+  const live = ((caps["claude-attach"]?.["resumable"] ?? []) as Json[])[1];
+  if (live) live["input"] = "terminal";
+  return caps;
+}
+
+export class Terminal extends Script {
+  readonly prompts: FakeCommand[] = [];
+  /** What the machine does with a prompt before Claw has answered its send. */
+  atOnce: ((srv: FakeRemote, cmd: FakeCommand, seq: number) => Promise<unknown>) | null = null;
+
+  protected override async handle(srv: FakeRemote, cmd: FakeCommand): Promise<void> {
+    if (cmd.type === "prompt") {
+      this.prompts.push(cmd);
+      await this.atOnce?.(srv, cmd, srv.commands.indexOf(cmd) + 1);
+    }
+    if (cmd.type !== "session.new") return;
+    await srv.emit(cmd.session_id, "session_started", {
+      acp_session_id: "acp-1",
+      attached: true,
+      live_terminal: true,
+      input: "terminal",
+      modes: [],
+      currentMode: null,
+    });
+  }
+}
+
+/** The stream's own closing before the chat's limit (minutes) does not come within a test: the other waits stay virtual. */
+function neverPastAMinute(w: RemoteWorld): void {
+  const virtual = w.virtual.sleep.bind(w.virtual);
+  w.virtual.sleep = (ms, signal) =>
+    ms > 60_000
+      ? new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            reject(signal.reason as Error);
+          });
+        })
+      : virtual(ms, signal);
+}
+
+export interface At {
+  readonly sid: string;
+  readonly script: Terminal;
+  readonly emit: (type: string, data: Json) => Promise<number>;
+  /** Claw's number of the prompt sent as number `i` (from 0). */
+  readonly seq: (i: number) => number;
+}
+
+/** A chat (in Chinese) attached to a conversation open in a terminal. */
+export async function attachedToTerminal(w: RemoteWorld): Promise<At> {
+  neverPastAMinute(w);
+  w.setLang(AAD, "zh");
+  const script = new Terminal();
+  w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: typingCaps(w) });
+  w.server.onCommand = script.hook;
+  await press(w, await agentsCard(w), "连上（终端照常用）");
+  await w.idle();
+  const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
+  assert.ok(sid, w.said().join("\n"));
+  return {
+    sid,
+    script,
+    emit: (type, data) => w.server.emit(sid, type, data),
+    seq: (i) => w.server.commands.indexOf(script.prompts[i] as FakeCommand) + 1,
+  };
+}

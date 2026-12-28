@@ -14,8 +14,15 @@ import { remoteLeads } from "../../locales/remote-leads.js";
 import type { RemoteState } from "../../ports/store/remote.js";
 import { type Conversation, textMessage } from "../../ports/surface.js";
 import { describe } from "../connector/reasons.js";
-import { type RemoteStep } from "../events.js";
-import { TERMINAL_INPUT_UNCONFIRMED, queuedLine, queuedNote, recoveredLine, rowUnreadableLine } from "../lines.js";
+import { type RemoteStep, type ToolUpdate, remoteStep } from "../events.js";
+import {
+  TERMINAL_INPUT_UNCONFIRMED,
+  queuedLine,
+  queuedNote,
+  queuedWhy,
+  recoveredLine,
+  rowUnreadableLine,
+} from "../lines.js";
 import { RemoteTurnState } from "../turn-state.js";
 import type { StatusBoard } from "../board.js";
 import { type RemoteTurn, newTurn } from "../chats.js";
@@ -31,7 +38,8 @@ import { Task } from "../tasks.js";
 import { ChatTurn } from "./chat-turn.js";
 import type { TurnDisplay } from "./display.js";
 import { LATE_BEGIN_MS, LateTurn } from "./late.js";
-import { turnOutcome } from "./outcome.js";
+import { type TurnOutcome, turnOutcome } from "./outcome.js";
+import { Receipts } from "./receipts.js";
 import type { Signer } from "./signer.js";
 
 /** A coding agent may work for hours; after this the chat stops watching (it keeps going). */
@@ -45,8 +53,8 @@ export const STREAM_ATTEMPTS = 4;
 export const NOT_INTERRUPTED = "terminal_not_interrupted";
 /** Why a message waits that is the terminal's running turn (`terminal_input_queued`): the person is told so once per message. */
 export const BUSY_REASONS: ReadonlySet<string> = new Set(["terminal_working", "terminal_waiting"]);
-/** The messages a chat was told wait for a busy terminal, remembered per chat (the newest) so each is told once. */
-export const BUSY_TOLD_KEPT = 20;
+/** Why the turns of a session's messages end when the connection to it is closed: what the terminal has goes on there. */
+const SESSION_CLOSED = "session_closed";
 
 /** How the turn is shown: in the chat, or in the session card (`window-turn.ts`). */
 export type DisplayFor = (request: TurnRequest, signer: Signer | null) => TurnDisplay;
@@ -69,13 +77,15 @@ export interface TurnRequest {
   readonly cmdSeq?: (() => number | undefined) | undefined;
   /** A message sent behind another one's turn into a terminal. */
   readonly behind?: boolean | undefined;
+  /** The steps the session runs already when the message goes to it: shown until the next event. */
+  readonly running?: readonly ToolUpdate[];
 }
 
 export class TurnRunner {
   /** The questions on the terminal each turn's display said in the chat (by their line). */
   private readonly questionsTold = new WeakMap<TurnDisplay, Set<string>>();
-  /** Per chat: what it was told of each message (Claw's number) waiting for a busy terminal (`tellBusy`), oldest first. */
-  private readonly toldBusy = new Map<string, Map<number, "waiting" | "held">>();
+  /** What the chats were told of the messages they sent into a terminal at work. */
+  readonly receipts: Receipts;
 
   constructor(
     private readonly ctx: RemoteContext,
@@ -90,7 +100,9 @@ export class TurnRunner {
       to: Conversation,
     ) => Promise<void>,
     private readonly displayFor: DisplayFor,
-  ) {}
+  ) {
+    this.receipts = new Receipts(ctx.logger);
+  }
 
   /** Watch the turn that is open on the chat's session. */
   start(request: TurnRequest): void {
@@ -103,6 +115,13 @@ export class TurnRunner {
   cancel(chatKey: string): void {
     this.state.chats.dropQueued(chatKey);
     this.state.chats.turns.get(chatKey)?.task?.cancel();
+  }
+
+  /** The machine refused a message while no turn reads the session: the person is told, when the chat was told where it is. */
+  async messageRefused(chatKey: string, cmdSeq: number, reason: string): Promise<void> {
+    const lang = this.state.lang(chatKey);
+    const text = remoteAgentText.in(lang).notThrough({ reason: describe(reason, lang) });
+    await this.receipts.failed(chatKey, cmdSeq, text);
   }
 
   /** Stop reading the chat's turn only (it will have none): the turn of the next queued message, if any, is read instead. */
@@ -154,7 +173,14 @@ export class TurnRunner {
         : made.display;
     turn.display = display;
     display.begin();
-    const fold = new RemoteTurnState(this.ctx.errors, request.cmdSeq);
+    for (const tool of request.running ?? []) {
+      turn.before.set(tool.id, tool);
+      display.progress(remoteStep({ tool }));
+    }
+    const sid = state.sessionId ?? "";
+    const fold = new RemoteTurnState(this.ctx.errors, request.cmdSeq, (seq) => {
+      this.state.chats.promptEnded(sid, seq);
+    });
     const cursor = this.ctx.remoteState.getRemote(chatKey)?.cursor ?? ""; // (read again: a catch-up starts where the chat left off)
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(REMOTE_TURN_DEADLINE_SECONDS * 1000)]);
     try {
@@ -167,29 +193,55 @@ export class TurnRunner {
       await this.failed(request, display, error);
       return;
     }
-    const lang = this.state.lang(chatKey);
     if (fold.closed !== null) {
       // (before the answer goes out: a failed send must not leave a turn open that has ended)
       this.follow.detach(chatKey);
       this.board.touchStatus(chatKey, to, "ended", state);
     } else {
-      this.ctx.remoteState.setRemoteTurn(chatKey, state.sessionId ?? "", false);
+      this.ctx.remoteState.setRemoteTurn(chatKey, sid, false);
     }
-    const outcome = await turnOutcome(
+    const outcome = await this.outcomeOf(request, turn, fold, signer);
+    display.tail = outcome.tail;
+    // The answer and nothing under it: the system operations are on the status card, never a card per turn.
+    await display.finish(outcome.parts, { ai: outcome.ai, ...(signer ? { replies: signer.replies } : {}) });
+    if (this.state.chats.queuedCount(chatKey) > 0) await display.handOver?.(); // (the next turn follows at once)
+  }
+
+  /** How the turn ended, in the messages that say it. */
+  private async outcomeOf(
+    request: TurnRequest,
+    turn: RemoteTurn,
+    fold: RemoteTurnState,
+    signer: Signer | null,
+  ): Promise<TurnOutcome> {
+    const { chatKey, state } = request;
+    const sid = state.sessionId ?? "";
+    const mine = request.cmdSeq?.();
+    const neverRan = fold.refused || turn.waitsForTerminal;
+    if (mine !== undefined) {
+      this.state.chats.promptEnded(sid, mine); // (a machine may not name whose turn ended)
+      if (neverRan) await this.receipts.drop(chatKey, mine); // (the end says what became of it)
+    }
+    const typed = this.state.typesIntoTerminal(chatKey, state);
+    const closed = fold.stopReason === "error" && fold.note === SESSION_CLOSED;
+    const goesOn = typed && closed && !neverRan && !turn.stopRequested;
+    return turnOutcome(
       {
         answer: fold.answer,
         stopReason: fold.stopReason,
         note: fold.note,
         closed: fold.closed,
         stopRequested: turn.stopRequested,
-        folded: fold.folded,
+        // (of several messages the terminal has when the connection is closed, the first says so)
+        folded: fold.folded || (goesOn && !this.state.chats.firstClosed(chatKey, sid)),
+        goesOn,
         wholeReply: fold.wholeReply,
       },
       {
         label: state.agentLabel,
         host: state.host,
-        lang,
-        typed: this.state.typesIntoTerminal(chatKey, state),
+        lang: this.state.lang(chatKey),
+        typed,
         splitErrorTail: (text) => this.ctx.errors.splitErrorTail(text),
         withhold: (detail) => this.ctx.errors.withhold("remote_turn_failed", detail, { session: state.sessionId }),
         sessionEnded: (reason) =>
@@ -206,10 +258,6 @@ export class TurnRunner {
         ...(signer ? { sign: (parts: string[]) => signer.later(parts) } : {}),
       },
     );
-    display.tail = outcome.tail;
-    // The answer and nothing under it: the system operations are on the status card, never a card per turn.
-    await display.finish(outcome.parts, { ai: outcome.ai, ...(signer ? { replies: signer.replies } : {}) });
-    if (this.state.chats.queuedCount(chatKey) > 0) await display.handOver?.(); // (the next turn follows at once)
   }
 
   /** The turn could not be read to its end: the session is gone, Claw refused, or the connection was lost. */
@@ -298,10 +346,12 @@ export class TurnRunner {
     if (step.replay) return;
     const { chatKey, to } = request;
     const sid = request.state.sessionId ?? "";
-    noteWaiting(this.state.chats.turns.get(chatKey), step);
-    await this.sayRefused(chatKey, to, step, display);
+    const turn = this.state.chats.turns.get(chatKey);
+    noteWaiting(turn, step, isOwnWait(step, request.cmdSeq?.()));
+    await this.sayRefused(request, step, display);
     if (step.queued !== null) await this.showWait(request, step, display);
     else display.progress(step);
+    if (turn !== undefined && step.tool !== null) endBefore(turn.before, step.tool, display);
     await this.terminalNotes(chatKey, sid, to, step, display, signal);
     if (saysModes(step)) this.ctx.remoteState.setRemoteModes(chatKey, sid, step);
     if (step.permission !== null) {
@@ -316,10 +366,14 @@ export class TurnRunner {
     }
   }
 
-  /** A command the connector refused while this turn is read: a queued message, or a `/stop` that interrupted nothing. */
-  private async sayRefused(chatKey: string, to: Conversation, step: RemoteStep, display: TurnDisplay): Promise<void> {
+  /**
+   * A command the connector refused while this turn is read: another message than the turn's own (whose end says so), or a `/stop`
+   * that interrupted nothing.
+   */
+  private async sayRefused(request: TurnRequest, step: RemoteStep, display: TurnDisplay): Promise<void> {
+    const { chatKey, to } = request;
     const rejected = step.rejected;
-    if (rejected === null) return;
+    if (rejected === null || (rejected.type === "prompt" && rejected.cmdSeq === request.cmdSeq?.())) return;
     if (rejected.type === "prompt" && rejected.cmdSeq !== null)
       await this.queuedRefused(chatKey, to, rejected.cmdSeq, rejected.reason, display);
     else if (rejected.type === "cancel" && rejected.reason === NOT_INTERRUPTED)
@@ -362,38 +416,6 @@ export class TurnRunner {
     return { clock: this.ctx.clock, logger: this.ctx.logger, lang: () => this.state.lang(chatKey), cutOff };
   }
 
-  /**
-   * This turn's message waits for the turn the terminal is running: the person is told at once, in the chat, once per message; when
-   * the terminal's own queue holds it, that it is there already and how to take it back. A message queued behind a turn of this chat was told so when it
-   * was sent (`queuedBehind`): not again here.
-   */
-  private async tellBusy(request: TurnRequest, step: RemoteStep, display: TurnDisplay): Promise<void> {
-    const { chatKey, to } = request;
-    // (only a wait the connector ties to this turn's own message: another one was told when it was sent, `queuedBehind`)
-    const mine = request.cmdSeq?.();
-    if (step.queuedSeq === null || mine === undefined || step.queuedSeq !== mine) return;
-    const told = this.toldBusy.get(chatKey) ?? new Map<number, "waiting" | "held">();
-    const before = told.get(mine);
-    const now = step.queuedHeld ? "held" : "waiting";
-    if (before === "held" || before === now) return;
-    told.set(mine, now);
-    for (const oldest of told.keys()) {
-      if (told.size <= BUSY_TOLD_KEPT) break;
-      told.delete(oldest);
-    }
-    this.toldBusy.set(chatKey, told);
-    const words = remoteAgentText.in(this.state.lang(chatKey));
-    // (said once; a message the terminal's queue takes after it was said to wait is told only where it is now)
-    const text =
-      before === "waiting" ? words.terminalBusyNowHeld : step.queuedHeld ? words.terminalBusyHeld : words.terminalBusy;
-    display.movedOn?.(); // (said below the turn's stream: its answer must come below this too)
-    try {
-      await to.send(textMessage(text));
-    } catch (error) {
-      this.ctx.logger.warn("that the message waits for a busy terminal could not be told", { error: errorName(error) });
-    }
-  }
-
   /** A `/stop` that sent no key: the turn in the terminal goes on, so this one is not a stopped one any more. */
   private async sayNotInterrupted(chatKey: string, to: Conversation, display: TurnDisplay): Promise<void> {
     const turn = this.state.chats.turns.get(chatKey);
@@ -407,7 +429,7 @@ export class TurnRunner {
   }
 
   /**
-   * A message waiting behind this turn was refused on the machine before it ran: it waits no more, and the person is told. One whose
+   * A message sent behind this turn was refused on the machine before it ran: it waits no more, and the person is told. One whose
    * send has not answered yet has no number to match: the refusal is kept for that send (`Prompts.queueBehind`).
    */
   private async queuedRefused(
@@ -417,32 +439,70 @@ export class TurnRunner {
     reason: string,
     display: TurnDisplay,
   ): Promise<void> {
-    if (this.state.chats.takeQueuedSeq(chatKey, cmdSeq) === undefined) {
+    const taken = this.state.chats.takeQueuedSeq(chatKey, cmdSeq) !== undefined;
+    // (one no turn here is read for, too: it was sent before the chat left the session and came back)
+    if (!taken && !this.receipts.has(chatKey, cmdSeq)) {
       this.state.chats.noteRefusal(chatKey, cmdSeq, reason);
       return;
     }
     display.movedOn?.();
+    const lang = this.state.lang(chatKey);
+    const words = remoteAgentText.in(lang);
+    const why = { reason: describe(reason, lang) };
+    if (this.state.typesIntoTerminal(chatKey, this.state.attached(chatKey)))
+      return this.receipts.failed(chatKey, cmdSeq, words.notThrough(why), to);
     try {
-      const lang = this.state.lang(chatKey);
-      await to.send(textMessage(remoteAgentText.in(lang).queuedRefused({ reason: describe(reason, lang) })));
+      await to.send(textMessage(words.queuedRefused(why)));
     } catch (error) {
       this.ctx.logger.warn("that a queued message was refused could not be told", { error: errorName(error) });
     }
   }
 
   /**
-   * Why the message still waits for the terminal, in the chat's language: the whole line in the turn's live view and on the session
-   * card, a short one in the floating status; what a question on the terminal asks is also said in the chat when the display does
-   * not show the whole line; that it waits for a busy terminal is said in the chat at once (`tellBusy`).
+   * Where a message for the terminal is, as its connector says it. This turn's own message: why it waits, in the turn's live view and
+   * on the session card (a short line in the floating status), and nothing of a wait once the terminal has it. Another message's wait
+   * is not this turn's: only that message's text says it (`sayWait`).
    */
   private async showWait(request: TurnRequest, step: RemoteStep, display: TurnDisplay): Promise<void> {
+    const lang = this.state.lang(request.chatKey);
+    const reason = step.queued ?? "";
+    const note = queuedNote(reason, step.dialog, lang);
+    if (isOwnWait(step, request.cmdSeq?.())) {
+      const shown = step.queuedHeld ? { note: "", waitLine: "" } : { note, waitLine: queuedLine(reason, lang) };
+      display.progress({ ...step, ...shown });
+    }
+    // (what a question asks: whole in the chat, when the display does not show it whole)
+    const asks = reason === "terminal_dialog" && !step.queuedHeld && !display.showsWaits;
+    // (only a wait the connector ties to a message is said of it)
+    if (step.queuedSeq !== null && request.cmdSeq?.() !== undefined)
+      await this.sayWait(request, step, step.queuedSeq, display, asks);
+    else if (asks) await this.sayQuestion(display, note, request.to);
+  }
+
+  /**
+   * ... in the chat, as the message's one text: of this turn's own when the terminal is at work, when a question there needs an answer
+   * (`asks`), and when the chat was told of the message already; of another message always.
+   */
+  private async sayWait(
+    request: TurnRequest,
+    step: RemoteStep,
+    cmdSeq: number,
+    display: TurnDisplay,
+    asks: boolean,
+  ): Promise<void> {
     const { chatKey, to } = request;
     const lang = this.state.lang(chatKey);
     const reason = step.queued ?? "";
-    const note = queuedNote(reason, step.dialog, lang);
-    display.progress({ ...step, note, waitLine: queuedLine(reason, lang) });
-    if (reason === "terminal_dialog" && !display.showsWaits) await this.sayQuestion(display, note, to);
-    if (BUSY_REASONS.has(reason)) await this.tellBusy(request, step, display);
+    const words = remoteAgentText.in(lang);
+    let text = words.notInTerminalYet({ why: queuedWhy(reason, lang) });
+    if (step.queuedHeld) text = words.inTerminal;
+    else if (reason === "terminal_dialog") text = queuedNote(reason, step.dialog, lang);
+    if (cmdSeq !== request.cmdSeq?.()) return this.receipts.note(chatKey, cmdSeq, text, step.queuedHeld);
+    if (!this.receipts.has(chatKey, cmdSeq)) {
+      if (!asks && !BUSY_REASONS.has(reason)) return;
+      display.movedOn?.(); // (said below the turn's stream: its answer must come below this too)
+    }
+    await this.receipts.tell(chatKey, to, cmdSeq, text, step.queuedHeld);
   }
 
   /**
@@ -494,13 +554,31 @@ export class TurnRunner {
   }
 }
 
-/** Whether the turn's message still waits for the machine's terminal (for a detach to know). */
-function noteWaiting(turn: RemoteTurn | undefined, step: RemoteStep): void {
+/** The wait is of the turn's own message `mine` (or of one the connector, or Claw, does not name). */
+function isOwnWait(step: RemoteStep, mine: number | undefined): boolean {
+  return step.queuedSeq === null || mine === undefined || step.queuedSeq === mine;
+}
+
+/** Whether the turn's message still waits for the machine's terminal (for a detach to know): not one the terminal has (`held`). */
+function noteWaiting(turn: RemoteTurn | undefined, step: RemoteStep, own: boolean): void {
   if (turn === undefined) return;
-  if (step.queued !== null) turn.waitsForTerminal = true;
-  else if (step.chunk || step.tool || step.permission || step.finished || step.typed !== null || step.started) {
+  if (step.queued !== null) {
+    if (own) turn.waitsForTerminal = !step.queuedHeld;
+  } else if (step.finished) {
+    if (step.stopReason === "end_turn") turn.waitsForTerminal = false; // (one that ends otherwise while it waits never ran)
+  } else if (step.chunk || step.tool || step.permission || step.typed !== null || step.started) {
     turn.waitsForTerminal = false; // (anything of a turn under way: the message is no longer waiting)
   }
+}
+
+/**
+ * The steps that ran when the turn began (`before`) are over once another one begins: the session may never say so of one that was
+ * cut off, and it must not be shown for the rest of the turn.
+ */
+function endBefore(before: Map<string, ToolUpdate>, tool: ToolUpdate, display: TurnDisplay): void {
+  if (before.delete(tool.id)) return; // (it is the turn's own to follow now)
+  for (const old of before.values()) display.progress(remoteStep({ tool: { ...old, status: "completed" } }));
+  before.clear();
 }
 
 /** Read through a function: the stream sets it while this waits. */

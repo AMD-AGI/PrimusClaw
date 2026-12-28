@@ -57,6 +57,8 @@ const PLAIN: Readonly<Record<string, Kind>> = {
   webfetch: "web",
   websearch: "web",
   task: "task",
+  agent: "task",
+  workflow: "task",
 };
 
 function plainLabel(kind: Kind, lang: Lang): Label {
@@ -114,6 +116,20 @@ function serverLabel(server: string, verb: string, lang: Lang, integrations: Int
   return s === "safe" ? new Label(t.safe) : undefined;
 }
 
+/** The label of a tool this file knows, of the plain ones or of a known server's (undefined: one it does not). */
+function knownLabel(raw: string, lang: Lang, integrations: Integrations): Label | undefined {
+  const kind = own(PLAIN, raw.toLowerCase());
+  return kind ? plainLabel(kind, lang) : serverLabel(...mcpParts(raw), lang, integrations);
+}
+
+/** An unknown tool's name as words: "github list issues" ('' for none). */
+function bareName(raw: string): string {
+  return mcpParts(raw)
+    .map(words)
+    .filter((w) => w)
+    .join(" ");
+}
+
 /**
  * The label of the step `tool` is: `skill` (a shell step that runs a skill's script) first, then the plain tools, then the
  * MCP servers Claw ships and those a deployment registers, then the generic fallback. The same tool always gets the same
@@ -129,12 +145,38 @@ export function labelFor(
   const t = stepText.in(key);
   const raw = squashSpaces(tool);
   if (skill) return new Label(t.skill({ skill }));
-  const kind = own(PLAIN, raw.toLowerCase());
-  if (kind) return plainLabel(kind, key);
-  const [server, verb] = mcpParts(raw);
-  const known = serverLabel(server, verb, key, integrations);
-  if (known) return known;
-  return new Label(t.generic({ what: [words(server), words(verb)].filter((w) => w).join(" ") || "a step" }));
+  return knownLabel(raw, key, integrations) ?? new Label(t.generic({ what: bareName(raw) || "a step" }));
+}
+
+/** What the steps of a tool are counted by: what it does, or the words of its name for one this file does not know. */
+export function stepKind(tool: string, lang: Lang): string {
+  return knownLabel(squashSpaces(tool), lang, noIntegrations)?.one ?? bareName(squashSpaces(tool));
+}
+
+/**
+ * A step of a coding agent on the person's machine, in words: what the agent says it is for (`about`, a command's description), else
+ * the tool's label with what its title names ("Read: /src/a.ts": "Reading a file: a.ts"; a file goes by its name), else the title an
+ * agent words itself. '' when the event names nothing.
+ */
+export function stepWords(
+  step: { readonly title: string; readonly name?: string; readonly about?: string },
+  lang: Lang,
+): string {
+  if (step.about) return step.about;
+  const { title, name = "" } = step;
+  if (name && (!title || title === name)) return labelFor(name, undefined, lang).one;
+  const label = title.startsWith(`${name}: `) ? knownLabel(name, lang, noIntegrations)?.one : undefined;
+  if (label === undefined) return title;
+  const what = pyStrip(title.slice(name.length + 1));
+  const kind = own(PLAIN, name.toLowerCase());
+  const file = kind === "read" || kind === "edit";
+  const named = file
+    ? what
+        .split(/[\\/]+/u)
+        .filter(Boolean)
+        .at(-1)
+    : undefined;
+  return stepText.in(lang).detailed({ label, detail: named ?? what });
 }
 
 /**

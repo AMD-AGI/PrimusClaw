@@ -25,6 +25,7 @@ import { Reconnecting, saidIn } from "./refusals.js";
 import type { ChatState } from "./state.js";
 import { type SessionTail, readTail } from "./tail.js";
 import { ChatLocks } from "./tasks.js";
+import { endedPrompt } from "./turn-state.js";
 import { isWindowMode } from "./window/view.js";
 
 /** A new session refused as offline while its machine was reconnecting is asked for once more after this. */
@@ -218,14 +219,19 @@ export class SessionStarts {
     }
   }
 
-  /** Where a session's events end now (`tail.ts`). */
+  /** Where a session's events end now (`tail.ts`); the prompts it says are over are noted (`ChatRegistry.promptEnded`). */
   tail(key: string, sessionId: string): Promise<SessionTail> {
     return readTail(
       (after, limit) =>
         this.ctx.claw
           .events(key, sessionId, after ?? undefined, limit)
           .then((rows) => rows.map((r) => ({ id: r.id ?? "", type: r.type ?? "", data: r.data }))),
-      (event) => decode(event, this.ctx.errors),
+      (event) => {
+        const step = decode(event, this.ctx.errors);
+        const over = endedPrompt(step);
+        if (over !== null) this.state.chats.promptEnded(sessionId, over);
+        return step;
+      },
     );
   }
 

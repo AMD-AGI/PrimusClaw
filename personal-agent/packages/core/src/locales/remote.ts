@@ -24,8 +24,12 @@ export const remoteText = defineCatalog({
     liveHeader: (p: { label: string }) => `Working on it (${p.label})...`,
     aStep: "a step",
     stepFailed: (p: { title: string }) => `⚠️ ${p.title} failed, continuing`,
-    /** The steps of the turn so far, by tool (`Bash ×3, Read ×2`). */
-    stepsSoFar: (p: { tools: string }) => `Working: ${p.tools}`,
+    /** The step that ended last, while the agent has not begun another. */
+    stepDone: (p: { title: string }) => `✓ ${p.title} · thinking…`,
+    /** The steps of the turn so far, by what they do ("Running a command ×3, Reading a file ×2"). */
+    stepsSoFar: (p: { steps: string }) => `So far: ${p.steps}`,
+    /** What a turn's stream ends with when the chat stops reading it before its end: the turn itself goes on. */
+    noLongerShown: "Its progress is no longer shown here.",
     anAction: "an action",
     approvalNeeded: (p: { tool: string }) => `Approval needed: ${p.tool}`,
     agentOnHost: (p: { agent: string; host: string }) => `${p.agent} on ${p.host}`,
@@ -244,7 +248,9 @@ It installs the connector, pairs the machine with you and keeps it running. I wi
     liveHeader: (p) => `正在处理（${p.label}）…`,
     aStep: "一个步骤",
     stepFailed: (p) => `⚠️ ${p.title} 失败了，继续执行`,
-    stepsSoFar: (p) => `正在：${p.tools}`,
+    stepDone: (p) => `✓ ${p.title} · 思考中…`,
+    stepsSoFar: (p) => `已做：${p.steps}`,
+    noLongerShown: "不再在这里显示进展。",
     anAction: "一个操作",
     approvalNeeded: (p) => `需要批准：${p.tool}`,
     agentOnHost: (p) => `${p.host} 上的 ${p.agent}`,
@@ -485,7 +491,7 @@ export const remoteHealthText = defineCatalog({
  */
 export const remoteQueuedText = defineCatalog({
   en: {
-    terminalWorking: "Queued",
+    terminalWorking: "Session busy",
     terminalWaiting: "Needs confirm",
     terminalDialog: "Confirm there",
     terminalTyping: "Box in use",
@@ -493,7 +499,7 @@ export const remoteQueuedText = defineCatalog({
     other: "Waiting",
   },
   zh: {
-    terminalWorking: "已排队",
+    terminalWorking: "会话正忙",
     terminalWaiting: "待确认",
     terminalDialog: "等你确认",
     terminalTyping: "输入框忙",

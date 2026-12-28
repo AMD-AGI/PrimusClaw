@@ -10,6 +10,7 @@ import { type Conversation, textMessage } from "../../ports/surface.js";
 import { type RemoteStep } from "../events.js";
 import { cpHead, pyRstrip, pyStrip } from "../../text/py-text.js";
 import { redactText } from "../../security/redact.js";
+import { stepWords } from "../../turn/step-labels.js";
 import type { StatusBoard } from "../board.js";
 import type { ChatState } from "../state.js";
 import type { TurnDisplay } from "./display.js";
@@ -51,8 +52,17 @@ export class WindowTurn implements TurnDisplay {
 
   progress(step: RemoteStep): void {
     if (this.closed) return;
+    let changed = this.worked(step);
+    if (step.queued !== null) {
+      this.view.queued = step.note ?? step.queued;
+      changed = true;
+    }
+    if (changed) this.board.scheduleWindow(this.chatKey, this.to);
+  }
+
+  /** What the agent wrote and the step it runs, on the card; false when the event says neither. */
+  private worked(step: RemoteStep): boolean {
     const view = this.view;
-    let changed = false;
     if (step.chunk?.kind === "message") {
       if (this.newSegment || this.segments.length === 0) {
         this.segments.push("");
@@ -62,17 +72,17 @@ export class WindowTurn implements TurnDisplay {
       this.segments[last] = (this.segments[last] ?? "") + step.chunk.text;
       view.setText(this.said());
       view.queued = "";
-      changed = true;
-    } else if (step.tool) {
+      return true;
+    }
+    if (step.tool) {
       this.newSegment = true;
-      view.step = step.tool.status === "completed" || step.tool.status === "failed" ? "" : step.tool.title;
-      changed = true;
+      const over = step.tool.status === "completed" || step.tool.status === "failed";
+      view.step = over ? "" : stepWords(step.tool, this.state.lang(this.chatKey)) || view.step;
+      return true;
     }
-    if (step.queued !== null) {
-      view.queued = step.note ?? step.queued;
-      changed = true;
-    }
-    if (changed) this.board.scheduleWindow(this.chatKey, this.to);
+    if (step.endsSeq === null || step.finished) return false;
+    view.step = ""; // (the turn in front is over, and what it ran with it)
+    return true;
   }
 
   close(): void {

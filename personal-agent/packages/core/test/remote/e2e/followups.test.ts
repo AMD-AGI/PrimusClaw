@@ -99,9 +99,9 @@ test("attaching to a session that goes on by itself opens no turn and messages r
     await w.say("are you there?");
     assert.deepEqual(prompts(w), ["are you there?"]);
     assert.equal(w.answer(), "Yes, I am here.", w.said().slice(-3).join(" | "));
-    // what the coding agent wrote carries Teams' AI label
+    // what the coding agent wrote carries Teams' AI label (an edit of the progress message is no answer)
     const sent = w.surface.outbox.filter(
-      (r) => "message" in r && JSON.stringify(r.message).includes("Yes, I am here."),
+      (r) => "message" in r && r.op !== "update" && JSON.stringify(r.message).includes("Yes, I am here."),
     );
     assert.ok(
       sent.length > 0 && sent.every((r) => "message" in r && r.message.aiGenerated === true),

@@ -26,6 +26,8 @@ export interface ToolUpdate {
   readonly status: string;
   /** The tool's name (`Bash`, `Read`), "" when the event does not say (the steps are counted by it). */
   readonly name?: string;
+  /** What the agent says the step is for (its input's `description`), when it does. */
+  readonly about?: string;
 }
 
 /** What the runner does after one event. Every field but the flags is null when the event does not say it. */
@@ -49,7 +51,10 @@ export interface RemoteStep {
   readonly started: boolean;
   /** The turn is over. */
   readonly finished: boolean;
-  /** Claw's number of the prompt whose turn ended (a `turn_end` that names it), null when it does not say. */
+  /**
+   * Claw's number of the prompt whose turn ended (a `turn_end` that names it), null when it does not say. With `finished` false it is
+   * another message's turn that ended, not the one being read (`RemoteTurnState`).
+   */
   readonly endsSeq: number | null;
   /** The ended prompt went into the turn of an earlier one (`folded`): the reply is that one's. */
   readonly folded: boolean;
@@ -309,7 +314,10 @@ function tool(payload: Json, kind: string): RemoteStep {
   const id = str(u["toolCallId"]) || str(u["tool_call_id"]) || str(u["id"]);
   const status = str(u["status"]) || (kind === "tool_call" ? "pending" : "");
   const name = toolNameOf(u);
-  return remoteStep({ tool: { id, title: str(u["title"]), status, ...(name ? { name } : {}) } });
+  const about = pyStrip(str(record(u["rawInput"])["description"]));
+  return remoteStep({
+    tool: { id, title: str(u["title"]), status, ...(name ? { name } : {}), ...(about ? { about } : {}) },
+  });
 }
 
 /** A message waits for the terminal on the machine: why, which message, and whether the terminal itself holds it now. */

@@ -173,9 +173,11 @@ function liveView(lang: Lang): string {
   const view = new remoteView.RemoteLiveView("cx-main", lang);
   view.apply(remoteDomain.remoteStep({ tool: { id: "t1", title: "", status: "in_progress" } }));
   view.apply(remoteDomain.remoteStep({ tool: { id: "t1", title: "", status: "failed" } }));
-  view.apply(remoteDomain.remoteStep({ tool: { id: "t2", title: "", status: "in_progress" } }));
-  view.apply(remoteDomain.remoteStep({ tool: { id: "t3", title: "", status: "in_progress", name: "Bash" } }));
-  return [view.render(), ...view.statusLines()].join("\n");
+  view.apply(remoteDomain.remoteStep({ tool: { id: "t2", title: "", status: "in_progress", name: "Bash" } }));
+  view.apply(remoteDomain.remoteStep({ tool: { id: "t2", title: "", status: "completed" } }));
+  const between = view.statusLines();
+  view.apply(remoteDomain.remoteStep({ tool: { id: "t3", title: "", status: "in_progress" } }));
+  return [view.render(), ...between, ...view.statusLines()].join("\n");
 }
 
 function lines(lang: Lang): string {
@@ -466,9 +468,13 @@ export function renders(lang: Lang): Record<string, unknown> {
     "disconnected, paired": remoteDomain.disconnectedText("devbox-7", "", lang, true),
     "live view": liveView(lang),
     lines: lines(lang),
-    "left a running turn": [words.leftRunning, words.leftRunningTerminal, words.leftQueued, words.leftWithdrawn].join(
-      "\n",
-    ),
+    "left a running turn": [
+      words.leftRunning,
+      words.leftRunningTerminal,
+      words.leftQueued,
+      words.leftWithdrawn,
+      words.noLongerShown,
+    ].join("\n"),
     "approval needed": words.approvalNeeded({ tool: "写文件" }),
     "no session yet": words.noSessionYet({ ref: "devbox-7/cx" }),
     "queued other": remoteView.remoteQueuedText.in(lang).other,

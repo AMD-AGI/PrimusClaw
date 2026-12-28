@@ -5,9 +5,9 @@
  * A message for the agent, and `/stop`. A message reads its own turn: the read position is moved to the end of the session's events
  * first (what the agent said on its own before it is the follower's, said first and apart). A session that only watches a
  * terminal's conversation takes no message. A message sent while the chat's turn still runs goes to the session at once and waits
- * there behind that turn, as Claude Code queues what is typed while it works: the person is told it is queued, and its turn is read
- * right after the one in front (`TurnRunner`). `/stop` stops the running turn and gives up the messages waiting behind it (the
- * machine drops them too).
+ * there behind that turn, as Claude Code queues what is typed while it works: the person is told it is queued (one typed into a
+ * terminal: that it is there, `turns/receipts.ts`), and its turn is read right after the one in front (`TurnRunner`). `/stop` stops
+ * the running turn and gives up the messages waiting behind it (the machine drops them too).
  */
 import { ClawError } from "../claw/errors.js";
 import { errorName } from "../errors.js";
@@ -19,13 +19,14 @@ import { READ_ONLY_REASONS, readOnlyRefused, sessionTitle, terminalClosedLine } 
 import { describe } from "./connector/reasons.js";
 import type { StatusBoard } from "./board.js";
 import type { RemoteContext } from "./context.js";
+import type { ToolUpdate } from "./events.js";
 import type { Provider } from "./ended.js";
 import type { FollowControl } from "./follow/control.js";
 import { failureText, idempotencyKey, saidIn } from "./refusals.js";
 import type { SessionStarts } from "./sessions.js";
 import { QUEUED_PROMPTS_MAX, type QueuedPrompt, type RemoteTurn } from "./chats.js";
 import { type ChatState, isTransport } from "./state.js";
-import type { TurnRunner } from "./turns/runner.js";
+import type { TurnRequest, TurnRunner } from "./turns/runner.js";
 import type { Watches } from "./watches.js";
 import type { SentFrom } from "./window/view.js";
 
@@ -87,23 +88,11 @@ export class Prompts {
     this.watches.cancel(p.chatKey);
     const followed = await this.follow.stop(p.chatKey); // what the agent said on its own is said first, apart from this turn
     const state = this.state.attached(p.chatKey) ?? first; // (a turn end it read closed an open turn)
-    if (state.turnOpen) {
-      // a turn this process lost track of (it restarted): show how it ends, answer included
-      await this.say(p.to, saidIn(lang, "lostTrack"));
-      this.runner.start({
-        chatKey: p.chatKey,
-        key: p.key,
-        provider: p.provider,
-        to: p.to,
-        state,
-        replyTo: p.messageId || undefined,
-      });
-      return;
-    }
-    const refused = followed ? null : await this.skipBacklog(p.chatKey, p.key, state);
-    if (refused !== null) {
+    if (state.turnOpen) return this.lostTrack(p, state);
+    const running = followed?.running() ?? (await this.skipBacklog(p.chatKey, p.key, state));
+    if (typeof running === "string") {
       this.follow.ensure(p.chatKey); // (nothing was sent)
-      return this.say(p.to, refused);
+      return this.say(p.to, running);
     }
     if (await this.state.knownWatch(p.chatKey, p.key, state)) {
       // (one this process had not read back yet: it restarted)
@@ -111,8 +100,54 @@ export class Prompts {
       this.board.touchStatus(p.chatKey, p.to, "watching");
       return this.say(p.to, readOnlyRefused(lang, this.state.offersTakeover(p.chatKey)));
     }
+    await this.sendNow(p, state, source, running);
+  }
+
+  /** The message goes to the session, on which no turn of the chat is read, and its turn is read. */
+  private async sendNow(
+    p: Prompt,
+    state: RemoteState,
+    source: SentFrom,
+    running: readonly ToolUpdate[],
+  ): Promise<void> {
+    const atWork = this.atWork(p.chatKey, state, running);
     const sent = await this.send(p, state);
-    if (sent) this.started(p, state, source, () => sent.cmdSeq);
+    if (!sent) return;
+    // (said before its turn is shown, which then stands below it)
+    if (atWork && !sent.duplicate) await this.inTerminal(p, sent.cmdSeq);
+    this.started(p, state, source, { cmdSeq: () => sent.cmdSeq, running });
+  }
+
+  /** A turn this process lost track of (it restarted) is open: how it ends is shown, answer included. */
+  private async lostTrack(p: Prompt, state: RemoteState): Promise<void> {
+    await this.say(p.to, saidIn(this.state.lang(p.chatKey), "lostTrack"));
+    this.runner.start({
+      chatKey: p.chatKey,
+      key: p.key,
+      provider: p.provider,
+      to: p.to,
+      state,
+      replyTo: p.messageId || undefined,
+    });
+  }
+
+  /**
+   * The chat's messages are typed into a terminal that is at work: on a step, or on messages of this chat whose turns are not over
+   * (sent before the chat left the session and came back, or let go of by a stop). A message typed there now is read during that
+   * work, and nothing else shows it: the connector says so of the first of its messages only.
+   */
+  private atWork(chatKey: string, state: RemoteState, running: readonly ToolUpdate[]): boolean {
+    const typed = this.state.typesIntoTerminal(chatKey, state);
+    return typed && (running.length > 0 || this.state.chats.promptsOpen(state.sessionId));
+  }
+
+  /** The person is told that the message Claw just took is in the terminal, or that it waits as the one in front does. */
+  private async inTerminal(p: Prompt, cmdSeq: number | undefined, frontWaits = false): Promise<void> {
+    const words = remoteAgentText.in(this.state.lang(p.chatKey));
+    const text = frontWaits ? words.notInTerminalYet({ why: words.frontWaits }) : words.inTerminal;
+    // (a Claw that gave it no number: nothing more can be said of it)
+    if (cmdSeq === undefined) return this.say(p.to, text);
+    await this.runner.receipts.tell(p.chatKey, p.to, cmdSeq, text);
   }
 
   /**
@@ -123,11 +158,12 @@ export class Prompts {
    */
   private async queueBehind(p: Prompt, state: RemoteState, source: SentFrom): Promise<void> {
     const text = remoteAgentText.in(this.state.lang(p.chatKey));
+    const typed = this.state.typesIntoTerminal(p.chatKey, state);
     const waiting = this.state.chats.queuedCount(p.chatKey);
     if (this.state.chats.queuedMessage(p.chatKey, p.messageId)) return; // (redelivered: it is queued, and was said so)
     // (the person's message is in the chat below the running turn's stream now: that turn's answer must come below it, whole)
     this.state.chats.movedOn(p.chatKey);
-    if (waiting >= QUEUED_PROMPTS_MAX) return this.say(p.to, this.queueFullLine(p.chatKey, state));
+    if (waiting >= QUEUED_PROMPTS_MAX) return this.say(p.to, text.queueFull({ n: QUEUED_PROMPTS_MAX, typed }));
     const sid = state.sessionId;
     let cmdSeq: number | undefined = undefined; // (Claw's number of it, once the send has answered)
     let reader: RemoteTurn | undefined;
@@ -139,7 +175,7 @@ export class Prompts {
       start: () => {
         const now = this.state.attached(p.chatKey);
         if (now?.sessionId !== sid) return false; // (the chat left that session meanwhile)
-        this.started(p, now, source, () => cmdSeq, this.state.typesIntoTerminal(p.chatKey, now));
+        this.started(p, now, source, { cmdSeq: () => cmdSeq, behind: this.state.typesIntoTerminal(p.chatKey, now) });
         reader = this.state.chats.turns.get(p.chatKey);
         return true;
       },
@@ -152,34 +188,30 @@ export class Prompts {
     // Not sent, a redelivery of a message Claw already has (its turn is read already), or refused: it waits no more, and a reader
     // started for it meanwhile would wait for a turn that never comes.
     if (!sent || sent.duplicate || refused !== undefined) {
-      if (
-        !this.state.chats.removeQueued(p.chatKey, queued) &&
-        reader &&
-        this.state.chats.turns.get(p.chatKey) === reader
-      ) {
-        this.closeTurn(p.chatKey, state);
-        this.runner.stopReading(p.chatKey);
-      }
-      if (refused !== undefined)
-        await this.say(p.to, text.queuedRefused({ reason: describe(refused, this.state.lang(p.chatKey)) }));
+      if (!this.state.chats.removeQueued(p.chatKey, queued)) this.dropReader(p.chatKey, state, reader);
+      if (refused !== undefined) await this.say(p.to, this.refusedLine(p.chatKey, typed, refused));
       return;
     }
     if (reader) return; // (the turn in front ended while it was sent: its own turn is read already)
     if (!this.state.chats.isQueued(p.chatKey, queued)) return; // (a /stop or a detach meanwhile gave it up, and said so)
     if (source === "card") this.state.view(p.chatKey, state).draft = ""; // (taken: the card's box is empty again)
-    await this.say(p.to, this.queuedLine(p.chatKey, state, waiting + 1));
+    // (typed at once whatever runs there: it is in the terminal, not queued here, unless the one in front could not be typed yet)
+    if (typed) await this.inTerminal(p, cmdSeq, this.state.chats.turns.get(p.chatKey)?.waitsForTerminal);
+    else await this.say(p.to, text.queuedBehind({ n: waiting + 1 }));
   }
 
-  /** What a message past the limit is told: it was not sent. */
-  private queueFullLine(chatKey: string, state: RemoteState): string {
-    const typed = this.state.typesIntoTerminal(chatKey, state);
-    return remoteAgentText.in(this.state.lang(chatKey)).queueFull({ n: QUEUED_PROMPTS_MAX, typed });
+  /** The turn `reader` reads never comes: it is let go of, while it is still the one the chat has. */
+  private dropReader(chatKey: string, state: RemoteState, reader: RemoteTurn | undefined): void {
+    if (reader === undefined || this.state.chats.turns.get(chatKey) !== reader) return;
+    this.closeTurn(chatKey, state);
+    this.runner.stopReading(chatKey);
   }
 
-  /** What a message sent behind the running turn is told. In a terminal `/stop` interrupts the work there: it is not offered. */
-  private queuedLine(chatKey: string, state: RemoteState, n: number): string {
-    const text = remoteAgentText.in(this.state.lang(chatKey));
-    return (this.state.typesIntoTerminal(chatKey, state) ? text.queuedTyped : text.queuedBehind)({ n });
+  /** What a message the machine refused before it ran is told. */
+  private refusedLine(chatKey: string, typed: boolean, reason: string): string {
+    const lang = this.state.lang(chatKey);
+    const text = remoteAgentText.in(lang);
+    return (typed ? text.notThrough : text.queuedRefused)({ reason: describe(reason, lang) });
   }
 
   /** The terminal is using the session: what is typed here is answered, never sent. */
@@ -237,11 +269,16 @@ export class Prompts {
     // (Claw has the prompt: telling the person of its files is no part of sending it, and a failure to tell them is
     // no failure to send)
     await this.filesTaken(p, out);
+    return this.taken(sid, out);
+  }
+
+  /** What Claw answered of a prompt it took for the session `sid`, noted as one whose turn is not over yet. */
+  private taken(sid: string, out: JsonObject): { readonly cmdSeq: number | undefined; readonly duplicate: boolean } {
     const seq = out["cmd_seq"];
-    return {
-      cmdSeq: typeof seq === "number" && Number.isSafeInteger(seq) ? seq : undefined,
-      duplicate: out["duplicate"] === true,
-    };
+    const cmdSeq = typeof seq === "number" && Number.isSafeInteger(seq) ? seq : undefined;
+    const duplicate = out["duplicate"] === true;
+    if (cmdSeq !== undefined && !duplicate) this.state.chats.promptSent(sid, cmdSeq);
+    return { cmdSeq, duplicate };
   }
 
   /**
@@ -270,8 +307,7 @@ export class Prompts {
     p: Prompt,
     state: RemoteState,
     source: SentFrom,
-    cmdSeq?: () => number | undefined,
-    behind = false,
+    how: Pick<TurnRequest, "cmdSeq" | "behind" | "running">,
   ): void {
     this.ctx.remoteState.setRemoteTurn(p.chatKey, state.sessionId ?? "", true);
     const view = this.state.view(p.chatKey, state); // (every message that went to the session is what the card says was sent)
@@ -286,23 +322,23 @@ export class Prompts {
       to: p.to,
       state,
       replyTo: p.messageId || undefined,
-      cmdSeq,
-      behind,
+      ...how,
     });
     this.board.touchStatus(p.chatKey, p.to, "working", undefined, true);
   }
 
   /**
-   * Move the read position to the end of the session's events, so a turn reads its own and nothing the agent wrote before. Null
-   * when it was moved; otherwise the sentence for the person (the end could not be read, or the session is gone: the chat leaves it).
+   * Move the read position to the end of the session's events, so a turn reads its own and nothing the agent wrote before. The steps
+   * that run there when it was moved; otherwise the sentence for the person (the end could not be read, or the session is gone: the
+   * chat leaves it).
    */
-  private async skipBacklog(chatKey: string, key: string, state: RemoteState): Promise<string | null> {
+  private async skipBacklog(chatKey: string, key: string, state: RemoteState): Promise<readonly ToolUpdate[] | string> {
     const lang = this.state.lang(chatKey);
     const sid = state.sessionId ?? "";
     try {
       const tail = await this.starts.tail(key, sid);
       if (tail.cursor) this.ctx.remoteState.setRemoteCursor(chatKey, sid, tail.cursor);
-      return null;
+      return tail.steps;
     } catch (error) {
       if (error instanceof ClawError && (error.status === 404 || error.status === 403)) {
         this.ctx.logger.info("the session is gone: the chat leaves it", { status: error.status });

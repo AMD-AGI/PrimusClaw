@@ -31,6 +31,8 @@ export interface TurnEnd {
   readonly stopRequested: boolean;
   /** An earlier message's end says what there is to say of this one: it went into that turn, or a restart cut both. */
   readonly folded?: boolean;
+  /** The connection to the session was closed under a message its terminal has: the turn goes on there, neither failed nor cancelled. */
+  readonly goesOn?: boolean;
   /** The answer is all the turn wrote, not only its last text. */
   readonly wholeReply?: boolean;
 }
@@ -64,7 +66,10 @@ async function notesOf(end: TurnEnd, say: EndSayers, told: string): Promise<stri
   const notes = told ? [told] : [];
   const reason = end.stopReason;
   if (end.closed !== null) notes.push(await say.sessionEnded(end.closed));
-  else if (reason === "error" && end.note === CONNECTOR_RESTARTED) {
+  else if (end.goesOn === true) {
+    // (of several messages, the first says so)
+    if (!end.folded) notes.push(remoteAgentText.in(say.lang).terminalGoesOn);
+  } else if (reason === "error" && end.note === CONNECTOR_RESTARTED) {
     // The connector restarted and ended this turn: the session is back. Of several messages in a terminal, the first says so.
     if (!end.folded) notes.push(recoveredLine(say.label, say.host, say.lang, true, false, say.typed));
   } else if (isStopReason(reason) && reason !== "cancelled") notes.push(stopNote(reason, say.lang));

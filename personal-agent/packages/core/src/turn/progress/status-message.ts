@@ -75,6 +75,8 @@ export interface StatusOptions<S> {
   readonly group?: boolean;
   /** The progress message (no stream) is edited at most this often, in seconds (default LIVE_MIN_INTERVAL). */
   readonly editSeconds?: number;
+  /** What a cancelled turn's stream ends with (default "Interrupted.": the turn itself is over). */
+  readonly cancelledLine?: string;
 }
 
 export class StatusMessage<S> {
@@ -86,6 +88,7 @@ export class StatusMessage<S> {
   private readonly lead: string;
   private readonly group: boolean;
   private readonly editSeconds: number;
+  private readonly cancelledLine: string;
   /** undefined: the progress message (no stream here, or the chat refused it). */
   private stream: StreamHandle | undefined;
   /** The stream itself, kept after a refusal: it is still closed when it can be. */
@@ -133,6 +136,7 @@ export class StatusMessage<S> {
     this.live = this.stream;
     this.group = options.group ?? false;
     this.editSeconds = Math.max(options.editSeconds ?? LIVE_MIN_INTERVAL, LIVE_MIN_INTERVAL);
+    this.cancelledLine = options.cancelledLine ?? turnText.in(this.lang).interrupted;
   }
 
   begin(): void {
@@ -149,11 +153,13 @@ export class StatusMessage<S> {
   private async openStream(): Promise<void> {
     const stream = this.stream;
     if (!stream) return;
-    const opened = await stream.start(statusText(this.statusLines()));
+    const status = statusText(this.statusLines());
+    const opened = await stream.start(status);
     if (!opened.ok) {
       this.fallBack(opened.error);
       return;
     }
+    this.lastText = status; // (the same line is not sent once more as an update)
     this.lastAt = nowSeconds(this.clock);
     if (this.hard) {
       // (the turn was cancelled while the stream opened: it is closed at once, not left spinning)
@@ -433,7 +439,7 @@ export class StatusMessage<S> {
   /**
    * Stop sending progress. A sleeping flusher is cancelled; one that is mid-send finishes that one send, unless the turn
    * itself was cancelled (`hard`). When the turn is cancelled, what shows it is ended in the background: a stream still open
-   * is closed with INTERRUPTED (the floating status must not spin until the chat's limit), and the progress message is
+   * is closed with `cancelledLine` (the floating status must not spin until the chat's limit), and the progress message is
    * retired (no answer follows it, so it must not stay in the chat as stale progress).
    */
   close(hard = false): void {
@@ -457,18 +463,21 @@ export class StatusMessage<S> {
   }
 
   private async interrupt(stream: StreamHandle): Promise<void> {
-    const closed = await stream.final(plainMessage(turnText.in(this.lang).interrupted));
+    // (after the words the bubble shows, as `endStream` does)
+    const closed = await stream.final(
+      plainMessage(stream.streamed ? `${stream.streamed}\n\n${this.cancelledLine}` : this.cancelledLine),
+    );
     if (!closed.ok)
       this.log.warn("the stream of a cancelled turn could not be closed; the chat closes it at its limit");
   }
 
   /**
    * The turn was cancelled with its progress message on screen: no answer follows to replace it, so it is retired here
-   * (deleted, or edited down to INTERRUPTED where the chat will not delete it). Never fails the turn.
+   * (deleted, or edited down to `cancelledLine` where the chat will not delete it). Never fails the turn.
    */
   private async retireCancelled(): Promise<void> {
     const messageId = await this.messageId();
-    if (messageId) await this.retire(messageId, plainMessage(turnText.in(this.lang).interrupted));
+    if (messageId) await this.retire(messageId, plainMessage(this.cancelledLine));
   }
 
   /**

@@ -22,12 +22,12 @@ import { ClawError } from "../../claw/errors.js";
 import type { SseEvent } from "../../claw/model.js";
 import { errorName } from "../../errors.js";
 import type { RemotePermissionRepository } from "../../ports/store/remote.js";
-import { type RemoteStep } from "../events.js";
+import { type RemoteStep, type ToolUpdate } from "../events.js";
 import { type RemoteTurnState } from "../turn-state.js";
 import { actionIdOf, filled } from "../tail.js";
 import { Inbox, TIMED_OUT } from "./inbox.js";
 import { BurstSpeaker, type SpeakerDeps } from "./speaker.js";
-import { noteStep } from "./steps.js";
+import { type RunningStep, noteStep } from "./steps.js";
 import { CURSOR_EVERY, STOP_WAIT_MS, reconnectDelayMs } from "./timings.js";
 
 /**
@@ -72,7 +72,7 @@ export class Follower {
   private readonly stopped = new AbortController();
   private flushOnStop = true;
   private doneTurn = false; // the last thing read was the agent ending its turn (`finished`)
-  private readonly active = new Map<string, boolean>(); // steps begun and not ended (false: running when the chat attached)
+  private readonly active = new Map<string, RunningStep>(); // steps begun and not ended
   private readonly asks = new Set<string>(); // permission requests that have not been answered
   private cursor = ""; // the last event handled
   private handled = 0;
@@ -99,9 +99,9 @@ export class Follower {
    * and `asks`: the steps that had begun and the permission requests nobody had answered when the chat attached: `busy` says so
    * until their own end (or answer) is read. They do not hold back the text that comes after.
    */
-  start(active = false, steps: Iterable<string> = [], asks: Iterable<string> = []): void {
+  start(active = false, steps: Iterable<ToolUpdate> = [], asks: Iterable<string> = []): void {
     if (active) this.lastEvent = this.deps.clock.monotonicMs();
-    for (const step of steps) this.active.set(step, false);
+    for (const tool of steps) this.active.set(tool.id, { tool, begun: false });
     for (const ask of asks) this.asks.add(ask);
     this.task = this.guarded().finally(() => {
       this.finished = true;
@@ -151,6 +151,11 @@ export class Follower {
       this.lastEvent !== this.pauseOverAfter &&
       this.deps.clock.monotonicMs() - this.lastEvent < this.deps.timings.quietMs;
     return this.speaker.waiting || this.active.size > 0 || this.asks.size > 0 || recent;
+  }
+
+  /** The steps running now, oldest first: what a turn that starts shows until the next event. */
+  running(): ToolUpdate[] {
+    return [...this.active.values()].map(({ tool }) => tool);
   }
 
   private async guarded(): Promise<void> {
@@ -277,7 +282,7 @@ export class Follower {
 
   private dueContext(): { lastEvent: number; busy: boolean; now: number } {
     // (a step that began before the chat attached is no reason to wait longer)
-    const busy = [...this.active.values()].some(Boolean) || this.asks.size > 0;
+    const busy = [...this.active.values()].some(({ begun }) => begun) || this.asks.size > 0;
     return { lastEvent: this.lastEvent, busy, now: this.deps.clock.monotonicMs() };
   }
 

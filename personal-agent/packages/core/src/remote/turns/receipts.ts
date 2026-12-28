@@ -1,0 +1,141 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What a chat was told of each message it sent into a terminal at work: one text per message, which says where the message is now
+ * (in the terminal, not in it yet and why). When that changes the text is changed in place; only a message that will never get there
+ * is said below, in place of its text. Nothing here can fail the message or its turn.
+ */
+import { errorName } from "../../errors.js";
+import type { Logger } from "../../ports/logger.js";
+import { type Conversation, type MessageId, textMessage } from "../../ports/surface.js";
+
+/** The messages (Claw's numbers) whose text is remembered per chat, the newest. */
+export const RECEIPTS_KEPT = 20;
+
+interface Receipt {
+  readonly to: Conversation;
+  text: string;
+  /** The machine said the terminal has it: nothing changes the text any more. */
+  settled: boolean;
+  /** The chat's id of the text, once what was sent of it is out (undefined: it cannot be changed in place). */
+  id: Promise<MessageId | undefined>;
+}
+
+export class Receipts {
+  private readonly told = new Map<string, Map<number, Receipt>>();
+  /** What the machine said of a message whose send had not answered yet: said when it has. */
+  private readonly early = new Map<string, Map<number, { readonly text: string; readonly settled: boolean }>>();
+
+  constructor(private readonly log: Logger) {}
+
+  has(chatKey: string, cmdSeq: number): boolean {
+    return this.told.get(chatKey)?.has(cmdSeq) ?? false;
+  }
+
+  /**
+   * Say where the message `cmdSeq` is: a new text, or its text changed. `settled`: the machine said the terminal has it, so nothing is
+   * said of it after that. What the machine said meanwhile (`note`) wins over what the caller takes for granted.
+   */
+  async tell(chatKey: string, to: Conversation, cmdSeq: number, text: string, settled = false): Promise<void> {
+    const receipt = this.told.get(chatKey)?.get(cmdSeq);
+    if (receipt !== undefined) return this.change(receipt, text, settled);
+    const known = this.take(this.early, chatKey, cmdSeq) ?? { text, settled };
+    const id = this.post(to, known.text);
+    keep(this.told, chatKey, cmdSeq, { to, text: known.text, settled: known.settled, id });
+    await id;
+  }
+
+  /** What the machine says of a message that is not the one being read: its text is changed, or what was said is kept for its send. */
+  async note(chatKey: string, cmdSeq: number, text: string, settled = false): Promise<void> {
+    const receipt = this.told.get(chatKey)?.get(cmdSeq);
+    if (receipt !== undefined) await this.change(receipt, text, settled);
+    else if (!this.early.get(chatKey)?.get(cmdSeq)?.settled) keep(this.early, chatKey, cmdSeq, { text, settled });
+  }
+
+  /**
+   * The message will never be in the terminal: said below what the chat shows now (`to`: where, when the chat may not have been told
+   * of it), and the text that said otherwise goes.
+   */
+  async failed(chatKey: string, cmdSeq: number, text: string, to?: Conversation): Promise<void> {
+    const where = to ?? this.told.get(chatKey)?.get(cmdSeq)?.to;
+    if (where !== undefined) await this.send(where, text);
+    await this.drop(chatKey, cmdSeq);
+  }
+
+  /** The end of the message's turn says what became of it (it never ran): its text goes. */
+  async drop(chatKey: string, cmdSeq: number): Promise<void> {
+    const receipt = this.take(this.told, chatKey, cmdSeq);
+    const id = await receipt?.id;
+    if (receipt === undefined || id === undefined) return;
+    try {
+      const gone = await receipt.to.delete(id);
+      if (!gone.ok)
+        this.log.info("what a message was said to wait for stays in the chat", { reason: gone.error.reason });
+    } catch (error) {
+      this.log.warn("what a message was said to wait for could not be deleted", { error: errorName(error) });
+    }
+  }
+
+  forget(chatKey: string): void {
+    this.told.delete(chatKey);
+    this.early.delete(chatKey);
+  }
+
+  private async change(receipt: Receipt, text: string, settled: boolean): Promise<void> {
+    if (receipt.settled) return;
+    receipt.settled = settled;
+    if (receipt.text === text) return;
+    receipt.text = text;
+    receipt.id = receipt.id.then((id) => this.edit(receipt.to, id, text)); // (one after another: the newest stays)
+    await receipt.id;
+  }
+
+  private async edit(to: Conversation, id: MessageId | undefined, text: string): Promise<MessageId | undefined> {
+    if (id === undefined) return this.post(to, text); // (a chat that cannot change it is told anew: the first text is not true now)
+    try {
+      await to.update(id, textMessage(text));
+      return id;
+    } catch (error) {
+      this.log.warn("where a message is could not be changed in place; it is said anew", { error: errorName(error) });
+      return this.post(to, text);
+    }
+  }
+
+  private async post(to: Conversation, text: string): Promise<MessageId | undefined> {
+    if (!to.caps.messageIds || !to.caps.edit) {
+      await this.send(to, text);
+      return undefined;
+    }
+    try {
+      return await to.post(textMessage(text));
+    } catch (error) {
+      this.log.warn("where a message is could not be told", { error: errorName(error) });
+      return undefined;
+    }
+  }
+
+  private async send(to: Conversation, text: string): Promise<void> {
+    try {
+      await to.send(textMessage(text));
+    } catch (error) {
+      this.log.warn("what became of a message could not be told", { error: errorName(error) });
+    }
+  }
+
+  private take<T>(from: Map<string, Map<number, T>>, chatKey: string, cmdSeq: number): T | undefined {
+    const found = from.get(chatKey)?.get(cmdSeq);
+    from.get(chatKey)?.delete(cmdSeq);
+    return found;
+  }
+}
+
+function keep<T>(by: Map<string, Map<number, T>>, chatKey: string, cmdSeq: number, value: T): void {
+  const kept = by.get(chatKey) ?? new Map<number, T>();
+  by.set(chatKey, kept);
+  kept.set(cmdSeq, value);
+  for (const oldest of kept.keys()) {
+    if (kept.size <= RECEIPTS_KEPT) break;
+    kept.delete(oldest);
+  }
+}
