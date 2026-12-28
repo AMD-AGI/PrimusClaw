@@ -226,6 +226,8 @@ interface SendTarget {
   preImage?: Record<string, unknown>;
   /** The marker this send wrote, and the only one it may put back. */
   markerWritten?: string;
+  /** This send gave an existing context its first `tools_allowlist`. */
+  firstTools?: boolean;
 }
 
 // The pre-image SELECT and the rollback UPDATE are generated from this list.
@@ -423,6 +425,8 @@ async function resolveA2ARunSpec(
     ?? (toolsAllowlist && (!toolsAllowlist.length || toolsAllowlist.some((tool) => !tool.trim()))
       ? "tools_allowlist must name at least one tool, and no blank one" : null);
   if (toolsProblem) return { invalidParams: `metadata.${toolsProblem}` };
+  // Trimmed as Brain reads them, so that every comparison is between the entries it enforces.
+  const tools = toolsAllowlist?.map((tool) => tool.trim());
 
   const rawPluginId = metadata?.plugin_id !== undefined ? Number(metadata.plugin_id) : undefined;
   const pluginId = rawPluginId !== undefined && Number.isFinite(rawPluginId) ? rawPluginId : undefined;
@@ -461,7 +465,7 @@ async function resolveA2ARunSpec(
       workspaceId: (metadata?.workspace_id as string) || undefined,
       parentSessionId: (metadata?.parent_session_id as string) || undefined,
       teamRole: (metadata?.team_role as string) || undefined,
-      toolsAllowlist: toolsAllowlist ?? undefined,
+      toolsAllowlist: tools,
     },
   };
 }
@@ -569,6 +573,7 @@ async function openA2ARun(
     // The declared topology goes on the row the ceiling counts, or the GPU
     // demand the ask was charged for is invisible to every later admission.
     spec: spec.topology ? { topology: spec.topology } : undefined,
+    toolsAllowlist: spec.toolsAllowlist,
   });
   if (!run) {
     logger.info({ taskId: target.taskId, messageId: spec.messageId }, "a2a.execution_already_counted");
@@ -679,10 +684,15 @@ type ContextAdmission =
 /** The `config` key of a session that holds the `tools_allowlist` of its context. */
 const CONTEXT_TOOLS_KEY = "a2a_tools_allowlist";
 
-/** Whether `held` allows every tool `asked` does: each entry is one of `held`, or lies under a prefix pattern of it. */
+/**
+ * Whether `held` allows every tool `asked` does. As in Brain only a final `*` is a wildcard, so the prefix of an entry
+ * is compared and not its text: a pattern lies within another whose prefix begins its own.
+ */
 function toolsWithin(asked: string[], held: string[]): boolean {
-  return asked.every((tool) =>
-    held.some((entry) => entry === tool || (entry.endsWith("*") && tool.startsWith(entry.slice(0, -1)))));
+  return asked.every((tool) => {
+    const under = tool.endsWith("*") ? tool.slice(0, -1) : tool;
+    return held.some((entry) => (entry.endsWith("*") ? under.startsWith(entry.slice(0, -1)) : entry === tool));
+  });
 }
 
 /**
@@ -773,7 +783,10 @@ async function resolveContextTarget(
     q: { query: (t: string, p?: unknown[]) => q.query(t, p) },
   });
   return {
-    target: { taskId: sessionId, contextId, created: false, preImage, markerWritten: message.messageId },
+    target: {
+      taskId: sessionId, contextId, created: false, preImage, markerWritten: message.messageId,
+      ...(!held && asked ? { firstTools: true } : {}),
+    },
     tools: asked ?? held,
   };
 }
@@ -832,7 +845,7 @@ async function admitAndOpenA2AContextSend(
     }
     const { target } = resolved;
     await attachA2AParent(target, auth, spec, client);
-    const taskId = await openA2ARun(target, text, auth, spec, client);
+    const taskId = await openA2ARun(target, text, auth, { ...spec, toolsAllowlist: resolved.tools }, client);
     // A repeated pair was answered above, so the open cannot find one. Thrown
     // rather than returned: the lock rolls the session and its gate back.
     if (!taskId) throw new Error("a2a.context_run_not_opened");
@@ -1065,6 +1078,15 @@ async function rollbackA2AAdmission(
         sc.encode(JSON.stringify({ type: "cancel", session_id: target.taskId })),
       ).catch(() => { /* the row's deadline is the backstop */ });
       return;
+    }
+    // Before the run is deleted: while it is there the context is busy, so no other send has read the list.
+    if (target.firstTools) {
+      await db.query(
+        `UPDATE claw_sessions SET config = config - '${CONTEXT_TOOLS_KEY}'
+          WHERE session_id = $1
+            AND EXISTS (SELECT 1 FROM claw_tasks WHERE task_id = $2 AND origin = 'a2a' AND status = 'preparing')`,
+        [target.taskId, taskId],
+      );
     }
     await db.query(
       "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing'",

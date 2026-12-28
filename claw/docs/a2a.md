@@ -53,7 +53,9 @@ model no other tool and refuses a call of one. A task without the field may use 
 
 With the switch on, the first list a context is given holds for every later task in it. A message without a list runs
 with it, and a message with one may only name tools within it; any other is refused as invalid params and starts
-nothing. With the switch off a list holds for its own message. An empty list and a blank name are refused.
+nothing. The first list does not stay on the context when its task could not be handed to Brain. With the switch off a
+list holds for its own message. An empty list and a blank name are refused, and so is a list on the answer to a task that
+is `INPUT_REQUIRED`: a task keeps the tools it started with.
 
 The list limits the tools and not the credential: the caller's platform key is in the task's sandbox, so a list that
 is meant to keep a task from writing leaves out `bash` and the other tools that run code there. A turn the owner

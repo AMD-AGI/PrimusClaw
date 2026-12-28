@@ -11,6 +11,9 @@
  *   T3 a refused message starts nothing and leaves the context free
  *   T4 a value that is no list of tools is refused, an empty list among them
  *   T5 a message without the field is sent as it always was
+ *   T6 the answer to a task that waits for input may not carry a list
+ *   T7 a first list whose task was never delivered does not stay on the context; one whose delivery is unknown does
+ *   T8 the row of a task holds the list the task runs with
  */
 
 import assert from "node:assert/strict";
@@ -18,7 +21,7 @@ import { registerHooks } from "node:module";
 import test, { after, before, beforeEach, describe } from "node:test";
 
 import Fastify, { type FastifyInstance } from "fastify";
-import { StringCodec } from "nats";
+import { ErrorCode, NatsError, StringCodec } from "nats";
 
 import { postgresSkipReason } from "./support/pg-cluster.js";
 import { startAdmissionCluster, type AdmissionCluster } from "./support/admission-cluster.js";
@@ -36,8 +39,10 @@ registerHooks({
 
 export const sc = StringCodec();
 const executes: Record<string, unknown>[] = [];
+let publishFailure: Error | null = null;
 export const js = {
   async publish(_subject: string, data: Uint8Array): Promise<void> {
+    if (publishFailure) throw publishFailure;
     executes.push(JSON.parse(sc.decode(data)));
   },
 };
@@ -73,18 +78,18 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     await app?.close();
     await harness?.stop();
   });
-  beforeEach(() => { executes.length = 0; });
+  beforeEach(() => { executes.length = 0; publishFailure = null; });
 
   const query = (sql: string, params: unknown[] = []) => harness.app.db.db.query(sql, params);
 
   /** Sends a message and answers what came back: the task it opened, or the error. */
-  async function send(tools: unknown, contextId?: string, method = "SendMessage") {
+  async function send(tools: unknown, contextId?: string, method = "SendMessage", taskId?: string) {
     const res = await app.inject({
       method: "POST", url: "/a2a", headers: { "a2a-version": "1.0" },
       payload: {
         jsonrpc: "2.0", id: ++seq, method,
         params: {
-          message: { messageId: `m-${++seq}`, role: "ROLE_USER", parts: [{ text: "look" }], ...(contextId ? { contextId } : {}) },
+          message: { messageId: `m-${++seq}`, role: "ROLE_USER", parts: [{ text: "look" }], ...(contextId ? { contextId } : {}), ...(taskId ? { taskId } : {}) },
           configuration: { returnImmediately: true },
           ...(tools === undefined ? {} : { metadata: { tools_allowlist: tools } }),
         },
@@ -140,6 +145,82 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     const next = await send(undefined, task.contextId);
     assert.ok(next.task, next.body);
     assert.deepEqual(lastTools(), READS);
+  });
+
+  test("T3 entries are compared as Brain reads them: trimmed, and only a final * is a wildcard", async () => {
+    for (const [held, tools] of [
+      [["bash *"], ["bash "]],
+      [["mcp__docs__**"], ["mcp__docs__*"]],
+      [["mcp__docs__**"], ["mcp__docs__search"]],
+      [["read"], ["read*"]],
+    ]) {
+      const { task } = await send(held);
+      assert.ok(task);
+      await finish(task.id);
+      const r = await send(tools, task.contextId);
+      assert.match(r.error?.message ?? r.body, /tools_allowlist/, JSON.stringify([held, tools]));
+    }
+    const { task } = await send([" read ", "mcp__docs__* "]);
+    assert.ok(task);
+    assert.deepEqual(lastTools(), ["read", "mcp__docs__*"]);
+    await finish(task.id);
+    const next = await send(["read", " mcp__docs__read_*"], task.contextId);
+    assert.ok(next.task, next.body);
+    assert.deepEqual(lastTools(), ["read", "mcp__docs__read_*"]);
+  });
+
+  test("T6 an answer that carries a list is refused", async () => {
+    const { task } = await send(undefined);
+    assert.ok(task);
+    for (const method of ["SendMessage", "SendStreamingMessage"]) {
+      const r = await send(["read"], task.contextId, method, task.id);
+      assert.match(r.error?.message ?? r.body, /tools_allowlist/, method);
+    }
+    assert.equal(executes.length, 1);
+  });
+
+  test("T7 a first list stays on the context only if its task may have been delivered", async () => {
+    const logged = async (contextId: string) => (await query(
+      "SELECT config->'a2a_tools_allowlist' AS tools, config->'other' AS other FROM claw_sessions WHERE context_id = $1", [contextId],
+    )).rows[0] as { tools: unknown; other: unknown };
+    for (const [failure, want] of [
+      [new NatsError("no responders", ErrorCode.NoResponders), null],
+      [new NatsError("timeout", ErrorCode.Timeout), ["read"]],
+    ] as const) {
+      const { task } = await send(undefined);
+      assert.ok(task);
+      await finish(task.id);
+      await query("UPDATE claw_sessions SET config = '{\"other\": 1}' WHERE context_id = $1", [task.contextId]);
+      publishFailure = failure;
+      assert.ok((await send(["read"], task.contextId)).error);
+      publishFailure = null;
+      assert.deepEqual(await logged(task.contextId), { tools: want, other: 1 });
+    }
+    const { task } = await send(READS);
+    assert.ok(task);
+    await finish(task.id);
+    publishFailure = new NatsError("no responders", ErrorCode.NoResponders);
+    assert.ok((await send(["mcp__docs__search"], task.contextId)).error);
+    publishFailure = null;
+    assert.deepEqual((await logged(task.contextId)).tools, READS);
+  });
+
+  test("T8 the row of a task holds the list the task runs with", async () => {
+    const stored = async (taskId: string) =>
+      ((await query("SELECT tools_allowlist FROM claw_tasks WHERE task_id = $1", [taskId])).rows[0] as { tools_allowlist: unknown }).tools_allowlist;
+    const { task } = await send(READS);
+    assert.ok(task);
+    assert.deepEqual(await stored(task.id), READS);
+    await finish(task.id);
+    for (const [tools, want] of [[["mcp__docs__search"], ["mcp__docs__search"]], [undefined, READS]] as const) {
+      const next = await send(tools, task.contextId);
+      assert.ok(next.task, next.body);
+      assert.deepEqual(await stored(next.task.id), want);
+      await finish(next.task.id);
+    }
+    const free = await send(undefined);
+    assert.ok(free.task, free.body);
+    assert.deepEqual(await stored(free.task.id), []);
   });
 
   test("T2 a context that began without a list is held to the first one it is given", async () => {
