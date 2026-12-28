@@ -231,9 +231,10 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     onPublish = async () => {
       onPublish = null;
       following = (async () => {
-        for (;;) {
+        for (const deadline = Date.now() + 10_000; ;) {
           const r = await send(["grep"], "ctx-follows");
-          if (!/busy/.test(r.error?.message ?? "")) return r;
+          if (!/busy/.test(r.error?.message ?? "") || Date.now() > deadline) return r;
+          await new Promise((resolve) => setTimeout(resolve, 5));
         }
       })();
       throw new NatsError("no responders", ErrorCode.NoResponders);
