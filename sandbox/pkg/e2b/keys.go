@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -30,13 +31,19 @@ type KeyBody struct {
 	TTLSeconds int64 `json:"ttlSeconds,omitempty"`
 	// Mounts are the only directories the key may mount, each up to its mode.
 	Mounts []CreateMount `json:"mounts,omitempty"`
+	// Templates, when specified, are the only templates the key creates from.
+	Templates []string `json:"templates,omitempty"`
 	// MaxSandboxes and MaxGPUs cap what the key holds in flight; absent is the cap of the account.
 	MaxSandboxes *int32 `json:"maxSandboxes,omitempty"`
 	MaxGPUs      *int32 `json:"maxGpus,omitempty"`
 }
 
-// maxKeyBodyBytes bounds the body of POST /ext/v1/keys.
-const maxKeyBodyBytes = 1 << 20
+const (
+	// maxKeyBodyBytes bounds the body of POST /ext/v1/keys.
+	maxKeyBodyBytes = 1 << 20
+	// maxKeyTemplates is the number of templates a sandbox key may name.
+	maxKeyTemplates = 16
+)
 
 // decodeKeyBody decodes the body of POST /ext/v1/keys from one JSON object
 // whose keys are the fields of KeyBody as written, each set once. Any other
@@ -70,6 +77,8 @@ func decodeKeyBody(r io.Reader) (KeyBody, error) {
 			field = &out.TTLSeconds
 		case "mounts":
 			field = &out.Mounts
+		case "templates":
+			field = &out.Templates
 		case "maxSandboxes":
 			field = &out.MaxSandboxes
 		case "maxGpus":
@@ -89,6 +98,9 @@ func decodeKeyBody(r io.Reader) (KeyBody, error) {
 	}
 	if seen["egressPolicy"] && out.EgressPolicy == "" {
 		return KeyBody{}, keyBodyError(nil, "egressPolicy must be llm-only when specified")
+	}
+	if seen["templates"] && len(out.Templates) == 0 {
+		return KeyBody{}, keyBodyError(nil, "templates must name at least one template when specified")
 	}
 	return out, nil
 }
@@ -116,9 +128,11 @@ type KeyResponse struct {
 	Workspace    string        `json:"workspace"`
 	EgressPolicy string        `json:"egressPolicy,omitempty"`
 	Mounts       []CreateMount `json:"mounts"`
-	MaxSandboxes int32         `json:"maxSandboxes"`
-	MaxGPUs      int32         `json:"maxGpus"`
-	ExpiresAt    string        `json:"expiresAt"`
+	// Templates are the templates the key is bound to; absent for a key that is bound to none.
+	Templates    []string `json:"templates,omitempty"`
+	MaxSandboxes int32    `json:"maxSandboxes"`
+	MaxGPUs      int32    `json:"maxGpus"`
+	ExpiresAt    string   `json:"expiresAt"`
 	// State is active, revoked or expired.
 	State string `json:"state"`
 	// Sandboxes is the number of sandboxes the key holds in flight.
@@ -153,6 +167,9 @@ func (s *Service) CreateKey(ctx context.Context, apiKey string, body KeyBody) (K
 	for _, m := range mounts {
 		allowed = append(allowed, runtimev1alpha1.GrantMount{Path: m.Path, ReadWrite: m.ReadWrite})
 	}
+	if err := s.checkKeyTemplates(ctx, who, body); err != nil {
+		return KeyResponse{}, err
+	}
 	view, key, err := s.grants.IssueSandboxKey(ctx, grant.SandboxKeyRequest{
 		Token:        who.token,
 		ParentKey:    apiKey,
@@ -161,6 +178,7 @@ func (s *Service) CreateKey(ctx context.Context, apiKey string, body KeyBody) (K
 		EgressPolicy: body.EgressPolicy,
 		TTLSeconds:   body.TTLSeconds,
 		Mounts:       allowed,
+		Templates:    body.Templates,
 		MaxSandboxes: body.MaxSandboxes,
 		MaxGPUs:      body.MaxGPUs,
 	})
@@ -170,6 +188,38 @@ func (s *Service) CreateKey(ctx context.Context, apiKey string, body KeyBody) (K
 	out := keyResponse(view)
 	out.Key = key
 	return out, nil
+}
+
+// checkKeyTemplates refuses a sandbox key bound to a template that no create with the key could use:
+// with the error of such a create, or 403 template_not_allowed where the template lacks what every sandbox needs.
+// A body without a workspace is left to IssueSandboxKey.
+func (s *Service) checkKeyTemplates(ctx context.Context, who caller, body KeyBody) error {
+	if len(body.Templates) > maxKeyTemplates {
+		return grant.Op(http.StatusBadRequest, "invalid_key_request", "templates names more than "+strconv.Itoa(maxKeyTemplates)+" templates")
+	}
+	for i, id := range body.Templates {
+		if id == "" || slices.Contains(body.Templates[:i], id) {
+			return grant.Op(http.StatusBadRequest, "invalid_key_request", "templates has an empty or repeated id "+strconv.Quote(id))
+		}
+	}
+	if body.Workspace == "" {
+		return nil
+	}
+	for _, id := range body.Templates {
+		// The key creates as the account and not with its platform role.
+		tpl, err := s.keyTemplate(ctx, caller{userID: who.userID}, id, body.EgressPolicy)
+		if err != nil {
+			return err
+		}
+		if _, err := grantWorkspace([]string{body.Workspace}, tpl.Workspace); err != nil {
+			return err
+		}
+		if tpl.Missing != "" {
+			return grant.Op(http.StatusForbidden, "template_not_allowed",
+				"no create can run template "+tpl.ID+": it has no "+tpl.Missing)
+		}
+	}
+	return nil
 }
 
 // ListKeys returns the sandbox keys of the account of apiKey, without their secrets.
@@ -310,6 +360,7 @@ func keyResponse(view grant.SandboxKeyView) KeyResponse {
 		Workspace:    view.Workspace,
 		EgressPolicy: view.EgressPolicy,
 		Mounts:       make([]CreateMount, 0, len(view.Mounts)),
+		Templates:    view.Templates,
 		MaxSandboxes: view.MaxSandboxes,
 		MaxGPUs:      view.MaxGPUs,
 		ExpiresAt:    view.ExpiresAt.UTC().Format(time.RFC3339),
@@ -326,30 +377,42 @@ func keyResponse(view grant.SandboxKeyView) KeyResponse {
 	return out
 }
 
+// keyTemplate resolves the template id for a sandbox key of the account who: a
+// user template the account may use, with workspaceStorage off and without
+// hostPath volumes, and with egressControl where the key has the egress policy egress.
+func (s *Service) keyTemplate(ctx context.Context, who caller, id, egress string) (resolvedTemplate, error) {
+	tpl, err := s.resolveUserTemplate(ctx, who, id)
+	if err != nil {
+		return resolvedTemplate{}, err
+	}
+	if !tpl.StorageOff || tpl.HostPaths {
+		return resolvedTemplate{}, grant.Op(http.StatusForbidden, "template_not_allowed",
+			"a sandbox key runs a user template with workspaceStorage off and without hostPath volumes; "+tpl.ID+" is not one")
+	}
+	if egress != "" && !tpl.EgressControl {
+		return resolvedTemplate{}, grant.Op(http.StatusForbidden, "template_not_allowed",
+			"a sandbox key issued with egressPolicy runs a user template with egressControl; "+tpl.ID+" is not one")
+	}
+	return tpl, nil
+}
+
 // keyTarget resolves the template and workspace of a create with a sandbox key:
-// a user template the issuing account may use, with workspaceStorage off and
-// without hostPath volumes, in the workspace of the key. A key with an egress
-// policy needs a template with egressControl.
+// a template of keyTemplate in the workspace of the key, and one of the key's
+// templates where it is bound to templates.
 func (s *Service) keyTarget(ctx context.Context, who caller, snap grant.Snapshot, body CreateBody) (resolvedTemplate, string, error) {
 	if body.TemplateID == "" {
 		return resolvedTemplate{}, "", grant.Op(http.StatusBadRequest, "invalid_sandbox", "templateID is required")
 	}
-	tpl, err := s.resolveUserTemplate(ctx, who, body.TemplateID)
+	if len(who.key.Templates) > 0 && !slices.Contains(who.key.Templates, body.TemplateID) {
+		return resolvedTemplate{}, "", grant.Op(http.StatusForbidden, "template_not_allowed",
+			strconv.Quote(body.TemplateID)+" is not a template of the sandbox key")
+	}
+	tpl, err := s.keyTemplate(ctx, who, body.TemplateID, who.key.EgressPolicy)
 	if err != nil {
 		return resolvedTemplate{}, "", err
 	}
-	if !tpl.StorageOff || tpl.HostPaths {
-		return resolvedTemplate{}, "", grant.Op(http.StatusForbidden, "template_not_allowed",
-			"a sandbox key runs a user template with workspaceStorage off and without hostPath volumes; "+tpl.ID+" is not one")
-	}
-	if who.key.EgressPolicy != "" {
-		if s.egress == nil || !s.egress.SwitchesTo(who.key.EgressPolicy) {
-			return resolvedTemplate{}, "", grant.Op(http.StatusNotImplemented, "egress_unavailable", "egress control is not configured for "+who.key.EgressPolicy)
-		}
-		if !tpl.EgressControl {
-			return resolvedTemplate{}, "", grant.Op(http.StatusForbidden, "template_not_allowed",
-				"a sandbox key issued with egressPolicy runs a user template with egressControl; "+tpl.ID+" is not one")
-		}
+	if who.key.EgressPolicy != "" && (s.egress == nil || !s.egress.SwitchesTo(who.key.EgressPolicy)) {
+		return resolvedTemplate{}, "", grant.Op(http.StatusNotImplemented, "egress_unavailable", "egress control is not configured for "+who.key.EgressPolicy)
 	}
 	if err := checkEnv(tpl.AcceptedEnvs, body.EnvVars); err != nil {
 		return resolvedTemplate{}, "", err
