@@ -712,10 +712,18 @@ function toolsWithin(asked: string[], held: string[]): boolean {
  * commands that Brain runs itself, so a list holds them only by naming `bash`.
  */
 function pluginHooksProblem(plugin: unknown[] | null | undefined, tools: string[] | undefined): string | null {
-  const hooks = plugin?.some((tool) => /^hooks?$/i.test(String((tool as { type?: unknown } | null)?.type ?? "")));
+  // The type is compared as Brain does (isHooksToolType): lower-cased, not by a pattern that ignores case.
+  const hooks = plugin?.some((tool) =>
+    ["hook", "hooks"].includes(String((tool as { type?: unknown } | null)?.type || "").toLowerCase()));
   return hooks && tools && !toolsWithin(["bash"], tools)
     ? "metadata.plugin_id names a plugin with hooks, which run shell commands, and the tools_allowlist does not have bash" : null;
 }
+
+/**
+ * Whether the run `t` is not handed to Brain yet. Its send may still fail and remove it, so a resend is not answered with
+ * it. The mark is written with the run and goes when it is published.
+ */
+const SENDING_SQL = "(t.status = 'preparing' AND t.metadata->'a2a_sending' IS NOT NULL)";
 
 /** Whether a message sent again with the list `asked` may be answered with the run it started, which has the list `ran`. */
 function resendWithin(asked: string[] | undefined, ran: string[]): boolean {
@@ -770,11 +778,12 @@ async function resolveContextTarget(
   // A resend of a message this context already ran is that run, whether or not
   // it is still going.
   const same = await q.query(
-    `SELECT task_id, tools_allowlist FROM claw_tasks
+    `SELECT task_id, tools_allowlist, ${SENDING_SQL} AS sending FROM claw_tasks t
       WHERE session_id = $1 AND origin = 'a2a' AND metadata->>'message_id' = $2 LIMIT 1`,
     [sessionId, message.messageId],
   );
-  const ran = same.rows?.[0] as { task_id: string; tools_allowlist: string[] } | undefined;
+  const ran = same.rows?.[0] as { task_id: string; tools_allowlist: string[]; sending: boolean } | undefined;
+  if (ran?.sending) return { busy: String(ran.task_id) };
   if (ran) return resendWithin(asked, ran.tools_allowlist) ? { dupe: String(ran.task_id) } : { refused: RESEND_REFUSED };
   const live = await q.query(
     `SELECT task_id FROM claw_tasks
@@ -838,13 +847,14 @@ async function admitAndOpenA2AContextSend(
         [JSON.stringify(["a2a-message", callerId, message.messageId])],
       );
       const sent = (await client.query(
-        `SELECT t.task_id, t.session_id, t.tools_allowlist, s.context_id
+        `SELECT t.task_id, t.session_id, t.tools_allowlist, ${SENDING_SQL} AS sending, s.context_id
            FROM claw_tasks t JOIN claw_sessions s ON s.session_id = t.session_id
           WHERE t.origin = 'a2a' AND s.a2a_caller_id = $1 AND s.deleted_at IS NULL
             AND t.metadata->>'message_id' = $2
           ORDER BY t.created_at DESC LIMIT 1`,
         [callerId, message.messageId],
-      )).rows?.[0] as { task_id: string; session_id: string; tools_allowlist: string[]; context_id: string } | undefined;
+      )).rows?.[0] as { task_id: string; session_id: string; tools_allowlist: string[]; sending: boolean; context_id: string } | undefined;
+      if (sent?.sending) return { kind: "busy", taskId: sent.task_id };
       if (sent && !resendWithin(spec.toolsAllowlist, sent.tools_allowlist)) {
         return { kind: "error", error: makeInvalidParams(rpcId, RESEND_REFUSED).error };
       }
@@ -883,6 +893,7 @@ async function admitAndOpenA2AContextSend(
     await client.query(
       "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1",
       [taskId, JSON.stringify({
+        a2a_sending: true,
         a2a: {
           caller_id: callerId,
           context_id: contextId,
@@ -964,6 +975,9 @@ async function publishContextRun(
     await rollbackA2AAdmission(target, entry.taskId, err, { sent, messageId, eventWritten });
     throw err;
   }
+  // Best effort: with the mark left, a resend is told to wait until the run ends.
+  await db.query("UPDATE claw_tasks SET metadata = metadata - 'a2a_sending' WHERE task_id = $1", [entry.taskId])
+    .catch((err) => { logger.warn({ err, taskId: entry.taskId }, "a2a.sending_mark_kept"); });
 }
 
 let contextV2: A2aV2<A2AAuthContext> | null = null;

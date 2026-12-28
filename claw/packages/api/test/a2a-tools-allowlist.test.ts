@@ -285,6 +285,26 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     }
   });
 
+  test("T7 a retry that comes while its message is still being sent is told to wait", async () => {
+    for (const inContext of [true, false]) {
+      const messageId = `m-early-${++seq}`;
+      const contextId = inContext ? `ctx-${messageId}` : undefined;
+      const again = () => send(undefined, contextId, "SendMessage", undefined, messageId);
+      let early: Awaited<ReturnType<typeof send>> | undefined;
+      beforeHistory = async () => {
+        beforeHistory = null;
+        early = await again();
+        historyFails = true;
+      };
+      assert.ok((await again()).error);
+      historyFails = false;
+      assert.match(early?.error?.message ?? early?.body ?? "", /busy/);
+      const first = await again();
+      assert.ok(first.task, first.body);
+      assert.equal((await again()).task?.id, first.task.id);
+    }
+  });
+
   test("T7 a message whose task its caller cancelled stays cancelled when it is sent again", async () => {
     const { task } = await send(undefined);
     assert.ok(task);
@@ -481,6 +501,11 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     for (const tools of [undefined, ["bash", "read"], ["*"]]) {
       const r = await send(tools);
       assert.ok(r.task, r.body);
+    }
+    // Brain compares the lower-cased type, which turns a Kelvin sign into a k.
+    for (type of ["Hook", "HOOKS", "hoo\u212As"]) {
+      const r = await send(READS);
+      assert.match(r.error?.message ?? r.body, /hooks/, type);
     }
     type = "mcp";
     const r = await send(undefined, task.contextId);

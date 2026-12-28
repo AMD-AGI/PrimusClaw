@@ -29,7 +29,7 @@ the server is the one it always was.
 - A context runs one task at a time. A message sent while one is running is
   refused with `UnsupportedOperationError` ("context busy", naming the task);
   wait for it, or cancel it. Sending the same `messageId` again returns the task
-  it already started.
+  it already started, or is refused in the same way while that is being sent.
 - A send that fails and certainly did not go out leaves no task: send the same
   `messageId` again. Only a task that its caller cancelled meanwhile stays, and
   the same `messageId` is answered with it.
