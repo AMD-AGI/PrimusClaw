@@ -767,9 +767,10 @@ const RESEND_REFUSED = "metadata.tools_allowlist does not cover the tools of the
  * The `tools_allowlist` of the first task that has one holds for every later task in the context: a message that
  * names none runs with it, and one that names a tool outside it is refused before the context is taken.
  *
- * One transaction-scoped advisory lock per (caller, context) serialises two
- * sends to the same context, so the second reads the first's run row and is
- * told the context is busy instead of both starting.
+ * The caller holds the lock of the context, one transaction-scoped advisory lock
+ * per (caller, context). It serialises two sends to the same context, so the
+ * second reads the first's run row and is told the context is busy instead of
+ * both starting.
  */
 async function resolveContextTarget(
   message: Message,
@@ -779,19 +780,15 @@ async function resolveContextTarget(
   text: string,
   spec: A2ARunSpec,
   q: StatementRunner,
-): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { sending: string } | { busy: string } | { refused: string } | { foreign: true }> {
+): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { sending: string } | { busy: string } | { refused: string }> {
   const asked = spec.toolsAllowlist;
-  await q.query(
-    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-    [JSON.stringify(["a2a-context", callerId, contextId])],
-  );
   const found = await q.query(
-    `SELECT session_id, user_id, config->>$3 AS read_only_service, ${TOUCHED_TARGET_COLUMNS.join(", ")}
+    `SELECT session_id, user_id, ${TOUCHED_TARGET_COLUMNS.join(", ")}
        FROM claw_sessions
       WHERE a2a_caller_id = $1 AND context_id = $2 AND deleted_at IS NULL
       ORDER BY created_at DESC LIMIT 1
       FOR UPDATE`,
-    [callerId, contextId, READ_ONLY_SERVICE_KEY],
+    [callerId, contextId],
   );
   const row = found.rows?.[0] as Record<string, unknown> | undefined;
   if (!row) {
@@ -804,9 +801,6 @@ async function resolveContextTarget(
         JSON.stringify(spec.readOnlyService ? readOnlySessionConfig(spec.readOnlyService) : {})],
     );
     return { target: { taskId: sessionId, contextId, created: true }, tools: asked };
-  }
-  if (spec.readOnlyService && row.read_only_service !== spec.readOnlyService) {
-    return { foreign: true };
   }
   const sessionId = String(row.session_id);
   // A resend of a message this context already ran is that run, whether or not
@@ -885,8 +879,10 @@ async function admitAndOpenA2AContextSend(
            FROM claw_tasks t JOIN claw_sessions s ON s.session_id = t.session_id
           WHERE t.origin = 'a2a' AND s.a2a_caller_id = $1 AND s.deleted_at IS NULL
             AND t.metadata->>'message_id' = $2
+            AND ($3::text IS NULL OR s.config->>$4 = $3)
           ORDER BY t.created_at DESC LIMIT 1`,
-        [callerId, message.messageId],
+        // A read-only service repeats only messages of its own.
+        [callerId, message.messageId, spec.readOnlyService ?? null, READ_ONLY_SERVICE_KEY],
       )).rows?.[0] as { task_id: string; session_id: string; tools_allowlist: string[]; sending: boolean; context_id: string } | undefined;
       if (sent?.sending) return { kind: "sending", taskId: sent.task_id };
       if (sent && !resendWithin(spec.toolsAllowlist, sent.tools_allowlist)) {
@@ -899,17 +895,24 @@ async function admitAndOpenA2AContextSend(
         };
       }
     }
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [JSON.stringify(["a2a-context", callerId, contextId])],
+    );
     const existing = (await client.query(
-      "SELECT session_id FROM claw_sessions WHERE a2a_caller_id = $1 AND context_id = $2 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1",
-      [callerId, contextId],
-    )).rows?.[0] as { session_id?: string } | undefined;
+      "SELECT session_id, config->>$3 AS read_only_service FROM claw_sessions WHERE a2a_caller_id = $1 AND context_id = $2 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1",
+      [callerId, contextId, READ_ONLY_SERVICE_KEY],
+    )).rows?.[0] as { session_id?: string; read_only_service: string | null } | undefined;
+    // Before the admission decision, which would answer for a context that is not the service's.
+    if (existing && spec.readOnlyService && existing.read_only_service !== spec.readOnlyService) {
+      return { kind: "error", error: readOnlyRefusalError(rpcId, FOREIGN_CONTEXT), status: 403 };
+    }
     const decision = await decideAdmission(await a2aAdmissionAsk(existing?.session_id ?? null, spec, client), client);
     if (decision.kind === "reject") return { kind: "rejected", reason: decision.reason };
     if (decision.kind === "queue") return { kind: "deferred" };
 
     const resolved = await resolveContextTarget(message, contextId, callerId, auth, text, spec, client);
     if ("refused" in resolved) return { kind: "error", error: makeInvalidParams(rpcId, resolved.refused).error };
-    if ("foreign" in resolved) return { kind: "error", error: readOnlyRefusalError(rpcId, FOREIGN_CONTEXT), status: 403 };
     if ("busy" in resolved) return { kind: "busy", taskId: resolved.busy };
     if ("sending" in resolved) return { kind: "sending", taskId: resolved.sending };
     if ("dupe" in resolved) {

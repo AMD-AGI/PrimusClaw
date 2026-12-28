@@ -22,7 +22,7 @@ import { StringCodec } from "nats";
 
 import { FakeIdentity, activeAnswer, answerDelegation, signJwt, testKey } from "../../utils/test/identity-fake.js";
 import { postgresSkipReason } from "./support/pg-cluster.js";
-import { startAdmissionCluster, type AdmissionCluster } from "./support/admission-cluster.js";
+import { seedRun, startAdmissionCluster, type AdmissionCluster } from "./support/admission-cluster.js";
 
 const A2A_MODULE = new URL("../src/routes/a2a.ts", import.meta.url).href;
 
@@ -226,6 +226,34 @@ describe("A2A for a read-only service", { skip: postgresSkipReason() }, () => {
     }
     assert.deepEqual([await written(), executes.length], [before, 0]);
     assert.equal((await rpc("CancelTask", { id: "no-such-task" })).json?.error?.message, "Task not found");
+  });
+
+  test("O4 a full fleet does not hide that a context is not the service's", async () => {
+    const theirs = await start("ctx-full", PERSON, {});
+    await finish(theirs.id);
+    const seeds = Array.from({ length: 50 }, (_, i) => `full-${i}`);
+    const q = await harness.connect();
+    for (const id of seeds) await seedRun(q, { taskId: id, sessionId: id, status: "running" });
+    const reasonOf = async (message: Turn) => {
+      const r = await rpc("SendMessage", ask(ASK, message));
+      return [r.status, r.json?.error?.data?.[0]?.reason];
+    };
+    try {
+      assert.deepEqual(await reasonOf({}), [200, "admission_rejected"]);
+      assert.deepEqual(await reasonOf({ contextId: "ctx-full" }), [403, "read_only_session_required"]);
+    } finally { await query("DELETE FROM claw_tasks WHERE task_id = ANY($1)", [seeds]); }
+  });
+
+  test("O4 a messageId that the person's own message had starts the service's task, and its own repeat is that task", async () => {
+    const send = async (messageId: string, headers = agent()) =>
+      (await rpc("SendMessage", ask(ASK, { messageId }), headers)).json?.result?.task?.id as string;
+    const theirs = await send("m-shared", PERSON);
+    const own = await send("m-shared");
+    assert.ok(theirs && own);
+    assert.notEqual(own, theirs);
+    assert.equal(executes.length, 2);
+    assert.equal(await send("m-shared"), own);
+    assert.equal(executes.length, 2, "a repeat runs nothing");
   });
 
   test("O5 without a read-only token its task is refused, and it still reads", async () => {
