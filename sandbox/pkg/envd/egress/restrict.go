@@ -27,9 +27,9 @@ const (
 )
 
 // RestrictEgress sends TCP without ProxyMark to the transparent proxy and
-// rejects every other outbound packet without it, except DNS to the
-// nameservers and replies on inbound connections. Connections already open
-// are cut.
+// rejects every other outbound packet without it, except packets to the
+// sandbox's own addresses, DNS to the nameservers and replies on inbound
+// connections. Connections already open are cut.
 func RestrictEgress() error {
 	v4, v6 := readNameservers(resolvConf)
 	ipt, err := newIPTables(iptables.ProtocolIPv4)
@@ -174,6 +174,12 @@ func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string,
 	return nil
 }
 
+// localRule matches packets to an address of the sandbox's own network
+// namespace, its pod IP among them; they never leave the sandbox.
+func localRule() []string {
+	return []string{"-m", "addrtype", "--dst-type", "LOCAL"}
+}
+
 // markRule matches packets of sockets that carry ProxyMark.
 func markRule() []string {
 	return []string{"-m", "mark", "--mark", fmt.Sprintf("0x%x", ProxyMark)}
@@ -183,6 +189,7 @@ func markRule() []string {
 func restrictNatRules() [][]string {
 	return [][]string{
 		{"-d", "127.0.0.0/8", "-j", "RETURN"},
+		append(localRule(), "-j", "RETURN"),
 		append(markRule(), "-j", "RETURN"),
 		{"-p", "tcp", "--dport", "53", "-j", "RETURN"},
 		{"-p", "tcp", "-j", "REDIRECT", "--to-ports", strconv.Itoa(proxyPort)},
@@ -193,6 +200,7 @@ func restrictNatRules() [][]string {
 func restrictRules(loopback string, nameservers []string) [][]string {
 	rules := [][]string{
 		{"-d", loopback, "-j", "RETURN"},
+		append(localRule(), "-j", "RETURN"),
 		append(markRule(), "-j", "RETURN"),
 		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
 	}
