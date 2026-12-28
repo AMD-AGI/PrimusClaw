@@ -15,6 +15,46 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## [Unreleased]
+
+**Connector:** the list of open terminals is complete with the connector release that has `one_shot` in its entry of the root
+changelog. With an older one, a terminal that is not among the twelve conversations written last is still missing from it, and a
+`claude -p` run is listed as a terminal while it runs. **Claw:** nothing newer is needed.
+
+**Incompatible:** `RemoteChat` of `@primusclaw/personal-agent` has no `stop` and no `currentTurn` any more, and the `RemoteTurn`
+type is gone: nothing sends `/stop` to an attached session. `remoteDomain` has no `shownSessions`, `SESSIONS_PER_AGENT`,
+`CONVERSATIONS_PER_AGENT`, `IDLE_SHOWN` and `RESUMABLE_SHOWN` any more (`listSessions` says what the lists show). `ViewMap` gains
+the card `remoteEarlier`, which a channel of your own has to render.
+
+### Fixed
+
+- `/stop` stops the assistant only. In a chat attached to an agent's session (1:1, or a group bound to one), it interrupted the
+  session's running turn and dropped what waited behind it. Now the session gets nothing, stays attached and goes on, and the
+  answer says so, however it is written (`/stop`, `／stop`, `/stop.`, "stop", 停止). To interrupt the session, press "Stop the
+  session's turn" on its card or, new, on its row in `/agents` and `/agent sessions`.
+- A card button that arrives twice (a double tap, or a client that sends it twice) is handled once: one new card or message, no
+  copy of the old list left in the chat, one session. The same button pressed again more than 1.5 seconds after the first was
+  handled counts as a new press.
+- Connecting to a session the chat is already connected to keeps it, and one line says so (while it works on a message of the
+  chat: that it is still working), instead of opening a second one. In a 1:1 chat that is the agent's window, connecting to a
+  conversation that is open in a terminal is one message instead of three.
+- A message sent to a session in a terminal while the agent works there is answered at once, with one text that says where it is:
+  in the terminal, not in it yet and why, or not sent and why. The text changes in place when that changes. It was called queued
+  although the terminal had it, and after leaving the session and coming back it was met with silence.
+- Leaving a session, or a closed connection to it, no longer says that messages the terminal already has were interrupted, taken
+  back or failed.
+- The small text under a running answer says the step running now, or the one just done, in the chat's language (for a command,
+  the agent's own description of it). A second after each step it fell back to a count of tool names, and it could name a step of
+  an earlier message.
+- `/agents` and `/agent sessions` list what can be used now, each once and by its name: the conversations a terminal has open and
+  the sessions used in the last day. Conversations that have ended, runs of a single prompt (`claude -p`) and older sessions are
+  behind the new button "Earlier sessions". A machine that is offline is one line that says since when, in the person's time
+  zone.
+- Disconnect works while the terminal is busy: the turn goes on there, and the list comes back and says so. It asked to stop the
+  turn first. "Back to ..." after leaving names the session and returns to that terminal, not to another one of the same agent.
+- Asking for another session while the attached one works says to leave that one first, which does not stop it, instead of to
+  stop it.
+
 ## 0.16.5
 
 A patch release over [0.16.4](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.4). It carries one change, to the rating of the assistant's answers in a chat on a phone. No plugin port (core's `src/plugins/`) changed, the store is unchanged, and no newer Claw or connector is needed.

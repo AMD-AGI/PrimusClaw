@@ -1162,6 +1162,15 @@ release version, and its `appVersion` stays `latest`.
   taken in at the agent's next step or once the current turn ends, no longer to go in only when that turn ends.
 - Personal agent 0.16.5: an assistant's answer to a message sent from a phone or a tablet carries the worker's own rating card
   instead of Teams' thumbs, which there never reach the worker.
+- Connector: the conversations a heartbeat reports (`capabilities.resumable`, at most twelve) are first those a terminal has open or
+  the connector holds, then the newest others, so a terminal left alone for a day is no longer pushed out by newer runs. A run no
+  terminal has (`claude -p`, a program using the SDK, a background session) says `one_shot: true`, comes last and is no longer
+  offered for typing into the pane it was started from. An open terminal carries the name its person gave it. A client that does
+  not know `one_shot` lists such a run as before.
+- Personal agent, for a chat attached to an agent's session: `/stop` stops the assistant only and never the session, which has a
+  Stop button of its own in the lists too; a card button that arrives twice is handled once; each message sent to a busy terminal is
+  answered at once with where it is; the small text under an answer says the step that runs now; and `/agents` lists only what
+  can be used now, with the rest behind "Earlier sessions". See its own changelog.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next
