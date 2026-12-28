@@ -91,6 +91,7 @@ before(async () => {
 beforeEach(async () => {
   await h.reset();
   process.env.CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS = SERVICE;
+  process.env.CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS = "https://other.example/mcp, https://127.0.0.1/mcp";
   delete process.env.CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS;
   delete process.env.CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS;
   exchanged = answerDelegation(fake, es, { clientId: CLAW });
@@ -304,6 +305,8 @@ test("R8 every other route, session and field is refused, before anything is wri
     [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, token: "ak-alice" } } }), 400, "read_only_server_credential"],
     [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, headers: { Authorization: "Bearer ak-alice" } } } }), 400, "read_only_server_credential"],
     [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, api_key: "ak-alice" } } }), 400, "read_only_server_credential"],
+    ...["https://elsewhere.example/mcp", "https://127.0.0.1/mcp?token=<SAFE_API_KEY>", "https://127.0.0.1/mcp/<SAFE_API_KEY>", "https://u:p@127.0.0.1/mcp", undefined].map(
+      (url): [string, unknown, number, string] => [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: { ...ASK.mcp_servers.safe, url } } }), 400, "read_only_server_not_allowed"]),
     [`/v1/sessions/${id}/messages`, ask({ mcp_servers: { safe: null } }), 400, "read_only_server_credential"],
     ["/v1/sessions", { name: "post", message: hi }, 400, "read_only_field_not_available"],
     ["/v1/sessions", { name: "post", config: { repo: {} } }, 400, "read_only_field_not_available"],
@@ -317,6 +320,8 @@ test("R8 every other route, session and field is refused, before anything is wri
     if (error) assert.equal(r.body.error, error, url);
   }
   assert.deepEqual([published.length, await count("claw_session_events"), await count("claw_sessions")], [0, 0, 2]);
+  delete process.env.CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS;
+  assert.equal((await send(id)).body.error, "read_only_server_not_allowed", "no server is allowed by default");
   // This app serves the first of the reads only: the others are let through to a 404.
   for (const [url, status] of [[`/v1/sessions/${id}`, 200], [`/v1/chat/sessions/${id}/messages`, 404], ["/v1/runs/r-1", 404], ["/v1/me", 403]] as const) {
     assert.equal((await fetch(`${base}${url}`, { headers: bearer(token()) })).status, status, url);

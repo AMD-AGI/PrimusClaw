@@ -8,7 +8,7 @@
  * other way of starting work runs on its token, falls back to a key the person has stored, or gives an approval as the person.
  */
 import { db } from "../infra/db.js";
-import { identityTokenSettings } from "./identity-token.js";
+import { identityTokenSettings, parseClientIds } from "./identity-token.js";
 import type { UserInfo } from "./models.js";
 
 /** The session config field with the client id of the read-only service that created the session. Written by this API only. */
@@ -44,6 +44,9 @@ export async function readOnlyServiceOfSession(sessionId: string): Promise<strin
  */
 export const readOnlySessionConfig = (service: string): Record<string, unknown> => ({ [READ_ONLY_SERVICE_KEY]: service, memory: "off" });
 
+/** The MCP servers the operator lets a read-only turn's token be sent to: whole URLs, compared as written. None by default. */
+const allowedMcpUrls = (): string[] => parseClientIds(process.env.CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS);
+
 const refuse = (status: number, error: string, message: string): ReadOnlyRefusal => ({ status, error, message });
 
 function unknownField(body: Record<string, unknown>, known: ReadonlySet<string>): ReadOnlyRefusal | null {
@@ -61,6 +64,11 @@ function toolsProblem(body: Record<string, unknown>): ReadOnlyRefusal | null {
   const other = servers.find((name) => specs[name]?.token !== TURN_TOKEN || Object.keys(specs[name] ?? {}).some((k) => !SERVER_FIELDS.has(k)));
   if (other !== undefined) {
     return refuse(400, "read_only_server_credential", `mcp_servers.${other} takes type, url and token, and its token is ${TURN_TOKEN}`);
+  }
+  const urls = allowedMcpUrls();
+  const unknown = servers.find((name) => !urls.includes(String(specs[name]?.url)));
+  if (unknown !== undefined) {
+    return refuse(400, "read_only_server_not_allowed", `the url of mcp_servers.${unknown} is not one this deployment sends a read-only token to`);
   }
   const tools = Array.isArray(body.tools_allowlist) ? body.tools_allowlist : [];
   const own = (tool: unknown): boolean => typeof tool === "string" && servers.some((name) => tool.startsWith(`mcp__${name}__`));
