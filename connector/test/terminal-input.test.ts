@@ -256,7 +256,13 @@ describe("the terminal's permission mode, and whether the agent's policy lets th
   });
   test("a message that would run a shell command (!) or a slash command (/) there is not a prompt", () => {
     for (const t of ["!rm -rf ~", "  !ls", "/permissions", " /add-dir /", "/clear\nmore"]) assert.equal(actsAsCommand(t), true, t);
+    for (const t of ["/ compact", "/", "/apps:web", "/apps/web:deploy", "/a/b.ts:12 fails", "!// x", "!/usr/bin/x"]) assert.equal(actsAsCommand(t), true, t);
     for (const t of ["hello", "what does ! do", "a/b", "# heading"]) assert.equal(actsAsCommand(t), false, t);
+  });
+  test("code with a comment first and a file's path are prompts", () => {
+    for (const t of ["/shared/reports/a.md", "/usr/bin/x fails here", "/tmp/", "/shared/a.md\n/shared/b.md\ncompare them", "// pause 2h\nbreak;", "  // x", "//compact", "/// permissions", "/* permissions */ int a;", "/**\n * doc\n */"]) {
+      assert.equal(actsAsCommand(t), false, t);
+    }
   });
 });
 
@@ -917,6 +923,13 @@ describe("typing into a terminal, through a real tmux", { skip: NO_TMUX }, () =>
     assert.equal(r.data.reason, "terminal_command_refused");
     assert.match(String(r.data.hint), /starts with ! or \//);
     assert.ok(!typed(t.transcript).includes("!touch pwned"));
+    // Code with a comment first and a file's path are typed as they are.
+    for (const words of ["// pause 2h\nbreak;", "/shared/reports/a.md is this right?"]) {
+      const seq = h.prompt(sid, words);
+      await h.claw.until(`the end of ${words}`, () => h.turnEnds(sid).find((e) => e.data.cmd_seq === seq), 15_000);
+      assert.ok(typed(t.transcript).some((said) => String(said).includes(words.split("\n")[0]!)), words);
+      assert.equal(h.claw.eventsOf(sid, "command_rejected").some((e) => e.data.cmd_seq === seq), false, words);
+    }
     return out;
   };
 

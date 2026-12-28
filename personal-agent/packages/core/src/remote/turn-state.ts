@@ -86,7 +86,7 @@ export class RemoteTurnState {
     if (step.wholeReply) this.wholeReply = true;
   }
 
-  /** A turn end that names another prompt than this turn's. */
+  /** A turn end that names another prompt than this turn's, or none: a turn the agent took by itself, that this message waited for. */
   private othersEnd(step: RemoteStep): boolean {
     const mine = this.seqOf();
     return step.finished && mine !== undefined && step.endsSeq !== null && step.endsSeq !== mine;

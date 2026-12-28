@@ -17,6 +17,9 @@ import { neutral } from "./inert.js";
 import { pyStrip } from "../text/py-text.js";
 import { RESUME_REF_MAX } from "./limits.js";
 
+/** `endsSeq` of a turn no prompt started (`agent_initiated`: work in the background finished). Claw's own numbers begin at 1. */
+const NO_PROMPT = 0;
+
 /** The longest summary of a terminal's question shown (the connector sends at most 100 characters). */
 const DIALOG_MAX = 120;
 
@@ -53,7 +56,7 @@ export interface RemoteStep {
   readonly finished: boolean;
   /**
    * Claw's number of the prompt whose turn ended (a `turn_end` that names it), null when it does not say. With `finished` false it is
-   * another message's turn that ended, not the one being read (`RemoteTurnState`).
+   * another message's turn that ended, not the one being read (`RemoteTurnState`). `NO_PROMPT`: a turn the agent took by itself.
    */
   readonly endsSeq: number | null;
   /** The ended prompt went into the turn of an earlier one (`folded`): the reply is that one's. */
@@ -343,7 +346,7 @@ function turnEnd(payload: Json, _kind: string, errors: PublicErrors): RemoteStep
   }
   return remoteStep({
     finished: true,
-    endsSeq: seqOf(payload["cmd_seq"]),
+    endsSeq: payload["agent_initiated"] === true ? NO_PROMPT : seqOf(payload["cmd_seq"]),
     folded: payload["folded"] === true,
     wholeReply: payload["whole_reply"] === true,
     stopReason: reason,
