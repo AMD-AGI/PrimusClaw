@@ -77,8 +77,14 @@ async function runTool(fn: () => Promise<unknown>, context: Record<string, unkno
   }
 }
 
-/** Builds the invocation base path for a sandbox data-plane endpoint. */
+/** Names allowed in an invocation path: a name with a slash, a query or an escape would reach another route once decoded. */
+const INVOCATION_NAME = /^[A-Za-z0-9._-]+$/;
+
+/** Builds the invocation base path for a sandbox data-plane endpoint. Throws when a name is not a plain resource name. */
 function invocationPath(namespace: string, codeInterpreter: string, endpoint: string): string {
+  if (!INVOCATION_NAME.test(namespace) || !INVOCATION_NAME.test(codeInterpreter)) {
+    throw new Error("a namespace and a CodeInterpreter name may hold only letters, digits, '.', '_' and '-'");
+  }
   const ns = encodeSegment(namespace);
   const name = encodeSegment(codeInterpreter);
   const ep = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
@@ -411,6 +417,7 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
             limit: params.limit,
             nextToken: params.nextToken,
           },
+          paged: true,
         }),
       ),
   );

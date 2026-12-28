@@ -4,7 +4,7 @@
 /** A secret's values and an addon's Helm values are not in an approval's words or in an event a client reads. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { maskToolInput, maskToolResult, writesMaskedValue } from "@claw/utils";
+import { maskToolInput, maskToolResult, redactSecrets, writesMaskedValue } from "@claw/utils";
 import { redactPublicJson } from "../src/events/redaction.js";
 import { approvalAction, approvalTarget } from "../src/notifications/approval-target.js";
 
@@ -21,6 +21,23 @@ const CALLS: Array<[string, Record<string, unknown>, string[]]> = [
   ["mcp__safe__addon_update", { cluster_id: "cluster-demo", addon_id: "demo-addon", template: "demo-template", values: `adminPw: ${FAKE}` },
     ["cluster-demo", "demo-addon", "demo-template"]],
 ];
+
+test("a sandbox key answer keeps its key out of the copies, under any server name", () => {
+  const key = `e2b_${"0123456789abcdef".repeat(3).slice(0, 40)}`;
+  const answer = JSON.stringify({ keyID: "k1", key });
+  const name = "mcp__agent-sandbox__sandbox_key_create";
+  const shown = maskToolResult(name, answer);
+  assert.ok(!shown.includes(key));
+  assert.ok(shown.includes("k1"));
+  assert.ok(!maskToolResult("mcp__box__sandbox_key_create", answer, true).includes(key));
+  assert.equal(maskToolResult(name, shown), shown, "idempotent");
+});
+
+test("an e2b key in free text is redacted", () => {
+  const key = `e2b_${"0123456789abcdef".repeat(3).slice(0, 40)}`;
+  const out = redactSecrets(`key ${key} done`).text;
+  assert.ok(!out.includes(key));
+});
 
 test("approval words name what is approved and hold no value", () => {
   for (const [tool, input, kept] of CALLS) {

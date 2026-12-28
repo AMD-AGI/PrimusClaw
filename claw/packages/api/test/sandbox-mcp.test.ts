@@ -249,6 +249,21 @@ test("over HTTP nothing is served while the Router does not authenticate, or wit
   assert.equal(calls.length, 0);
 });
 
+test("a key's sandbox list returns the next page token, as the sandbox list does", async () => {
+  answer = () => Response.json([{ sandboxID: "a" }], { headers: { "X-Next-Token": "n2" } });
+  const r = await call("sandbox_key_list_sandboxes", { keyID: "k1" });
+  assert.equal(calls[0]!.url.pathname, "/ext/v1/keys/k1/sandboxes");
+  assert.deepEqual(r.data, { items: [{ sandboxID: "a" }], nextToken: "n2" });
+});
+
+test("an invocation identifier with a slash, a query or an escape is refused before the Router is called", async () => {
+  for (const codeInterpreter of ["default/invocations/api/files/.env?ignored=", "a?b", "a%2Fb", "a\\b", "a#b"]) {
+    const r = await call("sandbox_jobs_status", { sandboxID: "s1", codeInterpreter });
+    assert.equal(r.isError, true, codeInterpreter);
+  }
+  assert.equal(calls.length, 0);
+});
+
 test("a dot segment in an identifier is refused before the Router is called", async () => {
   for (const [name, args] of [
     ["template_get", { namespace: "..", name: "keys" }],

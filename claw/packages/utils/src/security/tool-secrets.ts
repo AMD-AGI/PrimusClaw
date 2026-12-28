@@ -32,6 +32,7 @@ const NAMES_SECRET = new Set(["secret_update", "secret_delete"]);
 const SAFE_TOOL = /^mcp__safe__(.+)$/;
 /** The Agent Sandbox server's own name in `mcpServers`: its tools are the Sandbox's whatever else is known. */
 const SANDBOX_NAMED = /^mcp__agent-sandbox__/;
+const SANDBOX_KEY_ANSWERS = /^mcp__.+__sandbox_key_create$/;
 /** An Agent Sandbox tool under any server name: the name in `mcpServers` is the caller's choice. */
 const SANDBOX_TOOL = new RegExp(`^mcp__.+__(${Object.keys(SANDBOX_SECRET_ARGUMENTS).join("|")})$`);
 
@@ -249,13 +250,23 @@ function maskSandboxField(field: SandboxSecretField, value: unknown): unknown {
   return maskTemplate(value);
 }
 
+/** The copy of a sandbox key answer: the issued key is hidden, the rest is kept. A cut-short answer is hidden whole. */
+function maskKeyAnswer(text: string): string {
+  const json = parsedJson(text);
+  if (json === undefined) return /^\s*[[{]/.test(text) ? HIDDEN : text;
+  if (isObject(json) && json.key !== undefined) json.key = HIDDEN;
+  return JSON.stringify(json);
+}
+
 /**
  * The copy of a tool's answer that may be logged or shown as an event: an Agent Sandbox answer that carries template or
  * owner-policy specs has their environment values hidden, and one that was cut short is hidden whole. The answer returned
  * to the model is not changed. `sandbox` as in {@link maskToolInput}.
  */
 export function maskToolResult(tool: string, text: string, sandbox?: boolean): string {
-  if (!SANDBOX_SPEC_ANSWERS.test(tool) || !ofSandbox(tool, sandbox)) return text;
+  if (!ofSandbox(tool, sandbox)) return text;
+  if (SANDBOX_KEY_ANSWERS.test(tool)) return maskKeyAnswer(text);
+  if (!SANDBOX_SPEC_ANSWERS.test(tool)) return text;
   const json = parsedJson(text);
   if (json === undefined) return /^\s*[[{]/.test(text) ? HIDDEN : text;
   const shown = maskTemplate(json);
