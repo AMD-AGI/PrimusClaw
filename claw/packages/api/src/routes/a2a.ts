@@ -22,7 +22,7 @@ import { a2aContextTasksEnabled, identityCallerMayUseA2a } from "./a2a-flags.js"
 import { applyTaskStatusTransition } from "../tasks/db.js";
 import { toolsAllowlistProblem } from "../tasks/dags/admission.js";
 import { gpuNodesFromSpec, topologyErrors } from "../tasks/run-spec.js";
-import { interruptSubject, type EnvironmentTopology } from "@claw/protocol";
+import type { EnvironmentTopology } from "@claw/protocol";
 import { CLAW_AGENT_GUIDELINE_ENABLED, CLAW_SKILL_AUTO_EVOLUTION_ENABLED } from "../config.js";
 import { withAgentGuideline } from "../sessions/agent-guideline.js";
 import type { PoolClient } from "pg";
@@ -684,10 +684,12 @@ interface ContextOpened {
   spec: A2ARunSpec;
   auth: A2AAuthContext;
   messageId: string;
+  /** Whether the send wrote the `UserMessage` event of its message; false where the session had one under that id. */
+  eventWritten: boolean;
 }
 
 type ContextAdmission =
-  | { kind: "opened"; target: SendTarget; taskId: string; toolsAllowlist?: string[] }
+  | { kind: "opened"; target: SendTarget; taskId: string; toolsAllowlist?: string[]; eventWritten: boolean }
   | { kind: "duplicate"; target: SendTarget; taskId: string }
   | { kind: "busy"; taskId: string }
   | { kind: "rejected"; reason: string }
@@ -892,7 +894,7 @@ async function admitAndOpenA2AContextSend(
     );
     // The turn in the transcript, and the point in the event log this task's
     // events are counted from (routes/a2a-store.ts).
-    await client.query(
+    const event = await client.query(
       `INSERT INTO claw_session_events (event_id, session_id, event, data)
        VALUES ($1, $2, 'UserMessage', $3::jsonb)
        ON CONFLICT (event_id, session_id) DO NOTHING`,
@@ -902,7 +904,7 @@ async function admitAndOpenA2AContextSend(
         data: { content: [{ type: "text", text: redactStoredText(text).text }] },
       })],
     );
-    return { kind: "opened", target, taskId, toolsAllowlist: resolved.tools };
+    return { kind: "opened", target, taskId, toolsAllowlist: resolved.tools, eventWritten: !!event.rowCount };
   });
   if (settled.kind === "opened" && settled.target.created) metrics.onSessionCreated("ok");
   return settled;
@@ -920,7 +922,9 @@ async function openContextRun(input: OpenRunInput<A2AAuthContext>): Promise<Cont
   switch (admitted.kind) {
     case "opened": {
       const spec: A2ARunSpec = { ...resolved.spec, toolsAllowlist: admitted.toolsAllowlist };
-      const internal: ContextOpened = { target: admitted.target, spec, auth, messageId: message.messageId };
+      const internal: ContextOpened = {
+        target: admitted.target, spec, auth, messageId: message.messageId, eventWritten: admitted.eventWritten,
+      };
       return {
         kind: "opened", sessionId: admitted.target.taskId, contextId, taskId: admitted.taskId,
         messageId: message.messageId, internal,
@@ -941,7 +945,7 @@ async function publishContextRun(
   auth: A2AAuthContext,
   beforePublish?: () => Promise<void>,
 ): Promise<void> {
-  const { target, spec } = entry.internal as ContextOpened;
+  const { target, spec, messageId, eventWritten } = entry.internal as ContextOpened;
   let sent = false;
   try {
     if (beforePublish) await beforePublish();
@@ -957,7 +961,7 @@ async function publishContextRun(
     // Push configurations written for the task that never ran (the table exists only with push on).
     await db.query("DELETE FROM claw_a2a_push_configs WHERE task_id = $1", [entry.taskId])
       .catch(() => { /* no table, nothing to remove */ });
-    await rollbackA2AAdmission(target, entry.taskId, err, sent);
+    await rollbackA2AAdmission(target, entry.taskId, err, { sent, messageId, eventWritten });
     throw err;
   }
 }
@@ -1090,18 +1094,16 @@ async function rollbackA2AAdmission(
   target: SendTarget,
   taskId: string,
   err: unknown,
-  sent = true,
+  context?: { sent: boolean; messageId: string; eventWritten: boolean },
 ): Promise<void> {
   try {
-    if (sent && !publishWasPreDelivery(err)) {
+    if (context?.sent !== false && !publishWasPreDelivery(err)) {
       // Through the one writer of `status`: its own UPDATE would skip the
       // queued-time accrual every transition carries.
       await applyTaskStatusTransition("cancelling", {
         where: "task_id = $1 AND origin = 'a2a' AND status IN ('preparing','running')",
         params: [taskId],
       });
-      // Stops a worker that has the run. One that takes it later is stopped at its start (stopCancelledA2ARun).
-      nc.publish(interruptSubject(target.taskId));
       await js.publish(
         `tasks.${target.taskId}.cancel`,
         sc.encode(JSON.stringify({ type: "cancel", session_id: target.taskId })),
@@ -1113,17 +1115,16 @@ async function rollbackA2AAdmission(
       await q("SELECT 1 FROM claw_sessions WHERE session_id = $1 FOR UPDATE", [target.taskId]);
       // Also a run closed at its deadline meanwhile: the message may be sent again under its id.
       const deleted = await q(
-        `DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status IN ('preparing','failed')
-         RETURNING metadata->>'message_id' AS message_id`,
-        [taskId],
+        "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status IN ('preparing','failed')", [taskId],
       );
-      if (deleted.rowCount) {
+      if (deleted.rowCount && context?.eventWritten) {
         // With its run only: the events of a run that stays are counted from here (routes/a2a-store.ts).
         await q(
           "DELETE FROM claw_session_events WHERE event_id = $1 AND session_id = $2 AND event = 'UserMessage'",
-          [(deleted.rows[0] as { message_id: string }).message_id, target.taskId],
+          [context.messageId, target.taskId],
         );
-      } else {
+      }
+      if (!deleted.rowCount) {
         // Its caller cancelled it. Its `tools_allowlist` is not its context's, and no worker has it to close it.
         await q(
           "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1 AND origin = 'a2a'",
@@ -1137,11 +1138,21 @@ async function rollbackA2AAdmission(
         await restoreTouchedTarget(q, target);
         return;
       }
-      // A run that followed one closed at its deadline has the session now.
-      await q(
-        "DELETE FROM claw_sessions WHERE session_id = $1 AND NOT EXISTS (SELECT 1 FROM claw_tasks WHERE session_id = $1 AND task_id <> $2)",
-        [target.taskId, taskId],
+      if (!context) {
+        await q("DELETE FROM claw_sessions WHERE session_id = $1", [target.taskId]);
+        return;
+      }
+      // Kept for the run its caller cancelled, and for one that followed a run closed at its deadline.
+      const gone = await q(
+        "DELETE FROM claw_sessions WHERE session_id = $1 AND NOT EXISTS (SELECT 1 FROM claw_tasks WHERE session_id = $1)",
+        [target.taskId],
       );
+      if (!gone.rowCount) {
+        await applySessionGateTransition({
+          sessionId: target.taskId, actor: null, intent: "release", status: "idle", owner: context.messageId,
+          q: { query: (t: string, p?: unknown[]) => q(t, p) },
+        });
+      }
     });
   } catch (rollbackErr) {
     logger.error({ err: rollbackErr, taskId }, "a2a.publish_rollback_failed");
@@ -1427,7 +1438,6 @@ async function handleCancelTask(
   });
 
   try {
-    nc.publish(interruptSubject(params.id));
     const cancelPayload = { type: "cancel", session_id: params.id };
     await js.publish(`tasks.${params.id}.cancel`, sc.encode(JSON.stringify(cancelPayload)));
   } catch (err) {

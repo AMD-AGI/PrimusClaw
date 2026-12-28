@@ -31,8 +31,9 @@ the server is the one it always was.
   wait for it, or cancel it. Sending the same `messageId` again returns the task
   it already started.
 - A send that fails and certainly did not go out leaves no task: send the same
-  `messageId` again. After a timeout, where that is not known, its task is
-  cancelled, and another try needs a new `messageId`.
+  `messageId` again. After a timeout, where that is not known, its task reads
+  `CANCELED`, though a worker that received it may still run it; another try
+  needs a new `messageId`.
 - A message with a `taskId` is only ever the **answer** to a task that is
   `INPUT_REQUIRED`; to a task in any other state it is refused.
 

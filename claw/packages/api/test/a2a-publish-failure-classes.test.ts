@@ -63,7 +63,6 @@ export const js = {
  * answer 500 for a reason that has nothing to do with compensation.
  */
 export const nc = {
-  publish(subject: string): void { published.push({ subject, payload: "" }); },
   subscribe(_subject: string) {
     return {
       unsubscribe(): void { /* nothing to release */ },
@@ -192,7 +191,6 @@ const assertCancelled = async (ctx: Ctx, sessionId: string, taskId: string) => {
   assert.equal(publishedTo(TASK_SUBJECT).length, 0, "the execute publish is the one that failed");
   const cancels = publishedTo(`tasks.${sessionId}.cancel`);
   assert.equal(cancels.length, 1, "a possibly-live execution is told to stop");
-  assert.equal(publishedTo(`interrupt.${sessionId}`).length, 1, "on the subject Brain listens to");
   assert.deepEqual(JSON.parse(cancels[0].payload), { type: "cancel", session_id: sessionId });
 };
 
@@ -303,7 +301,6 @@ function registerDeleteCases(ctx: () => Ctx): void {
       assert.equal(session.team_role, "researcher");
       assert.deepEqual(await heldRefs(c, EXISTING, ""), []);
       assert.equal(publishedTo(`tasks.${EXISTING}.cancel`).length, 0, "nothing is running to cancel");
-      assert.equal(publishedTo(`interrupt.${EXISTING}`).length, 0);
     });
 
     test(`${label} on legacy invoke deletes the session the request minted`, async () => {

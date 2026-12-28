@@ -302,38 +302,47 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     assert.equal(executes.length, sent);
   });
 
-  test("T7 a run that was cancelled before its worker took it is stopped when the worker starts", async () => {
-    const { consumeEventDelivery, tombstoneReader } = await import("../src/events/consumer.js");
-    const { chatRunPorts } = await import("../src/tasks/chat-run.js");
-    const interrupts: string[] = [];
-    const real = chatRunPorts.publishInterrupt;
-    const reader = { ...tombstoneReader };
-    chatRunPorts.publishInterrupt = (subject) => { interrupts.push(subject); };
-    Object.assign(tombstoneReader, { has: async () => false });
-    try {
-      const starts = async (contextId: string): Promise<string> => {
-        const { session_id } = (await query("SELECT session_id FROM claw_sessions WHERE context_id = $1", [contextId])).rows[0] as { session_id: string };
-        await consumeEventDelivery({
-          subject: `events.${session_id}`,
-          data: sc.encode(JSON.stringify({ type: "statusUpdate", agentStatus: "running", session_id })),
-          ack: () => {}, nak: () => {},
-        });
-        return session_id;
-      };
-      const running = await send(undefined);
-      assert.ok(running.task);
-      await starts(running.task.contextId);
-      assert.deepEqual(interrupts, []);
+  test("T7 a first message whose task its caller cancelled keeps its context, which is free for the next", async () => {
+    const contextId = `ctx-first-${++seq}`;
+    const messageId = `m-first-${++seq}`;
+    onPublish = async () => {
+      await query("UPDATE claw_tasks SET status = 'cancelling' WHERE status = 'preparing'");
+      throw new NatsError("no responders", ErrorCode.NoResponders);
+    };
+    assert.ok((await send(undefined, contextId, "SendMessage", undefined, messageId)).error);
+    onPublish = null;
+    const sent = executes.length;
+    const again = await send(undefined, contextId, "SendMessage", undefined, messageId);
+    assert.equal((again.task as { status?: { state?: string } } | undefined)?.status?.state, "TASK_STATE_CANCELED", again.body);
+    assert.equal(executes.length, sent);
+    const gate = await query("SELECT agent_status, agent_gate_message_id FROM claw_sessions WHERE context_id = $1", [contextId]);
+    assert.deepEqual(gate.rows, [{ agent_status: "idle", agent_gate_message_id: null }]);
+    assert.ok((await send(undefined, contextId)).task);
+  });
 
-      onPublish = async () => { throw new NatsError("timeout", ErrorCode.Timeout); };
-      const contextId = `ctx-late-${++seq}`;
-      assert.ok((await send(undefined, contextId)).error);
-      onPublish = null;
-      const sessionId = await starts(contextId);
-      assert.deepEqual(interrupts, [`interrupt.${sessionId}`]);
-    } finally {
-      chatRunPorts.publishInterrupt = real;
-      Object.assign(tombstoneReader, reader);
+  test("T7 a failed send removes only an event that it wrote", async () => {
+    for (const contexts of ["1", ""]) {
+      const { task } = await send(undefined);
+      assert.ok(task);
+      await finish(task.id);
+      const { session_id } = (await query("SELECT session_id FROM claw_sessions WHERE context_id = $1", [task.contextId])).rows[0] as { session_id: string };
+      const messageId = `m-web-${++seq}`;
+      await query(
+        "INSERT INTO claw_session_events (event_id, session_id, event, data) VALUES ($1, $2, 'UserMessage', '{\"from\": \"web\"}')",
+        [messageId, session_id],
+      );
+      process.env.CLAW_A2A_CONTEXT_TASKS = contexts;
+      onPublish = async () => { throw new NatsError("no responders", ErrorCode.NoResponders); };
+      try {
+        const r = contexts ? await send(undefined, task.contextId, "SendMessage", undefined, messageId)
+          : await send(undefined, undefined, "SendMessage", session_id, messageId);
+        assert.ok(r.error, r.body);
+      } finally {
+        process.env.CLAW_A2A_CONTEXT_TASKS = "1";
+        onPublish = null;
+      }
+      const kept = await query("SELECT data->>'from' AS source FROM claw_session_events WHERE event_id = $1", [messageId]);
+      assert.deepEqual(kept.rows, [{ source: "web" }], `contexts: ${contexts || "off"}`);
     }
   });
 

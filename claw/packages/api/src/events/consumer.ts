@@ -47,7 +47,7 @@ import { recordSessionEvent as recordA2aPushEvent } from "../routes/a2a-push.js"
 import { recordApprovalRequested, recordRunFinished, type RunFinished } from "../notifications/outbox.js";
 import { holdForPerson, QUESTION_TOOL, releaseHold, releaseRunHolds } from "../assistant/holds.js";
 import {
-  markChatRunRunning, stopCancelledA2ARun, closeChatRun, gateNamesEndedTurnSql, gateOwnershipEnforced, queuedMessageId,
+  markChatRunRunning, closeChatRun, gateNamesEndedTurnSql, gateOwnershipEnforced, queuedMessageId,
   retireDispatchReconcileForReport,
 } from "../tasks/chat-run.js";
 import { dispatchPendingMessage } from "../tasks/pending-dispatch.js";
@@ -833,7 +833,6 @@ async function processEventDelivery(
       // up. Best-effort: a row left describing itself as preparing is a
       // reporting inaccuracy, and this event is not worth redelivering over.
       await markChatRunRunning(sessionId);
-      if (sessionId.startsWith("a2a-")) await stopCancelledA2ARun(sessionId);
     } else if (event.type === "permissionRequest" || event.type === "userQuestion") {
       // A work item's worker asking its person is the item's to tell (`assistant/holds.ts`).
       const taken = CLAW_ASSISTANT_ENABLED ? await eventNotificationPorts.holdOrRetry(sessionId, event, msg) : "session";
