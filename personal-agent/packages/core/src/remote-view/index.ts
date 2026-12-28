@@ -13,11 +13,13 @@ import type { SessionsView } from "./sessions-view.js";
 import type { StatusView } from "./status-view.js";
 import type { TerminalAskView } from "./terminal-ask-view.js";
 import type { TerminalEndView } from "./terminal-end-view.js";
+import type { EarlierView } from "./earlier-view.js";
 import type { HiddenView } from "./hidden-view.js";
 import type { WindowCardView } from "./window-view.js";
 
 export * from "./agents-view.js";
 export * from "./conversations-view.js";
+export * from "./earlier-view.js";
 export * from "./hidden-view.js";
 export * from "./live-view.js";
 export * from "./machine-views.js";
@@ -46,6 +48,7 @@ declare module "../ports/surface.js" {
     remoteMode: ModeView;
     remoteWindow: WindowCardView;
     remoteHidden: HiddenView;
+    remoteEarlier: EarlierView;
   }
 }
 export { createRemoteViews } from "./messages.js";

@@ -112,9 +112,22 @@ export function backReply(lang: string, bot: string): SuggestedReply {
   return lang2(lang) === "zh" ? [`回到 ${bot}`, `回到 ${bot}`] : [`Back to ${bot}`, `back to ${bot}`];
 }
 
-/** The reply that attaches the chat to the agent it last talked to again (`/agent attach MACHINE/AGENT`); undefined when none. */
-export function returnReply(label: string, host: string, agentId: string, lang: string): SuggestedReply | undefined {
+/**
+ * The reply that attaches the chat again to what it last talked to: the machine's own conversation, by its name
+ * (`/agent attach REF`: of several terminals of one agent, that one), else the agent (`/agent attach MACHINE/AGENT`); undefined
+ * when none.
+ */
+export function returnReply(
+  label: string,
+  host: string,
+  agentId: string,
+  lang: string,
+  conversation: { readonly title: string; readonly ref: string } = { title: "", ref: "" },
+): SuggestedReply | undefined {
   const id = pyStrip(agentId);
+  const title = plain(conversation.title, 24);
+  if (title && /^\S{6,}$/u.test(conversation.ref))
+    return [lang === "zh" ? `切回 ${title}` : `Back to ${title}`, `/agent attach ${conversation.ref}`];
   if (!id || /\s/u.test(id)) return undefined;
   const [, rest] = splitLabel(label);
   const name = plain(rest || label, 24) || "agent";
@@ -132,6 +145,8 @@ export interface EnteredLine {
   /** The bot's name in this deployment. */
   readonly bot: string;
   readonly unattended?: boolean;
+  /** What is said of a session that does not ask before it acts, when more is known of it (its terminal's mode): in place of the general warning. */
+  readonly warning?: string;
   readonly lead?: string;
 }
 
@@ -151,7 +166,8 @@ export function enteredLine(entered: EnteredLine): string {
       ? `→ 现在发给 ${where}${detail}。以 @${bot} 开头的消息发给 ${bot}；点「回到 ${bot}」回来。`
       : `→ Your messages now go to ${where}${detail}. Start a message with @${bot} to talk to ${bot}; tap "Back to ${bot}" to come back.`,
   ];
-  if (entered.unattended) {
+  if (entered.warning) lines.push(entered.warning);
+  else if (entered.unattended) {
     lines.push(
       zh
         ? "⚠️ 这个会话是无人值守模式：它改文件、跑命令不会先问你。"
@@ -180,6 +196,9 @@ export interface AttachedState {
   readonly agentLabel: string;
   readonly host: string;
   readonly agentId: string;
+  /** The machine's own conversation it is on ("" none), and the ref that names it. */
+  readonly conversation?: string;
+  readonly conversationRef?: string;
 }
 
 /** Reads where a person's chat is attached (the remote-agent state; W6 owns it). */
@@ -225,7 +244,12 @@ export class DirectChat {
     if (!this.on(aadId)) return { head: "", replies: [] };
     const found = state.remoteState(aadId);
     if (found?.sessionId) return { head: botHead(this.botName), replies: [backReply(lang, this.botName)] };
-    const back = found?.agentLabel ? returnReply(found.agentLabel, found.host, found.agentId, lang) : undefined;
+    const back = found?.agentLabel
+      ? returnReply(found.agentLabel, found.host, found.agentId, lang, {
+          title: found.conversation ?? "",
+          ref: found.conversationRef ?? "",
+        })
+      : undefined;
     return { head: "", replies: back ? [back] : [] };
   }
 }

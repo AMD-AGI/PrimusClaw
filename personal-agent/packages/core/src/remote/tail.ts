@@ -8,10 +8,10 @@
  * permission requests nobody has answered yet.
  */
 import type { SseEvent } from "../claw/model.js";
-import { type RemoteStep } from "./events.js";
+import { type RemoteStep, type ToolUpdate } from "./events.js";
 import type { JsonObject } from "../json.js";
 import { recordOf, textOf } from "./fields.js";
-import { noteStep } from "./follow/steps.js";
+import { type RunningStep, noteStep } from "./follow/steps.js";
 
 /** Events read per page of the replay; a shorter page is the last. */
 export const TAIL_PAGE = 1000;
@@ -30,7 +30,7 @@ export interface SessionTail {
   /** Output after the last turn end. */
   readonly active: boolean;
   /** The steps begun and not ended since the last turn end. */
-  readonly steps: readonly string[];
+  readonly steps: readonly ToolUpdate[];
   /** The permission requests nobody has answered, while a turn is open. */
   readonly pending: readonly Readonly<Record<string, unknown>>[];
   /** ... their action ids. */
@@ -60,7 +60,7 @@ export class TailFold {
   private terminal = false;
   private open = false;
   private readonly asked = new Map<string, Readonly<Record<string, unknown>>>();
-  private readonly steps = new Map<string, boolean>();
+  private readonly steps = new Map<string, RunningStep>();
 
   /** One row and what it decoded to. A replayed event is not the session's own: it moves nothing, not even the cursor. */
   add(rowId: string, step: RemoteStep): void {
@@ -100,7 +100,7 @@ export class TailFold {
       readOnly: this.readOnly,
       terminal: this.terminal,
       active: this.open,
-      steps: [...this.steps.keys()],
+      steps: [...this.steps.values()].map(({ tool }) => tool),
       pending: this.open ? [...this.asked.values()] : [],
       asked: this.open ? [...this.asked.keys()] : [],
     };

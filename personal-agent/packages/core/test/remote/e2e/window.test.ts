@@ -125,6 +125,35 @@ test("the reply streams into the card and nothing else is posted", () =>
     assert.ok(cardWords(posted[0]?.card).includes("Status: idle"));
   }, CARD));
 
+test("the card says the first step of a turn, also when a step from before the message ends with it", () =>
+  remoteWorld(async (w) => {
+    const script = new Script();
+    const sid = await windowed(w, script);
+    await w.server.tool(sid, "t0", "Read the old log", "in_progress");
+    const since = w.operations().length;
+    await sendFromCard(w, sid, "run the tests");
+    await w.until(() => prompts(w).length === 1);
+    await sleep(100);
+    await w.server.tool(sid, "t1", "Run pytest", "in_progress");
+    const shown = (): string =>
+      windowCards(w, since)
+        .map((c) => cardWords(c.card))
+        .at(-1) ?? "";
+    await w.until(() => windowCards(w, since).some((c) => c.op === "update"));
+    await sleep(100);
+    assert.ok(shown().includes("Run pytest"), shown());
+    // (of two steps at once the one shown stays when the other ends)
+    const from = w.operations().length;
+    await w.server.tool(sid, "t2", "Run eslint", "in_progress");
+    await w.server.tool(sid, "t1", "Run pytest", "completed");
+    await w.until(() => windowCards(w, from).length > 0);
+    await sleep(100);
+    assert.ok(shown().includes("Run eslint"), shown());
+    await w.server.say(sid, "Done.");
+    await w.server.end(sid);
+    await w.idle();
+  }, CARD));
+
 test("a turn that grew the output posts the card again at the bottom", () =>
   remoteWorld(async (w) => {
     const long = Array.from({ length: 30 }, (_, i) => `line ${String(i)}: ` + "x".repeat(40)).join("\n");
@@ -242,6 +271,18 @@ test("send with an empty box sends nothing", () =>
     await w.idle();
     assert.deepEqual(prompts(w), []);
     assert.ok(cardWords(lastWindow(w)).includes("Write in the box first"));
+  }, CARD));
+
+test("/stop written in the card's box is not sent to the session: the card says what stops it", () =>
+  remoteWorld(async (w) => {
+    const sid = await windowed(w);
+    for (const said of ["/stop", " ／Stop。", "/stop 。", "/stop the build", "Stop", "stop.", "停止", "停掉它"]) {
+      await sendFromCard(w, sid, said);
+      await w.idle();
+      assert.ok(cardWords(lastWindow(w)).includes("To interrupt the session, press “Stop the session's turn”."));
+    }
+    assert.deepEqual(prompts(w), []);
+    assert.deepEqual(w.server.commandsOf("cancel"), []);
   }, CARD));
 
 for (const ends of [false, true]) {

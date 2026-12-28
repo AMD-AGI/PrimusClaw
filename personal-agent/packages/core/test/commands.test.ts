@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { isAgentsSlip, parseAgentCommand } from "../src/commands/agent-args.js";
 import {
   commandArgs,
+  isStopCommand,
   menuCommand,
   parseClock,
   parseCommand,
@@ -14,6 +15,7 @@ import {
   parseLinkCode,
   parseQuietWindow,
   parseTimezone,
+  startsWithCommand,
 } from "../src/commands/parse.js";
 import { parseRepo, repoLabel, repoUrl, validBranch } from "../src/commands/repo.js";
 
@@ -127,4 +129,72 @@ test("a slip of /agents is read as /agents in a 1:1 chat, and left as it is in a
   assert.equal(menuCommand("／agents"), "/agents");
   assert.equal(menuCommand("/agnets", true), "/agnets");
   assert.equal(menuCommand("/urgent"), "/urgent");
+});
+
+test("/stop with a full-width slash or a full stop after it is /stop, in a 1:1 chat and in a group; more words are words", () => {
+  for (const group of [false, true]) {
+    for (const text of [
+      "/stop",
+      "/Stop",
+      " /stop ",
+      "／stop",
+      "/stop.",
+      "／STOP。",
+      "/stop!",
+      "/stop 。",
+      "、stop",
+      "Stop.",
+    ])
+      assert.equal(menuCommand(text, group), "/stop", text);
+    for (const text of ["/stopp", "/stop #2", "/stop the build", "/st", "please /stop", "stop #2"])
+      assert.equal(menuCommand(text, group), text);
+  }
+});
+
+test("a command with a full-width slash or marks after it is that command; a path and other words are not", () => {
+  for (const group of [false, true])
+    for (const [text, command] of [
+      ["／new", "/new"],
+      ["/help ？", "/help"],
+      ["／agent attach dev-pod/claude", "/agent attach dev-pod/claude"],
+      ["／lang zh", "/lang zh"],
+      ["/repo/src is broken", "/repo/src is broken"],
+      ["/brief.md is old", "/brief.md is old"],
+      ["/compact.", "/compact."],
+    ] as const)
+      assert.equal(menuCommand(text, group), command, text);
+});
+
+/** What people paste for a coding agent: a comment whose first word is one of the chat's commands. */
+const COMMENTS = [
+  "// memory leak is here, please fix\nconst cache = new Map();",
+  "// new approach: use a map",
+  "// pause 2h",
+  "//pause 2h",
+  "// repo owner/name",
+  "// stop the loop here\nbreak;",
+  "/// help text of the flag",
+  "/ lang zh",
+  "\\new page",
+  "\\\\ stop here",
+  "、、new 方案",
+];
+
+test("a comment of pasted code is no command, whatever its first word is; more words follow one slash right before the word", () => {
+  for (const group of [false, true])
+    for (const text of COMMENTS) {
+      assert.equal(menuCommand(text, group), text);
+      assert.equal(startsWithCommand(text), false, text);
+      assert.equal(isStopCommand(text), false, text);
+    }
+  for (const text of ["/stop the build", "／stop the build", "、stop 那个构建"]) {
+    assert.equal(startsWithCommand(text), true, text);
+    assert.equal(isStopCommand(text), true, text);
+  }
+});
+
+test("a command alone may have more than one slash, a backslash or a space after the slash", () => {
+  for (const group of [false, true])
+    for (const text of ["//stop", "/ stop", "// stop.", "\\stop", "／／stop 。"])
+      assert.equal(menuCommand(text, group), "/stop", text);
 });

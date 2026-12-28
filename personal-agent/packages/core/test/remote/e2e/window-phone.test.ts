@@ -11,7 +11,7 @@ import type { WindowView } from "../../../src/remote/window/view.js";
 import { INPUT_ID } from "../../../src/remote/window/view.js";
 import type { FakeCommand, FakeRemote, PermissionOption } from "../../../../../test-support/remote-fake.js";
 import { ALICE, type RemoteWorld, Script, USER_A, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, TWO_AGENTS, turnsOf } from "./helpers.js";
+import { AAD, TWO_AGENTS, en, turnsOf } from "./helpers.js";
 import {
   answering,
   approvalButtons,
@@ -257,10 +257,7 @@ for (const via of ["tap", "typed"] as const) {
         [],
       );
       const said = sentTexts(w);
-      assert.ok(
-        said.includes("That turn goes on on the machine, uninterrupted") && !said.includes("Send /stop first"),
-        said,
-      );
+      assert.ok(said.includes("That turn goes on on the machine, uninterrupted") && !said.includes(en.stopFirst), said);
     }, CARD));
 }
 

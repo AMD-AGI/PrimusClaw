@@ -10,8 +10,8 @@ import type { RouterContext } from "./context.js";
 /**
  * A press on a Stop card sent before the worker stopped sending them (the Python `Agent._turn_stop_click`, `_drop_tapped`,
  * after internal #481: a turn from a phone is stopped by saying 停止 or /stop, and no card is offered any more). Such a card
- * names no turn this worker runs, so the press stops nothing and says so; the pressed card is deleted, never edited (a phone
- * does not redraw an edit), and where it cannot be deleted it is closed to a line.
+ * names no turn this worker runs, so the press stops nothing (not the attached session's either) and says so; the pressed card is
+ * deleted, never edited (a phone does not redraw an edit), and where it cannot be deleted it is closed to a line.
  */
 export class StopPress {
   constructor(private readonly ctx: RouterContext) {}

@@ -88,12 +88,6 @@
       "wrap": true
      },
      {
-      "isSubtle": true,
-      "text": "⬛ Codex (offline)",
-      "type": "TextBlock",
-      "wrap": true
-     },
-     {
       "separator": true,
       "text": "**Your sessions**",
       "type": "TextBlock",
@@ -102,7 +96,7 @@
      {
       "items": [
        {
-        "text": "1. 🟠 Claude Code · **New session** · active · robin-dev (active, 5 min ago)",
+        "text": "1. **New session** · Claude Code · active · robin-dev (5 min ago)",
         "type": "TextBlock",
         "wrap": true
        },

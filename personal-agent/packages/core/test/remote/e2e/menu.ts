@@ -135,6 +135,12 @@ export async function press(
   return replaced(w);
 }
 
+/** What is behind the "Earlier sessions" of the agents card's first machine. */
+export async function earlierCard(w: RemoteWorld): Promise<Json> {
+  const card = await agentsCard(w);
+  return press(w, card, titles(card).find((t) => t.startsWith("Earlier sessions")) ?? "Earlier sessions");
+}
+
 /** A press of a button the card never had (a stale or forged one). */
 export async function pressData(
   w: RemoteWorld,
@@ -165,13 +171,17 @@ export async function attachedWith(
   return { cid, sid: state.sessionId ?? "" };
 }
 
-export const STATUS_TITLES = ["Switch", "Back to assistant", "Stop", "Mode"];
+export const STATUS_TITLES = ["Switch", "Back to assistant", "Stop the session's turn", "Mode"];
 export const MODES = ["default", "plan", "bypassPermissions"];
 export const FLAGS: Readonly<Record<string, boolean>> = { default: false, plan: false, bypassPermissions: true };
 
 /** The worker's insides a test reaches into, as the Python tests reach into `w.agent._remote`. */
 export interface Insides {
-  readonly chats: { readonly agentTakeover: Map<string, boolean> };
+  readonly chats: {
+    readonly agentTakeover: Map<string, boolean>;
+    readonly readOnlyKnown: Map<string, string>;
+    readonly terminalInput: Map<string, string>;
+  };
   readonly state: { phase(chatKey: string): string };
   readonly board: {
     statusOf(chatKey: string, state: unknown, phase: string): { readonly message: OutMessage };
@@ -179,7 +189,7 @@ export interface Insides {
 }
 export const insides = (w: RemoteWorld): Insides => w.remote as unknown as Insides;
 
-const STAMP = /^(?:Updated|更新于) \d\d:\d\d:\d\dZ$/u;
+const STAMP = /^(?:Updated|更新于) \d\d:\d\d:\d\d$/u;
 
 /** The status card as the chat shows it now: the last one sent or edited in. */
 export function lastStatus(w: RemoteWorld): Json {

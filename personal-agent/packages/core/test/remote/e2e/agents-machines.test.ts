@@ -285,7 +285,7 @@ test("agents says a connector too old in the chat language", () =>
     await w.say("/agents");
     const zh = JSON.stringify(w.cards().at(-1));
     assert.ok(
-      zh.includes("连接器版本 0.1.2 太旧，不能开新会话。") && zh.includes("(在线)") && zh.includes("你的 agent"),
+      zh.includes("连接器版本 0.1.2 太旧，不能开新会话。") && zh.includes("（在线）") && zh.includes("你的 agent"),
       zh,
     );
     assert.ok(!zh.includes("too old") && !zh.includes("(online)") && !zh.includes("Your agents"));

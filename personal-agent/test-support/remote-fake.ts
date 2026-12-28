@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import {
   type ConnectorOptions,
   type Failure,
+  type FakeAgent,
   type FakeCommand,
   type FakeConnector,
   type FakeEvent,
@@ -78,6 +79,8 @@ export class FakeRemote {
   readonly streamOpens: { session_id: string; after: number }[] = [];
   url = "";
 
+  /** When every session was last used, unless a test says otherwise: just now. */
+  private readonly born = new Date().toISOString();
   private nextEvent = 0;
   private version = 0;
   private waiters: (() => void)[] = [];
@@ -205,6 +208,7 @@ export class FakeRemote {
         name: n,
         capabilities: { ...(options.caps ? (own(options.caps, a) ?? {}) : {}) },
       })),
+      hidden: new Set(),
     });
     return cid;
   }
@@ -213,7 +217,7 @@ export class FakeRemote {
     owner: string,
     cid: string,
     agentId: string,
-    options: { cwd?: string; status?: string; sid?: string } = {},
+    options: { cwd?: string; status?: string; sid?: string; updatedAt?: string; readOnly?: boolean } = {},
   ): string {
     const sid = options.sid ?? randomUUID();
     this.sessions.set(sid, {
@@ -224,8 +228,9 @@ export class FakeRemote {
       cwd: options.cwd ?? "/home/me/repo",
       mode: null,
       status: options.status ?? "active",
-      created_at: "2026-10-29T06:00:00.000Z",
-      updated_at: "2026-10-29T06:00:00.000Z",
+      ...(options.readOnly === undefined ? {} : { read_only: options.readOnly }),
+      created_at: options.updatedAt ?? this.born,
+      updated_at: options.updatedAt ?? this.born,
     });
     this.events.set(sid, []);
     return sid;
@@ -331,6 +336,12 @@ export class FakeRemote {
     return this.commands.filter((c) => c.type === type);
   }
 
+  /** Claw's number of a command: its place among its machine's, from 1 (each connector's commands are counted apart). */
+  seqOf(command: FakeCommand): number {
+    const machine = (c: FakeCommand): string | undefined => this.sessions.get(c.session_id)?.connector_id;
+    return this.commands.filter((c) => machine(c) === machine(command)).indexOf(command) + 1;
+  }
+
   // --- routes ------------------------------------------------------------------------------------------------------
 
   private mine(user: string, sid: string): FakeSession | undefined {
@@ -338,7 +349,7 @@ export class FakeRemote {
     return row && row.owner === user ? row : undefined;
   }
 
-  listConnectors(user: string): Reply {
+  listConnectors(user: string, includeHidden = false): Reply {
     const out = [...this.connectors.values()]
       .filter((c) => c.owner === user && !c.revoked)
       .map((c) => ({
@@ -350,9 +361,30 @@ export class FakeRemote {
         ...(c.version_status === "outdated" || c.version_status === "unsupported" ? { upgrade_command: UPGRADE } : {}),
         ...(c.last_seen_at ? { last_seen_at: c.last_seen_at } : {}),
         ...(c.paired !== null ? { paired: c.paired } : {}),
-        agents: c.agents,
+        agents: c.agents.map((a) => withHidden(a, c.hidden, includeHidden)),
       }));
     return reply(200, { ok: true, data: out });
+  }
+
+  /** Hide conversations, or show them again: never one a process has open, nor one the machine does not report. */
+  setHidden(user: string, cid: string, body: Json): Reply {
+    const c = this.connectors.get(cid);
+    if (!c || c.owner !== user || c.revoked) return refuse(404, "not_found");
+    const rows = c.agents.flatMap((a) => (a.capabilities["resumable"] ?? []) as Json[]);
+    const changed: string[] = [];
+    const refused: Json[] = [];
+    for (const ref of body["refs"] as string[]) {
+      const row = rows.find((r) => r["ref"] === ref);
+      if (body["hidden"] !== true) {
+        if (c.hidden.delete(ref)) changed.push(ref);
+      } else if (!row) refused.push({ ref, reason: "unknown_conversation" });
+      else if (OPEN.has(String(row["state"]))) refused.push({ ref, reason: "live" });
+      else {
+        c.hidden.add(ref);
+        changed.push(ref);
+      }
+    }
+    return reply(200, { ok: true, data: { changed, refused } });
   }
 
   pair(user: string, method: string, path: string): Reply {
@@ -459,19 +491,13 @@ export class FakeRemote {
     }
     this.idem.set(cmdId, body);
     if (type === "close") s.status = "closed";
-    await this.hook({
-      user,
-      session_id: s.session_id,
-      type,
-      body,
-      cmd_id: cmdId,
-      idempotency_key: idempotency,
-    });
+    const command = { user, session_id: s.session_id, type, body, cmd_id: cmdId, idempotency_key: idempotency };
+    await this.hook(command);
     return reply(202, {
       ok: true,
       data: {
         cmd_id: cmdId,
-        cmd_seq: this.commands.length,
+        cmd_seq: this.seqOf(command),
         connector_online: c.online,
         ...this.filesCount(type, body),
       },
@@ -570,6 +596,21 @@ export class FakeRemote {
   }
 }
 
+/** The states of a conversation that is never hidden. */
+const OPEN: ReadonlySet<string> = new Set(["live", "attached"]);
+
+/** An agent as Claw lists it: the conversations its owner hid left out and counted, or (asked for) marked. */
+function withHidden(agent: FakeAgent, hidden: ReadonlySet<string>, includeHidden: boolean): FakeAgent {
+  const rows = agent.capabilities["resumable"];
+  if (hidden.size === 0 || !Array.isArray(rows)) return agent;
+  const isHidden = (r: Json): boolean => hidden.has(String(r["ref"])) && !OPEN.has(String(r["state"]));
+  const all = rows as Json[];
+  const resumable = includeHidden
+    ? all.map((r) => (isHidden(r) ? { ...r, hidden: true } : r))
+    : all.filter((r) => !isHidden(r));
+  return { ...agent, capabilities: { ...agent.capabilities, resumable, hidden_count: all.filter(isHidden).length } };
+}
+
 /** One request as a route sees it. */
 interface RouteRequest {
   readonly method: string;
@@ -590,7 +631,12 @@ const at = (path: string): RegExp => new RegExp(`^${PREFIX}${path}$`, "u");
 
 /** The user side of the remote-agents API, as `claw/docs/remote-agents.md` lists it (the event stream is served apart). */
 const ROUTES: readonly Route[] = [
-  ["GET", at("/connectors"), (srv, req) => srv.listConnectors(req.user)],
+  [
+    "GET",
+    at("/connectors"),
+    (srv, req) => srv.listConnectors(req.user, req.url.searchParams.get("hidden") === "include"),
+  ],
+  ["POST", at(`/connectors/${ID}/hidden`), (srv, req, id) => srv.setHidden(req.user, id, req.body)],
   ["POST", at("/pairings"), (srv, req) => srv.pair(req.user, req.method, req.url.pathname)],
   ["GET", at("/setup"), (srv, req) => srv.setupAnswer(req.url.pathname)],
   ["DELETE", at(`/connectors/${ID}`), (srv, req, id) => srv.revoke(req.user, id)],

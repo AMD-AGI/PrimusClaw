@@ -20,7 +20,6 @@ function attachedWorld(attached = true) {
       prompt: (p) => (prompts.push(p), Promise.resolve()),
       agent: (c) => (agents.push(c), Promise.resolve()),
       agents: () => (listed.push("agents"), Promise.resolve()),
-      stop: () => Promise.resolve(attached),
       attachment: () => ({ label: "Codex", host: "dev-pod", cwd: "", cardWindowLine: "" }),
     },
   });
@@ -74,8 +73,10 @@ test("test_every_menu_word_without_a_slash_is_answered_by_the_assistant_and_neve
 
 test("test_unlink_without_a_slash_only_asks_and_deletes_nothing", async () => {
   const { w, prompts } = attachedWorld();
-  await w.router.handle(message("unlink"));
-  assert.ok(said(w)[0]?.startsWith("`unlink` would disconnect this chat"));
+  for (const [i, text] of ["unlink", "/unlink?"].entries()) {
+    await w.router.handle(message(text));
+    assert.ok(said(w)[i]?.startsWith("`unlink` would disconnect this chat"), text);
+  }
   assert.notEqual(w.store.links.getKey(ALICE.id), null);
   assert.deepEqual(prompts, []);
 });
@@ -153,4 +154,21 @@ test("a pick on the assistant's choice card in an attached chat goes to the agen
     words,
   );
   assert.deepEqual([agents, listed], [[], []]);
+});
+
+test("a message that starts with a comment of pasted code goes to the attached agent as it is, and changes nothing here", async () => {
+  const { w, prompts, agents, listed } = attachedWorld();
+  const pasted = [
+    "// memory leak is here, please fix\nconst cache = new Map();",
+    "// new approach: use a map",
+    "// pause 2h",
+    "// repo owner/name",
+    "// stop the loop here\nbreak;",
+  ];
+  for (const text of pasted) await w.router.handle(message(text));
+  assert.deepEqual(
+    prompts.map((p) => p.prompt),
+    pasted,
+  );
+  assert.deepEqual([said(w), agents, listed], [[], [], []]);
 });

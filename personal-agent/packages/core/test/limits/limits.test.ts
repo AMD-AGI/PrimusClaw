@@ -93,20 +93,22 @@ test("the refusals say what was not done, in both languages", () => {
   assert.equal(
     limitsText.in("en").rateLimited({ s: "s", wait: "3 seconds" }),
     "You are sending messages faster than I can take them, so I did not pass on your last messages. Wait 3 seconds " +
-      "and send it again. If a task is running and you want it to end, send /stop (it always works).",
+      "and send it again. If you want me to stop what I am doing, send /stop (it always works).",
   );
   assert.equal(
     limitsText.in("zh").rateLimited({ s: "", wait: " 3 秒" }),
-    "你发消息太快了，我没有转交你刚才的消息。请等 3 秒再发一次。要结束正在运行的任务，发 /stop（它总是有效）。",
+    "你发消息太快了，我没有转交你刚才的消息。请等 3 秒再发一次。要我停下正在做的事，发 /stop（它总是有效）。",
   );
   assert.equal(
     limitsText.in("en").concurrencyLimited({ running: 12, what: " (a review)" }),
     "You already have 12 tasks running, which is the most I run at the same time for one person, so I did not start " +
-      "this one (a review). Send it again when one of them has finished, or send /stop in that chat to end it.",
+      "this one (a review). Send it again when one of them has finished, or send /stop in that chat to end it " +
+      "(a session you are attached to is not affected).",
   );
   assert.equal(
     limitsText.in("zh").concurrencyLimited({ running: 2, what: "" }),
-    "你已经有 2 个任务在运行，这是我同时为一个人运行的上限，所以这一个没有开始。等其中一个完成后再发，或者在那个聊天里发 /stop 结束它。",
+    "你已经有 2 个任务在运行，这是我同时为一个人运行的上限，所以这一个没有开始。等其中一个完成后再发，或者在那个聊天里发 /stop 结束它" +
+      "（接入的会话不受影响）。",
   );
 });
 

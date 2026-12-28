@@ -4,11 +4,12 @@
 import { naturalCommand } from "../capabilities/natural.js";
 import { switchCommand } from "../capabilities/sessions-words.js";
 import { parseAgentCommand } from "../commands/agent-args.js";
-import { commandArgs, parseCommand } from "../commands/parse.js";
+import { commandArgs, parseCommand, startsWithCommand } from "../commands/parse.js";
 import { groupText } from "../locales/group.js";
 import type { InboundMessage, UserRef } from "../ports/surface.js";
 import { splitOnce } from "../text/py-text.js";
 import type { Chat } from "./chat.js";
+import type { SessionCommands } from "./commands-session.js";
 import type { RouterContext } from "./context.js";
 import { FILES_ONLY, type PersonalText } from "./personal-text.js";
 import { fitQuote, roomAfter } from "./session-files.js";
@@ -24,13 +25,14 @@ export interface GroupWords {
  * A group chat bound to one of the sender's agent sessions (one group, one session at a time; the Python
  * `Agent._group_remote`). "切到 X 上的 claude" (`/agent attach REF`) binds the group for the sender, "回到助理"
  * (`/agent detach`) unbinds it; while bound, the sender's @-messages go to that session (whether the session card is the
- * window or not) and "停掉它" stops its turn. The
- * binding is the sender's own: another member's message is never read by it. False: not a message about the binding.
+ * window or not). `/stop` and "停掉它" are the group's own even then: they stop what the assistant does here, never the session.
+ * The binding is the sender's own: another member's message is never read by it. False: not a message about the binding.
  */
 export class GroupRemote {
   constructor(
     private readonly ctx: RouterContext,
     private readonly text: PersonalText,
+    private readonly sessions: SessionCommands,
   ) {}
 
   private chatOf(chat: Chat): UserRef {
@@ -77,10 +79,10 @@ export class GroupRemote {
     const provider = this.ctx.credentials.provider(chat.sender.id, key);
     const choice = message.choice === true; // (a pick on the assistant's choice card: an answer, never a command)
     if (!choice && (naturalCommand(words.text) === "/stop" || parseCommand(words.text) === "stop")) {
-      await remote.stop(bound, key, chat.conversation);
+      await this.sessions.stop(chat, key, chat.scope);
       return true;
     }
-    if (!choice && parseCommand(words.text) !== null) return false; // (the group's own commands stay the bot's)
+    if (startsWithCommand(words.text)) return false; // (the group's own commands stay the bot's, `/stop the build` too)
     // Every @-message of the binder goes to the session, whatever the chat box mode: in a group the bot is only ever reached by
     // an @-mention, so the 1:1 "chat box stays the bot's" reading would leave nothing that reaches the session. "回到助理" (or the
     // card's button) is the way back. A reply quoting the session card names the session, not what to read: only the words go.

@@ -16,7 +16,6 @@ function bound(window: "card" | "chat" = "chat") {
   const keys = new Set<string>();
   const prompts: RemotePrompt[] = [];
   const agents: RemoteAgentCommand[] = [];
-  const stops: string[] = [];
   const w = world({
     remote: {
       enabled: true,
@@ -28,7 +27,6 @@ function bound(window: "card" | "chat" = "chat") {
         if (c.args === "detach") keys.delete(c.chat.id);
         return Promise.resolve();
       },
-      stop: (chat) => (stops.push(chat.id), Promise.resolve(true)),
       windowMode: () => window,
     },
   });
@@ -37,7 +35,7 @@ function bound(window: "card" | "chat" = "chat") {
   groupAsked(w); // (the group was asked its language before: that card is group-language.test.ts's)
   const say = (text: string, user = ALICE) =>
     w.router.handle(message(text, { kind: "group", conversation: "g-1", user }));
-  return { w, keys, prompts, agents, stops, say };
+  return { w, keys, prompts, agents, say };
 }
 
 test("test_switch_in_a_group_binds_it_with_a_status_card_and_the_next_mention_goes_to_the_session", async () => {
@@ -77,11 +75,47 @@ test("test_back_to_the_assistant_in_the_group_unbinds_it", async () => {
   assert.deepEqual(b.w.turns.calls, [["create", "ak-alice", "现在谁来回答"]]);
 });
 
-test("test_stop_it_in_a_bound_group_cancels_the_sessions_turn", async () => {
+test("stop in a bound group, however it is said, is the group's own: the session gets nothing and stays bound", async () => {
   const b = bound();
   await b.say("切到 robin-dev-pod 的 claude");
-  await b.say("停掉它");
-  assert.deepEqual(b.stops, ["aad-a|g-1"]);
+  for (const said of ["停掉它", "/stop", "stop", "／stop"]) await b.say(said);
+  assert.deepEqual(b.prompts, []);
+  assert.ok(b.keys.has("aad-a|g-1"));
+  assert.equal(b.agents.length, 1); // (the switch alone)
+  const en = "I have nothing running. The attached session goes on.";
+  assert.deepEqual(said(b.w), ["我没有在运行的任务，接入的会话照常继续。", en, en, en]);
+});
+
+test("a message that starts with a comment of pasted code goes to the bound group's session as it is", async () => {
+  const b = bound();
+  await b.say("切到 robin-dev-pod 的 claude");
+  const pasted = ["// new approach: use a map\nconst seen = new Map();", "// stop the loop here\nbreak;"];
+  for (const text of pasted) await b.say(text);
+  await b.w.router.settled();
+  assert.deepEqual(
+    b.prompts.map((p) => p.prompt),
+    pasted,
+  );
+  assert.deepEqual([said(b.w), b.w.turns.calls], [[], []]);
+});
+
+test("stop in a bound group ends the turn the assistant itself runs there, and says the session goes on", async () => {
+  const b = bound();
+  let release = (): void => undefined;
+  b.w.turns.hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  await b.say("look into it"); // (the group's own turn, asked before the group was bound)
+  await b.say("switch to claude on robin-dev-pod");
+  await b.say("/stop");
+  release();
+  await b.w.router.settled();
+  assert.deepEqual(
+    b.w.claw.calls.filter((c) => c[0] === "interrupt"),
+    [["interrupt", "ak-alice", "sess-ak-alice"]],
+  );
+  assert.deepEqual(b.prompts, []);
+  assert.ok(said(b.w).includes("Stopping the running task. The attached session goes on."), said(b.w).join(" | "));
 });
 
 test("test_the_other_agent_commands_stay_a_1on1_chats_in_a_group", async () => {

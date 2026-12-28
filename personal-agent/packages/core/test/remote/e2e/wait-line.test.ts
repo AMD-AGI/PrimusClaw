@@ -36,7 +36,8 @@ test("a message waiting for a busy terminal says why in the floating status not 
       });
       neverPastAMinute(w);
       const work = async (srv: FakeRemote, sid: string): Promise<void> => {
-        await srv.emit(sid, "terminal_input_queued", { reason: "terminal_working", cmd_seq: 1, queued: 1 });
+        const seq = srv.commands.length; // (Claw's number of the prompt that waits)
+        await srv.emit(sid, "terminal_input_queued", { reason: "terminal_working", cmd_seq: seq, queued: 1 });
         await freed;
         await srv.tool(sid, "t1", "make test");
         await srv.say(sid, "All 312 tests pass.");
@@ -55,7 +56,7 @@ test("a message waiting for a busy terminal says why in the floating status not 
       assert.ok(w.test.store.remoteState.attachedRemote(AAD), w.said().join("\n"));
       w.setLang(AAD, "zh");
       const said = w.say("run the tests");
-      const waitLine = "⏳ 已排队";
+      const waitLine = "⏳ 会话正忙";
       // (the terminal is let go whatever happens: a turn left waiting would keep the world from closing)
       const shown = await w
         .until(() => informative(w.surface.outbox).some((t) => t.includes(waitLine)))
@@ -66,9 +67,8 @@ test("a message waiting for a busy terminal says why in the floating status not 
       // (the turn's own words then fill the bubble; no later status says it still waits)
       const later = informative(w.surface.outbox).slice(shown);
       assert.ok(!later.some((t) => t.includes(waitLine)), later.join(" | "));
-      const finals = w.surface.outbox.flatMap((r) => (r.op === "stream.finish" ? [r] : []));
-      const last = finals.at(-1);
-      assert.ok(last && JSON.stringify(last.message).includes("All 312 tests pass."), JSON.stringify(finals));
+      // (the chat was told why it waits below the stream: the answer comes below that)
+      assert.ok(w.answer().endsWith("All 312 tests pass."), w.said().join(" | "));
     },
     { direct: true, streaming: true },
   ));

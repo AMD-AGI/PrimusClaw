@@ -15,8 +15,6 @@ function row(entry: remoteView.AgentRow): CardElement[] {
         block(entry.line, { spacing: "Small", id: `row-session-${String(entry.number)}` }),
         actionSet(entry.buttons),
       ];
-    case "more":
-      return [block(entry.text, { isSubtle: true, size: "Small" })];
     case "conversation":
       return [block(entry.line, { spacing: "Small", id: `row-conv-${String(entry.rowId)}` })];
     case "buttons":
@@ -57,6 +55,8 @@ function item(entry: remoteView.SessionsItem): CardElement[] {
           spacing: "Small",
         },
       ];
+    case "more":
+      return [actionSet(entry.buttons)];
     case "connect":
       return connectBlocks(entry.steps);
   }

@@ -25,7 +25,7 @@ import type { Attachment, RemoteAgentCommand, RemoteChat, RemotePrompt } from ".
 import { StatusBoard } from "./board.js";
 import { groupChatKey, personOf } from "./chat-key.js";
 import { perPerson } from "./context.js";
-import { ChatRegistry, type RemoteTurn } from "./chats.js";
+import { ChatRegistry } from "./chats.js";
 import { StartClicks } from "./clicks-start.js";
 import { MachineClicks } from "./clicks-machine.js";
 import { type Click, SessionClicks, isClickOp } from "./clicks.js";
@@ -80,7 +80,7 @@ export class RemoteAgents implements RemoteChat {
     this.state = new ChatState(ctx, this.chats);
     this.board = new StatusBoard(ctx, this.state);
     this.permissions = new Permissions(ctx, this.state, this.board);
-    const lists = new Lists(ctx);
+    const lists = new Lists(ctx, this.state);
     const ended = new EndedWords(ctx, this.state, lists);
     const show = (
       key: string,
@@ -92,6 +92,7 @@ export class RemoteAgents implements RemoteChat {
       showPermission: show,
       describeEnd: (chatKey, connectorId, reason) =>
         ended.sessionEnded(chatKey, "", () => this.readKey(chatKey), connectorId, reason, true),
+      messageRefused: (chatKey, sid, cmdSeq, reason) => this.runner.messageRefused(chatKey, sid, cmdSeq, reason),
     });
     this.runner = new TurnRunner(ctx, this.state, this.board, this.follow, ended, show, (request, signer) =>
       this.display(request, signer),
@@ -258,16 +259,6 @@ export class RemoteAgents implements RemoteChat {
     return state !== null && takesFiles(await this.ops.agentOf(credential, state));
   }
 
-  /** `only`: a Stop card's turn; the press stops nothing once that turn is not the one running (see Prompts.stop). */
-  stop(chat: UserRef, credential: string, conversation: Conversation, only?: RemoteTurn): Promise<boolean> {
-    return this.prompts.stop(chat.id, credential, conversation, only);
-  }
-
-  /** The turn this worker is watching for the chat now, if any (what a phone's Stop card is sent for). */
-  currentTurn(chatKey: string): RemoteTurn | undefined {
-    return this.chats.turns.get(chatKey);
-  }
-
   goesOn(userId: string, scope: string): (() => void) | undefined {
     const turns = this.chats.turnsIn(userId, scope);
     if (turns.length === 0) return undefined;
@@ -302,6 +293,7 @@ export class RemoteAgents implements RemoteChat {
     watcher?.cancel();
     this.follow.drop(chatKey);
     this.chats.forget(chatKey);
+    this.runner.receipts.forget(chatKey);
     this.state.forgetView(chatKey);
   }
 
@@ -472,6 +464,7 @@ export class RemoteAgents implements RemoteChat {
       hide: (c) => this.machine.hide(c),
       hidden: (c) => this.machine.hidden(c),
       unhide: (c) => this.machine.unhide(c),
+      earlier: (c) => this.clicks.earlier(c),
     };
     const handler = own(handlers, op);
     return handler ? handler(click) : Promise.resolve();

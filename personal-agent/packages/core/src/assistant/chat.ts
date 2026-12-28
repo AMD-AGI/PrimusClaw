@@ -493,6 +493,8 @@ export class AssistantChat {
               agentLabel: state.agentLabel,
               host: state.host,
               agentId: state.agentId,
+              conversation: state.conversation,
+              conversationRef: state.conversationRef,
             };
       },
     };
@@ -540,7 +542,8 @@ export class AssistantChat {
   /**
    * `/stop`: interrupts what the assistant is doing this moment; a task is stopped by name. `onlyMessage`: interrupt only while
    * Claw's running turn answers that message (a Stop card's turn, read just before the interrupt goes); false, with nothing said
-   * or interrupted, when it does not. Said in `lang`, the chat's.
+   * or interrupted, when it does not. Said in `lang`, the chat's. `attached`: the chat is attached to an agent's session; that
+   * session goes on, and the answer says so.
    */
   async stop(
     _userId: string,
@@ -548,6 +551,7 @@ export class AssistantChat {
     conversation: Conversation,
     onlyMessage?: string,
     lang: Lang = "en",
+    attached = false,
   ): Promise<boolean> {
     const t = assistantChatText.in(lang);
     let running: boolean;
@@ -562,7 +566,9 @@ export class AssistantChat {
       await conversation.send(text(t.stopFailed));
       return true;
     }
-    await conversation.send(text((running ? t.stopped : t.notBusy) + t.stopHint));
+    // (attached: no hint how to stop a task, whose words, typed here, would be the session's to read)
+    if (attached) await conversation.send(text(running ? t.stoppedAttached : t.notBusyAttached));
+    else await conversation.send(text((running ? t.stopped : t.notBusy) + t.stopHint));
     return true;
   }
 }
