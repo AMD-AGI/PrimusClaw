@@ -68,6 +68,15 @@ export class ChatState {
   }
 
   /**
+   * The session is a terminal's and nothing sent from here is open in it. What runs there, if anything, was started at the terminal,
+   * and its connector interrupts no such turn for a chat: it answers a `cancel` with an end that names no message.
+   */
+  runsOnlyItsOwn(chatKey: string, state: RemoteState): boolean {
+    const ours = state.turnOpen || this.chats.turns.has(chatKey) || this.chats.promptsOpen(state.sessionId);
+    return !ours && this.typesIntoTerminal(chatKey, state);
+  }
+
+  /**
    * `watches`, with the marker read back from the session itself the first time this process is asked (a worker that restarted
    * knows its chats' sessions, not which of them only watch): the newest `session_started`/`session_resumed` among its first events
    * says. When that cannot be read the marker as it is answers.

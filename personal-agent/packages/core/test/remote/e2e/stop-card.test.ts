@@ -26,6 +26,7 @@ import {
   tap,
   textsIn,
 } from "./menu.js";
+import { attachedToTerminal } from "./terminal.js";
 
 const STOP = remoteText.in("en").stop;
 const WATCH_ONLY = "Watch only (the terminal keeps working)";
@@ -170,6 +171,46 @@ test("the row of a session that is only watched has no Stop: the terminal runs i
     assert.ok(w.test.store.remoteState.attachedRemote(AAD));
     assert.ok(!buttonsIn(await agentsCard(w)).some((b) => dataOf(b)["op"] === "stop"));
   }));
+
+const STOP_TERMINAL = remoteText.in("zh").stopTerminal;
+/** The list as it is now, while a turn runs (the chat does not go quiet), and whether the attached session's row offers Stop. */
+async function listNow(w: RemoteWorld): Promise<{ card: Json; stop: boolean }> {
+  await w.send("/agents");
+  const card = w.cards().at(-1) ?? {};
+  return { card, stop: buttonsIn(card).some((b) => b["title"] === STOP_TERMINAL) };
+}
+
+test("a turn started at the terminal has no Stop in the list, and a press on an older card says nothing was interrupted", () =>
+  remoteWorld(async (w) => {
+    const { sid, emit, seq } = await attachedToTerminal(w);
+    assert.equal((await listNow(w)).stop, false, "nothing runs");
+    await w.send("跑一下测试");
+    await w.until(() => w.server.commandsOf("prompt").length === 1);
+    const { card, stop } = await listNow(w);
+    assert.equal(stop, true, "sent from the chat");
+    await emit("turn_end", {
+      stopReason: "end_turn",
+      cmd_id: w.server.commandsOf("prompt")[0]?.cmd_id ?? null,
+      cmd_seq: seq(0),
+    });
+    await w.idle();
+    // The person at the terminal starts one of their own.
+    const from = w.operations().length;
+    const typed = (text: string): Promise<number> =>
+      emit("user_message_chunk", { update: { sessionUpdate: "user_message_chunk", content: { type: "text", text } } });
+    await typed("再跑一遍");
+    await w.server.tool(sid, "t9", "Run the whole test suite");
+    await typed("也看下日志"); // (what is read last: the chat has read the turn's first step by then)
+    await w.until(() => JSON.stringify(w.operations().slice(from)).includes("也看下日志"));
+    assert.equal((await listNow(w)).stop, false, "the terminal's own turn");
+    await press(w, card, STOP_TERMINAL, { settle: false });
+    assert.equal(cancels(w), 0);
+    const said = textsIn(edits(w).at(-1) ?? {});
+    assert.ok(
+      said.includes("终端里正在跑的任务是在那边发起的，没有打断。要停它，请在终端里按 Esc。"),
+      said.join(" | "),
+    );
+  }, DIRECT));
 
 test("only the chat whose session card is its window is windowed", () =>
   remoteWorld(async (w) => {

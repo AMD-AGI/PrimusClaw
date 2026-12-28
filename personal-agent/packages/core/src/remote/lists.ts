@@ -115,9 +115,9 @@ export class Lists {
     return pairText(command, Math.trunc((got.expires_in || 600) / 60), lang, lead);
   }
 
-  /** What the row of the chat's own session offers to stop (null: nothing, a conversation that is only watched). */
+  /** What the row of the chat's own session offers to stop (null: nothing a press here could stop). */
   private stoppable(chatKey: string, state: RemoteState | null): StoppableSession | null {
-    if (state === null || this.state.watches(chatKey, state)) return null;
+    if (state === null || this.state.watches(chatKey, state) || this.state.runsOnlyItsOwn(chatKey, state)) return null;
     return { terminal: this.state.typesIntoTerminal(chatKey, state) };
   }
 

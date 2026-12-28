@@ -32,7 +32,8 @@ the card `remoteEarlier`, which a channel of your own has to render.
 - `/stop` stops the assistant only. In a chat attached to an agent's session (1:1, or a group bound to one), it interrupted the
   session's running turn and dropped what waited behind it. Now the session gets nothing, stays attached and goes on, and the
   answer says so, however it is written (`/stop`, `／stop`, `/stop.`, "stop", 停止). To interrupt the session, press "Stop the
-  session's turn" on its card or, new, on its row in `/agents` and `/agent sessions`.
+  session's turn" on its card or, new, on its row in `/agents` and `/agent sessions`. A turn that was started at the terminal is
+  not interrupted from the chat: its row has no such button, and a press on an older card says so instead of "Stopping the agent."
 - A card button that arrives twice (a double tap, or a client that sends it twice) is handled once: one new card or message, no
   copy of the old list left in the chat, one session. The same button pressed again more than 1.5 seconds after the first was
   handled counts as a new press.

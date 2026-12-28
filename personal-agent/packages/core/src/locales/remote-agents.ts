@@ -212,6 +212,8 @@ export const remoteAgentText = defineCatalog({
     askingSwitch: (p: { mode: string }) => `Asking the agent to switch to ${p.mode}. I will say when it has.`,
     offlineTap: (p: { host: string }) => `${p.host} is offline. Start its connector again, then try again.`,
     stopReadOnly: "This is a read-only watch: the terminal is using it, so stop it there.",
+    stopTerminalsOwn:
+      "What runs in the terminal was started there, so it was not interrupted. To stop it, press Esc in the terminal.",
   },
   zh: {
     notEnabled: "这个 PrimusClaw 还没有打开远程 agent。",
@@ -379,6 +381,7 @@ export const remoteAgentText = defineCatalog({
     askingSwitch: (p) => `正在让 agent 切换到 ${p.mode}，切好了我会说。`,
     offlineTap: (p) => `${p.host} 离线了。先重新运行它的连接器，再试一次。`,
     stopReadOnly: "这是只读旁观：终端里正在用，要停止请在终端里操作。",
+    stopTerminalsOwn: "终端里正在跑的任务是在那边发起的，没有打断。要停它，请在终端里按 Esc。",
   },
 });
 

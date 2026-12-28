@@ -369,8 +369,8 @@ export class Prompts {
     if (state.sessionId !== sessionId) return words.otherSessionCard;
     if (watched) return words.stopReadOnly; // the terminal runs it: only the terminal stops it
     const turn = this.state.chats.turns.get(chatKey);
-    const busy = this.state.chats.followers.get(chatKey)?.busy() ?? false;
-    if (turn === undefined && !state.turnOpen && !busy) return saidIn(lang, "nothingRunning");
+    const nothing = turn === undefined ? this.nothingToStop(chatKey, state) : "";
+    if (nothing) return nothing;
     if (turn?.stopRequested === true) {
       // (one press can come twice, a second or so apart: only a later one means "stop waiting for it")
       const again = this.ctx.clock.monotonicMs() - turn.stopAskedAt < SAME_PRESS_MS;
@@ -381,6 +381,14 @@ export class Prompts {
       turn.stopAskedAt = this.ctx.clock.monotonicMs();
     } else this.closeTurn(chatKey, state); // (nothing reads this turn: nothing would ever end it)
     return this.cancel(chatKey, key, state, turn);
+  }
+
+  /** Why a Stop with no turn of the chat's being read has nothing to interrupt ("" when it has). */
+  private nothingToStop(chatKey: string, state: RemoteState): string {
+    const lang = this.state.lang(chatKey);
+    const busy = this.state.chats.followers.get(chatKey)?.busy() ?? false;
+    if (!state.turnOpen && !busy) return saidIn(lang, "nothingRunning");
+    return this.state.runsOnlyItsOwn(chatKey, state) ? remoteAgentText.in(lang).stopTerminalsOwn : "";
   }
 
   /** Asked before and the agent has not ended the turn: stop waiting for it (and for what waits behind it). */
