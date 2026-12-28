@@ -370,9 +370,11 @@ All of these run on your machine and fail closed.
 
 An agent made from the `claude-attach` preset lists the Claude Code conversations on this machine whose directory is inside
 its `roots`, and lets you continue one from your phone. It reports them to Claw as an opaque list (`capabilities.resumable`:
-reference, title, directory, last activity, and whether anything holds it open), newest first, at most a dozen, so that a
-chat client can offer a choice; `session.new` then names the chosen one (`resume_ref`). Claw and the chat client know no
-product: the agent's `kind` is the label `attach`.
+reference, title, directory, last activity, and whether anything holds it open), at most a dozen: the ones a terminal has open
+or this connector holds, then the newest others, so that a chat client can offer a choice. A conversation open in a terminal
+carries the name its person gave it (`/rename`, `claude -n`), else the title Claude Code made up, and one that runs without a
+terminal (`claude -p`, a program using the SDK, a background session) says `one_shot: true` and comes last. `session.new` then
+names the chosen one (`resume_ref`). Claw and the chat client know no product: the agent's `kind` is the label `attach`.
 
 **You do not have to add this agent.** Every agent made from the `claude` preset brings one with the same roots, adapter,
 approval and environment, named `<id>-sessions`, so the conversations already on the machine show up on the phone by

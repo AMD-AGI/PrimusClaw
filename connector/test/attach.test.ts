@@ -556,7 +556,7 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     const both = listed.find((r) => r.ref === REF2)!;
     assert.equal(both.state, "live");
     assert.equal(both.activity, "working", "the terminal's own activity, not the adapter's wait");
-    [phone] = listed;
+    phone = listed.find((r) => r.ref === REF)!;
     assert.equal(phone!.state, "idle", "the adapter's row moved to the other conversation: the first is held by nobody");
     await stop(term);
     await stop(mine);
@@ -1010,16 +1010,16 @@ describe("who wrote what a transcript gained between two prompts", () => {
 });
 
 describe("attach end to end", () => {
-  test("the heartbeat lists what can be taken over, newest first, inside the roots, with its state; the kind is opaque", async () => {
+  test("the heartbeat lists what can be taken over, open ones first, then the newest, inside the roots, with its state; the kind is opaque", async () => {
     const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF2, status: "idle" }] });
     await h.online();
     const hb = await h.claw.until("a heartbeat with the list", () => h.claw.heartbeats.find((b) => b.agents[0].capabilities.resumable?.length));
     const a = hb.agents[0];
     assert.equal(a.kind, "attach");
     assert.equal(a.capabilities.watch_live, true, "it says a conversation open in a terminal can be watched");
-    assert.deepEqual(a.capabilities.resumable.map((r: any) => [r.ref, r.title, r.state]), [[REF, "Fix the flaky test", "idle"], [REF2, "Second", "live"]], "REF3 is outside the roots and is not offered");
-    assert.equal(a.capabilities.resumable[0].updated_at, Date.parse("2026-10-29T10:00:00.000Z") / 1000);
-    assert.equal(a.capabilities.resumable[0].cwd, fs.realpathSync(h.work));
+    assert.deepEqual(a.capabilities.resumable.map((r: any) => [r.ref, r.title, r.state]), [[REF2, "Second", "live"], [REF, "Fix the flaky test", "idle"]], "REF3 is outside the roots and is not offered");
+    assert.equal(a.capabilities.resumable[1].updated_at, Date.parse("2026-10-29T10:00:00.000Z") / 1000);
+    assert.equal(a.capabilities.resumable[1].cwd, fs.realpathSync(h.work));
     assert.ok(!JSON.stringify(a).includes("claude") && !JSON.stringify(a).includes("Claude"), "Claw is told nothing about the product");
   });
 
@@ -1033,7 +1033,7 @@ describe("attach end to end", () => {
     const hb = await h.claw.until("a heartbeat that says REF is unknown", () => h.claw.heartbeats.find((b) =>
       b.agents[0].capabilities.resumable?.some((r: any) => r.ref === REF && r.state === "unknown")));
     // REF was "idle" (offered to take over); REF2 is still the live one its own row names
-    assert.deepEqual(hb.agents[0].capabilities.resumable.map((r: any) => [r.ref, r.state]), [[REF, "unknown"], [REF2, "live"]]);
+    assert.deepEqual(hb.agents[0].capabilities.resumable.map((r: any) => [r.ref, r.state]), [[REF2, "live"], [REF, "unknown"]]);
   });
 
   test("a session is taken over in its own directory, in the ask mode, whatever mode it was left in; a write asks", async () => {
@@ -2102,6 +2102,76 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
 // Code processes behind: Claude Code never got to remove them. Measured on a dev machine (2026-12-03): 49 rows, 41 older than a day, 21
 // of them `busy`, in 11 pid domains. A conversation open in a terminal here, idle, was reported as `working` for two days because two
 // such rows (10-12, 10-14) said busy, and everything Claw hands to that terminal waited for a turn that was not running.
+describe("which conversations the heartbeat reports, and how it names them", { skip: process.platform !== "linux" }, () => {
+  const work = fs.realpathSync(tmpdir("cc-work-"));
+  const refOf = (n: number) => `${String(n).padStart(8, "0")}-0000-4000-8000-000000000000`;
+
+  function row(dir: string, proc: ChildProcess, ref: string, extra: Record<string, unknown> = {}): void {
+    registryRow(dir, proc.pid!, { sessionId: ref, procStart: processStart(proc.pid!), pidDomain: localPidDomain(), entrypoint: "cli", ...extra });
+  }
+  /** What the heartbeat says, of a list with conversation `n` written `n` hours ago. */
+  async function reported(s: AttachSupport, count: number): Promise<Resumable[]> {
+    const any = s as unknown as { listed: unknown[]; waitedOnce: boolean; listedAt: number };
+    any.listed = Array.from({ length: count }, (_, n) => ({ ref: refOf(n), title: `conversation ${n}`, cwd: work, updatedAt: Date.now() - n * 3_600_000 }));
+    any.waitedOnce = true;
+    any.listedAt = Date.now();
+    return s.resumable(20_000);
+  }
+
+  test("a terminal left alone for a day is reported before the conversations written since", async () => {
+    const dir = configDir();
+    const term = sleeper();
+    row(dir, term, refOf(30));
+    const items = await reported(support(dir), 40);
+    assert.equal(items.length, MAX_REPORTED);
+    assert.deepEqual([items[0]!.ref, items[0]!.state], [refOf(30), "live"]);
+    assert.deepEqual(items.slice(1).map((r) => r.ref), Array.from({ length: MAX_REPORTED - 1 }, (_, n) => refOf(n)), "then the newest");
+    await stop(term);
+  });
+
+  test("a terminal carries the name its person gave it, not the generated title", async () => {
+    const dir = configDir();
+    const [named, unnamed] = [sleeper(), sleeper()];
+    row(dir, named, refOf(0), { name: "api", nameSource: "user" });
+    row(dir, unnamed, refOf(1), { name: "work-5f", nameSource: "derived" });
+    // The command lists the first too, without its name: the row of the registry still says it.
+    const fake = fakeCli("ok", [{ pid: named.pid, sessionId: refOf(0), status: "busy", kind: "interactive" }]);
+    const items = await reported(support(dir, { cli: fake.cli, cliEnv: fake.env }), 3);
+    assert.deepEqual(items.map((r) => [r.title, r.state]), [["api", "live"], ["conversation 1", "live"], ["conversation 2", "idle"]]);
+    await stop(named);
+    await stop(unnamed);
+  });
+
+  test("a run no terminal has is marked, reported last and never typed into; one a terminal has too is that terminal's", async () => {
+    const dir = configDir();
+    const [sdk, background, both, term] = [sleeper(), sleeper(), sleeper(), sleeper()];
+    // Started by a session of a tmux pane, whose variables it inherits.
+    const run = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", env: { ...process.env, TMUX: "/tmp/claw-test-tmux.sock,1,0", TMUX_PANE: "%5" } });
+    children.push(run);
+    row(dir, run, refOf(0), { entrypoint: "sdk-cli", status: "busy" });
+    row(dir, sdk, refOf(1), { entrypoint: "sdk-ts" });
+    row(dir, background, refOf(2), { kind: "bg" });
+    row(dir, both, refOf(3), { entrypoint: "sdk-cli" });
+    row(dir, term, refOf(3));
+    const items = await reported(support(dir), 5);
+    assert.deepEqual(items.map((r) => [r.title, r.state, r.one_shot]), [
+      ["conversation 3", "live", undefined], ["conversation 4", "idle", undefined],
+      ["conversation 0", "live", true], ["conversation 1", "live", true], ["conversation 2", "live", true],
+    ]);
+    assert.equal(items[2]!.input, undefined, "a message for the run would land in the pane of the session that started it");
+    for (const p of [run, sdk, background, both, term]) await stop(p);
+  });
+
+  test("the rows terminals left behind when they ended hold nothing open, whatever they say", async () => {
+    const dir = configDir();
+    const gone = Array.from({ length: 20 }, () => sleeper());
+    gone.forEach((p, n) => { row(dir, p, refOf(n % 4), { status: "busy", name: "api", nameSource: "user" }); });
+    for (const p of gone) await stop(p);
+    const items = await reported(support(dir), 4);
+    assert.deepEqual(items.map((r) => [r.title, r.state]), [0, 1, 2, 3].map((n) => [`conversation ${n}`, "idle"]));
+  });
+});
+
 describe("rows of other pid domains in a shared config directory (S25Y)", { skip: process.platform !== "linux" }, () => {
   const HOUR = 3_600_000;
   const work = fs.realpathSync(tmpdir("cc-work-"));

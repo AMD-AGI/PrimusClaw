@@ -72,6 +72,8 @@ export interface Resumable {
    * typed there (terminal-input.ts) instead of being refused. Absent: it can only be watched (or taken over).
    */
   input?: "terminal";
+  /** For a `live` one that no terminal has open: a run of a single prompt (`claude -p`, a program using the SDK) or a background session. */
+  one_shot?: true;
 }
 
 export type LiveActivity = "working" | "waiting" | "idle";
@@ -93,6 +95,10 @@ export interface LiveEntry {
   waitingFor?: string | null;
   /** The directory the process registered (the registry only). */
   cwd?: string | null;
+  /** The name the person gave the session (the registry only; the names Claude Code makes up itself are left out). */
+  name?: string;
+  /** The process has no terminal, by its own row (the registry only): see {@link Resumable.one_shot}. */
+  oneShot?: true;
   /** Registered by a process this machine cannot see (another host or container sharing the directory): not provably gone. */
   foreign: boolean;
   /**
@@ -706,7 +712,7 @@ export class AttachSupport {
     const out = new Map<string, number>();
     if (!live) return out;
     const now = this.now();
-    const wanted = this.listed.slice(0, MAX_REPORTED).filter((l) =>
+    const wanted = this.listed.filter((l) =>
       live.some((e) => e.foreign && e.at !== undefined && isIdleStatus(e.status) && now - e.at <= FOREIGN_ROW_MAX_AGE_MS && e.sessionId.toLowerCase() === l.ref));
     await Promise.all(wanted.map(async (l) => {
       let look = this.writesLooks.get(l.ref);
@@ -755,7 +761,9 @@ export class AttachSupport {
   }
 
   /**
-   * The newest conversations with their state, as the heartbeat says it, from what holds them open: `live` (null: the list of the
+   * The conversations with their state, as the heartbeat says it: those a terminal has open or this connector holds, then the newest others,
+   * and last the runs no terminal has, at most {@link MAX_REPORTED}, so that a terminal left alone for a day is not pushed out by the
+   * conversations written since. From what holds them open: `live` (null: the list of the
    * processes could not be had) and `scanned` (the processes whose registry row cannot be read; null: the scan did not answer in
    * time, which is no evidence either way: every idle conversation is then "unknown", as it is when the live list cannot be had).
    * The one place that says it, so that what a look compares (`summarize`) is what a heartbeat reports.
@@ -774,7 +782,7 @@ export class AttachSupport {
       const g = groupOf.get(e.pid);
       return g != null && own.has(g);
     };
-    return this.listed.slice(0, MAX_REPORTED).map((l) => {
+    const judged = this.listed.map((l) => {
       const listedHolders = live?.filter((e) => e.sessionId.toLowerCase() === l.ref) ?? [];
       // This connector's own adapter is no terminal (a session started from the phone, by another agent of this connector that shares
       // the Claude config directory): reported as `live`, its permission card that waited a minute on the phone was said to be "waiting
@@ -797,7 +805,14 @@ export class AttachSupport {
       // client offers to take over, starting a second writer), but "unknown".
       // One proven to have a conversation open holds that one (it is among `live`) and no other.
       if (state === "idle" && (blind === null || blind.some((b) => b.sessionId === null && mayHold(b, l.cwd)))) state = "unknown";
-      const out: Resumable = { ref: l.ref, title: l.title, cwd: l.cwd, updated_at: Math.floor(l.updatedAt / 1000), state };
+      const oneShot = state === "live" && occupying.every((e) => e.oneShot);
+      const rank = oneShot ? 2 : state === "live" || state === "attached" ? 0 : 1;
+      return { l, holders, occupying, state, oneShot, rank };
+    });
+    return judged.sort((a, b) => a.rank - b.rank).slice(0, MAX_REPORTED).map(({ l, holders, occupying, state, oneShot }) => {
+      const name = occupying.find((e) => e.name)?.name;
+      const out: Resumable = { ref: l.ref, title: name ? cleanTitle(name) : l.title, cwd: l.cwd, updated_at: Math.floor(l.updatedAt / 1000), state };
+      if (oneShot) out.one_shot = true;
       if (state === "live") {
         Object.assign(out, liveActivity(occupying));
         if (out.activity === "waiting") {
@@ -815,7 +830,8 @@ export class AttachSupport {
           }
         }
         // (a row of another pid domain does not stop typing: see `terminalPane`)
-        if (this.typesIntoTerminals() && holders.some((e) => !e.foreign && paneHint(e.pid))) out.input = "terminal";
+        // (a run started from a terminal inherits its pane, which is not where the run takes its input)
+        if (!oneShot && this.typesIntoTerminals() && holders.some((e) => !e.foreign && paneHint(e.pid))) out.input = "terminal";
       }
       return out;
     });
@@ -1258,7 +1274,13 @@ export class AttachSupport {
       // number in a namespace this one does not share; it is neither matched against the command's pids nor dropped
       // because the command did not list it.
       const seen = new Set(viaCli.map((e) => e.pid));
-      out = [...viaCli, ...registry.filter((e) => e.foreign || !seen.has(e.pid))];
+      // (the name and the kind of program are the registry's to say, whichever of the two listed the process)
+      const said = new Map(registry.filter((e) => !e.foreign).map((e) => [e.pid, e]));
+      const rows = viaCli.map((e): LiveEntry => {
+        const row = said.get(e.pid);
+        return row?.sessionId === e.sessionId ? { ...e, ...(row.name ? { name: row.name } : {}), ...(row.oneShot ? { oneShot: true } : {}) } : e;
+      });
+      out = [...rows, ...registry.filter((e) => e.foreign || !seen.has(e.pid))];
     } else if (!registryError) {
       out = registry;
     } else {
@@ -1891,9 +1913,12 @@ function registryEntry(doc: unknown, localDomain: string | null, fileTime: numbe
   }
   // Only a row of another domain is ever judged by its age (`occupants`): a row of this machine has its process to ask.
   const at = foreign ? (typeof doc.updatedAt === "number" && Number.isFinite(doc.updatedAt) ? doc.updatedAt : fileTime ?? undefined) : undefined;
+  // `claude -p` and the SDKs say `sdk-cli`, `sdk-ts`, `sdk-py`; a background session is of kind `bg`.
+  const oneShot = (typeof doc.entrypoint === "string" && doc.entrypoint.startsWith("sdk-")) || (typeof doc.kind === "string" && doc.kind !== "interactive");
   return { pid: doc.pid, sessionId: doc.sessionId, status: typeof doc.status === "string" ? doc.status : null, foreign,
     waitingFor: typeof doc.waitingFor === "string" ? doc.waitingFor : null, cwd: typeof doc.cwd === "string" ? doc.cwd : null,
-    ...(at !== undefined ? { at } : {}) };
+    ...(doc.nameSource === "user" && typeof doc.name === "string" && doc.name.trim() ? { name: doc.name } : {}),
+    ...(oneShot ? { oneShot } : {}), ...(at !== undefined ? { at } : {}) };
 }
 
 /** The process group of a process, or null when it cannot be read. */
@@ -1938,8 +1963,8 @@ export function cleanTitle(raw: string): string {
 }
 
 /**
- * The capabilities an attach agent reports, with as many of the newest sessions as fit under the limit Claw puts on
- * them. `base` is the rest of the capabilities; the list is cut from the oldest end, and when not even an empty list
+ * The capabilities an attach agent reports, with as many of the sessions as fit under the limit Claw puts on
+ * them. `base` is the rest of the capabilities; the list is cut from its end, and when not even an empty list
  * fits the key is left out, so that this never makes a heartbeat invalid that would have been valid without it.
  */
 export function fitResumable(base: Record<string, unknown>, items: Resumable[], limit = REMOTE_AGENT_LIMITS.maxCapabilitiesBytes): Record<string, unknown> {

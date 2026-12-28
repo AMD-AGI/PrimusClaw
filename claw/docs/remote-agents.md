@@ -116,12 +116,14 @@ records in the audit trail. The connector decides what it means and refuses what
 closed with a `reason`); an agent that does not offer existing sessions closes the session with `resume_not_supported` rather
 than start a new conversation.
 
-The convention the connector in this repository uses for `resumable`, newest first and at most twelve entries:
+The convention the connector in this repository uses for `resumable`, at most twelve entries, those a terminal has open or the
+connector holds first, then the newest:
 `[{ref, title, cwd, updated_at, state}]` with `ref` the value to send back as `resume_ref`, `updated_at` in seconds since the
 epoch, and `state` one of `idle`, `live` (something else has it open: not offered for takeover; a session for it is opened
 read-only, see below), `attached` (this connector already holds it) or `unknown` (the connector cannot tell, for one a Claude Code whose registry row it cannot read may have open); a `live` entry may add `activity`
 (`working`, `waiting` for the person at that terminal, or `idle`) and, with `waiting`, `waiting_for` (a short phrase in the
-agent's words). `devenv_list` shows `activity` as `terminal_state` and `waiting_for` only with `detail: "activity"`.
+agent's words), and says `one_shot: true` when no terminal has it (a run of a single prompt, a background session; those come
+last). `devenv_list` shows `activity` as `terminal_state` and `waiting_for` only with `detail: "activity"`.
 
 An agent whose connector can do that says `watch_live: true` in its capabilities. A session the connector opens to
 watch a conversation that a terminal on that machine has open is read-only: its
