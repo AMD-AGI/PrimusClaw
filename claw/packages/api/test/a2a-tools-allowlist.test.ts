@@ -222,30 +222,55 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     }
   });
 
-  test("T7 a send that did not go out takes nothing from one that follows it at once", async () => {
-    const { db } = harness.app.db;
-    const real = db.query;
-    let next: Awaited<ReturnType<typeof send>> | undefined;
+  test("T7 a send that did not go out takes nothing from one that follows it", async () => {
+    const reachable = async (taskId: string) => (await query(
+      "SELECT 1 FROM claw_tasks t JOIN claw_sessions s USING (session_id) WHERE t.task_id = $1", [taskId],
+    )).rowCount;
+    // One that comes while the failed send is undone, and is told to wait until its context is free.
+    let following: Promise<Awaited<ReturnType<typeof send>>> | undefined;
+    onPublish = async () => {
+      onPublish = null;
+      following = (async () => {
+        for (;;) {
+          const r = await send(["grep"], "ctx-follows");
+          if (!/busy/.test(r.error?.message ?? "")) return r;
+        }
+      })();
+      throw new NatsError("no responders", ErrorCode.NoResponders);
+    };
+    assert.ok((await send(["read"], "ctx-follows")).error);
+    const next = await following!;
+    assert.ok(next.task, next.body);
+    assert.equal(await reachable(next.task.id), 1);
+
+    // One that began when the first run was closed at its deadline, before the first send failed.
+    let successor: Awaited<ReturnType<typeof send>> | undefined;
+    beforeHistory = async () => {
+      beforeHistory = null;
+      await query("UPDATE claw_tasks SET status = 'failed', completed_at = NOW() WHERE status = 'preparing'");
+      successor = await send(["read"], "ctx-successor");
+      historyFails = true;
+    };
+    assert.ok((await send(["read"], "ctx-successor")).error);
+    historyFails = false;
+    assert.ok(successor?.task, successor?.body);
+    assert.equal(await reachable(successor.task.id), 1);
+    assert.match((await send(undefined, "ctx-successor")).error?.message ?? "", /busy/, "the successor still holds the context");
+  });
+
+  test("T7 a message that did not go out may be sent again under its id", async () => {
+    const { task } = await send(undefined);
+    assert.ok(task);
+    await finish(task.id);
+    const messageId = `m-half-${++seq}`;
+    const events = async () => (await query("SELECT 1 FROM claw_session_events WHERE event_id = $1", [messageId])).rowCount;
     onPublish = async () => { throw new NatsError("no responders", ErrorCode.NoResponders); };
-    db.query = (async (sql: string, params?: unknown[]) => {
-      const result = await real.call(db, sql, params);
-      if (/^DELETE FROM claw_tasks/.test(sql)) {
-        db.query = real;
-        onPublish = null;
-        next = await send(["grep"], "ctx-follows");
-      }
-      return result;
-    }) as typeof real;
-    try {
-      assert.ok((await send(["read"], "ctx-follows")).error);
-    } finally {
-      db.query = real;
-    }
-    assert.ok(next?.task, next?.body);
-    const kept = await query(
-      "SELECT 1 FROM claw_tasks t JOIN claw_sessions s USING (session_id) WHERE t.task_id = $1", [next.task.id],
-    );
-    assert.equal(kept.rowCount, 1);
+    assert.ok((await send(undefined, task.contextId, "SendMessage", undefined, messageId)).error);
+    assert.equal(await events(), 0);
+    onPublish = null;
+    const again = await send(undefined, task.contextId, "SendMessage", undefined, messageId);
+    assert.ok(again.task, again.body);
+    assert.equal(await events(), 1);
   });
 
   test("T7 a list that failed to go out leaves the one the context has", async () => {
@@ -291,7 +316,7 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
         const r = await resend(first, again);
         assert.match(r.again.error?.message ?? r.again.body, /tools_allowlist/, JSON.stringify([first, again]));
       }
-      for (const [first, again] of [[READS, READS], [READS, undefined], [["read"], ["read", "grep"]], [undefined, undefined]]) {
+      for (const [first, again] of [[READS, READS], [READS, undefined], [["read"], ["read", "grep"]], [undefined, undefined], [undefined, ["*"]]]) {
         const r = await resend(first, again);
         assert.equal(r.again.task?.id, r.task.id, r.again.body);
       }

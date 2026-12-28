@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-import { db, MarketplaceDb, type Querier, type StatementRunner } from "../infra/db.js";
+import { db, inTransaction, MarketplaceDb, type Querier, type StatementRunner } from "../infra/db.js";
 import { metrics } from "../infra/metrics.js";
 import { js, sc, nc } from "../infra/nats.js";
 import { sanitizeSessionEvent } from "../events/store.js";
@@ -704,7 +704,7 @@ function toolsWithin(asked: string[], held: string[]): boolean {
 
 /** Whether a message sent again with the list `asked` may be answered with the run it started, which has the list `ran`. */
 function resendWithin(asked: string[] | undefined, ran: string[]): boolean {
-  return !asked || (ran.length > 0 && toolsWithin(ran, asked));
+  return !asked || (ran.length ? toolsWithin(ran, asked) : asked.includes("*"));
 }
 const RESEND_REFUSED = "metadata.tools_allowlist does not cover the tools of the task this messageId started";
 
@@ -938,7 +938,7 @@ async function publishContextRun(
     sent = true;
     await publishA2AExecuteTask(target.taskId, text, auth, spec, history);
   } catch (err) {
-    await rollbackA2AAdmission(target, entry.taskId, err, sent);
+    // Before the run, which keeps the context busy: a retry under the same id writes the event again.
     await db.query(
       "DELETE FROM claw_session_events WHERE event_id = $1 AND session_id = $2 AND event = 'UserMessage'",
       [spec.messageId, target.taskId],
@@ -946,6 +946,7 @@ async function publishContextRun(
     // Push configurations written for the task that never ran (the table exists only with push on).
     await db.query("DELETE FROM claw_a2a_push_configs WHERE task_id = $1", [entry.taskId])
       .catch(() => { /* no table, nothing to remove */ });
+    await rollbackA2AAdmission(target, entry.taskId, err, sent);
     throw err;
   }
 }
@@ -1094,24 +1095,34 @@ async function rollbackA2AAdmission(
       ).catch(() => { /* the row's deadline is the backstop */ });
       return;
     }
-    // Before the run, which keeps the context busy: no other send can take a session that is about to go.
-    if (target.created) await db.query("DELETE FROM claw_sessions WHERE session_id = $1", [target.taskId]);
-    const deleted = await db.query(
-      "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing'",
-      [taskId],
-    );
-    // Cancelled or closed at its deadline meanwhile. Its `tools_allowlist` is not its context's, and no worker has it
-    // to close it.
-    if (!deleted.rowCount) {
-      await db.query(
-        "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1 AND origin = 'a2a'",
-        [taskId, JSON.stringify({ a2a_unsent: true })],
+    await inTransaction(async (q) => {
+      // A send into the context takes this row as well, so it sees all of what follows or nothing.
+      await q("SELECT 1 FROM claw_sessions WHERE session_id = $1 FOR UPDATE", [target.taskId]);
+      const deleted = await q(
+        "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing'",
+        [taskId],
       );
-      await applyTaskStatusTransition("cancelled", {
-        where: "task_id = $1 AND origin = 'a2a' AND status = 'cancelling'", params: [taskId],
-      });
-    }
-    if (!target.created) await restoreTouchedTarget(db.query.bind(db) as Querier, target);
+      // Cancelled or closed at its deadline meanwhile. Its `tools_allowlist` is not its context's, and no worker has it
+      // to close it.
+      if (!deleted.rowCount) {
+        await q(
+          "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1 AND origin = 'a2a'",
+          [taskId, JSON.stringify({ a2a_unsent: true })],
+        );
+        await applyTaskStatusTransition("cancelled", {
+          where: "task_id = $1 AND origin = 'a2a' AND status = 'cancelling'", params: [taskId], query: q,
+        });
+      }
+      if (!target.created) {
+        await restoreTouchedTarget(q, target);
+        return;
+      }
+      // A run that followed one closed at its deadline has the session now.
+      await q(
+        "DELETE FROM claw_sessions WHERE session_id = $1 AND NOT EXISTS (SELECT 1 FROM claw_tasks WHERE session_id = $1 AND task_id <> $2)",
+        [target.taskId, taskId],
+      );
+    });
   } catch (rollbackErr) {
     logger.error({ err: rollbackErr, taskId }, "a2a.publish_rollback_failed");
   }
