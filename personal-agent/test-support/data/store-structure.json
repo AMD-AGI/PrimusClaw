@@ -9,6 +9,12 @@
    },
    {
     "type": "index",
+    "name": "notice_reports_created",
+    "tbl_name": "notice_reports",
+    "sql": "CREATE INDEX notice_reports_created ON notice_reports (created_at)"
+   },
+   {
+    "type": "index",
     "name": "notice_reports_due",
     "tbl_name": "notice_reports",
     "sql": "CREATE INDEX notice_reports_due ON notice_reports (retry_at)"
@@ -173,7 +179,7 @@
     "type": "table",
     "name": "notice_reports",
     "tbl_name": "notice_reports",
-    "sql": "CREATE TABLE notice_reports (\n  aad_id TEXT NOT NULL, claw_user_id TEXT NOT NULL, notification_id TEXT NOT NULL, state TEXT NOT NULL,\n  retry_at REAL NOT NULL, delay_seconds INTEGER NOT NULL, claim TEXT NOT NULL,\n  PRIMARY KEY (aad_id, claw_user_id, notification_id))"
+    "sql": "CREATE TABLE notice_reports (\n  aad_id TEXT NOT NULL, claw_user_id TEXT NOT NULL, notification_id TEXT NOT NULL, state TEXT NOT NULL,\n  retry_at REAL NOT NULL, delay_seconds INTEGER NOT NULL, claim TEXT NOT NULL, created_at REAL NOT NULL,\n  PRIMARY KEY (aad_id, claw_user_id, notification_id))"
    },
    {
     "type": "table",
@@ -1806,18 +1812,33 @@
       "notnull": 1,
       "dflt_value": null,
       "pk": 0
+     },
+     {
+      "cid": 7,
+      "name": "created_at",
+      "type": "REAL",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
      }
     ],
     "indexes": [
      {
       "seq": 0,
-      "name": "notice_reports_due",
+      "name": "notice_reports_created",
       "unique": 0,
       "origin": "c",
       "partial": 0
      },
      {
       "seq": 1,
+      "name": "notice_reports_due",
+      "unique": 0,
+      "origin": "c",
+      "partial": 0
+     },
+     {
+      "seq": 2,
       "name": "sqlite_autoindex_notice_reports_1",
       "unique": 1,
       "origin": "pk",
@@ -3335,6 +3356,12 @@
    },
    {
     "type": "index",
+    "name": "notice_reports_created",
+    "tbl_name": "notice_reports",
+    "sql": "CREATE INDEX notice_reports_created ON notice_reports (created_at)"
+   },
+   {
+    "type": "index",
     "name": "notice_reports_due",
     "tbl_name": "notice_reports",
     "sql": "CREATE INDEX notice_reports_due ON notice_reports (retry_at)"
@@ -3499,7 +3526,7 @@
     "type": "table",
     "name": "notice_reports",
     "tbl_name": "notice_reports",
-    "sql": "CREATE TABLE notice_reports (\n  aad_id TEXT NOT NULL, claw_user_id TEXT NOT NULL, notification_id TEXT NOT NULL, state TEXT NOT NULL,\n  retry_at REAL NOT NULL, delay_seconds INTEGER NOT NULL, claim TEXT NOT NULL,\n  PRIMARY KEY (aad_id, claw_user_id, notification_id))"
+    "sql": "CREATE TABLE notice_reports (\n  aad_id TEXT NOT NULL, claw_user_id TEXT NOT NULL, notification_id TEXT NOT NULL, state TEXT NOT NULL,\n  retry_at REAL NOT NULL, delay_seconds INTEGER NOT NULL, claim TEXT NOT NULL, created_at REAL NOT NULL,\n  PRIMARY KEY (aad_id, claw_user_id, notification_id))"
    },
    {
     "type": "table",
@@ -5132,18 +5159,33 @@
       "notnull": 1,
       "dflt_value": null,
       "pk": 0
+     },
+     {
+      "cid": 7,
+      "name": "created_at",
+      "type": "REAL",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
      }
     ],
     "indexes": [
      {
       "seq": 0,
-      "name": "notice_reports_due",
+      "name": "notice_reports_created",
       "unique": 0,
       "origin": "c",
       "partial": 0
      },
      {
       "seq": 1,
+      "name": "notice_reports_due",
+      "unique": 0,
+      "origin": "c",
+      "partial": 0
+     },
+     {
+      "seq": 2,
       "name": "sqlite_autoindex_notice_reports_1",
       "unique": 1,
       "origin": "pk",

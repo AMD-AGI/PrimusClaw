@@ -19,8 +19,8 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 
 ### Fixed
 
-- The worker retries reports of delivered, muted or blocked service notices after an outage or restart without sending the
-  chat message again. It adds a local `notice_reports` table at startup. As before, reporting needs `claw-v0.7.2` for
+- The worker retries reports of delivered, muted or blocked service notices for up to seven days across outages and restarts
+  without resending the chat message. It adds a local `notice_reports` table at startup. Reporting needs `claw-v0.7.2` for
   delivered and muted, and `claw-v0.7.13` for blocked. (#1060)
 
 ## 0.16.5

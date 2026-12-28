@@ -1,7 +1,13 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-import { ClawError, SERVICE_NOTICE_RECIPIENT_STATES, type ServiceNoticeReleaseState } from "@primusclaw/personal-agent";
+import {
+  ClawAnswerInvalid,
+  ClawUnreachable,
+  ClawError,
+  SERVICE_NOTICE_RECIPIENT_STATES,
+  type ServiceNoticeReleaseState,
+} from "@primusclaw/personal-agent";
 import type { AssemblyBase } from "./features-base.js";
 
 type Dependencies = Pick<AssemblyBase, "store" | "claw" | "exchange" | "plugins" | "logger">;
@@ -35,6 +41,14 @@ async function boundToken({ store, exchange, plugins }: Dependencies, report: At
   return token.value;
 }
 
+/** Fixed categories only: neither a response body nor a transport error's text belongs in logs. */
+function failureFields(error: unknown) {
+  if (error instanceof ClawError) return { status: error.status };
+  if (error instanceof ClawUnreachable) return { error: "unreachable" };
+  if (error instanceof ClawAnswerInvalid) return { error: "invalid_answer" };
+  return { error: "unknown" };
+}
+
 async function post(base: Dependencies, report: Attempt): Promise<void> {
   const { store, claw, logger } = base;
   const { userId, clawUserId, notificationId, state } = report;
@@ -45,12 +59,17 @@ async function post(base: Dependencies, report: Attempt): Promise<void> {
     logger.warn("A service notice report is waiting for a credential");
     return;
   }
+  // A token exchange can straddle the deadline even when the claim was in time.
+  if (store.now() >= report.expiresAt) {
+    store.noticeReports.finish(report);
+    return;
+  }
   if (!key || store.links.clawUserIdOf(userId) !== clawUserId || !claw.notifications.reportNoticeState) return;
   try {
     await claw.notifications.reportNoticeState(key, notificationId, state);
   } catch (error) {
     if (!finalAnswer(error)) {
-      logger.warn("A service notice report will be retried");
+      logger.warn("A service notice report will be retried", failureFields(error));
       return;
     }
   }
@@ -72,6 +91,7 @@ export async function reportNotice(
 
 /** Separate from releasing messages: a backlog of reports must not delay today's deliveries. */
 export async function retryNoticeReports(base: Dependencies): Promise<void> {
+  base.store.noticeReports.purgeExpired();
   const until = base.store.now() + 10;
   for (let i = 0; i < 20 && base.store.now() < until; i++) {
     const attempt = base.store.noticeReports.claimDue();

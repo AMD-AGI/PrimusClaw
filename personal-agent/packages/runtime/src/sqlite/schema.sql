@@ -22,9 +22,10 @@ CREATE TABLE IF NOT EXISTS held_events (
   event_id TEXT PRIMARY KEY, aad_id TEXT NOT NULL, event_json TEXT NOT NULL, held_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS notice_reports (
   aad_id TEXT NOT NULL, claw_user_id TEXT NOT NULL, notification_id TEXT NOT NULL, state TEXT NOT NULL,
-  retry_at REAL NOT NULL, delay_seconds INTEGER NOT NULL, claim TEXT NOT NULL,
+  retry_at REAL NOT NULL, delay_seconds INTEGER NOT NULL, claim TEXT NOT NULL, created_at REAL NOT NULL,
   PRIMARY KEY (aad_id, claw_user_id, notification_id));
 CREATE INDEX IF NOT EXISTS notice_reports_due ON notice_reports (retry_at);
+CREATE INDEX IF NOT EXISTS notice_reports_created ON notice_reports (created_at);
 CREATE TABLE IF NOT EXISTS approvals (
   session_id TEXT NOT NULL, tool_use_id TEXT NOT NULL, aad_id TEXT NOT NULL, tool TEXT NOT NULL,
   expires_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending', created_at REAL NOT NULL,
