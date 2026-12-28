@@ -313,6 +313,7 @@ A sandbox key is a short-lived key for one task. An account issues it with its S
 | `name`         | no       | Label: 1 to 63 letters, digits, `.`, `_` and `-`                            |
 | `ttlSeconds`   | no       | Lifetime, 1 to 2592000 (30 days). Default: the larger of one day and the max sandbox lifetime of the account in this workspace plus one hour, at most 30 days |
 | `mounts`       | no       | The directories the key may mount: `path`, and `mode` `ro` (default) or `rw` |
+| `templates`    | no       | 1 to 16 template ids: the only templates the key creates from. Default: every template the account may use in the workspace |
 | `maxSandboxes` | no       | Sandboxes the key holds at a time. Default: the quota of the account in this workspace |
 | `maxGpus`      | no       | GPUs the key holds at a time. Default: the quota of the account in this workspace |
 | `egressPolicy` | no       | `llm-only` restricts the outbound traffic of every sandbox of the key; the key cannot open it |
@@ -379,7 +380,7 @@ curl -s -X DELETE -H "X-API-Key: $KEY" $BASE/ext/v1/keys/<key-id>
 | 404    | `key_not_found`             | The key does not exist or belongs to another account                      |
 | 429    | `key_limit_exceeded`        | The account holds 256 usable keys                                         |
 | 403    | `mounts_not_allowed`        | A create names a directory, or a mode, the key does not list              |
-| 403    | `template_not_allowed`      | A create names a template the key cannot use, such as one with the workspace's storage on |
+| 403    | `template_not_allowed`      | A create names a template the key cannot use, such as one with the workspace's storage on or one that is not in `templates` of the key |
 | 403    | `egress_policy_not_allowed` | A key with `llm-only` sets `default`                                      |
 | 429    | `grant_quota_exceeded`      | A create passes `maxSandboxes` or `maxGpus` of the key, or the quota of the account |
 | 401    | `grant_revoked`, `grant_expired`, `invalid_key` | The sandbox key is revoked, expired or unknown        |

@@ -107,6 +107,10 @@ type GrantSandboxKey struct {
 	// Mounts are the only directories a create with the key may mount.
 	// +optional
 	Mounts []GrantMount `json:"mounts,omitempty"`
+	// Templates are the only templates the key creates from; empty is every
+	// template the account of the key may use.
+	// +optional
+	Templates []string `json:"templates,omitempty"`
 }
 
 // GrantMount is one directory a sandbox key may mount.

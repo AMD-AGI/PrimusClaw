@@ -115,6 +115,13 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Agent Sandbox: `POST /ext/v1/keys` takes an optional `templates`, a list of 1 to 16 template ids. A sandbox key with it creates
+  from these templates only (`403 template_not_allowed` for any other), so the images and sizes the `overrides` of a template
+  allow bind the key. The templates are checked when the key is issued. A key without `templates` creates from every template its
+  account may use, as before. The `SandboxGrant` CRD gains `spec.sandboxKey.templates`: apply `sandbox/deploy/crds/runtime/` and
+  roll out every control-plane replica before issuing such a key. A key whose record does not store the field is not issued
+  (`500 grant_status_failed`, with `templates_not_stored` in the message), and a replica of an earlier version does not enforce it.
+  See `sandbox/docs/E2B.md`, "Sandbox keys".
 - Assistant: the tool catalog knows the SaFE MCP server's tools for addons, faults, secrets, users, workspace members,
   cluster GPU statistics and platform service logs. Its new reads need no approval on a site that holds writes only; the
   assistant answers addon and fault status, storage nodes, the workspaces open to access requests and the user's own

@@ -135,6 +135,10 @@ spec:
                             type: string
                           readWrite:
                             type: boolean
+                    templates:
+                      type: array
+                      items:
+                        type: string
             status:
               type: object
               properties:
