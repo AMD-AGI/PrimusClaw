@@ -15,7 +15,7 @@ import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote
 import type { Recorded } from "../../../../../test-support/surface.js";
 import { type RemoteWorld, type WorldOptions, remoteWorld } from "../../../../../test-support/remote-world.js";
 import { AAD } from "./helpers.js";
-import { type Json, agentsCard, press, titles } from "./menu.js";
+import { type Json, agentsCard, press, textsIn, titles } from "./menu.js";
 import { type At, attachedToTerminal, connect, connectSecond, quiet } from "./terminal.js";
 
 /** The message is in the terminal. */
@@ -441,6 +441,36 @@ test("a text the chat does not take, or cannot change, fails neither the message
     assert.match(w.said().join("\n"), /测试也通过。/u);
   }, CHAT));
 
+test("a message that comes while the chat is still being told of the one before is one behind it, and each answer is shown once", () =>
+  remoteWorld(async (w) => {
+    const at = await attachedToTerminal(w);
+    await at.emit("tool_call", running("t1", "看构建日志")); // (the terminal's own work: the first message is told where it is)
+    await quiet();
+    let release = (): void => undefined;
+    const told = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = 0;
+    w.slow = (m) => (m.body.type === "text" && m.body.text === THERE && (held += 1) === 1 ? told : null);
+    const before = w.surface.outbox.length;
+    const first = w.send("查一下昨天的构建");
+    await w.until(() => held === 1);
+    const second = w.send("顺便看一下测试");
+    await w.until(() => at.script.prompts.length === 2);
+    await quiet();
+    release();
+    await Promise.all([first, second]);
+    await quiet();
+    assert.deepEqual(shown(w, before), [THERE, THERE]);
+    await w.server.say(at.sid, "构建没问题。");
+    await at.emit("turn_end", endOf(at.seq(0)));
+    await w.server.say(at.sid, "测试也通过。");
+    await at.emit("turn_end", endOf(at.seq(1)));
+    await w.idle();
+    const all = w.said().join("\n");
+    for (const answer of ["构建没问题。", "测试也通过。"]) assert.equal(all.split(answer).length - 1, 1, all);
+  }, CHAT));
+
 test("the message past what the terminal takes says it was not sent, and does not call the others queued", () =>
   remoteWorld(async (w) => {
     const at = await attachedToTerminal(w);
@@ -516,6 +546,27 @@ test("a waiting message that could not be taken back keeps its text: it still go
     await quiet();
     assert.match(shown(w, before).join("\n"), /断开后它仍会在终端空闲时打进去/u);
     assert.match(shown(w, before).join("\n"), /能送时会自动送进去/u);
+  }, CHAT));
+
+test("a Disconnect that fails after the waiting message was taken back says that it was", () =>
+  remoteWorld(async (w) => {
+    const at = await attachedToTerminal(w);
+    const list = await agentsCard(w);
+    const before = w.surface.outbox.length;
+    await w.send("查一下昨天的构建");
+    await w.until(() => at.script.prompts.length === 1);
+    await at.emit("terminal_input_queued", { reason: "terminal_working", cmd_seq: at.seq(0), queued: 1 });
+    await w.until(() => shown(w, before).some((t) => t.includes("能送时会自动送进去")));
+    const { hook } = at.script;
+    w.server.onCommand = async (srv, cmd) => {
+      await hook(srv, cmd);
+      if (cmd.type === "withdraw") w.server.failOn("POST", `/sessions/${at.sid}/commands`, 503);
+    };
+    await press(w, list, DISCONNECT, { settle: false }); // (still connected: it is read on)
+    await quiet();
+    assert.equal(w.server.commandsOf("withdraw").length, 1);
+    assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.sessionId, at.sid);
+    assert.match(textsIn(w.cards().at(-1) ?? {}).join("\n"), /已撤回，不会再发出/u);
   }, CHAT));
 
 /** A chat that connects again and writes before the machine has said that the session is open: `report` says it. */

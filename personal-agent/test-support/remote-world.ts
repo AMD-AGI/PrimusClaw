@@ -137,6 +137,8 @@ export class RemoteWorld {
   readonly claw: ClawRemoteAgentsPort;
   /** A message the channel refuses to post (Teams said no), when this says so. */
   refuse: ((message: OutMessage) => boolean) | null = null;
+  /** What the channel waits for before it posts a message, when this gives something. */
+  slow: ((message: OutMessage) => Promise<void> | null) | null = null;
   /** While set, every edit waits for it first (a test holds an edit in flight, then lets it go). */
   gate: Promise<void> | null = null;
   /** A message a test says Teams never answers for: its send hangs (until the test ends). */
@@ -250,14 +252,18 @@ export class RemoteWorld {
       if (this.hang?.(message) === true) return new Promise<never>(() => undefined);
       return this.refuse?.(message) === true ? Promise.reject(new Error("Teams said no")) : null;
     };
+    const after = <T>(message: OutMessage, post: () => Promise<T>): Promise<T> => {
+      const wait = this.slow?.(message) ?? null;
+      return wait === null ? post() : wait.then(post);
+    };
     return {
       ref: to.ref,
       caps: to.caps,
       replyTo: to.replyTo,
       edited: to.edited,
       typing: () => to.typing(),
-      send: (message) => refused(message) ?? to.send(message),
-      post: (message) => refused(message) ?? to.post(message),
+      send: (message) => after(message, () => refused(message) ?? to.send(message)),
+      post: (message) => after(message, () => refused(message) ?? to.post(message)),
       update: (id, message, options) => {
         const gate = this.gate;
         if (gate !== null) return gate.then(() => refused(message) ?? to.update(id, message, options));

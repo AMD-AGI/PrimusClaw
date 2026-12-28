@@ -86,6 +86,19 @@ test("stop in a bound group, however it is said, is the group's own: the session
   assert.deepEqual(said(b.w), ["我没有在运行的任务，接入的会话照常继续。", en, en, en]);
 });
 
+test("a message that starts with a comment of pasted code goes to the bound group's session as it is", async () => {
+  const b = bound();
+  await b.say("切到 robin-dev-pod 的 claude");
+  const pasted = ["// new approach: use a map\nconst seen = new Map();", "// stop the loop here\nbreak;"];
+  for (const text of pasted) await b.say(text);
+  await b.w.router.settled();
+  assert.deepEqual(
+    b.prompts.map((p) => p.prompt),
+    pasted,
+  );
+  assert.deepEqual([said(b.w), b.w.turns.calls], [[], []]);
+});
+
 test("stop in a bound group ends the turn the assistant itself runs there, and says the session goes on", async () => {
   const b = bound();
   let release = (): void => undefined;

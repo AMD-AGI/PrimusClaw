@@ -93,3 +93,30 @@ test("the lists of three machines with twelve terminals open on each, and five s
   fits(agentsCard(remoteView.agentsView(input)), "/agents");
   fits(sessionsCard(remoteView.sessionsView(input)), "/agent sessions");
 });
+
+test("with more sessions waiting for an approval than a card takes, the lists say how many more there are, and Earlier sessions lists them first", () => {
+  const waits = owned(18, new Date((NOW - HOUR) * 1000).toISOString());
+  const old = owned(20, "2025-10-20T05:00:00Z").sessions.slice(18);
+  const input = {
+    ...common,
+    ...waits,
+    sessions: [...old, ...waits.sessions],
+    waiting: new Set(waits.sessions.map((s) => s.sessionId)),
+    connectors: [0, 1, 2].map((m) => machine(m, 1, "live")),
+  };
+  const more = "还有 3 个等你批准的会话，在“较早的会话”里。";
+  const agents = remoteView.agentsView(input);
+  const sessions = remoteView.sessionsView(input);
+  for (const view of [agents, sessions]) {
+    assert.equal(view.listing.length, 15);
+    assert.equal(JSON.stringify(view.items).split(more).length - 1, 1);
+  }
+  assert.ok(sessions.items.some((i) => i.kind === "badge" && i.text.includes("18")));
+  fits(agentsCard(agents), "/agents");
+  fits(sessionsCard(sessions), "/agent sessions");
+  const earlier = remoteView.earlierView(id(2, 0), input);
+  assert.ok(earlier);
+  const marked = earlier.items.filter((i) => i.kind === "conversation" && i.title.includes("等你批准"));
+  assert.equal(marked.length, 3);
+  fits(earlierCard(earlier), "the earlier sessions");
+});

@@ -4,8 +4,8 @@
 /**
  * What is behind "Earlier sessions" of one machine: the sessions nobody has used for a day, the terminals the list had no room for,
  * the conversations no process runs (Take over, Hide), those the connector cannot tell, and last the runs of a single prompt, which
- * never were a terminal's. Only the newest are listed (`CARD_ROWS_MAX`; a terminal before anything else), and how many more there
- * are. Then Hide these, the hidden ones, and back to the list.
+ * never were a terminal's. Only the newest are listed (`CARD_ROWS_MAX`; terminals and sessions with an approval open before anything
+ * else), and how many more there are. Then Hide these, the hidden ones, and back to the list.
  */
 import type { SessionsInput } from "../remote/ports.js";
 import type { Lang } from "../locales/lang.js";
@@ -19,8 +19,10 @@ import {
   fitting,
   lastUsed,
   listSessions,
+  moreWaiting,
   usedAt,
 } from "../remote/listing.js";
+import { MARKS } from "../remote/marks.js";
 import { type Connector, agentById, connectorById } from "../remote/model.js";
 import {
   type ConversationItem,
@@ -52,10 +54,12 @@ function sessionItems(connector: Connector, listed: ListedSession, input: Sessio
     lastUsed(listed, input.now, lang),
   ];
   const fields = { session_id: session.sessionId, ...here(connector) };
+  const waits = input.waiting?.has(session.sessionId) === true;
   return [
     {
       kind: "conversation",
-      title: lit(name, 80) || words.newConversation,
+      title:
+        (waits ? words.waitingApprovalMark({ mark: MARKS.needsYou }) : "") + (lit(name, 80) || words.newConversation),
       where: where.filter(Boolean).join(" · "),
     },
     {
@@ -103,14 +107,16 @@ export function earlierView(connectorId: string, input: SessionsInput): EarlierV
   const lang = input.lang ?? "en";
   const words = remoteText.in(lang);
   const connector = connectorById(input.connectors, connectorId);
-  const { earlier, openMore } = listSessions(input);
+  const listing = listSessions(input);
+  const { earlier, openMore } = listing;
   const all = [
     ...earlier.sessions.filter((s) => s.session.connectorId === connectorId),
     ...earlier.conversations.filter((c) => c.connector.connectorId === connectorId),
   ];
   if (connector === undefined || all.length === 0) return null;
   const terminals = new Set<ListedSession | ListedConversation>(openMore);
-  const shown = new Set(fitting(all, (one) => usedAt(one) + (terminals.has(one) ? Number.MAX_SAFE_INTEGER / 2 : 0)));
+  const before = new Set<ListedSession | ListedConversation>([...openMore, ...moreWaiting(listing, input)]);
+  const shown = new Set(fitting(all, (one) => usedAt(one) + (before.has(one) ? Number.MAX_SAFE_INTEGER / 2 : 0)));
   const sessions = earlier.sessions.filter((s) => shown.has(s));
   const conversations = earlier.conversations.filter((c) => shown.has(c) && !terminals.has(c));
   const open = conversationItems(

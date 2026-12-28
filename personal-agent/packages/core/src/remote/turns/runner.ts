@@ -79,6 +79,8 @@ export interface TurnRequest {
   readonly behind?: boolean | undefined;
   /** The steps the session runs already when the message goes to it: shown until the next event. */
   readonly running?: readonly ToolUpdate[];
+  /** What the chat is being told of the message: the turn is shown once it was (or could not be), and so stands below it. */
+  readonly told?: Promise<void> | undefined;
 }
 
 export class TurnRunner {
@@ -131,6 +133,8 @@ export class TurnRunner {
 
   private async guarded(request: TurnRequest, turn: RemoteTurn, signal: AbortSignal): Promise<void> {
     try {
+      if (request.told) await request.told.catch(() => undefined); // (its sender has the error)
+      if (signal.aborted) return;
       await this.run(request, turn, signal);
     } catch (error) {
       if (signal.aborted) return;

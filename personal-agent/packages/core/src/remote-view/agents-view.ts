@@ -27,6 +27,7 @@ import {
   byConnector,
   lastUsed,
   listSessions,
+  moreWaiting,
   offlineSince,
 } from "../remote/listing.js";
 import { placeOf } from "../remote/lines.js";
@@ -238,6 +239,8 @@ export function agentsView(input: AgentsInput): AgentsView {
   if (machines) items.push(...machineItems(input, listing));
   if (shown.length > 0 && machines) items.push({ kind: "heading", text: `**${words.yourSessions}**` });
   items.push(...sessionRows(input, shown));
+  const more = moreWaiting(listing, input).length;
+  if (more > 0) items.push({ kind: "subtle", text: words.moreWaiting({ n: more }) });
   if (shown.length === 0 && !machines) items.push({ kind: "plain", text: words.noActiveSessions });
   if (machines) items.push({ kind: "footer", text: words.typingWorks });
   const actions = [remoteButton(machines ? words.refresh : words.allAgents, "list")];

@@ -154,7 +154,6 @@ export interface SessionEnv {
 
 export interface ModeInfo { id: string; name?: string; description?: string }
 
-/** A message typed (or being typed) into the terminal, until its `turn_end` has gone. */
 /** A message for the terminal that was not typed yet. */
 interface QueuedTyping {
   text: string; cmdId: string | null; cmdSeq: number | null; started: () => void; mayRun?: MayRun;
@@ -165,6 +164,7 @@ interface QueuedTyping {
   waits?: string;
 }
 
+/** A message typed (or being typed) into the terminal, until its `turn_end` has gone. */
 interface TerminalTurn {
   cmdId: string | null; cmdSeq: number | null; text: string; sentAt: number; seen: boolean; idleSince: number | null;
   /** When its record was made. */

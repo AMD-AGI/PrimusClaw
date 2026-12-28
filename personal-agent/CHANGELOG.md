@@ -37,7 +37,8 @@ the card `remoteEarlier`, which a channel of your own has to render.
   and `/agent sessions`. A turn that was started at the terminal is not interrupted from the chat: its row has no such button, and
   a press on an older card says so instead of "Stopping the agent."
 - A command written with a full-width slash or a mark after it (`／new`, `/help?`) is that command, in a group too: it was sent to
-  the attached session as a message. A message that only starts with a command (`/stop the build`) goes to the assistant.
+  the attached session as a message. A message that only starts with a command (`/stop the build`) goes to the assistant; one that
+  starts with a comment of pasted code (`// new approach: use a map`) goes to the session as it is.
 - A card button that arrives twice (a double tap, or a client that sends it twice) is handled once: one new card or message, no
   copy of the old list left in the chat, one session. The same button pressed again more than 1.5 seconds after the first was
   handled counts as a new press.
@@ -58,7 +59,7 @@ the card `remoteEarlier`, which a channel of your own has to render.
 - `/agents` and `/agent sessions` list what can be used now, each once and by its name: the conversations a terminal has open and
   the sessions used in the last day. Conversations that have ended, runs of a single prompt (`claude -p`) and older sessions are
   behind the new button "Earlier sessions". Of either kind a card lists the 15 newest (terminals that wait for you before the
-  others) and says how many more there are. A machine that is offline is one line that says since when, in the person's time
+  others) and says how many more there are; with many sessions that wait for an approval it lists 15 of them and fewer terminals. A machine that is offline is one line that says since when, in the person's time
   zone.
 - Disconnect works while the terminal is busy: the turn goes on there, and the list comes back and says so. It asked to stop the
   turn first. "Back to ..." after leaving names the session and returns to that terminal, not to another one of the same agent.
@@ -67,7 +68,7 @@ the card `remoteEarlier`, which a channel of your own has to render.
 - A message sent right after "Connect", before the machine has said that the session is open, no longer keeps the chat from being
   told that it is connected, nor makes it take the terminal for a session of its own from then on.
 - Leaving a session while a message still waits for the terminal takes the message back and removes the text that said it would go
-  in.
+  in. When closing the session then fails, the answer says that the message was taken back.
 - After leaving a session and coming back, the answers to the message from before and to the next one are a paragraph each. They ran
   together, or the first was missing from the final message when the agent used a tool for the second.
 - An answer that is cut off while more of it is on its way to the chat ends with the line that says so. It could stay half written,

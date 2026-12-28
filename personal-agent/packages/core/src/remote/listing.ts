@@ -138,11 +138,14 @@ export function listSessions(from: Listable): Listing {
   const all = reported(from.connectors);
   const machines = byConnector(from.connectors);
   const mustShow = (s: Session): boolean => s.sessionId === from.attached || (from.waiting?.has(s.sessionId) ?? false);
+  const online = (s: Session): boolean => machines.get(s.connectorId)?.online === true;
   const usable = newestFirst(activeSessions(from.sessions)).filter((s) => machines.has(s.connectorId));
+  const waiting = usable.filter((s) => s.sessionId !== from.attached && mustShow(s));
   const ordered = [
     ...usable.filter((s) => s.sessionId === from.attached),
-    ...usable.filter((s) => s.sessionId !== from.attached && mustShow(s)),
-    ...usable.filter((s) => !mustShow(s) && machines.get(s.connectorId)?.online === true),
+    ...waiting.filter(online),
+    ...waiting.filter((s) => !online(s)),
+    ...usable.filter((s) => !mustShow(s) && online(s)),
   ];
   const shown: ListedSession[] = [];
   const quiet: ListedSession[] = [];
@@ -156,14 +159,18 @@ export function listSessions(from: Listable): Listing {
       continue;
     }
     if (conversation) listed.add(conversation);
-    const first = mustShow(session) || (shown.length < SESSION_CARD_MAX && !isQuiet(session, from.now));
+    const first = mustShow(session)
+      ? shown.length < CARD_ROWS_MAX
+      : shown.length < SESSION_CARD_MAX && !isQuiet(session, from.now);
     (first ? shown : quiet).push(row);
   }
   const offered = [...all.values()]
     .filter((c) => c.entry.state !== "attached" && !listed.has(c.entry.ref))
     .map((c) => ({ ...c, left: left.get(c.entry.ref) }));
   const inTerminals = offered.filter((c) => inTerminal(c.entry));
-  const open = fitting(inTerminals, (c) => (needsYou(c.entry) ? Number.MAX_VALUE : usedAt(c)));
+  // (sessions that take more than their own rows, for their open approvals, leave fewer to the terminals)
+  const room = Math.min(CARD_ROWS_MAX, CARD_ROWS_MAX + SESSION_CARD_MAX - shown.length);
+  const open = fitting(inTerminals, (c) => (needsYou(c.entry) ? Number.MAX_VALUE : usedAt(c)), room);
   const openMore = inTerminals.filter((c) => !open.includes(c));
   return {
     shown,
@@ -173,9 +180,18 @@ export function listSessions(from: Listable): Listing {
   };
 }
 
-/** Of `rows`, the `CARD_ROWS_MAX` with the highest `rank`, in the order they came. */
-export function fitting<T>(rows: readonly T[], rank: (row: T) => number): T[] {
-  const best = new Set([...rows].sort((a, b) => rank(b) - rank(a)).slice(0, CARD_ROWS_MAX));
+/** Of `listing`'s earlier sessions, the ones with an approval open: there are too many for the first view. (An offline machine has no
+ * "Earlier sessions", and takes no answer.) */
+export function moreWaiting(listing: Listing, from: Listable): ListedSession[] {
+  const machines = byConnector(from.connectors);
+  return listing.earlier.sessions.filter(
+    ({ session: s }) => from.waiting?.has(s.sessionId) === true && machines.get(s.connectorId)?.online === true,
+  );
+}
+
+/** Of `rows`, the `room` with the highest `rank`, in the order they came. */
+export function fitting<T>(rows: readonly T[], rank: (row: T) => number, room = CARD_ROWS_MAX): T[] {
+  const best = new Set([...rows].sort((a, b) => rank(b) - rank(a)).slice(0, room));
   return rows.filter((row) => best.has(row));
 }
 

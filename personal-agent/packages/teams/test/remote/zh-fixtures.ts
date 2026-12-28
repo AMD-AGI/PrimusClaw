@@ -401,6 +401,18 @@ function runs() {
   );
 }
 
+/** The agents card of a person with an approval open in more sessions than it lists. */
+function waitingCard(lang: Lang): Rendered {
+  const sessions = Array.from({ length: 17 }, (_, n) =>
+    session({ sessionId: `wait-${String(n)}`, connectorId: "c-at", agentId: "at", status: "active" }),
+  );
+  const waiting = new Set(sessions.map((s) => s.sessionId));
+  const connectors = [terminals()];
+  return agentsCard(
+    remoteView.agentsView({ connectors, sessions, waiting, attached: null, now: NOW, lang, setup: SETUP }),
+  );
+}
+
 /** Twenty terminals open on one machine, more than a card lists. */
 function terminals() {
   const open = (from: number) =>
@@ -541,6 +553,7 @@ export function renders(lang: Lang): Record<string, unknown> {
   const words = remoteView.remoteText.in(lang);
   return {
     ...agentsCards(lang),
+    "agents card, more waiting than fit": waitingCard(lang),
     ...earlierCards(lang),
     "agents text": remoteDomain.agentsText(cs, SETUP, lang),
     "sessions text": remoteDomain.sessionsText(ss, cs, ATTACHED, NOW, lang).text,

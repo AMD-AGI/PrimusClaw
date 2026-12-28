@@ -53,18 +53,23 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
  * A slash (or what a keyboard gives for it: `／`, `、`, `\`) and a word, then what follows; `/repo/src` and `/brief.md` are paths, no
  * command.
  */
-const TYPED_COMMAND = /^([\s\p{Cf}`]*)[/／、\\]+\s*(\p{L}+)(?![\p{L}\p{N}_]|[./\\-][\p{L}\p{N}_])(.*)$/su;
+const TYPED_COMMAND = /^([\s\p{Cf}`]*)([/／、\\]+\s*)(\p{L}+)(?![\p{L}\p{N}_]|[./\\-][\p{L}\p{N}_])(.*)$/su;
+
+/** The slash of a command that has words after it. */
+const ONE_SLASH = /^[/／、]$/u;
 
 /**
  * `text` as one of the chat's commands typed with a slash, the way it was meant: `／lang zh` as `/lang zh`, and marks after the word
- * (`/new.`, `/stop 。`) left out when nothing else follows. Null when its first word is no command.
+ * (`/new.`, `/stop 。`) left out when nothing else follows. Null when its first word is no command, and when more words follow a slash
+ * that is not one slash right before it: `// new approach: use a map` is a comment of the code a person pastes for a session.
  */
 function typedCommand(text: string): string | null {
-  const [, lead = "", name = "", rest = ""] = TYPED_COMMAND.exec(text) ?? [];
+  const [, lead = "", slash = "", name = "", rest = ""] = TYPED_COMMAND.exec(text) ?? [];
   const word = pyLower(name.normalize("NFKC")); // (full-width letters)
   const command = word === "停" || word === "停止" ? "stop" : word;
   if (!isKnownCommand(command) && !(WORDS_OF_A_CHAT as readonly string[]).includes(command)) return null;
   if (!/[\p{L}\p{N}]/u.test(rest)) return `/${command}`;
+  if (!ONE_SLASH.test(slash)) return null;
   return `${lead.trim() ? "" : lead}/${command}${/^\s/u.test(rest) ? "" : " "}${rest}`;
 }
 

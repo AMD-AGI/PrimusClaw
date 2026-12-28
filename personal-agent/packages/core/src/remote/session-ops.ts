@@ -20,7 +20,7 @@ import type { FollowControl } from "./follow/control.js";
 import { copiesOf } from "./listing.js";
 import { type Lists, RemoteOff } from "./lists.js";
 import { type Agent, type Session, agentById, connectorById } from "./model.js";
-import { saidIn } from "./refusals.js";
+import { failureText, saidIn } from "./refusals.js";
 import { type ChatState, isTransport } from "./state.js";
 import type { TurnRunner } from "./turns/runner.js";
 import { MODE_ID_MAX } from "./watches.js";
@@ -179,8 +179,7 @@ export class SessionOps {
     try {
       if (!over) await this.ctx.claw.command(key, target, { type: "close" });
     } catch (error) {
-      if (left) this.follow.ensure(chatKey, true); // (still attached: the turn that was let go of is heard again)
-      throw error;
+      return { done: false, text: this.notClosed(error, chatKey, left) };
     }
     if (mine) this.leave(chatKey); // (before the others are closed: its reader would tell of the end that was asked for here)
     for (const copy of targets.slice(1)) await this.closeCopy(key, copy);
@@ -188,6 +187,20 @@ export class SessionOps {
     if (!mine) return { done: true, text: said };
     const back = remoteAgentText.in(lang).closedBack({ bot: this.ctx.settings.botName });
     return { done: true, text: said + back + (left && lang === "en" ? " " : "") + left };
+  }
+
+  /**
+   * The session could not be closed, after its turn was let go of (`left` says what became of that). The error is thrown on, but
+   * where messages that waited were taken back: they are gone all the same, and that is said with why it failed.
+   */
+  private notClosed(error: unknown, chatKey: string, left: string): string {
+    const lang = this.state.lang(chatKey);
+    if (left) this.follow.ensure(chatKey, true); // (still attached: the turn that was let go of is heard again)
+    if (left !== remoteText.in(lang).leftWithdrawn) throw error;
+    if (error instanceof ClawError)
+      return `${failureText(error, this.ctx.errors, this.ctx.clock.epochMs() / 1000, lang)} ${left}`;
+    if (isTransport(error)) return `${saidIn(lang, "unreachable")} ${left}`;
+    throw error;
   }
 
   /** What {@link close} says it did: disconnected from the terminal's conversation the session had `joined`, or closed the session. */

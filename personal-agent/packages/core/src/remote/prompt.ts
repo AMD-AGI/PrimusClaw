@@ -117,9 +117,10 @@ export class Prompts {
     const atWork = this.atWork(p.chatKey, state, running);
     const sent = await this.send(p, state);
     if (!sent) return;
-    // (said before its turn is shown, which then stands below it)
-    if (atWork && !sent.duplicate) await this.inTerminal(p, state, sent.cmdSeq);
-    this.started(p, state, source, { cmdSeq: () => sent.cmdSeq, running });
+    const told = atWork && !sent.duplicate ? this.inTerminal(p, state, sent.cmdSeq) : undefined;
+    // (at once, not when the chat was told: a message that comes meanwhile is one behind this one)
+    this.started(p, state, source, { cmdSeq: () => sent.cmdSeq, running, told });
+    await told;
   }
 
   /** A turn this process lost track of (it restarted) is open: how it ends is shown, answer included. */
@@ -316,7 +317,7 @@ export class Prompts {
     p: Prompt,
     state: RemoteState,
     source: SentFrom,
-    how: Pick<TurnRequest, "cmdSeq" | "behind" | "running">,
+    how: Pick<TurnRequest, "cmdSeq" | "behind" | "running" | "told">,
   ): void {
     this.ctx.remoteState.setRemoteTurn(p.chatKey, state.sessionId ?? "", true);
     const view = this.state.view(p.chatKey, state); // (every message that went to the session is what the card says was sent)

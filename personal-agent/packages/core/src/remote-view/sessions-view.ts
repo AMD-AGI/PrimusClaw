@@ -25,6 +25,7 @@ import {
   conversationLine,
   lastUsed,
   listSessions,
+  moreWaiting,
   offlineSince,
 } from "../remote/listing.js";
 import { MARKS } from "../remote/marks.js";
@@ -141,6 +142,10 @@ function agentItem(
     counters.listing.push(listed.session.sessionId);
     return sessionRow(listed, counters.listing.length, input);
   });
+  const unlisted = moreWaiting(listing, input).filter(
+    ({ session: s }) => s.connectorId === connector.connectorId && s.agentId === agent.agentId,
+  );
+  if (unlisted.length > 0) rows.push({ kind: "note", text: remoteText.in(lang).moreWaiting({ n: unlisted.length }) });
   // (stable: waiting first, else newest)
   const ofAgent = (c: ListedConversation): boolean => c.connector === connector && c.agent === agent;
   const open = listing.open.filter(ofAgent).sort((a, b) => Number(!needsYou(a.entry)) - Number(!needsYou(b.entry)));
@@ -187,7 +192,7 @@ export function sessionsView(input: SessionsInput): SessionsView {
   const words = remoteText.in(lang);
   const items: SessionsItem[] = input.lead ? [{ kind: "lead", text: input.lead }] : [];
   const listing = listSessions(input);
-  const need = needCount(listing, input.waiting ?? new Set<string>());
+  const need = needCount(listing, input.waiting ?? new Set<string>()) + moreWaiting(listing, input).length;
   if (need) items.push({ kind: "badge", text: words.nWaiting({ mark: MARKS.needsYou, n: need }) });
   const counters: Counters = { listing: [], conversations: 0, agents: 0 };
   for (const connector of input.connectors) items.push(...machineItems(connector, listing, input, counters));

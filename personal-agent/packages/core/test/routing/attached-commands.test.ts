@@ -155,3 +155,20 @@ test("a pick on the assistant's choice card in an attached chat goes to the agen
   );
   assert.deepEqual([agents, listed], [[], []]);
 });
+
+test("a message that starts with a comment of pasted code goes to the attached agent as it is, and changes nothing here", async () => {
+  const { w, prompts, agents, listed } = attachedWorld();
+  const pasted = [
+    "// memory leak is here, please fix\nconst cache = new Map();",
+    "// new approach: use a map",
+    "// pause 2h",
+    "// repo owner/name",
+    "// stop the loop here\nbreak;",
+  ];
+  for (const text of pasted) await w.router.handle(message(text));
+  assert.deepEqual(
+    prompts.map((p) => p.prompt),
+    pasted,
+  );
+  assert.deepEqual([said(w), agents, listed], [[], [], []]);
+});
