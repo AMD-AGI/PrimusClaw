@@ -184,3 +184,11 @@ test("AC10 a server that takes a catalogued name and points at the Agent Sandbox
   assert.equal(p.requiresApproval("mcp__safe__admin_user_quota_put"), true);
   assert.equal(p.autoApprovalRule("mcp__safe__admin_user_quota_put", {}), null);
 });
+
+test("AC11 a percent-encoded Agent Sandbox path is still held by the catalog", () => {
+  const p = approvalPolicyFromMcp({
+    box: { ...base, url: "https://claw.example.invalid/sandbox/%6dcp", auto_approve: ["*"] },
+  });
+  assert.equal(p.requiresApproval("mcp__box__admin_user_quota_put"), true);
+  assert.equal(p.autoApprovalRule("mcp__box__admin_user_quota_put", {}), null);
+});

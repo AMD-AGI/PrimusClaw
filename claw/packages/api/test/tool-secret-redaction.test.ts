@@ -183,13 +183,13 @@ test("template environment values are redacted in every sandbox template tool, u
 
 test("every assignment of an env step is hidden, whatever the other arguments are", () => {
   const name = "mcp__agent-sandbox__template_create";
-  for (const [args, shown] of [
-    [[`DB_PASSWORD=${FAKE}`, ""], ["DB_PASSWORD=<redacted>", "<redacted>"]],
-    [[`A=${FAKE}`, "B", `C=${FAKE}`], ["A=<redacted>", "<redacted>", "C=<redacted>"]],
-  ] as Array<[string[], string[]]>) {
+  for (const args of [
+    [`DB_PASSWORD=${FAKE}`, ""],
+    [`A=${FAKE}`, "B", `C=${FAKE}`],
+  ]) {
     const input = { name: "t", spec: { template: { fromImage: "img", steps: [{ type: "env", args }] } } };
-    const masked = maskToolInput(name, input) as typeof input;
-    assert.deepEqual(masked.spec.template.steps[0]!.args, shown);
+    const masked = maskToolInput(name, input) as { spec: { template: { steps: Array<{ args: unknown }> } } };
+    assert.equal(masked.spec.template.steps[0]!.args, "<redacted>");
     assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
     assert.equal(writesMaskedValue(name, masked), true, name);
   }
@@ -372,4 +372,28 @@ test("a sidecar's or a container's arguments and command are hidden, whatever it
   assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
   const steps = { template: { fromImage: "img", steps: [{ type: "workdir", args: ["/app"] }, { type: "user", args: ["app"] }] } };
   assert.deepEqual(maskToolInput(name, { name: "t", spec: steps }), { name: "t", spec: steps });
+});
+
+test("a mixed env step argument list hides all arguments", () => {
+  const spec = { steps: [{ type: "env", args: ["A=one", "B", FAKE] }] };
+  const shown = maskToolResult("mcp__agent-sandbox__template_get", JSON.stringify({ spec }));
+  assert.ok(!shown.includes(FAKE), shown);
+});
+
+test("cluster role entryPoint is hidden in inputs and answers, whatever its case", () => {
+  const name = "mcp__agent-sandbox__admin_owner_policy_put";
+  const spec = { cluster: { roles: [{ name: "worker", entryPoint: `export K=${FAKE}`, EntryPoint: `export J=${FAKE}` }] } };
+  const masked = maskToolInput(name, { template: { name: "t", spec } });
+  assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+  const shown = maskToolResult("mcp__agent-sandbox__admin_owner_policy_get", JSON.stringify({ templates: [{ name: "t", spec }] }));
+  assert.ok(!shown.includes(FAKE), shown);
+});
+
+test("a fitted owner-policy answer hides its by summaries", () => {
+  const fitted = {
+    items: [{ name: "t", spec: { environment: [{ name: "A", value: FAKE }] } }],
+    by: { "spec.environment": { value: { [FAKE]: 1 } } },
+  };
+  const shown = maskToolResult("mcp__agent-sandbox__admin_owner_policy_list", JSON.stringify(fitted));
+  assert.ok(!shown.includes(FAKE), shown);
 });

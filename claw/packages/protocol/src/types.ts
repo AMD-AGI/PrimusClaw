@@ -902,7 +902,7 @@ function serverAt(path: string | undefined, spec: Record<string, unknown> | unde
 export function isSandboxMcpServer(spec: Record<string, unknown> | undefined): boolean {
   if (typeof spec?.url !== "string") return false;
   try {
-    return new URL(spec.url).pathname.endsWith(SANDBOX_MCP_PATH);
+    return decodeURIComponent(new URL(spec.url).pathname).endsWith(SANDBOX_MCP_PATH);
   } catch {
     return false;
   }

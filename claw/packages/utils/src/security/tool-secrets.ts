@@ -78,19 +78,18 @@ function maskParams(type: unknown, params: unknown): unknown {
 }
 
 /**
- * The arguments of an `env` build step with their values hidden. Every argument is `NAME=value`, or names and values
- * alternate; a value at an odd position is hidden whole, since it may hold an equals sign of its own. Anything but a
- * list of strings is hidden.
+ * The arguments of an `env` build step with their values hidden. Only an unambiguous list of `NAME=value` strings or a
+ * complete alternating name/value list of strings without `=` is partially masked; any other shape is hidden whole.
  */
 function maskEnvArgs(args: unknown): unknown {
   if (!Array.isArray(args)) return HIDDEN;
-  const pairs = args.every((a) => typeof a === "string" && a.includes("="));
-  return args.map((a, i) => {
-    if (pairs) return `${(a as string).slice(0, (a as string).indexOf("="))}=${HIDDEN}`;
-    if (i % 2 === 1) return HIDDEN;
-    if (typeof a !== "string") return HIDDEN;
-    return a.includes("=") ? `${a.slice(0, a.indexOf("="))}=${HIDDEN}` : a;
-  });
+  if (args.every((a) => typeof a === "string" && a.includes("="))) {
+    return args.map((a) => `${(a as string).slice(0, (a as string).indexOf("="))}=${HIDDEN}`);
+  }
+  if (args.length % 2 === 0 && args.every((a, i) => typeof a === "string" && (i % 2 === 1 || !a.includes("=")))) {
+    return args.map((a, i) => (i % 2 === 1 ? HIDDEN : a));
+  }
+  return HIDDEN;
 }
 
 /** The reference kinds an environment variable may read its value from, with the fields of each: names only, no value. */
@@ -158,7 +157,7 @@ function maskTemplate(value: unknown, step = false): unknown {
     if (HIDDEN_TEMPLATE_KEYS.has(key)) return [k, HIDDEN];
     if (v === null || v === undefined) return [k, v];
     if (ENVIRONMENT_KEYS.has(key)) return [k, maskEnvironment(v)];
-    if (key === "command") return [k, HIDDEN];
+    if (key === "command" || key === "entrypoint") return [k, HIDDEN];
     if (key === "steps" && Array.isArray(v)) return [k, v.map((s) => (isObject(s) ? maskTemplate(s, true) : HIDDEN))];
     if (key === "args") {
       if (!step) return [k, HIDDEN];
@@ -274,6 +273,7 @@ export function maskToolResult(tool: string, text: string, sandbox?: boolean): s
   if (isObject(shown)) {
     if (shown.error !== undefined) shown.error = HIDDEN;
     if (isObject(shown.detail) && shown.detail.error !== undefined) shown.detail.error = HIDDEN;
+    if (shown.by !== undefined) shown.by = HIDDEN;
   }
   return JSON.stringify(shown);
 }
