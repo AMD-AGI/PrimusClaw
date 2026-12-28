@@ -28,6 +28,8 @@ import { Task } from "./tasks.js";
 
 /** How long `/agent new` waits to say the agent is ready. */
 export const WATCH_SECONDS = 30;
+/** A conversation open in a terminal is joined in a second or two, and that says it all: only a slower one is said to be on its way. */
+export const JOIN_SECONDS = 3;
 export const MODE_WATCH_SECONDS = 10;
 export const MODE_ID_MAX = 64;
 
@@ -47,6 +49,8 @@ export interface StartWatch {
   readonly want: string | null;
   /** The count a start in a mode that does not ask took, given back when it turns out not to be one. */
   readonly ticket: object | null;
+  /** The conversation is open in a terminal: it is joined there, nothing is started, and a direct chat was told nothing yet. */
+  readonly joins: boolean;
 }
 
 export class Watches {
@@ -109,18 +113,26 @@ export class Watches {
     return null;
   }
 
+  /** The agent's first word; a direct chat that joins a terminal's conversation hears that it takes longer, when it does. */
+  private async firstWord(w: StartWatch, signal: AbortSignal): Promise<RemoteStep | null> {
+    const credential = (): Promise<string> => credentialOf(w.key, w.provider);
+    const read = (seconds: number): Promise<RemoteStep | null> =>
+      this.watch(w.chatKey, w.sessionId, credential, (s) => s.started, seconds, signal);
+    const all = this.seconds("start");
+    if (!w.joins || !this.state.direct(w.chatKey)) return read(all);
+    const soon = await read(Math.min(JOIN_SECONDS, all));
+    const state = this.state.attached(w.chatKey);
+    if (soon !== null || state?.sessionId !== w.sessionId) return soon;
+    await this.board.sayStarting(w.chatKey, w.to, state, true);
+    return read(all);
+  }
+
   /** The watch of a new session: say it is ready (in place, on its status card), or why it could not start. */
   async start(w: StartWatch, signal: AbortSignal): Promise<void> {
+    const { opening } = this.state.chats;
+    opening.set(w.chatKey, w.sessionId);
     try {
-      const credential = (): Promise<string> => credentialOf(w.key, w.provider);
-      const step = await this.watch(
-        w.chatKey,
-        w.sessionId,
-        credential,
-        (s) => s.started,
-        this.seconds("start"),
-        signal,
-      );
+      const step = await this.firstWord(w, signal);
       const state = this.state.attached(w.chatKey);
       if (state?.sessionId !== w.sessionId) return;
       if (step?.terminal !== null && step?.terminal !== undefined)
@@ -134,6 +146,8 @@ export class Watches {
     } catch (error) {
       if (signal.aborted) return;
       this.ctx.logger.warn("watching the session start failed", { error: errorName(error) });
+    } finally {
+      if (opening.get(w.chatKey) === w.sessionId) opening.delete(w.chatKey);
     }
   }
 
@@ -157,27 +171,40 @@ export class Watches {
     this.ctx.guard.giveBack(w.chatKey, "remote_agent", w.ticket);
     const state = this.state.attached(w.chatKey);
     if (state?.sessionId !== w.sessionId) return;
-    if (this.state.direct(w.chatKey)) await this.board.sayEntered(w.chatKey, w.to, state);
-    else if (await this.board.settleStatus(w.chatKey, w.to, state, "watching")) return;
+    if (this.state.direct(w.chatKey)) return this.board.sayEntered(w.chatKey, w.to, state);
+    if (await this.board.settleStatus(w.chatKey, w.to, state, "watching")) return;
     const lang = this.state.lang(w.chatKey);
     const head = remoteAgentText.in(lang).watchingHead({ label: state.agentLabel, host: state.host });
     await w.to.send(textMessage(`${head} ${readOnlyRefused(lang, this.state.offersTakeover(w.chatKey))}`));
   }
 
+  /** What a person is told, once, of the terminal the session is in ("": nothing). */
+  private terminalNotes(w: StartWatch, step: RemoteStep, lang: Lang): { warning: string; hint: string } {
+    if (step.terminal !== true) return { warning: "", hint: "" };
+    const hinted = step.rowUnreadable && this.state.chats.firstRowHint(w.chatKey, w.sessionId);
+    return {
+      // it runs what it is sent without asking
+      warning: noAskLine(step.terminalMode, lang) ?? "",
+      // its process cannot be recognized from its registry row: a confirmation on its screen hides it
+      hint: hinted ? rowUnreadableLine(lang) : "",
+    };
+  }
+
   private async ready(w: StartWatch, step: RemoteStep, signal: AbortSignal): Promise<void> {
     const lang = this.state.lang(w.chatKey);
-    // A terminal that runs what it is sent without asking: said once, as the chat attaches to it.
-    const warning = step.terminal === true ? noAskLine(step.terminalMode, lang) : null;
-    if (warning) await w.to.send(textMessage(warning));
-    // (and, once, that its process cannot be recognized from its registry row: a confirmation on its screen hides it)
-    if (step.terminal === true && step.rowUnreadable && this.state.chats.firstRowHint(w.chatKey, w.sessionId))
-      await w.to.send(textMessage(rowUnreadableLine(lang)));
+    const { warning, hint } = this.terminalNotes(w, step, lang);
+    // (a chat that is the agent's window hears it all in the one message that says where its messages go)
+    const direct = this.state.direct(w.chatKey);
+    if (!direct) for (const line of [warning, hint]) if (line) await w.to.send(textMessage(line));
     const switched = w.want ? await this.approvalNote(w, w.want, signal) : "";
     const state = this.state.attached(w.chatKey);
     if (state?.sessionId !== w.sessionId) return;
     if (state.unattended === false) this.ctx.guard.giveBack(w.chatKey, "remote_agent", w.ticket); // (it asks: not what was counted)
     // A chat that is the agent's window: now that the agent has started, where its messages go (and the switch's outcome).
-    if (this.state.direct(w.chatKey)) return this.board.sayEntered(w.chatKey, w.to, state, undefined, switched.trim());
+    if (direct) {
+      const lead = [hint, switched.trim()].filter(Boolean).join("\n\n");
+      return this.board.sayEntered(w.chatKey, w.to, state, undefined, lead, warning);
+    }
     // Ready is what the status card says (in place): a new message only when there is no card, or for the switch's outcome.
     if (await this.board.settleStatus(w.chatKey, w.to, state, "idle", switched.trim())) {
       if (switched) await w.to.send(textMessage(switched.trim()));

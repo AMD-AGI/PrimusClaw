@@ -19,6 +19,7 @@ import { neutral } from "../text/neutral.js";
 import type { StatusBoard } from "./board.js";
 import { personOf } from "./chat-key.js";
 import type { RemoteContext } from "./context.js";
+import { WATCH_STATE } from "./conversations.js";
 import type { Provider } from "./ended.js";
 import type { FollowControl } from "./follow/control.js";
 import { type AgentsAnswer, type Lists, RemoteOff } from "./lists.js";
@@ -112,11 +113,11 @@ export class AgentCommands {
   private run(call: CommandCall, verb: string, rest: string): Promise<void> {
     switch (verb) {
       case "new":
-        return this.newSession(call, rest);
+        return this.p.starts.alone(call.chatKey, () => this.newSession(call, rest));
       case "sessions":
         return this.sessions(call);
       case "attach":
-        return this.attach(call, rest);
+        return this.p.starts.alone(call.chatKey, () => this.attach(call, rest));
       case "detach":
         return this.detach(call);
       case "mode":
@@ -157,8 +158,12 @@ export class AgentCommands {
     await this.start(call, { kind: "start", connector: chosen.connector, agent: chosen.agent, entry: null, path });
   }
 
-  /** Start a session (taking over its conversation, when there is one), say so, and watch for the agent's first word. */
+  /** Start a session (of its conversation, when there is one), say so, and watch for the agent's first word. */
   private async start(call: CommandCall, target: Extract<Target, { kind: "start" }>): Promise<void> {
+    if (target.entry !== null) {
+      const kept = await this.p.starts.kept(call.chatKey, call.key, target.connector, target.entry);
+      if (kept !== null) return kept ? this.say(call, kept) : undefined;
+    }
     const { ticket, refusal } = this.p.starts.takeUnattendedStart(call.chatKey, target.agent);
     if (refusal) return this.say(call, refusal);
     const was = this.p.state.attached(call.chatKey);
@@ -170,13 +175,13 @@ export class AgentCommands {
       conversation: target.entry?.title ?? "",
       ticket,
     });
-    await this.p.board.showEntered(call.chatKey, call.to, was, "starting", "", startsUnattended(target.agent));
-    this.p.watches.spawn(call.chatKey, (signal) =>
-      this.p.watches.start(
-        { chatKey: call.chatKey, sessionId, key: call.key, provider: call.provider, to: call.to, want: null, ticket },
-        signal,
-      ),
-    );
+    const joins = target.entry?.state === WATCH_STATE;
+    if (!joins || !this.p.state.direct(call.chatKey))
+      // (what a direct chat hears of a terminal's conversation is said by its watch)
+      await this.p.board.showEntered(call.chatKey, call.to, was, "starting", "", startsUnattended(target.agent));
+    const { chatKey, key, provider, to } = call;
+    const watch = { chatKey, sessionId, key, provider, to, want: null, ticket, joins };
+    this.p.watches.spawn(chatKey, (signal) => this.p.watches.start(watch, signal));
   }
 
   private async sessions(call: CommandCall): Promise<void> {
@@ -205,7 +210,8 @@ export class AgentCommands {
     const was = this.p.state.attached(call.chatKey);
     const hooks = this.p.ops.attachHooks(call.chatKey, call.key, call.provider, call.to);
     const attached = await this.p.starts.attach(call.chatKey, call.key, target.session, hooks);
-    if (!attached.ok) return this.say(call, attached.text);
+    if (attached.already && !attached.text) return; // (it is being opened: its watch says how that went)
+    if (!attached.ok || attached.already) return this.say(call, attached.text);
     await this.p.board.showEntered(call.chatKey, call.to, was, attached.phase, attached.lead);
     await attached.followUp();
   }

@@ -85,6 +85,8 @@ export class ChatRegistry {
   private readonly refusals = new Map<string, Map<number, string>>();
   /** A short watch (`/agent new` waiting for the agent, `/agent mode` for its answer). */
   readonly watchers = new Map<string, Task>();
+  /** The session each chat waits for: asked for, and its agent has not said its first word yet. */
+  readonly opening = new Map<string, string>();
   /** Whether the agent of the attached session starts in a mode that does not ask (its connector's report). */
   readonly agentUnattended = new Map<string, boolean>();
   /** Whether the agent of the attached session can take over a conversation a terminal has open. */

@@ -132,6 +132,8 @@ export interface EnteredLine {
   /** The bot's name in this deployment. */
   readonly bot: string;
   readonly unattended?: boolean;
+  /** What is said of a session that does not ask before it acts, when more is known of it (its terminal's mode): in place of the general warning. */
+  readonly warning?: string;
   readonly lead?: string;
 }
 
@@ -151,7 +153,8 @@ export function enteredLine(entered: EnteredLine): string {
       ? `→ 现在发给 ${where}${detail}。以 @${bot} 开头的消息发给 ${bot}；点「回到 ${bot}」回来。`
       : `→ Your messages now go to ${where}${detail}. Start a message with @${bot} to talk to ${bot}; tap "Back to ${bot}" to come back.`,
   ];
-  if (entered.unattended) {
+  if (entered.warning) lines.push(entered.warning);
+  else if (entered.unattended) {
     lines.push(
       zh
         ? "⚠️ 这个会话是无人值守模式：它改文件、跑命令不会先问你。"

@@ -57,6 +57,8 @@ export const remoteAgentText = defineCatalog({
     unreachableTail:
       "I could not read where the agent stands just now, so nothing was sent (it would have been mixed with what the agent said before). Please send your message again in a moment.",
     attachedBelow: "Attached. The session is in the message below.",
+    /** Asked to attach to what the chat is attached to: nothing was done. */
+    alreadyConnected: (p: { where: string }) => `This chat is already connected to ${p.where}.`,
     sessionGone: "That remote session is no longer available. Start a new one with `/agent new AGENT PATH`.",
     sessionLimit:
       "You already have the maximum number of active remote sessions. Close one with `/agent close N` first.",
@@ -74,6 +76,9 @@ export const remoteAgentText = defineCatalog({
     /** A New session tap or `/agent new`, said at once: what starts where; where messages go is said once the agent has started. */
     starting: (p: { label: string; host: string; folder: string }) =>
       `Starting ${p.label} on ${p.host}${p.folder ? ` in ${p.folder}` : ""}… I will say here when it is running.`,
+    /** Said when a conversation that is open in a terminal is not joined within a few seconds: nothing starts there. */
+    connecting: (p: { label: string; host: string; folder: string }) =>
+      `Connecting to ${p.label} on ${p.host}${p.folder ? ` (${p.folder})` : ""}… I will say here when it is connected.`,
     tapInactive: "That button is not active any more.",
     tapInvalid: "That button is no longer valid.",
     cardExpired: "That card has expired. Send the command again, or use /agents.",
@@ -158,6 +163,9 @@ export const remoteAgentText = defineCatalog({
     switchedTo: (p: { mode: string }) => ` Switched to \`${p.mode}\`.`,
     watchingHead: (p: { label: string; host: string }) =>
       `${p.label} on ${p.host} is open in a terminal: watching it read-only.`,
+    /** The whole message of a chat that is the agent's window: what it shows, that it takes nothing, and how it would. */
+    watchingOnly: (p: { label: string; host: string }) =>
+      `${p.label} on ${p.host} is open in a terminal: you can watch it here, but not write to it. To write from here, open the conversation in tmux, then send /agents and tap Connect (the terminal keeps working).`,
     readyMode: (p: { mode: string }) => ` Mode: \`${p.mode}\`.`,
     readyUnattended: (p: { note: string }) => ` ⚠️ ${p.note}.`,
     ready: (p: { label: string; host: string; mode: string; unattended: string; switched: string }) =>
@@ -236,6 +244,7 @@ export const remoteAgentText = defineCatalog({
     unreachableTail:
       "我刚才读不到 agent 进行到哪一步了，所以什么都没有发出去（不然会和 agent 之前说的混在一起）。请稍后再发一次。",
     attachedBelow: "已接入。会话在下面的消息里。",
+    alreadyConnected: (p) => `已经接入 ${p.where} 了。`,
     sessionGone: "那个远程会话已经不在了。用 `/agent new AGENT PATH` 开一个新的。",
     sessionLimit: "你的活跃远程会话已经到上限了。先用 `/agent close N` 关掉一个。",
     sessionEnded: "那个会话已经结束了。用 `/agent new AGENT PATH` 开一个新的。",
@@ -248,6 +257,7 @@ export const remoteAgentText = defineCatalog({
     backToBot: (p) => `你的消息会重新发给 ${p.bot}。`,
     stillToBot: (p) => `你的消息仍然发给 ${p.bot}。`,
     starting: (p) => `正在 ${p.host} 上启动 ${p.label}${p.folder ? `（${p.folder}）` : ""}……启动好了我在这里说。`,
+    connecting: (p) => `正在连接 ${p.host} 上的 ${p.label}${p.folder ? `（${p.folder}）` : ""}……连上了我在这里说。`,
     tapInactive: "这个按钮已经失效了。",
     tapInvalid: "这个按钮已经不能用了。",
     cardExpired: "这张卡片已经过期了。重新发一次命令，或者用 /agents。",
@@ -321,6 +331,8 @@ export const remoteAgentText = defineCatalog({
     switchUnconfirmed: " I asked it to switch its mode, but it has not confirmed yet. Tap Mode to see where it stands.",
     switchedTo: (p) => ` Switched to \`${p.mode}\`.`,
     watchingHead: (p) => `${p.label}（${p.host}）正在终端里打开着：只读旁观。`,
+    watchingOnly: (p) =>
+      `${p.label}（${p.host}）正在终端里用着：这里只能看，不能发消息。要在这里发：先在 tmux 里打开这个会话，再发 /agents，点「连上（终端照常用）」。`,
     readyMode: (p) => `模式：\`${p.mode}\`。`,
     readyUnattended: (p) => `${p.note}。`,
     ready: (p) => `${p.label} 已在 ${p.host} 上就绪。${p.mode}${p.unattended}${p.switched}直接发消息就行。`,
