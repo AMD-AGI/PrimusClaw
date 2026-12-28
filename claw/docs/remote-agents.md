@@ -712,8 +712,8 @@ of two sources:
   the user's own message sent signed in (as every acting tool), puts the seat it found and their words on a card (`seat_set`
   confirmation); pressing it keeps them. A role or alias that holds an address, code or a command is refused;
 - Claw guesses, and puts the guess on a card (`seat_role` confirmation, after a router turn that answered the user, one card at a time
-  and at most three a day, and only for a conversation that is open or was written within a day and is not a `one_shot` run, unless the
-  user asked for the guess): Right (or `批准 #<ref>`) confirms it, Deny (or `拒绝 #<ref>`) retires the seat (nothing is to be sent to
+  and at most three a day, and only for a conversation the machine reports as `live` (not a `one_shot` run) or `attached`, or that a chat used
+  within a day, unless the user asked for the guess): Right (or `批准 #<ref>`) confirms it, Deny (or `拒绝 #<ref>`) retires the seat (nothing is to be sent to
   it), and telling the assistant what it handles instead goes through `seat_set`. The guess is one model call with no tools, never in
   the router's prompt, whose answer is kept only if it fits the schema (a role that is a description, an alias that is a name, tags
   only from Claw's own slugs of the folder's git remote and branch). Its inputs are data: the folder, its git remote and branch, the

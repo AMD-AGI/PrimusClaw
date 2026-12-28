@@ -1068,9 +1068,9 @@ release version, and its `appVersion` stays `latest`.
   "Failed to recv, got 0 bytes". The nat and filter chains now also let through packets to the sandbox's own
   addresses (`-m addrtype --dst-type LOCAL`), which never leave its network namespace. Takes effect for sandboxes whose network is cut after
   envd is updated. See `sandbox/docs/egress-control.md`.
-- The assistant asks "I think <session> handles ..." only about a conversation in use: one that is open or was written within a day, and
-  not a run of a single prompt. It used to ask about conversations that had ended up to a week before. A guess the user asks for is
-  still put to them whatever its age. (Connector 0.3.21 and later say which runs are of a single prompt.)
+- The assistant asks "I think <session> handles ..." only about a conversation in use: one its machine says is open, except a run of a
+  single prompt (connector 0.3.21 and later say which are), or one a chat used within a day. It used to ask about any conversation
+  written within a week. A guess the user asks for is still put to them whatever its age.
 - Assistant: a Chinese, Japanese or Korean reply written as plain text no longer starts with the short English note the model
   wrote to itself before using a tool ("Need the policy first."). Brain also sends the answer without those one-line notes on
   the completion (`answer_text`); any other text is kept.
