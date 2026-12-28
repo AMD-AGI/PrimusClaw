@@ -692,9 +692,15 @@ type ContextAdmission =
   | { kind: "opened"; target: SendTarget; taskId: string; toolsAllowlist?: string[]; eventWritten: boolean }
   | { kind: "duplicate"; target: SendTarget; taskId: string }
   | { kind: "busy"; taskId: string }
+  /** The same message is on its way in another request. */
+  | { kind: "sending"; taskId: string }
   | { kind: "rejected"; reason: string }
   | { kind: "deferred" }
   | { kind: "error"; error: JsonRpcResponse };
+
+/** How long a resend waits for the send it repeats, and how often it looks. */
+const SENDING_WAIT_MS = 5_000;
+const SENDING_POLL_MS = 100;
 
 /**
  * Whether `held` allows every tool `asked` does. As in Brain only a final `*` is a wildcard, so the prefix of an entry
@@ -721,9 +727,11 @@ function pluginHooksProblem(plugin: unknown[] | null | undefined, tools: string[
 
 /**
  * Whether the run `t` is not handed to Brain yet. Its send may still fail and remove it, so a resend is not answered with
- * it. The mark is written with the run and goes when it is published.
+ * it. The mark is written with the run and goes when it is published; it counts for two minutes, so one that was left
+ * does not hold a resend off. A run that a resend may have been answered with is not removed (rollbackA2AAdmission).
  */
-const SENDING_SQL = "(t.status = 'preparing' AND t.metadata->'a2a_sending' IS NOT NULL)";
+const SENDING_SQL = "(t.status = 'preparing' AND t.metadata->'a2a_sending' IS NOT NULL"
+  + " AND t.run_time_epoch_at > clock_timestamp() - INTERVAL '2 minutes')";
 
 /** Whether a message sent again with the list `asked` may be answered with the run it started, which has the list `ran`. */
 function resendWithin(asked: string[] | undefined, ran: string[]): boolean {
@@ -749,7 +757,7 @@ async function resolveContextTarget(
   text: string,
   spec: A2ARunSpec,
   q: StatementRunner,
-): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { busy: string } | { refused: string }> {
+): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { sending: string } | { busy: string } | { refused: string }> {
   const asked = spec.toolsAllowlist;
   await q.query(
     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -783,7 +791,7 @@ async function resolveContextTarget(
     [sessionId, message.messageId],
   );
   const ran = same.rows?.[0] as { task_id: string; tools_allowlist: string[]; sending: boolean } | undefined;
-  if (ran?.sending) return { busy: String(ran.task_id) };
+  if (ran?.sending) return { sending: String(ran.task_id) };
   if (ran) return resendWithin(asked, ran.tools_allowlist) ? { dupe: String(ran.task_id) } : { refused: RESEND_REFUSED };
   const live = await q.query(
     `SELECT task_id FROM claw_tasks
@@ -854,7 +862,7 @@ async function admitAndOpenA2AContextSend(
           ORDER BY t.created_at DESC LIMIT 1`,
         [callerId, message.messageId],
       )).rows?.[0] as { task_id: string; session_id: string; tools_allowlist: string[]; sending: boolean; context_id: string } | undefined;
-      if (sent?.sending) return { kind: "busy", taskId: sent.task_id };
+      if (sent?.sending) return { kind: "sending", taskId: sent.task_id };
       if (sent && !resendWithin(spec.toolsAllowlist, sent.tools_allowlist)) {
         return { kind: "error", error: makeInvalidParams(rpcId, RESEND_REFUSED).error };
       }
@@ -876,6 +884,7 @@ async function admitAndOpenA2AContextSend(
     const resolved = await resolveContextTarget(message, contextId, callerId, auth, text, spec, client);
     if ("refused" in resolved) return { kind: "error", error: makeInvalidParams(rpcId, resolved.refused).error };
     if ("busy" in resolved) return { kind: "busy", taskId: resolved.busy };
+    if ("sending" in resolved) return { kind: "sending", taskId: resolved.sending };
     if ("dupe" in resolved) {
       return {
         kind: "duplicate", taskId: resolved.dupe,
@@ -929,8 +938,15 @@ async function openContextRun(input: OpenRunInput<A2AAuthContext>): Promise<Cont
     return { kind: "error", error: makeInvalidParams(rpcId, a2aInvalidText(resolved)).error };
   }
   const contextId = message.contextId || `ctx-${randomUUID()}`;
-  const admitted = await admitAndOpenA2AContextSend(message, text, contextId, callerId, rpcId, auth, resolved.spec);
+  const admit = () => admitAndOpenA2AContextSend(message, text, contextId, callerId, rpcId, auth, resolved.spec);
+  let admitted = await admit();
+  for (const until = Date.now() + SENDING_WAIT_MS; admitted.kind === "sending" && Date.now() < until;) {
+    await new Promise((resolve) => setTimeout(resolve, SENDING_POLL_MS));
+    admitted = await admit();
+  }
   switch (admitted.kind) {
+    case "sending":
+      return { kind: "busy", taskId: admitted.taskId };
     case "opened": {
       const spec: A2ARunSpec = { ...resolved.spec, toolsAllowlist: admitted.toolsAllowlist };
       const internal: ContextOpened = {
@@ -975,7 +991,7 @@ async function publishContextRun(
     await rollbackA2AAdmission(target, entry.taskId, err, { sent, messageId, eventWritten });
     throw err;
   }
-  // Best effort: with the mark left, a resend is told to wait until the run ends.
+  // Best effort: a mark that is left ends by itself (SENDING_SQL).
   await db.query("UPDATE claw_tasks SET metadata = metadata - 'a2a_sending' WHERE task_id = $1", [entry.taskId])
     .catch((err) => { logger.warn({ err, taskId: entry.taskId }, "a2a.sending_mark_kept"); });
 }
@@ -1127,9 +1143,9 @@ async function rollbackA2AAdmission(
     await inTransaction(async (q) => {
       // A send into the context takes this row as well, so it sees all of what follows or nothing.
       await q("SELECT 1 FROM claw_sessions WHERE session_id = $1 FOR UPDATE", [target.taskId]);
-      // Also a run closed at its deadline meanwhile: the message may be sent again under its id.
       const deleted = await q(
-        "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status IN ('preparing','failed')", [taskId],
+        `DELETE FROM claw_tasks t WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing' AND ($2::boolean OR ${SENDING_SQL})`,
+        [taskId, !context],
       );
       if (deleted.rowCount && context?.eventWritten) {
         // With its run only: the events of a run that stays are counted from here (routes/a2a-store.ts).
@@ -1139,7 +1155,8 @@ async function rollbackA2AAdmission(
         );
       }
       if (!deleted.rowCount) {
-        // Its caller cancelled it. Its `tools_allowlist` is not its context's, and no worker has it to close it.
+        // Its caller cancelled it, or a resend may have been answered with it. It stays and is closed here, since no
+        // worker has it, and its `tools_allowlist` is not its context's.
         await q(
           "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1 AND origin = 'a2a'",
           [taskId, JSON.stringify({ a2a_unsent: true })],
@@ -1147,6 +1164,22 @@ async function rollbackA2AAdmission(
         await applyTaskStatusTransition("cancelled", {
           where: "task_id = $1 AND origin = 'a2a' AND status = 'cancelling'", params: [taskId], query: q,
         });
+        await applyTaskStatusTransition("failed", {
+          where: "task_id = $1 AND origin = 'a2a' AND status = 'preparing'", params: [taskId], query: q,
+        });
+        // One that failed gives up the id of its message, with its event, so that the message may be sent again under it.
+        const unsentId = `unsent-${taskId}`;
+        const failed = await q(
+          `UPDATE claw_tasks SET metadata = metadata || jsonb_build_object('message_id', $2::text)
+            WHERE task_id = $1 AND origin = 'a2a' AND status = 'failed'`,
+          [taskId, unsentId],
+        );
+        if (failed.rowCount && context?.eventWritten) {
+          await q(
+            "UPDATE claw_session_events SET event_id = $3 WHERE event_id = $1 AND session_id = $2 AND event = 'UserMessage'",
+            [context.messageId, target.taskId, unsentId],
+          );
+        }
       }
       if (!target.created) {
         await restoreTouchedTarget(q, target);

@@ -285,24 +285,72 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     }
   });
 
-  test("T7 a retry that comes while its message is still being sent is told to wait", async () => {
+  test("T7 a retry that comes while its message is still being sent waits for the outcome", async () => {
     for (const inContext of [true, false]) {
-      const messageId = `m-early-${++seq}`;
-      const contextId = inContext ? `ctx-${messageId}` : undefined;
-      const again = () => send(undefined, contextId, "SendMessage", undefined, messageId);
-      let early: Awaited<ReturnType<typeof send>> | undefined;
+      for (const fails of [true, false]) {
+        const messageId = `m-early-${++seq}`;
+        const contextId = inContext ? `ctx-${messageId}` : undefined;
+        const again = () => send(undefined, contextId, "SendMessage", undefined, messageId);
+        const sent = executes.length;
+        let early: ReturnType<typeof send> | undefined;
+        beforeHistory = async () => {
+          beforeHistory = null;
+          early = again();
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          historyFails = fails;
+        };
+        const first = again();
+        const settled = await first;
+        historyFails = false;
+        const second = await early!;
+        assert.equal(Boolean(settled.error), fails, settled.body);
+        assert.ok(second.task, second.body);
+        if (!fails) assert.equal(second.task.id, settled.task?.id);
+        assert.equal(executes.length, sent + 1);
+      }
+    }
+  });
+
+  test("T7 a task that a retry was answered with stays when its send fails, and the id starts a new one", async () => {
+    const { loadRun, loadRunEvents } = await import("../src/routes/a2a-store.js");
+    for (const while_ of [
+      "UPDATE claw_tasks SET status = 'failed', completed_at = NOW() WHERE status = 'preparing'",
+      "UPDATE claw_tasks SET run_time_epoch_at = run_time_epoch_at - INTERVAL '3 minutes' WHERE status = 'preparing'",
+    ]) {
+      const { task } = await send(undefined);
+      assert.ok(task);
+      await finish(task.id);
+      const messageId = `m-answered-${++seq}`;
+      const again = () => send(["read"], task.contextId, "SendMessage", undefined, messageId);
+      let answered: Awaited<ReturnType<typeof send>> | undefined;
       beforeHistory = async () => {
         beforeHistory = null;
-        early = await again();
+        await query(while_);
+        answered = await again();
         historyFails = true;
       };
       assert.ok((await again()).error);
       historyFails = false;
-      assert.match(early?.error?.message ?? early?.body ?? "", /busy/);
-      const first = await again();
-      assert.ok(first.task, first.body);
-      assert.equal((await again()).task?.id, first.task.id);
+      assert.ok(answered?.task, answered?.body);
+      const kept = await loadRun(answered.task.id);
+      assert.equal(kept?.status, "failed", while_);
+      assert.equal((await loadRunEvents(kept!)).filter((event) => event.event === "UserMessage").length <= 1, true);
+      const fresh = await again();
+      assert.ok(fresh.task, fresh.body);
+      assert.notEqual(fresh.task.id, answered.task.id);
+      await finish(fresh.task.id);
     }
+  });
+
+  test("T7 a mark of a send that is long over does not keep a retry from its task", async () => {
+    const messageId = `m-mark-${++seq}`;
+    const { task } = await send(undefined, undefined, "SendMessage", undefined, messageId);
+    assert.ok(task);
+    await query("UPDATE claw_tasks SET metadata = metadata || '{\"a2a_sending\": true}' WHERE task_id = $1", [task.id]);
+    const again = () => send(undefined, undefined, "SendMessage", undefined, messageId);
+    assert.match((await again()).error?.message ?? "", /busy/);
+    await query("UPDATE claw_tasks SET run_time_epoch_at = run_time_epoch_at - INTERVAL '3 minutes' WHERE task_id = $1", [task.id]);
+    assert.equal((await again()).task?.id, task.id);
   });
 
   test("T7 a message whose task its caller cancelled stays cancelled when it is sent again", async () => {
