@@ -1047,11 +1047,29 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: a Chinese, Japanese or Korean reply written as plain text no longer starts with the short English note the model
   wrote to itself before using a tool ("Need the policy first."). Brain also sends the answer without those one-line notes on
   the completion (`answer_text`); any other text is kept.
+- API: files attached to a message in an ordinary chat session (`channel_context.files` of `POST /v1/sessions/:id/messages`)
+  reach the agent. Only an assistant's session read them, so the agent answered that the message had no attachment although
+  the files were in the session's uploads. The turn is now told each file's path under `/workspace/.uploads/`, is shown the
+  images, keeps both when the message waits in the queue, and later turns' history names them; the transcript keeps the
+  message as typed. The queue table gains a `files` column, added at start-up.
+  The line that names the files is not taken for the person's own words: a memory write cannot quote it, and the run is named
+  after the message alone.
 - A sha256 is no longer shown as `<redacted>` when the text says it is one: a `sha256:` image or file digest, a value
   right after a `sha256`, `checksum` or `digest` label, or a `sha256sum` output line under a line that says `sha256sum`,
   `sha256`, `checksum` or `digest`. Other 64-character hex strings, known secrets, and hashes on or right
   under a line that names a token, key, password, signature or other credential are still redacted. So are hashes on
   or right under a line of more than 32768 characters: searching such a line for a credential's name took about a second for 2 MB.
+- A sha256 is also kept when its label is Chinese (`摘要：`, `校验和：`, `哈希值：`) and the line, or the one above it, names
+  sha256, or when the label says `SHA-256 hash`; an answer in Chinese showed such a digest as `<redacted>`. Next to a
+  credential's word it is still masked, and more of those words are known in Chinese.
+- A sha256 is also kept when it stands under the line that names it, as answers often write it: alone (`The sha256 of a.txt is:`, then the
+  digest), or after a file's name in a list or a table (`- a.txt: `), where one line introduces all its rows. That line must end by naming
+  sha256 and say that a value follows (a colon, "is", all bold, a table's header), with nothing after the name that could name another
+  value; blank lines, code fences and a table's rule may stand between. A line that only names an algorithm (`algorithm: sha256`,
+  `hkdf-sha256`, `TLS_AES_128_GCM_SHA256`) introduces nothing, nor does a comment, an indented line or an item of a list, and a setting
+  (`vault.kek=`, `app.master: `) is no file's name. Beside a credential's word, in the row or in that line, the digest is still masked,
+  and a PIN, a recovery, access or activation code, a seed phrase and a key derivation function (`hkdf-sha256: `) now count as one. It is
+  also kept in `sha256 of the download: ` and after `sha256sum a.txt: `.
 - Brain: the bucket of the background commands' rows (`BG_HANDLE_ROWS`) is created with `BG_HANDLE_ROWS_REPLICAS` replicas (new; it
   falls back to `NATS_REPLICAS`, 3 by default), as the other buckets are. It was created with one, so the restart of one NATS server
   interrupted background commands. A single-node NATS where `NATS_REPLICAS` is not 1 sets `BG_HANDLE_ROWS_REPLICAS=1`, as it does for the

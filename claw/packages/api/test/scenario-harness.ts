@@ -130,6 +130,8 @@ CREATE TABLE claw_pending_messages (
   -- The durable identity of the run a drain of this row already opened, so a
   -- retry finishes that handoff instead of creating a sibling.
   dispatch_task_id TEXT,
+  -- The files sent with a queued message, which every queue insert names.
+  files       JSONB,
   created_at  TIMESTAMPTZ DEFAULT NOW()
 );
 

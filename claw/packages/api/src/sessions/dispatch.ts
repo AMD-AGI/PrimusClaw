@@ -38,6 +38,8 @@ import { sessionRepoFromRow } from "./session-repo.js";
 import { sessionPlacementFromRow } from "./session-placement.js";
 import { applyAppMcpToTask } from "./app-mcp.js";
 import { applySessionRoleToTask } from "../assistant/role-profile.js";
+import { promptImagesOf, workerFilesNote } from "../assistant/files.js";
+import type { ChannelFile } from "../assistant/inbound.js";
 import { applyTriggerToolsToTask } from "../triggers/mcp.js";
 import { ensureSessionWorkspace, requireWorkspaceBinding } from "../workspace/store.js";
 import { redactStoredValue } from "@claw/utils";
@@ -103,6 +105,8 @@ export interface DispatchInput {
   topology?: EnvironmentTopology;
   /** The tools the turn may use (`tools_allowlist`, enforced by Brain); absent or empty is no restriction. */
   toolsAllowlist?: string[];
+  /** Files sent with the message (`SubmitSessionMessageBase.files`). */
+  files?: ChannelFile[];
   /**
    * Run the dispatch as a sandbox-only run: bring up (or reuse) the session's
    * sandbox exactly as a turn would, then finish, with no model call and no
@@ -166,6 +170,10 @@ export async function dispatchTaskToBrain(
     mcpServers, capturedUserEnvSnapshot, capturedSessionEnv, topology, toolsAllowlist,
   } = input;
   const sandboxOnly = input.sandboxOnly === true;
+  // What the model is asked: the sender's words, then where the files sent with them are. The run row keeps this, so later turns'
+  // history names the files too; the transcript's UserMessage keeps `content`, what the person typed.
+  const files = input.files ?? [];
+  const prompt = content + workerFilesNote(files);
 
   const messageId = input.messageId ?? newChatMessageId();
   let subject = "";
@@ -257,7 +265,7 @@ export async function dispatchTaskToBrain(
     // A sandbox-only run is not a conversation turn: nothing is added to the
     // transcript, and so nothing is handed to the model as history later.
     // The stored copy is masked (`redactStoredValue`); this turn's prompt is
-    // `content`, which goes to Brain as the user wrote it.
+    // built from the unmasked `content`, so Brain reads it as the user wrote it.
     if (!sandboxOnly) {
       await db.query(
         "INSERT INTO claw_session_events (event_id, session_id, event, data) VALUES ($1, $2, $3, $4) ON CONFLICT (event_id, session_id) DO NOTHING",
@@ -266,7 +274,7 @@ export async function dispatchTaskToBrain(
       sessionDispatchPorts.publishSse(sessionId, JSON.stringify(userEvent));
     }
 
-    const history = sandboxOnly ? [] : await buildMessages(sessionId, content, userId);
+    const history = sandboxOnly ? [] : await buildMessages(sessionId, prompt, userId);
 
     // The user's personal skills, listed (not their text) to a turn of their own conversation. A sandbox-only run has no model.
     const userSkills = sandboxOnly ? { enabled: false } : await userSkillsForTurn(sessionId, userId);
@@ -301,7 +309,7 @@ export async function dispatchTaskToBrain(
     const task: Record<string, unknown> = {
       session_id: sessionId,
       message_id: messageId,
-      prompt: content,
+      prompt,
       history,
       memory_enabled: (await memoryAccess(sessionId, userId)).serves,
       skill_evolution_enabled: CLAW_SKILL_AUTO_EVOLUTION_ENABLED,
@@ -326,6 +334,8 @@ export async function dispatchTaskToBrain(
       task.plugin_tools = pluginTools;
     }
     applyTurnUserSkills(task, userSkills);
+    const promptImages = promptImagesOf(files);
+    if (promptImages.length) task.prompt_images = promptImages;
     if (toolsAllowlist?.length) task.tools_allowlist = toolsAllowlist;
     if (sandboxOnly) {
       // Brain opens the sandbox up front for script mode and the empty script
@@ -402,7 +412,7 @@ export async function dispatchTaskToBrain(
           sessionId,
           userId,
           messageId,
-          prompt: content,
+          prompt,
           workspaceId,
           filesWorkspaceId,
           pluginId: pluginId !== undefined && Number.isFinite(pluginId) ? pluginId : undefined,
@@ -435,7 +445,7 @@ export async function dispatchTaskToBrain(
     // states: creation order and commit order have to be the same order, or two
     // creates that each cleared the check are both admitted against one slot.
     const fatAsk = await admissionAskFor({
-      task, sessionId, userId, messageId, prompt: content,
+      task, sessionId, userId, messageId, prompt,
       publish: async () => undefined,
     } as Parameters<typeof admissionAskFor>[0]);
     const fatOpen = await withOwnedAdmissionLock(async (client: PoolClient) => {
@@ -448,7 +458,7 @@ export async function dispatchTaskToBrain(
           sessionId,
           userId,
           messageId,
-          prompt: content,
+          prompt,
           workspaceId,
           filesWorkspaceId,
           pluginId: pluginId !== undefined && Number.isFinite(pluginId) ? pluginId : undefined,

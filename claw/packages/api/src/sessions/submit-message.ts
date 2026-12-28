@@ -48,6 +48,7 @@ import { workspaceSaveHeldSql } from "./save-hold.js";
 import { drainOldestPendingMessage } from "../events/consumer.js";
 import { DRAIN_UNDER_WAY_SQL } from "./drain-claim.js";
 import { dispatchTaskToBrain, newChatMessageId } from "./dispatch.js";
+import type { ChannelFile } from "../assistant/inbound.js";
 import { storableJson, storableText } from "@claw/utils";
 
 // The name the route logged these records under before they moved, so a filter an
@@ -86,6 +87,11 @@ interface SubmitSessionMessageBase {
   toolsAllowlist?: string[];
   /** The `env` map of the request, already parsed. */
   sessionEnv: Record<string, string>;
+  /**
+   * Files sent with the message (`channel_context.files`, already parsed): the turn's prompt names them and it is shown the images,
+   * while `content` stays what the sender typed. Not for an assistant's router or observer session, whose role tells its turn.
+   */
+  files?: ChannelFile[];
   /**
    * Whether whoever is waiting for the answer has gone. Asked once, after the
    * gate is taken and before anything is dispatched, so an abandoned request
@@ -182,6 +188,7 @@ export interface PendingMessageRow {
   sessionEnv: Record<string, string>;
   topology?: EnvironmentTopology;
   toolsAllowlist?: string[];
+  files?: ChannelFile[];
   dedupeKey?: string;
 }
 
@@ -222,14 +229,15 @@ export async function insertPendingMessage(
     JSON.stringify(storableJson(row.sessionEnv)),
     row.topology ? JSON.stringify(storableJson(row.topology)) : null,
     row.toolsAllowlist?.length ? JSON.stringify(storableJson(row.toolsAllowlist)) : null,
+    row.files?.length ? JSON.stringify(storableJson(row.files)) : null,
   ];
   const keyed = row.dedupeKey !== undefined;
   if (keyed) params.push(optional(row.dedupeKey));
   const inserted = await q.query(
-    "INSERT INTO claw_pending_messages (session_id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist"
+    "INSERT INTO claw_pending_messages (session_id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist, files"
     + (keyed ? ", dedupe_key" : "")
-    + ") VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb"
-    + (keyed ? ", $17) ON CONFLICT (session_id, dedupe_key) DO NOTHING" : ")")
+    + ") VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb"
+    + (keyed ? ", $18) ON CONFLICT (session_id, dedupe_key) DO NOTHING" : ")")
     + " RETURNING id",
     params,
   );
@@ -265,7 +273,7 @@ export async function submitSessionMessage(
   const {
     sessionId, userId, user, content, messageType, toolIds, pluginId,
     requestImage, requestResource, requestTimeout, workspaceId, mcpServers,
-    topology, toolsAllowlist, sessionEnv, dedupeKey,
+    topology, toolsAllowlist, sessionEnv, dedupeKey, files,
   } = input;
   const mode = input.mode ?? "dispatch";
   // Caller bugs, not data, so they throw: an empty key would dedupe every
@@ -359,6 +367,7 @@ export async function submitSessionMessage(
         sessionEnv,
         topology,
         toolsAllowlist,
+        files,
         dedupeKey,
       });
       if (inserted.id !== null) await input.accepted?.(client, queuedMessageId(inserted.id));
@@ -430,7 +439,7 @@ export async function submitSessionMessage(
       sessionId, userId, user,
       content, messageType, toolIds, pluginId,
       requestImage, requestResource, requestTimeout, topology, toolsAllowlist,
-      workspaceId, mcpServers,
+      workspaceId, mcpServers, files,
       capturedUserEnvSnapshot,
       capturedSessionEnv: sessionEnv,
       messageId: turnMessageId,

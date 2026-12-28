@@ -49,6 +49,7 @@ import type { RunOrigin } from "./run-budget.js";
 import type { TaskStatus } from "./types.js";
 import { recordRunUse, releaseRunUse, releaseRunUseStrict } from "../workspace/store.js";
 import { publishEvent } from "../events/store.js";
+import { withoutFilesNote } from "../assistant/files-note.js";
 import { holdPluginReference } from "../marketplace/plugin-expiry.js";
 
 const logger = pino({ name: "chat-run" });
@@ -648,7 +649,7 @@ export async function openChatRun(input: OpenChatRunInput): Promise<OpenChatRunR
       dispatch_reconcile_action: input.reconcileAction ?? null,
       workspace_id: input.workspaceId ?? null,
       plugin_id: input.pluginId ?? null,
-      name: input.prompt.slice(0, 64) || "chat",
+      name: withoutFilesNote(input.prompt).slice(0, 64) || "chat",
       prompt: input.prompt,
       input: input.spec,
       status,
