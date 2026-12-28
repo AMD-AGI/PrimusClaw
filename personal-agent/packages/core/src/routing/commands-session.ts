@@ -107,7 +107,7 @@ export class SessionCommands {
     const goesOn = droppedLine + (attached ? said.attachedGoesOn : "");
     const say = (line: string): Promise<void> => chat.say(line + goesOn);
     const sayIdle = (): Promise<void> =>
-      attached ? chat.say(said.nothingRunningAttached) : chat.say(said.nothingRunning + droppedLine);
+      attached && !droppedLine ? chat.say(said.nothingRunningAttached) : say(said.nothingRunning);
     if (sessionId === null) {
       await sayIdle();
       return;

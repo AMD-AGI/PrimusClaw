@@ -85,11 +85,15 @@ export class Targets {
     const one = found[0];
     if (found.length === 1 && one) return { kind: "session", session: one };
     if (found.length === 0 && ref.length >= MIN_ID_PREFIX) {
-      const here = newestFirst(activeSessions(sessions)).find(
-        (s) =>
-          s.readOnly !== true && names.get(s.sessionId)?.conversationRef.toLowerCase().startsWith(ref.toLowerCase()),
+      const refOf = (s: Session): string => names.get(s.sessionId)?.conversationRef.toLowerCase() ?? "";
+      const mine = newestFirst(activeSessions(sessions)).filter(
+        (s) => s.readOnly !== true && refOf(s).startsWith(ref.toLowerCase()),
       );
-      if (here) return { kind: "session", session: here };
+      const here = mine[0];
+      if (here) {
+        const several = mine.some((s) => refOf(s) !== refOf(here));
+        return several ? refusal(remoteAgentText.in(lang).whichConversation) : { kind: "session", session: here };
+      }
       const taken = this.conversationByRef(chatKey, connectors, ref, now, lang);
       if (taken !== null) return taken;
     }

@@ -4,7 +4,7 @@
 import { naturalCommand } from "../capabilities/natural.js";
 import { switchCommand } from "../capabilities/sessions-words.js";
 import { parseAgentCommand } from "../commands/agent-args.js";
-import { commandArgs, parseCommand } from "../commands/parse.js";
+import { commandArgs, parseCommand, startsWithCommand } from "../commands/parse.js";
 import { groupText } from "../locales/group.js";
 import type { InboundMessage, UserRef } from "../ports/surface.js";
 import { splitOnce } from "../text/py-text.js";
@@ -82,7 +82,7 @@ export class GroupRemote {
       await this.sessions.stop(chat, key, chat.scope);
       return true;
     }
-    if (!choice && parseCommand(words.text) !== null) return false; // (the group's own commands stay the bot's)
+    if (startsWithCommand(words.text)) return false; // (the group's own commands stay the bot's, `/stop the build` too)
     // Every @-message of the binder goes to the session, whatever the chat box mode: in a group the bot is only ever reached by
     // an @-mention, so the 1:1 "chat box stays the bot's" reading would leave nothing that reaches the session. "回到助理" (or the
     // card's button) is the way back. A reply quoting the session card names the session, not what to read: only the words go.

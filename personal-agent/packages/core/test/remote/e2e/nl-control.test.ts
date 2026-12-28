@@ -8,6 +8,7 @@ import { test } from "node:test";
 
 import { naturalCommand } from "../../../src/capabilities/natural.js";
 import { sessionControl } from "../../../src/capabilities/sessions-words.js";
+import { remoteAgentText } from "../../../src/locales/remote-agents.js";
 import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
 import { AAD } from "./helpers.js";
 
@@ -185,6 +186,27 @@ test("the attach command of a conversation on the machine takes it over", () =>
     await w.say("/agent detach");
     await w.say("/agent attach 5eed5eed");
     assert.equal(startsOf(w).at(-1)?.resume_ref, "5eed5eed-1111-4222-8333-944455556605");
+  }));
+
+test("first characters that two of the chat's own conversations share attach to neither, and which one is asked", () =>
+  remoteWorld(async (w) => {
+    // (ids made of the time share their first characters when the conversations were started within hours)
+    const [one, other] = ["019a5eed-1111-7222-8333-000000000001", "019a5eed-9999-7222-8333-000000000002"];
+    const row = (ref: string) => ({ ref, title: ref.slice(9, 13), cwd: "/w", updated_at: 1, state: "idle" });
+    w.server.addConnector(ALICE, "robin-dev-pod", [["claude", "attach", "Claude Code"]], {
+      caps: { claude: { resumable: [row(one), row(other)] } },
+    });
+    w.server.onCommand = answering().hook;
+    for (const ref of [one, other]) {
+      await w.say(`/agent attach ${ref}`);
+      await w.say("/agent detach");
+    }
+    await w.say("/agent attach 019a5eed");
+    assert.equal(w.last(), remoteAgentText.in("en").whichConversation);
+    assert.equal(w.test.store.remoteState.attachedRemote(AAD), null);
+    await w.say(`/agent attach ${one}`); // (the whole ref is that one, the session this chat has on it)
+    assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.conversationRef, one);
+    assert.equal(startsOf(w).length, 2);
   }));
 
 for (const [state, online, said] of [

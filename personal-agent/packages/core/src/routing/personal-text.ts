@@ -4,7 +4,7 @@
 import { naturalCommand } from "../capabilities/natural.js";
 import { isApiKey } from "../claw/credential.js";
 import { sessionControl } from "../capabilities/sessions-words.js";
-import { menuCommand, parseCommand } from "../commands/parse.js";
+import { menuCommand, parseCommand, startsWithCommand } from "../commands/parse.js";
 import { hasCjk } from "../language/detect.js";
 import { routingText } from "../locales/routing.js";
 import type { JsonObject } from "../json.js";
@@ -82,8 +82,8 @@ export class PersonalText {
       await this.sentOn(message, chat, key); // (an answer: no command runs, whatever its words)
       return;
     }
-    if (parseCommand(text) === "unlink" && !message.text.startsWith("/")) {
-      // the menu's word, sent by a tap, does not delete a key: the typed `/unlink` is the confirmation
+    if (parseCommand(text) === "unlink" && parseCommand(message.text) !== "unlink") {
+      // the menu's word, sent by a tap, does not delete a key (nor does `/unlink?`): the typed `/unlink` is the confirmation
       await chat.say(routingText.in(chat.lang()).unlinkAsk);
       return;
     }
@@ -95,13 +95,14 @@ export class PersonalText {
 
   /**
    * Whether this 1:1 message goes to the remote session the chat is attached to: only words the person typed, and not
-   * those that start by naming the bot. A chat whose session card is the window keeps its chat box for the bot: only a
-   * reply that quotes the card goes to the session.
+   * those that start by naming the bot or with a command of the chat (`/stop the build`: no command, the bot's to read). A chat
+   * whose session card is the window keeps its chat box for the bot: only a reply that quotes the card goes to the session.
    */
   talksToAgent(message: InboundMessage): boolean {
     const { remote } = this.ctx.deps;
     const userId = message.sender.id;
     if (!remote.attached(userId) || message.provenance !== "typed" || message.namesBotFirst) return false;
+    if (startsWithCommand(message.text)) return false;
     if (remote.windowMode(userId) === "card") return remote.quotesWindow(userId, message);
     return true;
   }

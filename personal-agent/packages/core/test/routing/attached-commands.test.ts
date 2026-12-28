@@ -73,8 +73,10 @@ test("test_every_menu_word_without_a_slash_is_answered_by_the_assistant_and_neve
 
 test("test_unlink_without_a_slash_only_asks_and_deletes_nothing", async () => {
   const { w, prompts } = attachedWorld();
-  await w.router.handle(message("unlink"));
-  assert.ok(said(w)[0]?.startsWith("`unlink` would disconnect this chat"));
+  for (const [i, text] of ["unlink", "/unlink?"].entries()) {
+    await w.router.handle(message(text));
+    assert.ok(said(w)[i]?.startsWith("`unlink` would disconnect this chat"), text);
+  }
   assert.notEqual(w.store.links.getKey(ALICE.id), null);
   assert.deepEqual(prompts, []);
 });

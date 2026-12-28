@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { InboundQuote } from "../../../src/ports/surface.js";
 import { remoteText } from "../../../src/locales/remote.js";
 import type { FakeCommand } from "../../../../../test-support/remote-fake.js";
 import { ALICE as CLAW_ALICE, Script, USER_A } from "../../../../../test-support/remote-world.js";
@@ -20,8 +21,19 @@ const SPELLINGS = [
   " /stop ",
   "／stop",
   "/stop.",
+  "/stop 。",
+  "/stop，",
+  "/stop…",
+  "/ stop",
+  "、stop",
+  "//stop",
+  "／ＳＴＯＰ",
+  "\u200b/stop\u00a0",
+  "`/stop`",
+  "/停止",
   "stop",
   "Stop",
+  "Stop.",
   "停",
   "停止。",
   "停一下",
@@ -91,6 +103,56 @@ for (const options of [DIRECT, {}])
       await bothAnswer(w, sid, prompts);
     }, options));
 
+/** A command of the chat however its slash and its end are written, and one with words that make it no command. */
+const COMMANDS = [
+  "/agents.",
+  "／agents",
+  "/help?",
+  "／help",
+  "/new 。",
+  "／new",
+  "／whoami",
+  "/whoami.",
+  "、agents。",
+  "／board",
+];
+const WITH_WORDS = ["/stop the build", "/stop，别跑了", "／stop now", "/new fix the tests", "／help me"];
+const QUOTE: InboundQuote = {
+  messageId: "m-1",
+  author: "Bob",
+  text: "the build is red",
+  fromBot: false,
+  sentAt: "",
+  deleted: false,
+  source: "entity",
+};
+const FILE = { name: "notes.md", type: "md", handle: {} };
+
+for (const group of [false, true])
+  test(`a command of the chat is never a prompt of the attached session (${group ? "group" : "1:1"})`, () =>
+    routed(async (w) => {
+      const { script, prompts } = busyAgent();
+      await attachedThroughRouter(w, script);
+      const chat = group ? ({ kind: "group" } as const) : {};
+      if (group) {
+        await w.say("/agent detach");
+        await w.say("切到 dev-pod 上的 codex 会话", { group });
+      }
+      await w.r.router.handle(message("long job", chat));
+      await w.rw.until(() => prompts.length === 1);
+      for (const said of [...COMMANDS, ...WITH_WORDS]) {
+        await w.r.router.handle(message(said, chat));
+        await w.r.router.settled();
+        assert.deepEqual(sent(w), ["long job"], `${said}: nothing went to the session`);
+      }
+      for (const more of [{ quotes: [QUOTE] }, { files: [FILE] }])
+        for (const said of ["/stop", "/stop 。", "／stop", "Stop.", "／agents", "/stop the build"]) {
+          await w.r.router.handle({ ...message(said, chat), ...more });
+          await w.r.router.settled();
+          assert.deepEqual(sent(w), ["long job"], `${said} with ${Object.keys(more).join("")}`);
+        }
+    }, DIRECT));
+
 test("/stop to a chat whose session is idle says the same, and the next message still goes to the session", () =>
   routed(async (w) => {
     const { script, prompts } = busyAgent();
@@ -154,6 +216,25 @@ test("/stop while attached ends the assistant's own turn alone, says the session
     assert.equal(interrupts(), 3);
     assert.deepEqual(sent(w), ["long job", "and then this"]);
     assert.equal(w.attachedSession(), sid);
+  }, DIRECT));
+
+test("/stop while attached says that a queued message was dropped, also when nothing runs yet", () =>
+  routed(async (w) => {
+    let started = (): void => undefined;
+    w.r.turns.holdBeforeRunning = new Promise((resolve) => {
+      started = resolve;
+    });
+    await w.r.router.handle(message("look into it")); // (its session is not made yet: nothing runs)
+    await w.r.router.handle(message("and that"));
+    await attachedThroughRouter(w);
+    await w.r.router.handle(message("/stop"));
+    assert.equal(
+      w.rw.last(),
+      "Nothing is running. The message queued behind it was dropped too. The attached session goes on.",
+    );
+    started();
+    await w.r.router.settled();
+    assert.equal(w.r.turns.calls.length, 1); // ("and that" is never asked)
   }, DIRECT));
 
 test("with the assistant on, /stop in an attached chat is the assistant's, told that a session is attached", () => {

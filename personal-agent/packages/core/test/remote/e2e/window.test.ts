@@ -247,7 +247,7 @@ test("send with an empty box sends nothing", () =>
 test("/stop written in the card's box is not sent to the session: the card says what stops it", () =>
   remoteWorld(async (w) => {
     const sid = await windowed(w);
-    for (const said of ["/stop", " ／Stop。"]) {
+    for (const said of ["/stop", " ／Stop。", "/stop 。", "/stop the build"]) {
       await sendFromCard(w, sid, said);
       await w.idle();
       assert.ok(cardWords(lastWindow(w)).includes("To interrupt the session, press “Stop the session's turn”."));

@@ -131,9 +131,34 @@ test("a slip of /agents is read as /agents in a 1:1 chat, and left as it is in a
 
 test("/stop with a full-width slash or a full stop after it is /stop, in a 1:1 chat and in a group; more words are words", () => {
   for (const group of [false, true]) {
-    for (const text of ["/stop", "/Stop", " /stop ", "／stop", "/stop.", "／STOP。", "/stop!"])
+    for (const text of [
+      "/stop",
+      "/Stop",
+      " /stop ",
+      "／stop",
+      "/stop.",
+      "／STOP。",
+      "/stop!",
+      "/stop 。",
+      "、stop",
+      "Stop.",
+    ])
       assert.equal(menuCommand(text, group), "/stop", text);
     for (const text of ["/stopp", "/stop #2", "/stop the build", "/st", "please /stop", "stop #2"])
       assert.equal(menuCommand(text, group), text);
   }
+});
+
+test("a command with a full-width slash or marks after it is that command; a path and other words are not", () => {
+  for (const group of [false, true])
+    for (const [text, command] of [
+      ["／new", "/new"],
+      ["/help ？", "/help"],
+      ["／agent attach dev-pod/claude", "/agent attach dev-pod/claude"],
+      ["／lang zh", "/lang zh"],
+      ["/repo/src is broken", "/repo/src is broken"],
+      ["/brief.md is old", "/brief.md is old"],
+      ["/compact.", "/compact."],
+    ] as const)
+      assert.equal(menuCommand(text, group), command, text);
 });

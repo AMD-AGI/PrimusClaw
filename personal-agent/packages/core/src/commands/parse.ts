@@ -9,8 +9,9 @@ import { decimalInt, isUpper, pyLower, pySplit, pyStrip, splitOnce, squashSpaces
 import { own } from "../own.js";
 import { CODE_ALPHABET, CODE_LENGTH } from "../ports/store/policy.js";
 import { pyFullmatch } from "../text/py-regex.js";
+import { WORDS_OF_A_CHAT } from "../understanding/commands.js";
 import { isAgentsSlip } from "./agent-args.js";
-import { isCommand, type Command } from "./names.js";
+import { isCommand, isKnownCommand, type Command } from "./names.js";
 
 /** The command name if `text` is exactly a known command, else null. */
 export function parseCommand(text: string): Command | null {
@@ -48,9 +49,33 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
   detach: "/agent detach",
 };
 
-/** `text` is `/stop`, a full-width slash or a full stop or question mark after it included: a command, never words for a session. */
+/**
+ * A slash (or what a keyboard gives for it: `／`, `、`, `\`) and a word, then what follows; `/repo/src` and `/brief.md` are paths, no
+ * command.
+ */
+const TYPED_COMMAND = /^([\s\p{Cf}`]*)[/／、\\]+\s*(\p{L}+)(?![\p{L}\p{N}_]|[./\\-][\p{L}\p{N}_])(.*)$/su;
+
+/**
+ * `text` as one of the chat's commands typed with a slash, the way it was meant: `／lang zh` as `/lang zh`, and marks after the word
+ * (`/new.`, `/stop 。`) left out when nothing else follows. Null when its first word is no command.
+ */
+function typedCommand(text: string): string | null {
+  const [, lead = "", name = "", rest = ""] = TYPED_COMMAND.exec(text) ?? [];
+  const word = pyLower(name.normalize("NFKC")); // (full-width letters)
+  const command = word === "停" || word === "停止" ? "stop" : word;
+  if (!isKnownCommand(command) && !(WORDS_OF_A_CHAT as readonly string[]).includes(command)) return null;
+  if (!/[\p{L}\p{N}]/u.test(rest)) return `/${command}`;
+  return `${lead.trim() ? "" : lead}/${command}${/^\s/u.test(rest) ? "" : " "}${rest}`;
+}
+
+/** `text` starts with one of the chat's commands, whatever follows it (`/stop the build`): the bot's, never words for a session. */
+export function startsWithCommand(text: string): boolean {
+  return typedCommand(text) !== null;
+}
+
+/** `text` starts with `/stop`, however it is written. */
 export function isStopCommand(text: string): boolean {
-  return /^[/／]stop[.?!。？！]*$/iu.test(pyStrip(text));
+  return commandArgs(typedCommand(text) ?? "", "stop") !== null;
 }
 
 /** The entries of the group chat's own menu. */
@@ -69,13 +94,16 @@ function looksLikeACode(word: string): boolean {
 
 /**
  * `text` as the command it is when it is exactly a word of the commands menu (case and spacing do not matter), `link CODE` with a
- * code of the console's shape as `/link CODE`, a slip of `/agents` (`/agnets`, `／agents`) as `/agents` in a 1:1 chat, one of
- * `/stop` (`／stop`, `/stop.`) as `/stop`, and `text` itself otherwise. `group`: a group chat reads only its own menu's words.
+ * code of the console's shape as `/link CODE`, a slip of `/agents` (`/agnets`, `/agens`) as `/agents` in a 1:1 chat, a command with
+ * a full-width slash or marks after it (`／stop`, `/stop.`; `stop.` too) as that command, and `text` itself otherwise. `group`: a
+ * group chat reads only its own menu's words.
  */
 export function menuCommand(text: string, group = false): string {
   if (!group && isAgentsSlip(text)) return "/agents"; // (the list, read here for every 1:1 chat: never words for the assistant)
-  if (isStopCommand(text)) return "/stop";
+  const typed = typedCommand(text);
+  if (typed !== null) return typed;
   const said = squashSpaces(text);
+  if (/^stop[^\p{L}\p{N}]*$/iu.test(said)) return "/stop"; // (`Stop.` too)
   const lower = pyLower(said);
   const command = Object.hasOwn(MENU_COMMANDS, lower) ? MENU_COMMANDS[lower] : undefined;
   if (command !== undefined && (!group || (GROUP_MENU_COMMANDS as readonly string[]).includes(lower))) return command;
