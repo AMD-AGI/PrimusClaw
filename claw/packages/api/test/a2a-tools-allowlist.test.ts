@@ -302,6 +302,41 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     assert.equal(executes.length, sent);
   });
 
+  test("T7 a run that was cancelled before its worker took it is stopped when the worker starts", async () => {
+    const { consumeEventDelivery, tombstoneReader } = await import("../src/events/consumer.js");
+    const { chatRunPorts } = await import("../src/tasks/chat-run.js");
+    const interrupts: string[] = [];
+    const real = chatRunPorts.publishInterrupt;
+    const reader = { ...tombstoneReader };
+    chatRunPorts.publishInterrupt = (subject) => { interrupts.push(subject); };
+    Object.assign(tombstoneReader, { has: async () => false });
+    try {
+      const starts = async (contextId: string): Promise<string> => {
+        const { session_id } = (await query("SELECT session_id FROM claw_sessions WHERE context_id = $1", [contextId])).rows[0] as { session_id: string };
+        await consumeEventDelivery({
+          subject: `events.${session_id}`,
+          data: sc.encode(JSON.stringify({ type: "statusUpdate", agentStatus: "running", session_id })),
+          ack: () => {}, nak: () => {},
+        });
+        return session_id;
+      };
+      const running = await send(undefined);
+      assert.ok(running.task);
+      await starts(running.task.contextId);
+      assert.deepEqual(interrupts, []);
+
+      onPublish = async () => { throw new NatsError("timeout", ErrorCode.Timeout); };
+      const contextId = `ctx-late-${++seq}`;
+      assert.ok((await send(undefined, contextId)).error);
+      onPublish = null;
+      const sessionId = await starts(contextId);
+      assert.deepEqual(interrupts, [`interrupt.${sessionId}`]);
+    } finally {
+      chatRunPorts.publishInterrupt = real;
+      Object.assign(tombstoneReader, reader);
+    }
+  });
+
   test("T7 what a run says after its send timed out is not the answer of the task before it", async () => {
     const { loadRun, loadRunEvents } = await import("../src/routes/a2a-store.js");
     const { task } = await send(undefined);

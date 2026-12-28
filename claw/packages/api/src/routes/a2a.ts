@@ -22,7 +22,7 @@ import { a2aContextTasksEnabled, identityCallerMayUseA2a } from "./a2a-flags.js"
 import { applyTaskStatusTransition } from "../tasks/db.js";
 import { toolsAllowlistProblem } from "../tasks/dags/admission.js";
 import { gpuNodesFromSpec, topologyErrors } from "../tasks/run-spec.js";
-import type { EnvironmentTopology } from "@claw/protocol";
+import { interruptSubject, type EnvironmentTopology } from "@claw/protocol";
 import { CLAW_AGENT_GUIDELINE_ENABLED, CLAW_SKILL_AUTO_EVOLUTION_ENABLED } from "../config.js";
 import { withAgentGuideline } from "../sessions/agent-guideline.js";
 import type { PoolClient } from "pg";
@@ -1100,6 +1100,8 @@ async function rollbackA2AAdmission(
         where: "task_id = $1 AND origin = 'a2a' AND status IN ('preparing','running')",
         params: [taskId],
       });
+      // Stops a worker that has the run. One that takes it later is stopped at its start (stopCancelledA2ARun).
+      nc.publish(interruptSubject(target.taskId));
       await js.publish(
         `tasks.${target.taskId}.cancel`,
         sc.encode(JSON.stringify({ type: "cancel", session_id: target.taskId })),
@@ -1425,6 +1427,7 @@ async function handleCancelTask(
   });
 
   try {
+    nc.publish(interruptSubject(params.id));
     const cancelPayload = { type: "cancel", session_id: params.id };
     await js.publish(`tasks.${params.id}.cancel`, sc.encode(JSON.stringify(cancelPayload)));
   } catch (err) {

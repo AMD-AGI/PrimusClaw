@@ -746,6 +746,21 @@ export async function markChatRunRunning(sessionId: string): Promise<void> {
 }
 
 /**
+ * Stop the A2A run of a session whose worker starts although the run was cancelled. The interrupt of the cancel found no
+ * worker then, and an A2A run has no lease to learn it from.
+ */
+export async function stopCancelledA2ARun(sessionId: string): Promise<void> {
+  try {
+    const cancelled = await db.query(
+      "SELECT 1 FROM claw_tasks WHERE session_id = $1 AND origin = 'a2a' AND status = 'cancelling' LIMIT 1", [sessionId],
+    );
+    if (cancelled.rowCount) chatRunPorts.publishInterrupt(interruptSubject(sessionId));
+  } catch (err) {
+    logger.warn({ err, sessionId }, "a2a_run.stop_cancelled_failed");
+  }
+}
+
+/**
  * Close the chat run a completion event belongs to.
  *
  * Prefers the run whose recorded `message_id` matches. Events from a Brain
