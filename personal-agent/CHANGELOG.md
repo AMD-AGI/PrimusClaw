@@ -15,6 +15,14 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## [Unreleased]
+
+### Fixed
+
+- The worker retries reports of delivered, muted or blocked service notices for up to seven days across outages and restarts
+  without resending the chat message. It adds a local `notice_reports` table at startup. Reporting needs `claw-v0.7.2` for
+  delivered and muted, and `claw-v0.7.13` for blocked. (#1060)
+
 ## 0.16.5
 
 A patch release over [0.16.4](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.4). It carries one change, to the rating of the assistant's answers in a chat on a phone. No plugin port (core's `src/plugins/`) changed, the store is unchanged, and no newer Claw or connector is needed.

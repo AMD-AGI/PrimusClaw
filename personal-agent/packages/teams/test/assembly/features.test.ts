@@ -237,13 +237,14 @@ describe("the assembled features", () => {
     });
   });
 
-  it("the background loops are the Python worker's, notifications off", () => {
+  it("the background loops with notifications off", () => {
     const { features } = assembled();
     assert.deepEqual(
       features.timers.map((t) => [t.name, t.everyMs, t.runAtStart]),
       [
         ["sweep_expired", 60_000, false],
         ["retry_feedback", 60_000, false],
+        ["retry_notice_reports", 60_000, true],
         ["release_held", 60_000, false],
         ["sweep_group_context", 60_000, false],
         ["resend_approval_cards", 60_000, true],

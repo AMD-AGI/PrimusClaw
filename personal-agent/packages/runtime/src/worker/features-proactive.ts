@@ -31,6 +31,7 @@ import {
   turn,
 } from "@primusclaw/personal-agent";
 
+import { reportNotice } from "./notice-reports.js";
 import type { AssistantParts } from "./features-assistant.js";
 import { isExactCommand, remoteAskCard } from "./features-assistant.js";
 import type { AssemblyBase, ReplyStyle } from "./features-base.js";
@@ -107,10 +108,8 @@ export function proactiveParts(
     publicEvent: (event: JsonObject) =>
       publicRunEvent(event, errors, (text) => looksLikeServiceError(text) || looksInternal(text)),
     botName: settings.botName,
-    reportNoticeState: async (userId: string, notificationId: string, state: ServiceNoticeReleaseState) => {
-      const key = store.links.getKey(userId);
-      if (key !== null) await claw.notifications.reportNoticeState?.(key, notificationId, state);
-    },
+    reportNoticeState: (userId: string, notificationId: string, state: ServiceNoticeReleaseState, owner?: string) =>
+      reportNotice(base, userId, notificationId, state, owner),
     ...(router === undefined ? {} : { identityAfterRefusal: identityAfterRefusal(base, router) }),
   };
   // (`showsAttached` stays false: the Python worker's /claw-events path runs its own Proactive, on which it is never set)

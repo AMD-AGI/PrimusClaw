@@ -185,3 +185,37 @@ it("a source muted while its notice was held is not shown on release, and Claw i
   assert.equal(w.surface.outbox.length, 0);
   assert.deepEqual(told, [[ALICE, "n-1", "muted"]]);
 });
+
+for (const blocked of [true, false]) {
+  it(`a later ${blocked ? "block" : "send failure"} cannot replace a finished outcome or requeue the message`, async () => {
+    const reports: string[] = [];
+    const w = world({
+      reportNoticeState: (userId, id, state) => {
+        reports.push(`${userId}/${id}/${state}`);
+        return Promise.reject(new Error("offline"));
+      },
+    });
+    for (const id of ["first", "silent", "last"]) {
+      w.store.held.holdEvent(ALICE, notice({ event_id: id, notification_id: id, source: id }));
+    }
+    w.store.prefs.setMutedSources(ALICE, ["silent"]);
+    const send = w.proactive.deliveries.send.bind(w.proactive.deliveries);
+    let fail = true;
+    w.proactive.deliveries.send = (user, ref, event) => {
+      if (event["notification_id"] === "last" && fail) {
+        fail = false;
+        return Promise.reject(Object.assign(new Error("send failed"), { recipientBlocked: blocked }));
+      }
+      return send(user, ref, event);
+    };
+    await w.release.releaseDue();
+    await w.release.releaseDue();
+    assert.deepEqual(reports, [
+      `${ALICE}/first/delivered`,
+      `${ALICE}/silent/muted`,
+      `${ALICE}/last/${blocked ? "blocked" : "delivered"}`,
+    ]);
+    assert.equal(w.surface.outbox.length, blocked ? 1 : 2);
+    assert.deepEqual(w.store.held.usersWithHeld(), []);
+  });
+}

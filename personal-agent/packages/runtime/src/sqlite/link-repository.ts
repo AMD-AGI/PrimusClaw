@@ -38,6 +38,7 @@ const PERSON_TABLES = [
   "sessions",
   "conversation_refs",
   "held_events",
+  "notice_reports",
   "approvals",
   "assistant_cards",
   "auto_replies",
@@ -177,7 +178,10 @@ export class SqliteLinkRepository implements LinkRepository {
   }
 
   setClawUserId(userId: string, clawUserId: string): void {
-    this.ctx.db.run("UPDATE links SET claw_user_id = ? WHERE aad_id = ?", clawUserId, userId);
+    const { db } = this.ctx;
+    if (db.run("UPDATE links SET claw_user_id = ? WHERE aad_id = ?", clawUserId, userId)) {
+      db.run("DELETE FROM notice_reports WHERE aad_id = ? AND claw_user_id <> ?", userId, clawUserId);
+    }
   }
 
   boundClawUser(userId: string, credential: string): { clawUserId: string; current: boolean } | null {
@@ -191,7 +195,10 @@ export class SqliteLinkRepository implements LinkRepository {
     const { db } = this.ctx;
     if (db.get("SELECT 1 AS one FROM links WHERE aad_id = ?", userId) !== undefined) return;
     const before = db.get("SELECT claw_user_id FROM bound_users WHERE aad_id = ?", userId);
-    if (before !== undefined && col.str(before, "claw_user_id") !== clawUserId) forgetNotifySub(db, userId);
+    if (before !== undefined && col.str(before, "claw_user_id") !== clawUserId) {
+      forgetNotifySub(db, userId);
+      db.run("DELETE FROM notice_reports WHERE aad_id = ?", userId);
+    }
     db.run(
       "INSERT OR REPLACE INTO bound_users (aad_id, claw_user_id, token_hash, updated_at) VALUES (?, ?, ?, ?)",
       userId,
@@ -205,7 +212,10 @@ export class SqliteLinkRepository implements LinkRepository {
   forgetBound(userId: string): void {
     const { db } = this.ctx;
     if (db.get("SELECT 1 AS one FROM links WHERE aad_id = ?", userId) !== undefined) return;
-    if (db.run("DELETE FROM bound_users WHERE aad_id = ?", userId) > 0) forgetNotifySub(db, userId);
+    if (db.run("DELETE FROM bound_users WHERE aad_id = ?", userId) > 0) {
+      forgetNotifySub(db, userId);
+      db.run("DELETE FROM notice_reports WHERE aad_id = ?", userId);
+    }
   }
 
   needsClawUserId(userId: string): boolean {

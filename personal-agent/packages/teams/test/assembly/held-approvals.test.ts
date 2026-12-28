@@ -214,3 +214,48 @@ describe("an approval held in quiet hours", () => {
     assert.deepEqual(store.held.usersWithHeld(), []);
   });
 });
+
+it("the worker retries a held notice report over HTTP without posting a second chat message", async () => {
+  const path = "/v1/notifications/n1/recipients/me/state";
+  let available = false;
+  claw.route("POST", path, () =>
+    available
+      ? { status: 200, json: { ok: true, data: { state: "delivered" } } }
+      : { status: 503, json: { ok: false } },
+  );
+  const { features, store, surface, clock } = night();
+  store.links.setClawUserId(ALICE.id, "claw-a");
+  assert.equal(
+    await features.deliverEvent(ALICE.id, REFERENCE, {
+      type: "service.notice",
+      user_id: "claw-a",
+      event_id: "ev1",
+      notification_id: "n1",
+      title: "Outage",
+    }),
+    "held",
+  );
+  const release = features.timers.find((timer) => timer.name === "release_held");
+  assert.ok(release);
+  store.prefs.setQuiet(ALICE.id, null);
+  await release.run();
+  assert.deepEqual(texts(surface), ["**Outage**"]);
+  assert.deepEqual(store.held.usersWithHeld(), []);
+  const retry = features.timers.find((timer) => timer.name === "retry_notice_reports");
+  assert.ok(retry);
+  available = true;
+  advanceSeconds(clock, 60);
+  await retry.run();
+  advanceSeconds(clock, 3600);
+  await retry.run();
+  await release.run();
+  assert.deepEqual(texts(surface), ["**Outage**"]);
+  const calls = claw.requests.filter((r) => r.path === path);
+  assert.deepEqual(
+    calls.map((r) => [r.headers["authorization"], r.json]),
+    [
+      ["Bearer ak-alice", { state: "delivered" }],
+      ["Bearer ak-alice", { state: "delivered" }],
+    ],
+  );
+});

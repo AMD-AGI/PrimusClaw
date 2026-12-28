@@ -171,7 +171,10 @@ export class HttpNotifications implements ClawNotificationsPort {
     state: ServiceNoticeReleaseState,
   ): Promise<void> {
     const path = serviceNoticeStatePath(segment(notificationId));
-    await this.http.json({ method: "POST", path, key, body: { state } });
+    const answer = await this.http.json({ method: "POST", path, key, body: { state } });
+    if (!isObject(answer) || answer["ok"] !== true || dataOf(answer, path)["state"] !== state) {
+      throw new ClawAnswerInvalid("notice report not acknowledged");
+    }
   }
 }
 

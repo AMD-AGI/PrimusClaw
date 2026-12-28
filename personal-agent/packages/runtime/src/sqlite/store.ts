@@ -32,6 +32,7 @@ import { SqliteIdempotencyRepository } from "./idempotency-repository.js";
 import { SqliteLinkRepository } from "./link-repository.js";
 import { SqliteMemberDirectoryRepository } from "./member-repository.js";
 import { migrate } from "./migrations.js";
+import { SqliteNoticeReports } from "./notice-reports.js";
 import { SqliteNotifySubscriptionRepository } from "./notify-repository.js";
 import { SqliteObserveRepository } from "./observe-repository.js";
 import { SqliteGroupContextRepository } from "./group-context-repository.js";
@@ -74,6 +75,7 @@ export class SqliteStore implements StorePort {
   readonly references;
   readonly prefs;
   readonly held;
+  readonly noticeReports;
   readonly members;
   readonly notifySubs;
   readonly approvals;
@@ -108,6 +110,7 @@ export class SqliteStore implements StorePort {
     this.references = new SqliteConversationRefRepository(ctx);
     this.prefs = new SqlitePrefsRepository(ctx);
     this.held = new SqliteHeldEventRepository(ctx);
+    this.noticeReports = new SqliteNoticeReports(ctx);
     this.members = new SqliteMemberDirectoryRepository(ctx);
     this.notifySubs = new SqliteNotifySubscriptionRepository(ctx);
     this.approvals = new SqliteApprovalRepository(ctx);
