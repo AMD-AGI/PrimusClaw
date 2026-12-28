@@ -110,6 +110,19 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     const json = res.body.startsWith("{") ? JSON.parse(res.body) : null;
     return { body: res.body, task: json?.result?.task as { id: string; contextId: string } | undefined, error: json?.error as { message: string } | undefined };
   }
+  /** Resolves when a resend has read that the send it repeats is on its way; rejects after ten seconds. */
+  function resendWaits(): Promise<void> {
+    const { db } = harness.app.db;
+    const real = db.query;
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("no resend waited")), 10_000);
+      db.query = (async (sql: string, params?: unknown[]) => {
+        const result = await real.call(db, sql, params);
+        if (/^SELECT 1 FROM claw_tasks t WHERE t\.task_id/.test(sql) && result.rowCount) { clearTimeout(timer); resolve(); }
+        return result;
+      }) as typeof real;
+    }).finally(() => { db.query = real; });
+  }
   const finish = (taskId: string) =>
     query("UPDATE claw_tasks SET status = 'completed', completed_at = NOW() WHERE task_id = $1", [taskId]);
   const lastTools = () => executes.at(-1)?.tools_allowlist;
@@ -297,8 +310,9 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
         let early: ReturnType<typeof send> | undefined;
         beforeHistory = async () => {
           beforeHistory = null;
+          const waits = resendWaits();
           early = again();
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          await waits;
           historyFails = fails;
         };
         const first = again();
@@ -364,8 +378,11 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     try {
       beforeHistory = async () => {
         beforeHistory = null;
-        early = send(undefined, undefined, "SendMessage", undefined, messageId);
-        await new Promise((resolve) => setTimeout(resolve, 650));
+        for (let read = 0; read < 3; read += 1) {
+          const waits = resendWaits();
+          early ??= send(undefined, undefined, "SendMessage", undefined, messageId);
+          await waits;
+        }
       };
       const first = await send(undefined, undefined, "SendMessage", undefined, messageId);
       assert.equal((await early!).task?.id, first.task?.id);

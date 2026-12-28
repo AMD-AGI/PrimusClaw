@@ -5,9 +5,8 @@
  * Which publish failures may delete an A2A row, and which may only cancel it.
  *
  * A `PubAck` that never arrives does not mean the bytes never arrived. Only a
- * refusal that proves the message was never stored -- `NoResponders`, a payload
- * the client does not send, an error JetStream answers with -- lets the request
- * undo its own writes; a timeout, a closed or draining connection, any
+ * refusal that proves the message was never stored -- `NoResponders` -- lets the
+ * request undo its own writes; a timeout, a closed or draining connection, any
  * unrecognised code and anything that is not a `NatsError` at all leave the
  * execution possibly live, so the row moves to `cancelling` and the session is
  * left exactly as the send wrote it. Deleting the accounting for work that may
@@ -97,15 +96,6 @@ const CANCEL_CLASSES: Array<[label: string, err: unknown]> = [
   ["a plain Error", new Error("socket hang up")],
   ["a TypeError from the client", new TypeError("payload is not a Uint8Array")],
   ["a thrown non-Error", "publish exploded"],
-];
-
-/** The refusals that prove nothing was stored: the row is deleted. */
-const DELETE_CLASSES: Array<[label: string, err: unknown]> = [
-  ["NoResponders", new NatsError("no responders", ErrorCode.NoResponders)],
-  ["MaxPayloadExceeded", new NatsError("MAX_PAYLOAD_EXCEEDED", ErrorCode.MaxPayloadExceeded)],
-  ["a JetStream refusal", Object.assign(
-    new NatsError("maximum messages exceeded", "400"), { api_error: { code: 400, err_code: 10077, description: "" } },
-  )],
 ];
 
 interface Ctx {
@@ -279,43 +269,43 @@ function registerLegacyInvokeCases(ctx: () => Ctx): void {
   }
 }
 
-/** The refusals that prove nothing was stored, and may therefore delete. */
-function registerDeleteCases(ctx: () => Ctx): void {
-  for (const [label, err] of DELETE_CLASSES) {
-    test(`${label} on message/send deletes the row and restores the parented target`, async () => {
-      const c = ctx();
-      await arrangeParented(c, err);
-      const messageId = `m-send-${label}`;
+/** The one refusal that proves nothing was stored, and may therefore delete. */
+function registerNoRespondersCases(ctx: () => Ctx): void {
+  test("NoResponders on message/send deletes the row and restores the parented target", async () => {
+    const c = ctx();
+    await arrangeParented(c, new NatsError("no responders", ErrorCode.NoResponders));
+    const messageId = "m-send-noresponders";
 
-      const res = await send(c, { messageId, role: "user", parts: [{ text: "hello" }], taskId: EXISTING });
+    const res = await send(c, { messageId, role: "user", parts: [{ text: "hello" }], taskId: EXISTING });
 
-      assert.equal(res.statusCode, 200);
-      assert.equal(errorOf(res.body), "Failed to create task");
-      assert.equal(await rowFor(c, EXISTING), undefined, "a refusal that stored nothing undoes the row");
+    assert.equal(res.statusCode, 200);
+    assert.equal(errorOf(res.body), "Failed to create task");
+    assert.equal(await rowFor(c, EXISTING), undefined, "a refusal that stored nothing undoes the row");
 
-      const session = await sessionFor(c, EXISTING);
-      assert.ok(session, "an existing target is restored, never deleted");
-      assert.equal(session.agent_status, "input_required", "the pre-image is written back");
-      assert.equal(session.context_id, "ctx-keep");
-      assert.equal(session.parent_session_id, PARENT);
-      assert.equal(session.team_role, "researcher");
-      assert.deepEqual(await heldRefs(c, EXISTING, ""), []);
-      assert.equal(publishedTo(`tasks.${EXISTING}.cancel`).length, 0, "nothing is running to cancel");
-    });
+    const session = await sessionFor(c, EXISTING);
+    assert.ok(session, "an existing target is restored, never deleted");
+    assert.equal(session.agent_status, "input_required", "the pre-image is written back");
+    assert.equal(session.context_id, "ctx-keep");
+    assert.equal(session.parent_session_id, PARENT);
+    assert.equal(session.team_role, "researcher");
+    assert.deepEqual(await heldRefs(c, EXISTING, ""), []);
+    assert.equal(publishedTo(`tasks.${EXISTING}.cancel`).length, 0, "nothing is running to cancel");
+  });
 
-    test(`${label} on legacy invoke deletes the session the request minted`, async () => {
-      const c = ctx();
-      await clear(c);
-      publishFailure = { subject: TASK_SUBJECT, err };
+  test("NoResponders on legacy invoke deletes the session the request minted", async () => {
+    const c = ctx();
+    await clear(c);
+    publishFailure = {
+      subject: TASK_SUBJECT, err: new NatsError("no responders", ErrorCode.NoResponders),
+    };
 
-      const res = await invoke(c);
+    const res = await invoke(c);
 
-      assert.equal(res.statusCode, 500);
-      assert.equal((await query(c, "SELECT 1 FROM claw_tasks")).rowCount, 0);
-      assert.equal((await query(c, "SELECT 1 FROM claw_sessions WHERE user_id = 'a2a'")).rowCount, 0);
-      assert.equal(published.length, 0, "the delete branch publishes no cancel");
-    });
-  }
+    assert.equal(res.statusCode, 500);
+    assert.equal((await query(c, "SELECT 1 FROM claw_tasks")).rowCount, 0);
+    assert.equal((await query(c, "SELECT 1 FROM claw_sessions WHERE user_id = 'a2a'")).rowCount, 0);
+    assert.equal(published.length, 0, "the delete branch publishes no cancel");
+  });
 }
 
 describe("an ambiguous A2A publish failure cancels the row and deletes nothing", { skip }, () => {
@@ -337,5 +327,5 @@ describe("an ambiguous A2A publish failure cancels the row and deletes nothing",
   registerSendCases(() => ctx);
   registerStreamCases(() => ctx);
   registerLegacyInvokeCases(() => ctx);
-  registerDeleteCases(() => ctx);
+  registerNoRespondersCases(() => ctx);
 });

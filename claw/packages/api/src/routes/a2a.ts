@@ -1121,11 +1121,16 @@ async function publishA2AExecuteTask(
 
 // Codes that prove the bytes never reached JetStream. Everything else may be on
 // the stream with only the `PubAck` lost, so its row is cancelled, not deleted.
-const PRE_DELIVERY_ERROR_CODES = new Set<string>([ErrorCode.NoResponders, ErrorCode.MaxPayloadExceeded]);
+const PRE_DELIVERY_ERROR_CODES = new Set<string>([ErrorCode.NoResponders]);
 
-/** Whether a publish certainly stored nothing: one of the codes above, or a refusal by JetStream itself. */
 function publishWasPreDelivery(err: unknown): boolean {
-  return err instanceof NatsError && (PRE_DELIVERY_ERROR_CODES.has(err.code) || err.api_error !== undefined);
+  return err instanceof NatsError && PRE_DELIVERY_ERROR_CODES.has(err.code);
+}
+
+/** Whether a publish certainly stored nothing: as above, too large to send, or refused by JetStream itself. */
+function publishWasRefused(err: unknown): boolean {
+  return publishWasPreDelivery(err)
+    || (err instanceof NatsError && (err.code === ErrorCode.MaxPayloadExceeded || err.api_error !== undefined));
 }
 
 // Without this the row holds its slice of every ceiling until its deadline.
@@ -1136,7 +1141,8 @@ async function rollbackA2AAdmission(
   context?: { sent: boolean; messageId: string; eventWritten: boolean },
 ): Promise<void> {
   try {
-    if (context?.sent !== false && !publishWasPreDelivery(err)) {
+    // Without contexts only `NoResponders` counts: a resend there does not wait for the send that it repeats.
+    if (context ? context.sent && !publishWasRefused(err) : !publishWasPreDelivery(err)) {
       // Through the one writer of `status`: its own UPDATE would skip the
       // queued-time accrual every transition carries.
       await applyTaskStatusTransition("cancelling", {
