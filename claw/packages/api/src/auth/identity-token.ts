@@ -53,6 +53,10 @@
  *     got as for a token that is not delegated: the API exchanges the service's token once more at the provider (which keeps the service
  *     in the new token's `act` chain) and shows SaFE the result. This is how a chat service that holds no key of the person (a chat
  *     user who never linked one) has the person's turns run on the person's own virtual key. A key the service does bring is the one used.
+ *   - A delegated token of a service the operator named in `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS` (default: none, compared exactly
+ *     as the provider signed its `client_id`) has a read-only credential in place of keys (`read-only-credential.ts`): the API exchanges
+ *     the service's token for one for SaFE that only reads and calls models. This list comes first: such a service is never given a key
+ *     of the person, and an `x-api-key` it sends is not read. It needs no SaFE client, so it works with either auth provider.
  *   - The one way a token's role becomes the caller's role is an operator naming it in
  *     `CLAW_IDENTITY_TOKEN_TRUSTED_ROLES` (default: none; only `system-admin` and
  *     `system-admin-readonly` can be named). Even then a role is adopted only when all
@@ -79,6 +83,7 @@ import { envBool, isIdentityAuthProvider } from "../config.js";
 import { DelegatedKeys, safeFailureOf, type SaFeKeys } from "./delegated-keys.js";
 import { identityClient } from "./identity.js";
 import type { CredentialOutcome } from "./middleware.js";
+import { readOnlyCredentialOf } from "./read-only-credential.js";
 import { isApiKey, type SafeClient } from "./safe-client.js";
 
 const logger = pino({ name: "auth" });
@@ -117,6 +122,8 @@ export interface IdentityTokenSettings {
   ownKeyClientIds: string[];
   /** The services (client ids, compared as signed) whose delegated token is exchanged once more for its subject's SaFE keys. */
   delegatedKeyClientIds: string[];
+  /** The services (client ids, compared as signed) whose turns run on a read-only credential and never on a key of the person. */
+  readOnlyClientIds: string[];
 }
 
 function setting(key: string, fallback: string): string {
@@ -139,6 +146,8 @@ function setting(key: string, fallback: string): string {
  *                                            the person's own `ak-` key in `x-api-key`; default none
  *   CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS  comma- or space-separated client ids of the services whose delegated token is
  *                                            exchanged once more for the keys SaFE holds for its subject; default none
+ *   CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS comma- or space-separated client ids of the services whose delegated token is
+ *                                            exchanged for a read-only credential in place of keys; default none
  */
 export function identityTokenSettings(): IdentityTokenSettings {
   return {
@@ -151,6 +160,7 @@ export function identityTokenSettings(): IdentityTokenSettings {
     delegationScope: setting("CLAW_IDENTITY_TOKEN_DELEGATION_SCOPE", "safe.api"),
     ownKeyClientIds: parseClientIds(process.env.CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS),
     delegatedKeyClientIds: parseClientIds(process.env.CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS),
+    readOnlyClientIds: parseClientIds(process.env.CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS),
   };
 }
 
@@ -345,8 +355,11 @@ export async function verifyIdentityAccessToken(
     // Exactly as signed, not trimmed: an allowlist compares it, and `worker` and
     // `worker ` are two clients (only a blank id is no id).
     const clientId = typeof claims.client_id === "string" && claims.client_id.trim() !== "" ? claims.client_id : "";
-    const ownKey = ownKeyPresented(req, claims, clientId, settings);
-    const keys = await safeKeysOf(verifier, identity, token, sub, claims, clientId, ownKey, settings);
+    const readOnly = claims.act !== undefined && clientId !== "" && settings.readOnlyClientIds.includes(clientId);
+    const ownKey = readOnly ? undefined : ownKeyPresented(req, claims, clientId, settings);
+    const keys = readOnly
+      ? await readOnlyCredentialOf(identity, token, settings.delegationAudience)
+      : await safeKeysOf(verifier, identity, token, sub, claims, clientId, ownKey, settings);
     if (keys.status === "unavailable") {
       logger.warn({ path: pathname, source: keys.source }, "auth.identity_token.keys_unavailable");
       return {

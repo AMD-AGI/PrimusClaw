@@ -93,3 +93,26 @@ test("a new sandbox, and the same sandbox reused after a restart, are health-che
   assert.ok(routed.length > 0, "the reused sandbox was health-checked through the Router");
   assert.ok(routed.every((r) => r.auth === `Bearer ${OWNER_KEY}`), JSON.stringify(routed));
 });
+
+test("a turn without a sandbox is not given the one its session has", async () => {
+  bindHandsKv(echoKv());
+  let creates = 0;
+  restores.push(bindSandboxProviders({ safeWorkload: {
+    kind: "e2b",
+    async create(params: SandboxCreateParams) {
+      creates += 1;
+      return { provider: "e2b", id: "wl-9", sandboxName: "wl-9", namespace: params.namespace, handsBaseUrl: "", platformKey: params.platformKey };
+    },
+    async exec() { return { exitCode: 0, stdout: "", stderr: "" }; },
+    async stop() {},
+    async get() { return { running: true, healthy: true, state: "running" }; },
+  } as unknown as SandboxProvider }));
+  restores.push(bindSandboxReuseEffects({ registerSandbox: () => {} }));
+  globalThis.fetch = (async () => new Response(JSON.stringify({ status: "ok" }), {
+    status: 200, headers: { "content-type": "application/json" },
+  })) as unknown as typeof fetch;
+
+  await ensureHands("s-1", request, OWNER_KEY, async () => {});
+  await assert.rejects(ensureHands("s-1", { ...request, sandbox_spec: "none" }, "read.only.token", async () => {}), /sandbox_spec='none'/);
+  assert.equal(creates, 1);
+});

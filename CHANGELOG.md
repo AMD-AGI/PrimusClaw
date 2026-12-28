@@ -123,6 +123,12 @@ release version, and its `appVersion` stays `latest`.
   uses `requires_approval: true` with an `auto_approve` list adds the new reads to the list, but leaves `addon_get` out,
   as the catalog's derived policy does: it gives system administrators an addon's Helm values, which may hold
   credentials.
+- `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS` (API, default none): a turn that a named service starts for a person with a delegated
+  identity token runs on a read-only token in place of the person's key. The API exchanges the service's token for one for SaFE's
+  audience with the scopes `safe.read` and `safe.llm`; the turn's model calls and MCP servers authenticate with it, and it has no
+  sandbox and no platform defaults. It works with either `CLAW_AUTH_PROVIDER`. A turn for which the provider issues no such token is
+  refused with 403 `read_only_credential_required`. What the provider has to grant is in
+  [identity-client.md](claw/docs/identity-client.md).
 - Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
   as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.

@@ -129,12 +129,14 @@ accepts. The code is `packages/api/src/auth/identity-token.ts`; it verifies with
 | `CLAW_IDENTITY_TOKEN_TRUSTED_ROLES` | none | The platform roles a token the provider confirms may confer: `system-admin` and/or `system-admin-readonly`, separated by commas or spaces. Any other name is ignored. See "Administrators" below |
 | `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS` | none | SaFE deployment mode: the client ids of the services whose delegated token (RFC 8693 `act`) may bring the person's own `ak-` key in `x-api-key`, separated by commas or spaces and compared exactly as the provider signed the token's `client_id`. Empty: no service may, and a delegated token has no keys, as before. See "A service that brings the person's own key" below |
 | `CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS` | none | SaFE deployment mode: the client ids of the services whose delegated token is exchanged once more for the keys SaFE holds for its subject, separated by commas or spaces and compared exactly as signed. Empty: a delegated token is not exchanged, as before. See "A service that holds no key of the person" below |
+| `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS` | none | The client ids of the services whose delegated token is exchanged for a read-only token that their turns run on, in place of any key of the person, separated by commas or spaces and compared exactly as signed. It comes before the two lists above. See "A service whose turns only read" below |
 
 These are read on each request. In the chart they are `identity.tokenAuth.enabled`,
 `.audience`, `.scope`, `.introspect`, `.delegationAudience`, `.delegationScope` and `.trustedRoles` (a list), rendered into the
 API Deployment only; `identity.tokenAuth.enabled` without `identity.enabled` is
 refused at render time, and so is a `trustedRoles` entry that is not one of the two
-adoptable roles. `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS` and `CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS` are not in the chart: set them as environment
+adoptable roles. `CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS`, `CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS` and
+`CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS` are not in the chart: set them as environment
 variables of the API, as `CLAW_GITHUB_REVIEW_DECISION_CLIENT_IDS` is.
 
 **What a token must be.** Typed `at+jwt` in its JOSE header, signed RS256 or ES256
@@ -242,7 +244,28 @@ The service must also be in `CLAW_GITHUB_REVIEW_DECISION_CLIENT_IDS` when GitHub
 [github-review.md](github-review.md)). The other way round is allowed: a service that only answers held merges needs
 no key.
 
-What has to be set up, and what is not done:
+**A service whose turns only read.** An agent that acts for a person and leaves every write to its own code needs a session that
+reads as that person and changes nothing. For a service the operator named in `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`, the API
+exchanges the service's delegated token for one for SaFE's audience (`CLAW_IDENTITY_TOKEN_DELEGATION_AUDIENCE`) with the scopes
+`safe.read safe.llm`, and the turn has that token wherever another turn has the person's platform key. This works with either
+`CLAW_AUTH_PROVIDER`.
+
+- **What the turn can do.** Model calls and MCP servers authenticate with the token (`<SAFE_API_KEY>` in the request's `mcp_servers`
+  stands for it). SaFE decides by the person's rights, allows model calls and `GET` requests, and refuses everything else, so a tool
+  that reads with a `POST`, such as `workload_logs` or `workload_events`, is refused too.
+- **What the turn does not have.** A sandbox, neither a new one nor the one of its session; the deployment's default MCP servers and
+  skills; the person's stored variables; the tools that schedule runs. Send `tools_allowlist` (`["mcp__<server>__*"]`) so that the model is not offered the sandbox
+  tools. An `x-api-key` beside the token is not read.
+- **When there is no token.** A provider that refuses the exchange, or grants another scope, leaves the turn refused with 403
+  `read_only_credential_required`; one that cannot be reached is a 503.
+- **How long it lasts.** The token lives as long as this API's client allows (`tokenTtlSeconds`, at most 15 minutes in
+  `primus-identity`) and is not renewed during a turn. A turn that is longer, or that waited in the queue for longer, fails at its next
+  model call.
+- **What has to be set up.** In the provider, this API's client needs `safe.read` and `safe.llm` in `allowedScopes`, and SaFE's audience
+  has to grant `safe.llm` (`EXCHANGE_SCOPES` in `primus-identity`). In Claw, `LLM_KEY_SOURCE=platformKey` with SaFE's LLM proxy as the
+  model endpoint, and `BRAIN_LAZY_SANDBOX` left on.
+
+What has to be set up for the keys of a token's user, and what is not done:
 
 - **The provider** has to know this API's client (`IDENTITY_CLIENT_ID`) as one that may exchange
   an access token for this API's audience (`claw-api`) and may ask for tokens for SaFE's audience

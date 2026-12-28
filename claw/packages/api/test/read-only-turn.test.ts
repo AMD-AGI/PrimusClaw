@@ -1,0 +1,266 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A turn of a service in `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`, through the real authentication hook and the real session routes
+ * under CLAW_AUTH_PROVIDER=identity: the service's delegated token is exchanged for one that only reads and calls models at SaFE, and
+ * the turn runs on that token.
+ *
+ *   R1 the turn carries the read-only token as its only credential, no sandbox and no platform defaults, and what its request carries
+ *   R2 an `x-api-key` beside the token is not read, whatever other list names the service
+ *   R3 no read-only token, or one that can do more: the turn is refused and nothing is created; a provider that is down is a 503
+ *   R4 a queued message is replayed with the same limits
+ *   R5 the token does not replace the key stored on a session, and a turn on a person's key keeps its sandbox and defaults
+ *   R6 only the named service: another one, and a token that is not delegated, are judged as before
+ *   R7 a turn that Brain claims from its stored row has the same limits, though the person's stored variables are read at the claim
+ */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import test, { after, before, beforeEach } from "node:test";
+import type { FastifyInstance } from "fastify";
+
+import { FakeIdentity, activeAnswer, answerDelegation, signJwt, testKey, type DelegationRequest } from "../../utils/test/identity-fake.js";
+
+const { TRIGGER_MCP_SERVER: TRIGGERS } = await import("@claw/protocol");
+const SERVICE = "svc-agent";
+const CLAW = "svc-claw";
+const nowSec = () => Math.floor(Date.now() / 1000);
+const es = testKey("ES256", "k-es");
+const log = { info() {}, warn() {}, error() {} };
+
+// Before anything reads the configuration, which is read when its module loads.
+delete process.env.CLAW_DEPLOY_MODE;
+Object.assign(process.env, {
+  CLAW_AUTH_PROVIDER: "identity", LLM_KEY_SOURCE: "platformKey", APP_ENV: "production", TASK_DISPATCH_STAGE_TIMEOUT_MS: "500",
+  CLAW_IDENTITY_TOKEN_AUTH_ENABLED: "true", MCP_SERVER_ALLOWED_HOSTS: "127.0.0.1",
+  CLAW_TRIGGER_TOOLS_ENABLED: "true", CLAW_TRIGGER_TOOLS_TOKEN_KEY: "k".repeat(40),
+});
+
+type Mod<T> = T extends Promise<infer U> ? U : never;
+type Turn = Record<string, any>;
+let h: Mod<ReturnType<typeof import("./scenario-harness.js").startHarness>>;
+let db: typeof import("../src/infra/db.js").db;
+let fake: FakeIdentity;
+let app: FastifyInstance;
+let base = "";
+let published: Turn[] = [];
+let exchanged: DelegationRequest[] = [];
+let originalConnect: unknown;
+let pristinePorts: Record<string, unknown> = {};
+let pristinePending: Record<string, unknown> = {};
+
+before(async () => {
+  fake = await FakeIdentity.start();
+  fake.jwks = () => ({ body: { keys: [es.jwk] } });
+  fake.introspect = (r) => ({
+    body: r.form.get("token") === "ak-alice" ? activeAnswer({ sub: "u-alice", roles: ["default"], token_type: "api_key" }) : { active: false },
+  });
+  Object.assign(process.env, {
+    IDENTITY_CLIENT_ENABLED: "true", IDENTITY_ISSUER_URL: fake.issuer, IDENTITY_CLIENT_ID: CLAW, IDENTITY_CLIENT_SECRET: "s3cret",
+    IDENTITY_INTROSPECTION_URL: `${fake.issuer}/oauth/introspect`,
+    IDENTITY_INTROSPECTION_CACHE_SECONDS: "0", IDENTITY_INTROSPECTION_NEGATIVE_CACHE_SECONDS: "0", IDENTITY_STALE_IF_ERROR_SECONDS: "0",
+  });
+  (await import("../src/auth/identity.js")).startIdentityClient(log);
+
+  h = await (await import("./scenario-harness.js")).startHarness();
+  for (const column of [
+    "plugin_id INTEGER", "tool_ids JSONB DEFAULT '[]'::jsonb", "workspace_id TEXT", "platform_key TEXT", "llm_api_key TEXT",
+    "credentials_blob TEXT", "image TEXT", "resources JSONB", "timeout INTEGER", "topology JSONB", "tools_allowlist JSONB",
+    "bind_attempts INTEGER NOT NULL DEFAULT 0", "user_env JSONB DEFAULT '{}'::jsonb", "session_env JSONB DEFAULT '{}'::jsonb",
+  ]) await h.sql(`ALTER TABLE claw_pending_messages ADD COLUMN IF NOT EXISTS ${column}`);
+  db = (await import("../src/infra/db.js")).db;
+  pristinePorts = { ...(await import("../src/sessions/dispatch.js")).sessionDispatchPorts };
+  pristinePending = { ...(await import("../src/tasks/pending-dispatch.js")).pendingDispatchPorts };
+  originalConnect = db.pool.connect;
+  db.pool.connect = (async () => ({ query: (text: string, params?: unknown[]) => db.query(text, params), release: () => {} })) as unknown as typeof db.pool.connect;
+
+  const Fastify = (await import("fastify")).default;
+  const { authMiddleware } = await import("../src/auth/middleware.js");
+  const { registerSessionRoutes } = await import("../src/routes/sessions.js");
+  app = Fastify();
+  await app.register((await import("@fastify/cookie")).default);
+  app.addHook("preHandler", authMiddleware);
+  await registerSessionRoutes(app);
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+});
+
+beforeEach(async () => {
+  await h.reset();
+  process.env.CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS = SERVICE;
+  delete process.env.CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS;
+  delete process.env.CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS;
+  exchanged = answerDelegation(fake, es, { clientId: CLAW });
+  published = [];
+  const { encryptUserEnvValue } = await import("../src/crypto/user-env.js");
+  await h.sql("INSERT INTO claw_user_env_vars (user_id, key_name, key_value_enc) VALUES ('u-alice', 'GITHUB_TOKEN', $1)", [encryptUserEnvValue(STORED)]);
+  const { sessionDispatchPorts } = await import("../src/sessions/dispatch.js");
+  const { closedDoorbellBarrier } = await import("./doorbell-barrier-stub.js");
+  Object.assign(sessionDispatchPorts, pristinePorts);
+  sessionDispatchPorts.doorbellDispatch = closedDoorbellBarrier;
+  sessionDispatchPorts.publishSse = () => {};
+  sessionDispatchPorts.publishTask = async (_subject: string, payload: string) => published.push(JSON.parse(payload) as Turn);
+});
+
+after(async () => {
+  Object.assign((await import("../src/sessions/dispatch.js")).sessionDispatchPorts, pristinePorts);
+  Object.assign((await import("../src/tasks/pending-dispatch.js")).pendingDispatchPorts, pristinePending);
+  if (originalConnect) db.pool.connect = originalConnect as typeof db.pool.connect;
+  await app?.close();
+  await h?.close();
+  await fake?.close();
+});
+
+/** What the provider issues a service that acts for Alice. */
+function token(over: Record<string, unknown> = {}): string {
+  const claims: Record<string, unknown> = {
+    iss: fake.issuer, aud: "claw-api", sub: "u-alice", client_id: SERVICE, act: { sub: SERVICE }, scope: "claw.api", name: "Alice",
+    jti: randomUUID(), iat: nowSec(), nbf: nowSec() - 1, exp: nowSec() + 300, ...over,
+  };
+  for (const k of Object.keys(claims)) if (claims[k] === undefined) delete claims[k];
+  return signJwt({ key: es, claims });
+}
+
+async function post(headers: Record<string, string>, url: string, payload: unknown): Promise<{ status: number; body: any }> {
+  const r = await fetch(`${base}${url}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(payload) });
+  return { status: r.status, body: await r.json().catch(() => null) };
+}
+const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+/** A variable Alice keeps for her sandboxes. */
+const STORED = "ghp_stored_by_alice";
+const PERSON = { "x-api-key": "ak-alice" };
+const hi = { content: "hi" };
+const claimsOf = (t: string) => JSON.parse(Buffer.from(t.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, unknown>;
+const count = async (table: string): Promise<number> => Number((await h.sql(`SELECT count(*)::int AS n FROM ${table}`))[0]?.n);
+const configOf = async (id: string) => (await h.sql("SELECT config FROM claw_sessions WHERE session_id = $1", [id]))[0]?.config as Turn;
+
+/** The turn runs on the read-only token and on nothing else of the person. */
+function assertReadOnly(turn: Turn): void {
+  const claims = claimsOf(turn.platform_key as string);
+  assert.deepEqual([claims.sub, claims.aud, claims.scope, claims.act], ["u-alice", "primus-safe", "safe.read safe.llm", { sub: CLAW, act: { sub: SERVICE } }]);
+  assert.equal(turn.llm_api_key, turn.platform_key, "model calls authenticate with the same token");
+  assert.deepEqual([turn.sandbox_spec, turn.skip_platform_defaults], ["none", true]);
+  for (const field of ["sandbox_image", "resources", "topology", "user_env", "session_env"]) assert.equal(turn[field], undefined, field);
+  assert.equal(turn.mcp_servers?.[TRIGGERS], undefined, "no tools that schedule runs as the person");
+  for (const secret of ["ak-alice", STORED]) assert.ok(!JSON.stringify(turn).includes(secret), `${secret} is in the turn`);
+}
+
+test("R1 the turn runs on the read-only token, without a sandbox or platform defaults, with what its request carries", async () => {
+  const sent = token();
+  const made = await post(bearer(sent), "/v1/sessions", { name: "post" });
+  const r = await post(bearer(sent), `/v1/sessions/${made.body.data.session_id}/messages`, {
+    ...hi, tools_allowlist: ["mcp__safe__*"], env: { A: "b" }, image: "img:1",
+    mcp_servers: { safe: { type: "http", url: "https://127.0.0.1/mcp", headers: { Authorization: "Bearer <SAFE_API_KEY>" } } },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(published.length, 1);
+  assertReadOnly(published[0]!);
+  assert.deepEqual(published[0]!.tools_allowlist, ["mcp__safe__*"]);
+  assert.equal(published[0]!.mcp_servers.safe.headers.Authorization, "Bearer <SAFE_API_KEY>");
+  assert.deepEqual(exchanged.map((e) => [e.subjectToken, e.audience, e.scope]), [[sent, "primus-safe", "safe.read safe.llm"]], "one exchange for the token's requests");
+});
+
+test("R2 an x-api-key beside the token is not read, whatever other list names the service", async () => {
+  process.env.CLAW_IDENTITY_TOKEN_OWN_KEY_CLIENT_IDS = SERVICE;
+  process.env.CLAW_IDENTITY_TOKEN_DELEGATED_KEY_CLIENT_IDS = SERVICE;
+  const r = await post({ ...bearer(token()), ...PERSON }, "/v1/sessions", { name: "post", message: hi });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assertReadOnly(published[0]!);
+});
+
+test("R3 without a read-only token the turn is refused and nothing is created", async () => {
+  const signed = (scope: string) => signJwt({ key: es, claims: { iss: fake.issuer, aud: "primus-safe", sub: "u-alice", scope, exp: nowSec() + 300 } });
+  const answers: Array<[string, () => { status?: number; body: Record<string, unknown> }]> = [
+    ["the provider refuses", () => ({ status: 400, body: { error: "invalid_scope" } })],
+    ["a wider scope is granted", () => ({ body: { access_token: signed("safe.api"), token_type: "Bearer", expires_in: 300, scope: "safe.read safe.llm safe.api" } })],
+    ["the granted scope is not stated", () => ({ body: { access_token: signed("safe.api"), token_type: "Bearer", expires_in: 300 } })],
+    ["what is issued is an API key", () => ({ body: { access_token: "ak-alice", token_type: "Bearer", expires_in: 300, scope: "safe.read" } })],
+  ];
+  for (const [name, answer] of answers) {
+    fake.token = answer as typeof fake.token;
+    const r = await post(bearer(token()), "/v1/sessions", { name: "post", message: hi });
+    assert.deepEqual([r.status, r.body.error], [403, "read_only_credential_required"], `${name}: ${JSON.stringify(r.body)}`);
+  }
+  fake.token = (() => ({ status: 503, body: {} })) as typeof fake.token;
+  const down = await post(bearer(token()), "/v1/sessions", { name: "post", message: hi });
+  assert.equal(down.status, 503, JSON.stringify(down.body));
+  assert.deepEqual([published.length, await count("claw_sessions")], [0, 0]);
+});
+
+test("R4 a queued message is replayed with the same limits", async () => {
+  const { pendingDispatchPorts } = await import("../src/tasks/pending-dispatch.js");
+  const { closedDoorbellBarrier } = await import("./doorbell-barrier-stub.js");
+  const replayed: Turn[] = [];
+  Object.assign(pendingDispatchPorts, {
+    doorbellDispatch: closedDoorbellBarrier, admit: async () => ({ kind: "admit" }), bindWorkspace: async () => "kws_1",
+    requireWorkspaceBinding: (id?: string) => id, publishSessionEvent: async () => {},
+    openChatRun: async () => ({ taskId: "run-1", workspaceId: "kws_1", lease: { url: "http://api/lease", token: "t" } }),
+    publish: async (_subject: string, payload: string) => replayed.push(JSON.parse(payload) as Turn),
+  });
+  const id = (await post(bearer(token()), "/v1/sessions", { name: "post", message: hi })).body.data.session_id as string;
+  const next = await post(bearer(token()), `/v1/sessions/${id}/messages`, { content: "go on", env: { A: "b" } });
+  assert.equal(next.status, 200, JSON.stringify(next.body));
+  assert.equal(await count("claw_pending_messages"), 1);
+  await h.sql("UPDATE claw_sessions SET agent_status = 'idle', agent_gate_message_id = NULL WHERE session_id = $1", [id]);
+  const query = db.query;
+  // The run row is what the stubbed `openChatRun` answers with, not one that exists.
+  db.query = (async (text: string, params: unknown[] = []) => (
+    /^\s*UPDATE claw_tasks/.test(text) ? { rows: [], rowCount: 1 } : query(text, params))) as typeof db.query;
+  try {
+    await (await import("../src/events/consumer.js")).drainOldestPendingMessage(id, "u-alice");
+  } finally {
+    db.query = query;
+  }
+  assert.equal(replayed.length, 1);
+  assertReadOnly(replayed[0]!);
+});
+
+test("R5 the token does not replace a stored key, and a turn on a person's key is not limited", async () => {
+  const id = (await post(PERSON, "/v1/sessions", { name: "own", message: hi })).body.data.session_id as string;
+  assert.deepEqual([published[0]!.platform_key, published[0]!.sandbox_spec, published[0]!.skip_platform_defaults], ["ak-alice", undefined, undefined]);
+  assert.deepEqual([published[0]!.user_env, Boolean(published[0]!.mcp_servers?.[TRIGGERS])], [{ GITHUB_TOKEN: STORED }, true]);
+  const stored = await configOf(id);
+  await h.sql("UPDATE claw_sessions SET agent_status = 'idle', agent_gate_message_id = NULL WHERE session_id = $1", [id]);
+  const r = await post(bearer(token()), `/v1/sessions/${id}/messages`, hi);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assertReadOnly(published[1]!);
+  assert.deepEqual(await configOf(id), stored);
+});
+
+test("R6 another service, and a token that is not delegated, are judged as before", async () => {
+  for (const over of [{ client_id: "svc-other", act: { sub: "svc-other" } }, { client_id: "SVC-AGENT" }, { client_id: undefined }, { act: undefined }]) {
+    const r = await post(bearer(token(over)), "/v1/sessions", { name: "post", message: hi });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const turn = published.at(-1)!;
+    assert.deepEqual([turn.platform_key, turn.sandbox_spec, turn.skip_platform_defaults], ["", undefined, undefined], JSON.stringify(over));
+  }
+  assert.equal(exchanged.length, 0);
+});
+
+test("R7 a turn that Brain claims from its stored row has the same limits", async () => {
+  const { sessionDispatchPorts } = await import("../src/sessions/dispatch.js");
+  const { openDoorbellBarrier } = await import("./doorbell-barrier-stub.js");
+  const { seedRun } = await import("./scenario-harness.js");
+  const { claimRunById } = await import("../src/tasks/run-claim.js");
+  let spec: Turn = {};
+  sessionDispatchPorts.doorbellDispatch = openDoorbellBarrier;
+  sessionDispatchPorts.admit = async () => ({ kind: "admit" });
+  sessionDispatchPorts.openChatRun = (async (args: { spec: Turn }) => {
+    spec = args.spec;
+    return { taskId: "run-1" };
+  }) as unknown as typeof sessionDispatchPorts.openChatRun;
+  const claim = async (headers: Record<string, string>): Promise<Turn> => {
+    const made = await post(headers, "/v1/sessions", { name: "post", message: hi });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    await h.sql("DELETE FROM claw_tasks WHERE task_id = 'run-1'");
+    await seedRun(h, "run-1", made.body.data.session_id as string, { spec, prompt: "hi" });
+    await h.sql("UPDATE claw_tasks SET input = $1::jsonb WHERE task_id = 'run-1'", [JSON.stringify(spec)]);
+    const claimed = await claimRunById("run-1", "brain-1");
+    assert.ok(typeof claimed === "object" && "request" in claimed, JSON.stringify(claimed));
+    return (claimed as { request: Turn }).request;
+  };
+  assertReadOnly(await claim(bearer(token())));
+  const own = await claim(PERSON);
+  assert.deepEqual([own.platform_key, own.user_env, Boolean(own.mcp_servers?.[TRIGGERS])], ["ak-alice", { GITHUB_TOKEN: STORED }, true]);
+});
