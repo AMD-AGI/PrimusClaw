@@ -101,33 +101,30 @@ test("a create sends only fields of the create body, always asynchronous, whatev
 
 test("a create answers no credential, names what it left out, and gives the key that replays it", async () => {
   answer = () => Response.json({ sandboxID: "sb-1", state: "pending", envdAccessToken: "fake-token", sshPrivateKey: "fake-key" }, { status: 202 });
-  const r = await call("sandbox_create", { templateID: "py" });
-  const sent = calls[0]!.headers.get("idempotency-key")!;
-  assert.match(sent, /^[a-z0-9-]{36}$/);
+  const r = await call("sandbox_create", { templateID: "py", idempotencyKey: "key-1" });
+  assert.equal(calls[0]!.headers.get("idempotency-key"), "key-1");
   assert.deepEqual(r.data, {
-    sandboxID: "sb-1", state: "pending", idempotencyKey: sent, omittedCredentials: ["envdAccessToken", "sshPrivateKey"],
+    sandboxID: "sb-1", state: "pending", idempotencyKey: "key-1", omittedCredentials: ["envdAccessToken", "sshPrivateKey"],
   });
 });
 
-test("a create takes its replay key from the metadata when no key is given, and sends it as the header", async () => {
+test("a create without an idempotency key is refused before sending anything", async () => {
   const r = await call("sandbox_create", { templateID: "py", metadata: { "agent-sandbox.io/idempotency-key": "meta-key-1" } });
-  assert.equal(calls[0]!.headers.get("idempotency-key"), "meta-key-1");
-  assert.equal(calls[0]!.body.metadata["agent-sandbox.io/idempotency-key"], "meta-key-1");
-  assert.equal(r.data.idempotencyKey, "meta-key-1");
+  assert.equal(r.isError, true);
+  assert.equal(calls.length, 0);
 });
 
 test("a create refuses a replay key the Router would not accept, before sending anything", async () => {
   const keys = ["", "Has Upper", "under_score", "x".repeat(256)];
   for (const key of keys) {
     assert.equal((await call("sandbox_create", { templateID: "py", idempotencyKey: key })).isError, true, `header ${key}`);
-    assert.equal((await call("sandbox_create", { templateID: "py", metadata: { "agent-sandbox.io/idempotency-key": key } })).isError, true, `metadata ${key}`);
   }
   assert.equal(calls.length, 0);
 });
 
 test("a create that fails still gives the key that replays it", async () => {
   answer = () => { throw new Error("connection lost"); };
-  const r = await call("sandbox_create", { templateID: "py" });
+  const r = await call("sandbox_create", { templateID: "py", idempotencyKey: "key-2" });
   assert.equal(r.isError, true);
   assert.equal(r.data.idempotencyKey, calls[0]!.headers.get("idempotency-key"));
 });

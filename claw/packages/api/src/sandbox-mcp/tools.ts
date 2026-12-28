@@ -8,7 +8,6 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { randomUUID } from "node:crypto";
 import { SANDBOX_MCP_SERVER, TOOL_CATALOG } from "@claw/protocol";
 import { z } from "zod";
 import { encodeRelativePath, encodeSegment, SandboxClient, SandboxHttpError } from "./client.js";
@@ -23,8 +22,6 @@ export const PHASE_ONE_TOOLS: Readonly<Record<string, { read: boolean; destructi
 
 const DEFAULT_SANDBOX_LIST_STATES = "pending,running,paused";
 const SENSITIVE_CREATE_FIELDS = ["envdAccessToken", "sshPrivateKey"] as const;
-/** The metadata key that carries a create's replay key, as the Router reads it. */
-const IDEMPOTENCY_METADATA_KEY = "agent-sandbox.io/idempotency-key";
 /** The replay keys the Router accepts in Idempotency-Key. */
 const IDEMPOTENCY_KEY = /^[a-z0-9-]{1,255}$/;
 
@@ -129,11 +126,10 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
         .describe("Directories of the workspace to mount; mode defaults to ro"),
       metadata: z.record(z.string(), z.string()).optional().describe("Key-value metadata"),
       envVars: z.record(z.string(), z.string()).optional().describe("Environment variables injected into the sandbox"),
-      idempotencyKey: z.string().optional().describe("Key that makes a repeated create return the first sandbox: 1 to 255 characters of a-z, 0-9, or -. Defaults to the agent-sandbox.io/idempotency-key metadata, else generated and returned"),
+      idempotencyKey: z.string().describe("Required key that makes a repeated create return the first sandbox, so a retry after a lost answer never makes a second one: 1 to 255 characters of a-z, 0-9, or -"),
     },
     async (params) => {
-      const { idempotencyKey: givenKey, workspace, metadata, ...body } = params;
-      const idempotencyKey = givenKey ?? metadata?.[IDEMPOTENCY_METADATA_KEY] ?? randomUUID();
+      const { idempotencyKey, workspace, metadata, ...body } = params;
       if (!IDEMPOTENCY_KEY.test(idempotencyKey)) {
         return textResult({ error: "the idempotency key must be 1 to 255 characters of a-z, 0-9, or -" }, true);
       }
