@@ -9,6 +9,12 @@
    },
    {
     "type": "index",
+    "name": "notice_reports_due",
+    "tbl_name": "notice_reports",
+    "sql": "CREATE INDEX notice_reports_due ON notice_reports (retry_at)"
+   },
+   {
+    "type": "index",
     "name": "observe_cards_by_suggestion",
     "tbl_name": "observe_cards",
     "sql": "CREATE INDEX observe_cards_by_suggestion ON observe_cards (aad_id, run_id, seq)"
@@ -162,6 +168,12 @@
     "name": "links",
     "tbl_name": "links",
     "sql": "CREATE TABLE links (\n  aad_id TEXT PRIMARY KEY, name TEXT NOT NULL, key_enc BLOB NOT NULL, created_at REAL NOT NULL, claw_user_id TEXT)"
+   },
+   {
+    "type": "table",
+    "name": "notice_reports",
+    "tbl_name": "notice_reports",
+    "sql": "CREATE TABLE notice_reports (\n  aad_id TEXT NOT NULL, claw_user_id TEXT NOT NULL, notification_id TEXT NOT NULL, state TEXT NOT NULL,\n  retry_at REAL NOT NULL, delay_seconds INTEGER NOT NULL, claim TEXT NOT NULL,\n  PRIMARY KEY (aad_id, claw_user_id, notification_id))"
    },
    {
     "type": "table",
@@ -1737,6 +1749,82 @@
      }
     ]
    },
+   "notice_reports": {
+    "columns": [
+     {
+      "cid": 0,
+      "name": "aad_id",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 1
+     },
+     {
+      "cid": 1,
+      "name": "claw_user_id",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 2
+     },
+     {
+      "cid": 2,
+      "name": "notification_id",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 3
+     },
+     {
+      "cid": 3,
+      "name": "state",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
+     },
+     {
+      "cid": 4,
+      "name": "retry_at",
+      "type": "REAL",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
+     },
+     {
+      "cid": 5,
+      "name": "delay_seconds",
+      "type": "INTEGER",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
+     },
+     {
+      "cid": 6,
+      "name": "claim",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
+     }
+    ],
+    "indexes": [
+     {
+      "seq": 0,
+      "name": "notice_reports_due",
+      "unique": 0,
+      "origin": "c",
+      "partial": 0
+     },
+     {
+      "seq": 1,
+      "name": "sqlite_autoindex_notice_reports_1",
+      "unique": 1,
+      "origin": "pk",
+      "partial": 0
+     }
+    ]
+   },
    "notify_sub_attempts": {
     "columns": [
      {
@@ -3247,6 +3335,12 @@
    },
    {
     "type": "index",
+    "name": "notice_reports_due",
+    "tbl_name": "notice_reports",
+    "sql": "CREATE INDEX notice_reports_due ON notice_reports (retry_at)"
+   },
+   {
+    "type": "index",
     "name": "observe_cards_by_suggestion",
     "tbl_name": "observe_cards",
     "sql": "CREATE INDEX observe_cards_by_suggestion ON observe_cards (aad_id, run_id, seq)"
@@ -3400,6 +3494,12 @@
     "name": "links",
     "tbl_name": "links",
     "sql": "CREATE TABLE links (\n  aad_id TEXT PRIMARY KEY, name TEXT NOT NULL, key_enc BLOB NOT NULL, created_at REAL NOT NULL, claw_user_id TEXT)"
+   },
+   {
+    "type": "table",
+    "name": "notice_reports",
+    "tbl_name": "notice_reports",
+    "sql": "CREATE TABLE notice_reports (\n  aad_id TEXT NOT NULL, claw_user_id TEXT NOT NULL, notification_id TEXT NOT NULL, state TEXT NOT NULL,\n  retry_at REAL NOT NULL, delay_seconds INTEGER NOT NULL, claim TEXT NOT NULL,\n  PRIMARY KEY (aad_id, claw_user_id, notification_id))"
    },
    {
     "type": "table",
@@ -4969,6 +5069,82 @@
      {
       "seq": 0,
       "name": "sqlite_autoindex_links_1",
+      "unique": 1,
+      "origin": "pk",
+      "partial": 0
+     }
+    ]
+   },
+   "notice_reports": {
+    "columns": [
+     {
+      "cid": 0,
+      "name": "aad_id",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 1
+     },
+     {
+      "cid": 1,
+      "name": "claw_user_id",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 2
+     },
+     {
+      "cid": 2,
+      "name": "notification_id",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 3
+     },
+     {
+      "cid": 3,
+      "name": "state",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
+     },
+     {
+      "cid": 4,
+      "name": "retry_at",
+      "type": "REAL",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
+     },
+     {
+      "cid": 5,
+      "name": "delay_seconds",
+      "type": "INTEGER",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
+     },
+     {
+      "cid": 6,
+      "name": "claim",
+      "type": "TEXT",
+      "notnull": 1,
+      "dflt_value": null,
+      "pk": 0
+     }
+    ],
+    "indexes": [
+     {
+      "seq": 0,
+      "name": "notice_reports_due",
+      "unique": 0,
+      "origin": "c",
+      "partial": 0
+     },
+     {
+      "seq": 1,
+      "name": "sqlite_autoindex_notice_reports_1",
       "unique": 1,
       "origin": "pk",
       "partial": 0

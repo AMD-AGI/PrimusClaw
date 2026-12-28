@@ -98,6 +98,8 @@ export interface ProactiveDeps {
     userId: string,
     notificationId: string,
     state: ServiceNoticeReleaseState,
+    /** Original recipient from the held event, not the account linked at release time. */
+    clawUserId?: string,
   ) => Promise<void>;
   /** A run's event as a card may show it (`publicRunEvent` bound to the public-error service): internal errors withheld. */
   readonly publicEvent: (event: JsonObject) => JsonObject;

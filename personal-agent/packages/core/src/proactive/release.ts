@@ -67,7 +67,7 @@ export class Release {
   }
 
   /**
-   * Send what was held for this person; on a failure everything is held again for the next sweep, and the error goes on
+   * Send what was held for this person; on a failure unfinished notices are held again for the next sweep, and the error goes on
    * (not when the person has blocked the bot: `blocked`).
    */
   async release(userId: string): Promise<void> {
@@ -94,12 +94,15 @@ export class Release {
   }
 
   private async deliver(userId: string, reference: JsonObject, events: readonly JsonObject[]): Promise<void> {
+    // A later send in the batch can fail or find the bot blocked. Neither changes an earlier notice's outcome.
+    const finished = new Set<JsonObject>();
     try {
       // (sorting reads the store too: a read that fails here holds everything again, like a send that fails)
-      await this.sendAll(userId, reference, this.sort(events));
+      await this.sendAll(userId, reference, this.sort(events), finished);
     } catch (error) {
-      if (isRecipientBlocked(error)) return this.blocked(userId, events);
-      for (const event of events) this.deps.store.held.holdEvent(userId, event);
+      const remaining = events.filter((event) => !finished.has(event));
+      if (isRecipientBlocked(error)) return this.blocked(userId, remaining);
+      for (const event of remaining) this.deps.store.held.holdEvent(userId, event);
       throw error;
     }
   }
@@ -141,7 +144,12 @@ export class Release {
     };
   }
 
-  private async sendAll(userId: string, reference: JsonObject, sorted: Sorted): Promise<void> {
+  private async sendAll(
+    userId: string,
+    reference: JsonObject,
+    sorted: Sorted,
+    finished: Set<JsonObject>,
+  ): Promise<void> {
     const { deliveries } = this.proactive;
     const conversation = this.deps.conversationFor(reference);
     const lines = proactiveLines.in("en");
@@ -154,12 +162,10 @@ export class Release {
     for (const event of sorted.live) await deliveries.send(userId, reference, event);
     for (const event of sorted.services) {
       // (a source muted while its notice was held: not shown, and Claw is told so)
-      if (this.proactive.sourceMuted(userId, event)) {
-        await this.report(userId, event, "muted");
-        continue;
-      }
-      await deliveries.send(userId, reference, event);
-      await this.report(userId, event, "delivered");
+      const muted = this.proactive.sourceMuted(userId, event);
+      if (!muted) await deliveries.send(userId, reference, event);
+      finished.add(event);
+      await this.report(userId, event, muted ? "muted" : "delivered");
     }
     if (sorted.said.length > ASSISTANT_RELEASE_MAX) {
       await say(conversation, lines.olderSaid({ n: sorted.said.length - ASSISTANT_RELEASE_MAX }));
@@ -169,7 +175,7 @@ export class Release {
       await say(conversation, lines.olderRemote({ n: sorted.remote.length - REMOTE_RELEASE_MAX }));
     }
     for (const event of sorted.remote.slice(-REMOTE_RELEASE_MAX)) await deliveries.send(userId, reference, event);
-    // (last: when a send above fails, everything is held again and this line is not said twice by the retry)
+    // (last: when a send above fails, unfinished events are held again and this line is not said twice by the retry)
     const lapsed = [...sorted.lapsed, ...late];
     if (lapsed.length) await say(conversation, this.ranOutLine(userId, lapsed));
   }
@@ -213,7 +219,8 @@ export class Release {
     const id = event["notification_id"];
     if (typeof id !== "string" || !id || this.deps.reportNoticeState === undefined) return;
     try {
-      await this.deps.reportNoticeState(userId, id, state);
+      const owner = event["user_id"];
+      await this.deps.reportNoticeState(userId, id, state, typeof owner === "string" ? owner : undefined);
     } catch (error) {
       this.deps.logger.warn("Claw was not told what became of a held notice", { error: errorName(error) });
     }

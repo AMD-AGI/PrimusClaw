@@ -38,6 +38,7 @@ import {
 
 import { settingSource } from "@primusclaw/personal-agent-runtime";
 
+import { retryNoticeReports } from "./notice-reports.js";
 import { StartupError } from "./startup-error.js";
 import { assistantParts, type AssistantParts } from "./features-assistant.js";
 import type { AssemblyBase, RouterHooks } from "./features-base.js";
@@ -272,6 +273,7 @@ function featureTimers(base: AssemblyBase, built: Built): FeatureTimer[] {
         await built.w8.service.delivery.replayPending();
       },
     },
+    { name: "retry_notice_reports", everyMs: SWEEP_MS, runAtStart: true, run: () => retryNoticeReports(base) },
     { name: "release_held", everyMs: SWEEP_MS, runAtStart: false, run: () => release.releaseDue() },
     {
       name: "sweep_group_context", // (a quiet group's recent messages are dropped once they are too old)
