@@ -161,27 +161,28 @@ func (p *OwnerPolicyStore) mutateQuota(ctx context.Context, edit func(*ownerPoli
 	defer p.writeMu.Unlock()
 	var rv string
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		before, err := p.get(ctx)
+		cm, before, raw, cfg, err := p.prepareEdit(ctx, edit)
 		if err != nil {
 			return err
 		}
-		beforeSum := sha256.Sum256([]byte(before.Data[OwnerPolicyKey]))
-		cm, raw, cfg, err := p.prepareEdit(ctx, edit)
-		if err != nil {
-			return err
-		}
+		beforeSum := sha256.Sum256([]byte(before))
 		p.mu.Lock()
 		synced := p.inSyncLocked(beforeSum)
 		p.mu.Unlock()
-		if cur := p.grants.owner.Load(); !synced && cur != nil {
+		cur := p.grants.owner.Load()
+		if cur != nil && !synced {
 			cfg.role, cfg.roleSpec, cfg.templates = cur.role, cur.roleSpec, cur.templates
 		}
+		// Update carries the resourceVersion of the read above, so a concurrent edit conflicts and retries.
 		if err := p.client.Update(ctx, cm); err != nil {
 			return err
 		}
 		rv = cm.ResourceVersion
-		if err := p.grants.applyOwnerConfig(ctx, cfg, false); err != nil {
-			return err
+		// With no applied policy the quota is only stored: Sync registers the templates and then applies it.
+		if cur != nil {
+			if err := p.grants.applyOwnerConfig(ctx, cfg, false); err != nil {
+				return err
+			}
 		}
 		if synced {
 			p.mu.Lock()

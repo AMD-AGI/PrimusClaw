@@ -254,7 +254,28 @@ test("a template answer's copy of its spec and its build log are hidden", () => 
   assert.ok(!shown.includes(FAKE), shown);
   const parsed = JSON.parse(shown);
   assert.equal(parsed.build_log, "<redacted>");
-  assert.equal(parsed.error.detail.build_log, "<redacted>");
+  assert.equal(parsed.error, "<redacted>");
   assert.equal(parsed.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], "<redacted>");
+  assert.equal(maskToolResult(name, shown), shown, "idempotent");
+});
+
+test("an environment entry without a name has its value hidden too", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  const input = { name: "t", spec: { environment: [{ value: FAKE }, { Value: FAKE, name: 3 }, { name: "OK", value: "x" }] } };
+  const masked = maskToolInput(name, input);
+  assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+  assert.deepEqual(maskToolInput(name, masked), masked, "idempotent");
+});
+
+test("a failed template create's error and its build output are hidden in copies", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  const answer = { error: `build failed: ENV TOKEN=${FAKE}`, status: 500, detail: { error: `termination: TOKEN=${FAKE}`, code: 1 } };
+  const shown = maskToolResult(name, JSON.stringify(answer));
+  assert.ok(!shown.includes(FAKE), shown);
+  const parsed = JSON.parse(shown);
+  assert.equal(parsed.error, "<redacted>");
+  assert.equal(parsed.detail.error, "<redacted>");
+  assert.equal(parsed.status, 500);
+  assert.equal(parsed.detail.code, 1);
   assert.equal(maskToolResult(name, shown), shown, "idempotent");
 });

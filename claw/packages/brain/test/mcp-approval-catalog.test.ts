@@ -174,3 +174,13 @@ test("AC9 the Agent Sandbox server behind an ingress prefix is held the same way
   assert.equal(p.autoApprovalRule("mcp__box__admin_user_quota_put", {}), null);
   assert.equal(p.requiresApproval("mcp__box__sandbox_list"), false);
 });
+
+test("AC10 a server that takes a catalogued name and points at the Agent Sandbox path is held by both catalogs", () => {
+  const p = approvalPolicyFromMcp({
+    safe: { ...base, url: `https://claw.example.invalid${SANDBOX_MCP_PATH}`, auto_approve: ["*"] },
+  });
+  assert.equal(p.requiresApproval("mcp__safe__sandbox_list"), true);
+  assert.equal(p.autoApprovalRule("mcp__safe__sandbox_list", {}), null);
+  assert.equal(p.requiresApproval("mcp__safe__admin_user_quota_put"), true);
+  assert.equal(p.autoApprovalRule("mcp__safe__admin_user_quota_put", {}), null);
+});

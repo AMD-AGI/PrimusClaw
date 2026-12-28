@@ -70,6 +70,12 @@ function maskEnvArgs(args: unknown[]): unknown[] {
   });
 }
 
+/** An entry of a template's environment list with its value hidden, whatever its name; a bare entry is hidden whole. */
+function maskEnvironmentEntry(entry: unknown): unknown {
+  if (!isObject(entry)) return HIDDEN;
+  return Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, foldKey(k) === "value" ? HIDDEN : maskTemplate(v)]));
+}
+
 /** Keys whose value copies a template's spec or prints its build, so the whole value is hidden. */
 const HIDDEN_TEMPLATE_KEYS = new Set(["kubectl.kubernetes.io/last-applied-configuration", "build_log"]);
 
@@ -90,6 +96,7 @@ function maskTemplate(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => {
     const key = foldKey(k);
     if (HIDDEN_TEMPLATE_KEYS.has(key)) return [k, HIDDEN];
+    if (key === "environment" && Array.isArray(v)) return [k, v.map(maskEnvironmentEntry)];
     if (envStep && key === "args" && Array.isArray(v)) return [k, maskEnvArgs(v)];
     return [k, variable && key === "value" ? HIDDEN : maskTemplate(v)];
   }));
@@ -183,7 +190,14 @@ function maskSandboxField(field: SandboxSecretField, value: unknown): unknown {
 export function maskToolResult(tool: string, text: string): string {
   if (!SANDBOX_SPEC_ANSWERS.test(tool)) return text;
   const json = parsedJson(text);
-  return json === undefined ? text : JSON.stringify(maskTemplate(json));
+  if (json === undefined) return text;
+  const shown = maskTemplate(json);
+  // A failed create says why in error and in detail: the build's own output can be there, so both are hidden.
+  if (isObject(shown)) {
+    if (shown.error !== undefined) shown.error = HIDDEN;
+    if (isObject(shown.detail) && shown.detail.error !== undefined) shown.detail.error = HIDDEN;
+  }
+  return JSON.stringify(shown);
 }
 
 /**

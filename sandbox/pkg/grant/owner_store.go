@@ -240,7 +240,7 @@ func (p *OwnerPolicyStore) mutate(ctx context.Context, edit func(*ownerPolicyDoc
 	var touched bool
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		touched = false
-		cm, raw, cfg, err := p.prepareEdit(ctx, edit)
+		cm, _, raw, cfg, err := p.prepareEdit(ctx, edit)
 		if err != nil {
 			return err
 		}
@@ -273,37 +273,38 @@ func (p *OwnerPolicyStore) mutate(ctx context.Context, edit func(*ownerPolicyDoc
 }
 
 // prepareEdit edits the stored policy and validates the result. It returns the
-// ConfigMap that holds the edited policy, not yet stored, the policy and its
-// resolved form.
-func (p *OwnerPolicyStore) prepareEdit(ctx context.Context, edit func(*ownerPolicyDoc) error) (*corev1.ConfigMap, string, *ownerConfig, error) {
+// ConfigMap that holds the edited policy, not yet stored, the stored policy as
+// read, the edited policy and its resolved form.
+func (p *OwnerPolicyStore) prepareEdit(ctx context.Context, edit func(*ownerPolicyDoc) error) (*corev1.ConfigMap, string, string, *ownerConfig, error) {
 	cm, err := p.get(ctx)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", "", nil, err
 	}
+	before := cm.Data[OwnerPolicyKey]
 	doc, err := parseOwnerPolicyDoc(cm.Data[OwnerPolicyKey])
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", "", nil, err
 	}
 	if err := edit(doc); err != nil {
-		return nil, "", nil, err
+		return nil, "", "", nil, err
 	}
 	raw, err := doc.encode()
 	if err != nil {
-		return nil, "", nil, opWrap(http.StatusInternalServerError, "owner_policy_invalid", "", err)
+		return nil, "", "", nil, opWrap(http.StatusInternalServerError, "owner_policy_invalid", "", err)
 	}
 	policy, err := decodeOwnerPolicy(raw)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", "", nil, err
 	}
 	cfg, err := p.grants.prepareOwnerPolicy(ctx, policy)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", "", nil, err
 	}
 	if cm.Data == nil {
 		cm.Data = map[string]string{}
 	}
 	cm.Data[OwnerPolicyKey] = raw
-	return cm, raw, cfg, nil
+	return cm, before, raw, cfg, nil
 }
 
 // rollback forces a re-apply and re-register of the stored policy so partial

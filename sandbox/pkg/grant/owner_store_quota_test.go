@@ -9,8 +9,10 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -33,6 +35,9 @@ func TestOwnerPolicyStoreQuotaKeepsOtherFields(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newStoreRig(t, storeQuotaPolicy, nil)
+	if err := r.store.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
 	before := r.decoded(t)
 	for _, ws := range []string{"", "team", "fresh"} {
 		if _, err := r.store.PutOwnerQuota(ctx, "u1", ws, json.RawMessage(`{"maxGpus":16}`)); err != nil {
@@ -53,6 +58,9 @@ func TestOwnerPolicyStoreQuotaKeepsOtherFields(t *testing.T) {
 func TestOwnerPolicyStoreDefaultQuotaReplaces(t *testing.T) {
 	t.Parallel()
 	r := newStoreRig(t, storeQuotaPolicy, nil)
+	if err := r.store.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := r.store.PutDefaultQuota(context.Background(), "", json.RawMessage(`{"maxGpus":6}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -179,5 +187,72 @@ func TestOwnerPolicyStoreQuotaKeepsPendingTemplatesOut(t *testing.T) {
 	}
 	if st.InSync || st.Error != "apply failed" {
 		t.Fatalf("sync status after a quota write = %+v, want out of sync with the earlier error", st)
+	}
+}
+
+// hookReader runs after its first ConfigMap read, so that another writer's
+// template edit lands between two reads of one quota write.
+type hookReader struct {
+	ctrlclient.Reader
+	once  sync.Once
+	after func()
+}
+
+// Get reads through to the client, then runs the hook once.
+func (h *hookReader) Get(ctx context.Context, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+	err := h.Reader.Get(ctx, key, obj, opts...)
+	if _, ok := obj.(*corev1.ConfigMap); ok {
+		h.once.Do(h.after)
+	}
+	return err
+}
+
+// A quota write reads the policy once, so a template edit that lands during it
+// is not taken as applied, and the quota keeps the applied templates.
+func TestOwnerPolicyStoreQuotaSeesOneSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newStoreRig(t, storeQuotaPolicy, nil)
+	if err := r.store.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	templates := r.svc.owner.Load().templates
+	r.store.reader = &hookReader{Reader: r.cl, after: func() { r.setStored(t, storePendingPolicy) }}
+	if _, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":9}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(r.svc.owner.Load().templates, templates) {
+		t.Fatal("a quota write applied templates that were not applied before it")
+	}
+	if st, err := r.store.Templates(ctx); err != nil || st.InSync {
+		t.Fatalf("sync status = %+v, %v; want out of sync with the pending template", st, err)
+	}
+}
+
+// Before any template is registered, a quota is stored and waits for Sync
+// instead of being published without its CodeInterpreters.
+func TestOwnerPolicyStoreQuotaWaitsForRegistration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newStoreRig(t, storeQuotaPolicy, nil)
+	if _, err := r.store.PutOwnerQuota(ctx, "other", "", json.RawMessage(`{"maxGpus":9}`)); err != nil {
+		t.Fatal(err)
+	}
+	if r.svc.owner.Load() != nil {
+		t.Fatal("a quota was published before any template was registered")
+	}
+	view, err := r.store.OwnerQuota(ctx, "other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored OwnerQuota
+	if err := json.Unmarshal(view.Quota, &stored); err != nil || stored.MaxGPUs != 9 {
+		t.Fatalf("stored quota = %s, %v; want 9 gpus", view.Quota, err)
+	}
+	if err := r.store.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if q := r.svc.owner.Load().quotaFor("other", false, ""); q.MaxGPUs != 9 {
+		t.Fatalf("applied gpus after sync = %d, want 9", q.MaxGPUs)
 	}
 }
