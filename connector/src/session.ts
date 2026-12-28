@@ -711,7 +711,8 @@ export class Session {
       this.env.store.patch(this.id, { own_tasks: [...this.ownTasks].slice(-OWN_TASKS_KEPT) });
       return;
     }
-    // (one before it that is still open failed, as when a prompt starts)
+    // A turn starts here, whatever work it answers: work that is over while a turn runs is taken into that turn and recorded as a queued
+    // command (an `attachment`), never as this entry, or waits for its end (measured on 2.1.358). So one still open here failed.
     this.endAgentTurn("prompt", { stopReason: "end_turn" });
     if (inTurn || !(u.update.tasks as string[]).some((id) => this.ownTasks.has(id))) return;
     this.agentTurn = { timer: undefined, tools: new Set(), idleSince: null };

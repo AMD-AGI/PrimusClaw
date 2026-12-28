@@ -120,6 +120,20 @@ describe("a turn the agent takes by itself in a terminal, through a real tmux", 
     assert.deepEqual(s.told().slice(4), ["echo: two", "finished done", two, "finished later", "own"]);
   });
 
+  test("work of the person's that finishes while such a turn runs is taken into it: one end, after all that turn wrote", async () => {
+    const s = await setUp({ workMs: 1_500, env: { FAKE_QUEUE: "absorb-now" } });
+    s.person(`background ${s.file("theirs")}`);
+    await s.finished(1);
+    const one = s.h.prompt(s.sid, `background ${s.file("ours")}`);
+    await s.h.turnEnd(s.sid, 1);
+    fs.writeFileSync(s.file("ours"), "");
+    await until("its turn running", () => fs.readFileSync(s.t.transcript, "utf8").includes('"kind":"task-notification"'));
+    fs.writeFileSync(s.file("theirs"), "");
+    await s.h.turnEnd(s.sid, 2);
+    await wait(300);
+    assert.deepEqual(s.told().slice(-4), [one, "finished ours", "finished theirs", "own"]);
+  });
+
   test("such a turn that is stopped at the terminal, or fails and leaves no end in the transcript, ends once all the same", async () => {
     const s = await setUp({ workMs: 1_000, idleMs: 500 });
     s.h.prompt(s.sid, `background ${s.file("stopped")}`);
@@ -172,4 +186,7 @@ test("the background work Claude Code 2.1.358 records, by the id its notificatio
   const notice = (text: string) => transcriptUpdates(JSON.stringify({ type: "user", message: { role: "user", content: text }, promptSource: "system", origin: { kind: "task-notification", producer: "session-task" } }));
   assert.deepEqual(notice("<task-notification>\n<task-id>bsqo7yurr</task-id>\n<summary>Monitor event: \"ticks\"</summary>\n<event>tick-1</event>\n</task-notification>"),
     [{ type: "task_notified", update: { tasks: ["bsqo7yurr"] } }]);
+  // Over while a turn runs: taken into that turn, and no turn starts.
+  const taken = transcriptUpdates(JSON.stringify({ type: "attachment", attachment: { type: "queued_command", prompt: "<task-notification>\n<task-id>bvm620z1s</task-id>\n</task-notification>", commandMode: "task-notification" } }));
+  assert.deepEqual(taken.filter((u) => u.type === "task_notified"), []);
 });
