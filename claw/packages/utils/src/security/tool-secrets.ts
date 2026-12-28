@@ -66,9 +66,12 @@ function maskEnvArgs(args: unknown[]): unknown[] {
   });
 }
 
-/** The values of the keys that fold to a field name: JSON field names are read without regard to case. */
+/** A JSON key folded as the Workload Manager's decoder folds it: case-insensitive, with the long s and the Kelvin sign read as s and k. */
+const foldKey = (key: string): string => key.toLowerCase().replace(/\u017f/g, "s").replace(/\u212a/g, "k");
+
+/** The values of the keys that fold to a field name, so that each alias of the field is read and masked. */
 function fieldValues(record: Record<string, unknown>, field: string): unknown[] {
-  return Object.entries(record).filter(([k]) => k.toLowerCase() === field).map(([, v]) => v);
+  return Object.entries(record).filter(([k]) => foldKey(k) === field).map(([, v]) => v);
 }
 
 /** A sandbox template with the names of its environment variables and no value, at any depth. */
@@ -78,7 +81,7 @@ function maskTemplate(value: unknown): unknown {
   const envStep = fieldValues(value, "type").some((t) => typeof t === "string" && t.toLowerCase() === "env");
   const variable = fieldValues(value, "name").some((n) => typeof n === "string") && fieldValues(value, "value").length > 0;
   return Object.fromEntries(Object.entries(value).map(([k, v]) => {
-    const key = k.toLowerCase();
+    const key = foldKey(k);
     if (envStep && key === "args" && Array.isArray(v)) return [k, maskEnvArgs(v)];
     return [k, variable && key === "value" ? HIDDEN : maskTemplate(v)];
   }));

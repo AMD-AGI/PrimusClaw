@@ -178,6 +178,14 @@ test("every assignment of an env step is hidden, whatever the other arguments ar
   }
 });
 
+test("field names that fold to a template field under Unicode case folding are read as that field", () => {
+  const name = "mcp__agent-sandbox__template_create";
+  const input = { name: "t", spec: { template: { fromImage: "img", steps: [{ type: "env", "argſ": [`CONFIG=${FAKE}`] }] } } };
+  const masked = maskToolInput(name, input);
+  assert.ok(!JSON.stringify(masked).includes(FAKE), JSON.stringify(masked));
+  assert.deepEqual(masked, { name: "t", spec: { template: { fromImage: "img", steps: [{ type: "env", "argſ": ["CONFIG=<redacted>"] }] } } });
+});
+
 test("template fields are read without regard to case, as the Workload Manager reads them", () => {
   const name = "mcp__agent-sandbox__template_create";
   const spec = {
