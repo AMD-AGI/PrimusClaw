@@ -930,6 +930,15 @@ async function admitAndOpenA2AContextSend(
   return settled;
 }
 
+/** Waits until the send of a run is over, or `until`. Reads the row only: an admission takes the lock of the fleet. */
+async function untilSent(taskId: string, until: number): Promise<void> {
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, SENDING_POLL_MS));
+    const run = await db.query(`SELECT 1 FROM claw_tasks t WHERE t.task_id = $1 AND ${SENDING_SQL}`, [taskId]);
+    if (!run.rowCount) return;
+  }
+}
+
 async function openContextRun(input: OpenRunInput<A2AAuthContext>): Promise<ContextEntry> {
   const { text, callerId, rpcId, auth, metadata } = input;
   const message: Message = { ...input.message, messageId: input.message.messageId || randomUUID() };
@@ -941,7 +950,7 @@ async function openContextRun(input: OpenRunInput<A2AAuthContext>): Promise<Cont
   const admit = () => admitAndOpenA2AContextSend(message, text, contextId, callerId, rpcId, auth, resolved.spec);
   let admitted = await admit();
   for (const until = Date.now() + SENDING_WAIT_MS; admitted.kind === "sending" && Date.now() < until;) {
-    await new Promise((resolve) => setTimeout(resolve, SENDING_POLL_MS));
+    await untilSent(admitted.taskId, until);
     admitted = await admit();
   }
   switch (admitted.kind) {
@@ -1155,8 +1164,8 @@ async function rollbackA2AAdmission(
         );
       }
       if (!deleted.rowCount) {
-        // Its caller cancelled it, or a resend may have been answered with it. It stays and is closed here, since no
-        // worker has it, and its `tools_allowlist` is not its context's.
+        // Its caller cancelled it, it was closed at its deadline, or a resend may have been answered with it. It stays,
+        // with the id of its message, and is closed here, since no worker has it. Its `tools_allowlist` is not its context's.
         await q(
           "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1 AND origin = 'a2a'",
           [taskId, JSON.stringify({ a2a_unsent: true })],
@@ -1167,19 +1176,6 @@ async function rollbackA2AAdmission(
         await applyTaskStatusTransition("failed", {
           where: "task_id = $1 AND origin = 'a2a' AND status = 'preparing'", params: [taskId], query: q,
         });
-        // One that failed gives up the id of its message, with its event, so that the message may be sent again under it.
-        const unsentId = `unsent-${taskId}`;
-        const failed = await q(
-          `UPDATE claw_tasks SET metadata = metadata || jsonb_build_object('message_id', $2::text)
-            WHERE task_id = $1 AND origin = 'a2a' AND status = 'failed'`,
-          [taskId, unsentId],
-        );
-        if (failed.rowCount && context?.eventWritten) {
-          await q(
-            "UPDATE claw_session_events SET event_id = $3 WHERE event_id = $1 AND session_id = $2 AND event = 'UserMessage'",
-            [context.messageId, target.taskId, unsentId],
-          );
-        }
       }
       if (!target.created) {
         await restoreTouchedTarget(q, target);

@@ -261,7 +261,7 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     assert.match((await send(undefined, "ctx-successor")).error?.message ?? "", /busy/, "the successor still holds the context");
   });
 
-  test("T7 a message that certainly did not go out may be sent again under its id", async () => {
+  test("T7 a message that certainly did not go out may be sent again under its id, unless its task ended", async () => {
     for (const closed of [false, true]) {
       const { task } = await send(undefined);
       assert.ok(task);
@@ -273,14 +273,16 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
       };
       historyFails = true;
       assert.ok((await resend()).error);
-      assert.equal((await query("SELECT 1 FROM claw_session_events WHERE event_id = $1", [messageId])).rowCount, 0);
+      const events = async () => (await query("SELECT 1 FROM claw_session_events WHERE event_id = $1", [messageId])).rowCount;
+      assert.equal(await events(), closed ? 1 : 0, "the event stays with its task");
       beforeHistory = null;
       historyFails = false;
       const sent = executes.length;
       const again = await resend();
       assert.ok(again.task, again.body);
-      assert.equal(executes.length, sent + 1, `closed at its deadline: ${closed}`);
-      assert.equal((await query("SELECT 1 FROM claw_session_events WHERE event_id = $1", [messageId])).rowCount, 1);
+      assert.equal(executes.length, closed ? sent : sent + 1);
+      assert.equal((again.task as { status?: { state?: string } }).status?.state, closed ? "TASK_STATE_FAILED" : "TASK_STATE_SUBMITTED");
+      assert.equal(await events(), 1);
       await finish(again.task.id);
     }
   });
@@ -311,9 +313,8 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     }
   });
 
-  test("T7 a task that a retry was answered with stays when its send fails, and the id starts a new one", async () => {
-    const { loadRun, loadRunEvents } = await import("../src/routes/a2a-store.js");
-    for (const while_ of [
+  test("T7 a task that a retry was answered with stays as failed when its send fails", async () => {
+    for (const meanwhile of [
       "UPDATE claw_tasks SET status = 'failed', completed_at = NOW() WHERE status = 'preparing'",
       "UPDATE claw_tasks SET run_time_epoch_at = run_time_epoch_at - INTERVAL '3 minutes' WHERE status = 'preparing'",
     ]) {
@@ -321,24 +322,56 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
       assert.ok(task);
       await finish(task.id);
       const messageId = `m-answered-${++seq}`;
-      const again = () => send(["read"], task.contextId, "SendMessage", undefined, messageId);
+      const again = () => send(undefined, task.contextId, "SendMessage", undefined, messageId);
       let answered: Awaited<ReturnType<typeof send>> | undefined;
       beforeHistory = async () => {
         beforeHistory = null;
-        await query(while_);
+        await query(meanwhile);
         answered = await again();
         historyFails = true;
       };
       assert.ok((await again()).error);
       historyFails = false;
       assert.ok(answered?.task, answered?.body);
-      const kept = await loadRun(answered.task.id);
-      assert.equal(kept?.status, "failed", while_);
-      assert.equal((await loadRunEvents(kept!)).filter((event) => event.event === "UserMessage").length <= 1, true);
-      const fresh = await again();
-      assert.ok(fresh.task, fresh.body);
-      assert.notEqual(fresh.task.id, answered.task.id);
-      await finish(fresh.task.id);
+      const later = await again();
+      assert.equal(later.task?.id, answered.task.id, later.body);
+      assert.equal((later.task as { status?: { state?: string } }).status?.state, "TASK_STATE_FAILED", meanwhile);
+      const next = await send(undefined, task.contextId);
+      assert.ok(next.task, next.body);
+      await finish(next.task.id);
+    }
+  });
+
+  test("T7 a resend that waits reads the run, and is admitted once before and once after", async () => {
+    const messageId = `m-wait-${++seq}`;
+    const { pool } = harness.app.db.db;
+    const connect = pool.connect;
+    let admissions = 0;
+    let early: ReturnType<typeof send> | undefined;
+    // `pool.query` connects with a callback; only a transaction awaits its client.
+    pool.connect = (async (callback?: unknown) => {
+      if (callback) return (connect as (c: unknown) => unknown).call(pool, callback);
+      const client = await connect.call(pool);
+      const query_ = client.query;
+      client.query = ((...args: unknown[]) => {
+        if (JSON.stringify(args[1] ?? "").includes("a2a-message")) admissions += 1;
+        return (query_ as (...a: unknown[]) => unknown).apply(client, args);
+      }) as typeof client.query;
+      const release = client.release;
+      client.release = ((err?: Error) => { client.query = query_; client.release = release; release.call(client, err); }) as typeof client.release;
+      return client;
+    }) as typeof pool.connect;
+    try {
+      beforeHistory = async () => {
+        beforeHistory = null;
+        early = send(undefined, undefined, "SendMessage", undefined, messageId);
+        await new Promise((resolve) => setTimeout(resolve, 650));
+      };
+      const first = await send(undefined, undefined, "SendMessage", undefined, messageId);
+      assert.equal((await early!).task?.id, first.task?.id);
+      assert.equal(admissions, 3, "one of the first send, two of the resend");
+    } finally {
+      pool.connect = connect;
     }
   });
 
