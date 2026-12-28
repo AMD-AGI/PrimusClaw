@@ -102,10 +102,12 @@ export class StartClicks {
       ticket,
     });
     const state = this.p.state.attached(click.chatKey);
-    await this.becomeStatus(
-      click,
-      state ? await this.p.ops.rowCard(click.chatKey, click.key, state, "", agent, "starting") : null,
-      joins ? "joining" : "starting",
+    await this.p.starts.shown(async () =>
+      this.becomeStatus(
+        click,
+        state ? await this.p.ops.rowCard(click.chatKey, click.key, state, "", agent, "starting") : null,
+        joins ? "joining" : "starting",
+      ),
     );
     const watch = {
       chatKey: click.chatKey,

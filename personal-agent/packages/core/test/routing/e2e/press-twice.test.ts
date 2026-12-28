@@ -9,7 +9,8 @@ import { test } from "node:test";
 
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, Script, USER_A } from "../../../../../test-support/remote-world.js";
-import { ATTACH_AGENT, type Json, attachCaps, tap } from "../../remote/e2e/menu.js";
+import { TWO_AGENTS } from "../../remote/e2e/helpers.js";
+import { ATTACH_AGENT, CAPS, type Json, attachCaps, tap } from "../../remote/e2e/menu.js";
 import { message } from "../world.js";
 import { type Routed, routed } from "./remote-routed.js";
 
@@ -275,4 +276,51 @@ test("a conversation that can only be watched is said to be, in one message", ()
       "🤖 Claude Code (existing sessions) on dev-pod is open in a terminal: you can watch it here, but not write to it. " +
         "To write from here, open the conversation in tmux, then send /agents and tap Connect (the terminal keeps working).",
     ]);
+  }, DIRECT));
+
+/** From now on the first message the chat is sent once a session was asked for is lost: the channel fails it. */
+function losesFirstWord(w: Routed): { lost: () => number } {
+  const { surface, server } = w.rw;
+  const real = surface.conversation.bind(surface);
+  let lost = 0;
+  const lose = (): boolean => lost === 0 && server.commandsOf("session.new").length > 0 && ++lost === 1;
+  surface.conversation = (ref) => {
+    const chat = real(ref);
+    const { send, post } = { send: chat.send.bind(chat), post: chat.post.bind(chat) };
+    chat.send = (m) => (lose() ? Promise.reject(new Error("the channel is away")) : send(m));
+    chat.post = (m) => (lose() ? Promise.reject(new Error("the channel is away")) : post(m));
+    return chat;
+  };
+  return { lost: () => lost };
+}
+
+for (const direct of [true, false])
+  test(`New session that arrives twice opens one, also when the chat could not be told of it (direct: ${String(direct)})`, () =>
+    routed(
+      async (w) => {
+        w.rw.server.onCommand = new Script().hook;
+        w.rw.server.addConnector(ALICE, "dev-pod", TWO_AGENTS, { caps: CAPS });
+        const card = await list(w);
+        const channel = losesFirstWord(w);
+        await press(w, tap(card, "New session"));
+        await press(w, tap(card, "New session"));
+        await w.rw.idle();
+        assert.equal(channel.lost(), 1);
+        assert.equal(startsOf(w).length, 1);
+        assert.equal(activeSessions(w), 1);
+        assert.notEqual(w.attachedSession(), null);
+      },
+      direct ? DIRECT : {},
+    ));
+
+test("`/agent new` delivered again after the chat could not be told of its session opens no second one", () =>
+  routed(async (w) => {
+    w.rw.server.onCommand = new Script().hook;
+    w.rw.server.addConnector(ALICE, "dev-pod", TWO_AGENTS, { caps: CAPS });
+    const channel = losesFirstWord(w);
+    const typed = message("/agent new claude /home/me/work");
+    for (let i = 0; i < 2; i++) await w.r.router.handle(typed).catch(() => undefined); // (a failed event is delivered again)
+    await w.rw.idle();
+    assert.equal(channel.lost(), 1);
+    assert.equal(startsOf(w).length, 1);
   }, DIRECT));

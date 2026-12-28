@@ -178,6 +178,18 @@ export class SessionStarts {
     return session.sessionId;
   }
 
+  /**
+   * Tell the chat of the session `begin` just made. It runs and the chat is attached to it, so a channel that takes no message now
+   * fails nothing: the press or message would be handled again and start another. The session's watch says next how it goes.
+   */
+  async shown(tell: () => Promise<void>): Promise<void> {
+    try {
+      await tell();
+    } catch (error) {
+      this.ctx.logger.warn("the chat could not be told that its session is starting", { error: errorName(error) });
+    }
+  }
+
   /** The chat leaves what it was reading: a short watch, the follower; and it may be followed again. */
   private leaveCurrent(chatKey: string): void {
     const watcher = this.state.chats.watchers.get(chatKey);

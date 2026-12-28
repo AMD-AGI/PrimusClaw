@@ -178,7 +178,9 @@ export class AgentCommands {
     const joins = target.entry?.state === WATCH_STATE;
     if (!joins || !this.p.state.direct(call.chatKey))
       // (what a direct chat hears of a terminal's conversation is said by its watch)
-      await this.p.board.showEntered(call.chatKey, call.to, was, "starting", "", startsUnattended(target.agent));
+      await this.p.starts.shown(() =>
+        this.p.board.showEntered(call.chatKey, call.to, was, "starting", "", startsUnattended(target.agent)),
+      );
     const { chatKey, key, provider, to } = call;
     const watch = { chatKey, sessionId, key, provider, to, want: null, ticket, joins };
     this.p.watches.spawn(chatKey, (signal) => this.p.watches.start(watch, signal));

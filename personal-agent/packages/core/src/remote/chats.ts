@@ -52,6 +52,9 @@ export const QUEUED_PROMPTS_MAX = 5;
 /** Refusals of prompts no queued message could be matched to yet, kept per chat for the send that is still on its way. */
 export const REFUSALS_KEPT = 20;
 
+/** Of how many sessions it is kept which prompts are over: those a prompt was sent to, or ended in, last. */
+export const PROMPT_SESSIONS_KEPT = 500;
+
 /** A turn about to be watched (its task is set right after). */
 export function newTurn(): RemoteTurn {
   return {
@@ -74,6 +77,12 @@ export interface TakeoverTicket {
   readonly until: number;
 }
 
+/** The prompts sent to a session that are not seen to be over (Claw's numbers), and the highest number that is. */
+interface SessionPrompts {
+  readonly open: Set<number>;
+  ended: number;
+}
+
 export class ChatRegistry {
   /** The reader of the attached session while no turn reads it. */
   readonly followers = new Map<string, Follower>();
@@ -84,8 +93,7 @@ export class ChatRegistry {
   private readonly queuedPrompts = new Map<string, QueuedPrompt[]>();
   /** Prompt refusals (Claw's number -> the reason) that came before any queued message had that number. */
   private readonly refusals = new Map<string, Map<number, string>>();
-  /** Per session: the prompts sent to it that are not seen to be over (Claw's numbers), and the highest number that is. */
-  private readonly prompts = new Map<string, { readonly open: Set<number>; ended: number }>();
+  private readonly prompts = new Map<string, SessionPrompts>();
   /** A short watch (`/agent new` waiting for the agent, `/agent mode` for its answer). */
   readonly watchers = new Map<string, Task>();
   /** The session each chat waits for: asked for, and its agent has not said its first word yet. */
@@ -165,17 +173,27 @@ export class ChatRegistry {
 
   /** Claw took the prompt `cmdSeq` for the session. (Its end may have been read before the send answered.) */
   promptSent(sessionId: string, cmdSeq: number): void {
-    const known = this.prompts.get(sessionId) ?? { open: new Set<number>(), ended: 0 };
-    this.prompts.set(sessionId, known);
+    const known = this.promptsOf(sessionId);
     if (cmdSeq > known.ended) known.open.add(cmdSeq);
   }
 
   /** The prompt `cmdSeq` of the session is over, whoever read it, whether or not the chat still read its turn. */
   promptEnded(sessionId: string, cmdSeq: number): void {
-    const known = this.prompts.get(sessionId) ?? { open: new Set<number>(), ended: 0 };
-    this.prompts.set(sessionId, known);
+    const known = this.promptsOf(sessionId);
     known.open.delete(cmdSeq);
     known.ended = Math.max(known.ended, cmdSeq);
+  }
+
+  /** What is known of the session's prompts, as the one used last; the one used longest ago goes when there are too many. */
+  private promptsOf(sessionId: string): SessionPrompts {
+    const known = this.prompts.get(sessionId) ?? { open: new Set<number>(), ended: 0 };
+    this.prompts.delete(sessionId);
+    this.prompts.set(sessionId, known);
+    for (const oldest of this.prompts.keys()) {
+      if (this.prompts.size <= PROMPT_SESSIONS_KEPT) break;
+      this.prompts.delete(oldest);
+    }
+    return known;
   }
 
   /** Whether a prompt sent to the session is not over: what is typed into its terminal now comes behind it. */
