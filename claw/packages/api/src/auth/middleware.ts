@@ -20,6 +20,8 @@ import { verifyConnectorGrant } from "./connector-grant.js";
 import { isNotifyEntryRoute, notifyEntryEnabled, setNotifyCaller, verifyNotifyCaller } from "./notify-caller.js";
 import { verifyIdentityAccessToken } from "./identity-token.js";
 import { safeFailureOf } from "./delegated-keys.js";
+import { isReadOnlyCredential } from "./read-only-credential.js";
+import { readOnlyServiceRefusal } from "./read-only-service.js";
 import { recordRequestCredential } from "./request-credential.js";
 import { platformAccessRefusal } from "./platform-access.js";
 import { browserSignInRedirect } from "./browser-sign-in.js";
@@ -514,7 +516,8 @@ function grantVerifiedUser(req: FastifyRequest, user: UserInfo, method: string, 
   (req as any).user = user;
   recordRequestCredential(req, method, expiresAt);
   const llmKey = resolveUserLlmKey(user);
-  if (llmKey) cacheUserLlmKey(user.userId, llmKey, MEMORY_LLM_BASE_URL);
+  // A read-only token ends in minutes: it does not take the place of the key that the user's background tasks run on.
+  if (llmKey && !isReadOnlyCredential(llmKey)) cacheUserLlmKey(user.userId, llmKey, MEMORY_LLM_BASE_URL);
 }
 
 type CredentialPath = (
@@ -669,6 +672,11 @@ export async function authMiddleware(req: FastifyRequest, reply: FastifyReply): 
     if (outcome.status === "verified") {
       const refused = refuseWithoutPlatformAccess(outcome.user, outcome.method);
       if (refused) return refused as any;
+      const closed = await readOnlyServiceRefusal(outcome.user, req.method, pathname, req.body);
+      if (closed) {
+        logger.warn({ path: pathname, method: req.method, clientId: outcome.user.delegation?.clientId?.slice(0, 128), reason: closed.error }, "auth.read_only_service.refused");
+        return sendAuthError(req, reply, closed.status, closed.error, closed.status === 403 ? "permission_error" : "invalid_request_error", closed.message) as any;
+      }
       grantVerifiedUser(req, outcome.user, outcome.method);
       return;
     }

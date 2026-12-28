@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-import { db, MarketplaceDb, type Querier, type StatementRunner } from "../infra/db.js";
+import { db, inTransaction, MarketplaceDb, type Querier, type StatementRunner } from "../infra/db.js";
 import { metrics } from "../infra/metrics.js";
 import { js, sc, nc } from "../infra/nats.js";
 import { sanitizeSessionEvent } from "../events/store.js";
@@ -20,6 +20,7 @@ import { createA2aV2, type A2aV2, type ContextEntry, type OpenRunInput } from ".
 import { resultMessageState } from "./a2a-task-view.js";
 import { a2aContextTasksEnabled, identityCallerMayUseA2a } from "./a2a-flags.js";
 import { applyTaskStatusTransition } from "../tasks/db.js";
+import { toolsAllowlistProblem } from "../tasks/dags/admission.js";
 import { gpuNodesFromSpec, topologyErrors } from "../tasks/run-spec.js";
 import type { EnvironmentTopology } from "@claw/protocol";
 import { CLAW_AGENT_GUIDELINE_ENABLED, CLAW_SKILL_AUTO_EVOLUTION_ENABLED } from "../config.js";
@@ -387,6 +388,8 @@ interface A2ARunSpec {
   workspaceId?: string;
   parentSessionId?: string;
   teamRole?: string;
+  /** The tools the run may use (`tools_allowlist`, enforced by Brain); absent is no restriction. */
+  toolsAllowlist?: string[];
 }
 
 /** Why a peer's request is refused as invalid params, before anything is opened. */
@@ -399,6 +402,10 @@ function isA2AInvalidRequest(r: { spec: A2ARunSpec } | A2AInvalidRequest): r is 
 function a2aInvalidText(r: A2AInvalidRequest): string {
   return "invalidTopology" in r ? r.invalidTopology.join("; ") : r.invalidParams;
 }
+
+/** The largest `tools_allowlist` a message may carry, and the longest entry of it. */
+const MAX_TOOLS = 500;
+const MAX_TOOL_LENGTH = 256;
 
 async function resolveA2ARunSpec(
   messageId: string,
@@ -413,6 +420,16 @@ async function resolveA2ARunSpec(
     typeof metadata?.workspace_id === "string" ? metadata.workspace_id : undefined,
   ]);
   if (refusedWorkspace) return { invalidParams: refusedWorkspace.message };
+
+  // Exact tool names, or a prefix ending in `*`. A list that names nothing is refused: Brain reads it as no restriction.
+  const toolsAllowlist = metadata?.tools_allowlist as string[] | null | undefined;
+  const toolsProblem = toolsAllowlistProblem(toolsAllowlist)
+    ?? (toolsAllowlist && (!toolsAllowlist.length || toolsAllowlist.length > MAX_TOOLS
+      || toolsAllowlist.some((tool) => !tool.trim() || tool.length > MAX_TOOL_LENGTH))
+      ? `tools_allowlist must have 1 to ${MAX_TOOLS} entries, none of them blank or longer than ${MAX_TOOL_LENGTH} characters` : null);
+  if (toolsProblem) return { invalidParams: `metadata.${toolsProblem}` };
+  // Trimmed as Brain reads them, so that every comparison is between the entries it enforces.
+  const tools = toolsAllowlist?.map((tool) => tool.trim());
 
   const rawPluginId = metadata?.plugin_id !== undefined ? Number(metadata.plugin_id) : undefined;
   const pluginId = rawPluginId !== undefined && Number.isFinite(rawPluginId) ? rawPluginId : undefined;
@@ -433,6 +450,9 @@ async function resolveA2ARunSpec(
     pluginResource = plugin.resource;
   }
 
+  const hooksProblem = pluginHooksProblem(pluginTools, tools);
+  if (hooksProblem) return { invalidParams: hooksProblem };
+
   // Resolution order, as in routes/sessions.ts: metadata > plugin > default.
   const defaultResourceRow = await MarketplaceDb.resourceFirstByType("default");
   const defaultRes = asJsonObject(defaultResourceRow?.resource) || {};
@@ -451,6 +471,7 @@ async function resolveA2ARunSpec(
       workspaceId: (metadata?.workspace_id as string) || undefined,
       parentSessionId: (metadata?.parent_session_id as string) || undefined,
       teamRole: (metadata?.team_role as string) || undefined,
+      toolsAllowlist: tools,
     },
   };
 }
@@ -558,6 +579,7 @@ async function openA2ARun(
     // The declared topology goes on the row the ceiling counts, or the GPU
     // demand the ask was charged for is invisible to every later admission.
     spec: spec.topology ? { topology: spec.topology } : undefined,
+    toolsAllowlist: spec.toolsAllowlist,
   });
   if (!run) {
     logger.info({ taskId: target.taskId, messageId: spec.messageId }, "a2a.execution_already_counted");
@@ -636,6 +658,13 @@ async function admitAndOpenA2ASend(
       // longer matches. Both runs finish and the task polls pending for ever.
       // Nothing executed, so nothing about the session should have moved.
       await restoreTouchedTarget(client.query.bind(client) as Querier, target);
+      const ran = (await client.query(
+        "SELECT tools_allowlist FROM claw_tasks WHERE session_id = $1 AND origin = 'a2a' AND metadata->>'message_id' = $2",
+        [target.taskId, spec.messageId],
+      )).rows?.[0] as { tools_allowlist: string[] } | undefined;
+      if (!resendWithin(spec.toolsAllowlist, ran?.tools_allowlist ?? [])) {
+        return { kind: "error", error: makeInvalidParams(rpcId, RESEND_REFUSED).error };
+      }
       return { kind: "duplicate", target };
     }
     return { kind: "opened", target, taskId };
@@ -655,18 +684,66 @@ interface ContextOpened {
   spec: A2ARunSpec;
   auth: A2AAuthContext;
   messageId: string;
+  /** Whether the send wrote the `UserMessage` event of its message; false where the session had one under that id. */
+  eventWritten: boolean;
 }
 
 type ContextAdmission =
-  | { kind: "opened"; target: SendTarget; taskId: string }
+  | { kind: "opened"; target: SendTarget; taskId: string; toolsAllowlist?: string[]; eventWritten: boolean }
   | { kind: "duplicate"; target: SendTarget; taskId: string }
   | { kind: "busy"; taskId: string }
+  /** The same message is on its way in another request. */
+  | { kind: "sending"; taskId: string }
   | { kind: "rejected"; reason: string }
   | { kind: "deferred" }
   | { kind: "error"; error: JsonRpcResponse };
 
+/** How long a resend waits for the send it repeats, and how often it looks. */
+const SENDING_WAIT_MS = 5_000;
+const SENDING_POLL_MS = 100;
+
 /**
- * The session a context names for this caller, taken for a new run.
+ * Whether `held` allows every tool `asked` does. As in Brain only a final `*` is a wildcard, so the prefix of an entry
+ * is compared and not its text: a pattern lies within another whose prefix begins its own.
+ */
+function toolsWithin(asked: string[], held: string[]): boolean {
+  return asked.every((tool) => {
+    const under = tool.endsWith("*") ? tool.slice(0, -1) : tool;
+    return held.some((entry) => (entry.endsWith("*") ? under.startsWith(entry.slice(0, -1)) : entry === tool));
+  });
+}
+
+/**
+ * Why a run with the plugin tools `plugin` cannot be held to `tools`, or null when it can. The hooks of a plugin are shell
+ * commands that Brain runs itself, so a list holds them only by naming `bash`.
+ */
+function pluginHooksProblem(plugin: unknown[] | null | undefined, tools: string[] | undefined): string | null {
+  // The type is compared as Brain does (isHooksToolType): lower-cased, not by a pattern that ignores case.
+  const hooks = plugin?.some((tool) =>
+    ["hook", "hooks"].includes(String((tool as { type?: unknown } | null)?.type || "").toLowerCase()));
+  return hooks && tools && !toolsWithin(["bash"], tools)
+    ? "metadata.plugin_id names a plugin with hooks, which run shell commands, and the tools_allowlist does not have bash" : null;
+}
+
+/**
+ * Whether the run `t` is not handed to Brain yet. Its send may still fail and remove it, so a resend is not answered with
+ * it. The mark is written with the run and goes when it is published; it counts for two minutes, so one that was left
+ * does not hold a resend off. A run that a resend may have been answered with is not removed (rollbackA2AAdmission).
+ */
+const SENDING_SQL = "(t.status = 'preparing' AND t.metadata->'a2a_sending' IS NOT NULL"
+  + " AND t.run_time_epoch_at > clock_timestamp() - INTERVAL '2 minutes')";
+
+/** Whether a message sent again with the list `asked` may be answered with the run it started, which has the list `ran`. */
+function resendWithin(asked: string[] | undefined, ran: string[]): boolean {
+  return !asked || (ran.length ? toolsWithin(ran, asked) : asked.includes("*"));
+}
+const RESEND_REFUSED = "metadata.tools_allowlist does not cover the tools of the task this messageId started";
+
+/**
+ * The session a context names for this caller, taken for a new run, with the tools that run may use.
+ *
+ * The `tools_allowlist` of the first task that has one holds for every later task in the context: a message that
+ * names none runs with it, and one that names a tool outside it is refused before the context is taken.
  *
  * One transaction-scoped advisory lock per (caller, context) serialises two
  * sends to the same context, so the second reads the first's run row and is
@@ -678,8 +755,10 @@ async function resolveContextTarget(
   callerId: string,
   auth: A2AAuthContext,
   text: string,
+  spec: A2ARunSpec,
   q: StatementRunner,
-): Promise<{ target: SendTarget } | { dupe: string } | { busy: string }> {
+): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { sending: string } | { busy: string } | { refused: string }> {
+  const asked = spec.toolsAllowlist;
   await q.query(
     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
     [JSON.stringify(["a2a-context", callerId, contextId])],
@@ -701,17 +780,19 @@ async function resolveContextTarget(
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [sessionId, text.slice(0, 80), auth.userId, "claw", "pending", contextId, callerId, message.messageId],
     );
-    return { target: { taskId: sessionId, contextId, created: true } };
+    return { target: { taskId: sessionId, contextId, created: true }, tools: asked };
   }
   const sessionId = String(row.session_id);
   // A resend of a message this context already ran is that run, whether or not
   // it is still going.
   const same = await q.query(
-    `SELECT task_id FROM claw_tasks
+    `SELECT task_id, tools_allowlist, ${SENDING_SQL} AS sending FROM claw_tasks t
       WHERE session_id = $1 AND origin = 'a2a' AND metadata->>'message_id' = $2 LIMIT 1`,
     [sessionId, message.messageId],
   );
-  if (same.rows?.[0]) return { dupe: String((same.rows[0] as { task_id: string }).task_id) };
+  const ran = same.rows?.[0] as { task_id: string; tools_allowlist: string[]; sending: boolean } | undefined;
+  if (ran?.sending) return { sending: String(ran.task_id) };
+  if (ran) return resendWithin(asked, ran.tools_allowlist) ? { dupe: String(ran.task_id) } : { refused: RESEND_REFUSED };
   const live = await q.query(
     `SELECT task_id FROM claw_tasks
       WHERE session_id = $1 AND origin IN ('a2a','chat')
@@ -720,6 +801,18 @@ async function resolveContextTarget(
     [sessionId],
   );
   if (live.rows?.[0]) return { busy: String((live.rows[0] as { task_id: string }).task_id) };
+  // In the order the tasks took the context: this clock is read under its lock, and `created_at` before it.
+  const held = ((await q.query(
+    `SELECT tools_allowlist FROM claw_tasks
+      WHERE session_id = $1 AND origin = 'a2a' AND tools_allowlist <> '[]'::jsonb AND metadata->'a2a_unsent' IS NULL
+      ORDER BY run_time_epoch_at, task_id LIMIT 1`,
+    [sessionId],
+  )).rows?.[0] as { tools_allowlist: string[] } | undefined)?.tools_allowlist;
+  if (held && asked && !toolsWithin(asked, held)) {
+    return { refused: `metadata.tools_allowlist names a tool outside the list of this context: ${held.join(", ")}` };
+  }
+  const hooksProblem = pluginHooksProblem(spec.pluginTools, asked ?? held);
+  if (hooksProblem) return { refused: hooksProblem };
   const preImage = Object.fromEntries(TOUCHED_TARGET_COLUMNS.map((c) => [c, row[c]]));
   // A session an earlier version minted under the shared owner becomes the caller's.
   if (!row.user_id || row.user_id === "a2a") {
@@ -735,7 +828,10 @@ async function resolveContextTarget(
     also: { context_id: contextId },
     q: { query: (t: string, p?: unknown[]) => q.query(t, p) },
   });
-  return { target: { taskId: sessionId, contextId, created: false, preImage, markerWritten: message.messageId } };
+  return {
+    target: { taskId: sessionId, contextId, created: false, preImage, markerWritten: message.messageId },
+    tools: asked ?? held,
+  };
 }
 
 async function admitAndOpenA2AContextSend(
@@ -743,6 +839,7 @@ async function admitAndOpenA2AContextSend(
   text: string,
   contextId: string,
   callerId: string,
+  rpcId: string | number,
   auth: A2AAuthContext,
   spec: A2ARunSpec,
 ): Promise<ContextAdmission> {
@@ -758,13 +855,17 @@ async function admitAndOpenA2AContextSend(
         [JSON.stringify(["a2a-message", callerId, message.messageId])],
       );
       const sent = (await client.query(
-        `SELECT t.task_id, t.session_id, s.context_id
+        `SELECT t.task_id, t.session_id, t.tools_allowlist, ${SENDING_SQL} AS sending, s.context_id
            FROM claw_tasks t JOIN claw_sessions s ON s.session_id = t.session_id
           WHERE t.origin = 'a2a' AND s.a2a_caller_id = $1 AND s.deleted_at IS NULL
             AND t.metadata->>'message_id' = $2
           ORDER BY t.created_at DESC LIMIT 1`,
         [callerId, message.messageId],
-      )).rows?.[0] as { task_id: string; session_id: string; context_id: string } | undefined;
+      )).rows?.[0] as { task_id: string; session_id: string; tools_allowlist: string[]; sending: boolean; context_id: string } | undefined;
+      if (sent?.sending) return { kind: "sending", taskId: sent.task_id };
+      if (sent && !resendWithin(spec.toolsAllowlist, sent.tools_allowlist)) {
+        return { kind: "error", error: makeInvalidParams(rpcId, RESEND_REFUSED).error };
+      }
       if (sent) {
         return {
           kind: "duplicate", taskId: sent.task_id,
@@ -780,8 +881,10 @@ async function admitAndOpenA2AContextSend(
     if (decision.kind === "reject") return { kind: "rejected", reason: decision.reason };
     if (decision.kind === "queue") return { kind: "deferred" };
 
-    const resolved = await resolveContextTarget(message, contextId, callerId, auth, text, client);
+    const resolved = await resolveContextTarget(message, contextId, callerId, auth, text, spec, client);
+    if ("refused" in resolved) return { kind: "error", error: makeInvalidParams(rpcId, resolved.refused).error };
     if ("busy" in resolved) return { kind: "busy", taskId: resolved.busy };
+    if ("sending" in resolved) return { kind: "sending", taskId: resolved.sending };
     if ("dupe" in resolved) {
       return {
         kind: "duplicate", taskId: resolved.dupe,
@@ -790,7 +893,7 @@ async function admitAndOpenA2AContextSend(
     }
     const { target } = resolved;
     await attachA2AParent(target, auth, spec, client);
-    const taskId = await openA2ARun(target, text, auth, spec, client);
+    const taskId = await openA2ARun(target, text, auth, { ...spec, toolsAllowlist: resolved.tools }, client);
     // A repeated pair was answered above, so the open cannot find one. Thrown
     // rather than returned: the lock rolls the session and its gate back.
     if (!taskId) throw new Error("a2a.context_run_not_opened");
@@ -799,6 +902,7 @@ async function admitAndOpenA2AContextSend(
     await client.query(
       "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1",
       [taskId, JSON.stringify({
+        a2a_sending: true,
         a2a: {
           caller_id: callerId,
           context_id: contextId,
@@ -810,7 +914,7 @@ async function admitAndOpenA2AContextSend(
     );
     // The turn in the transcript, and the point in the event log this task's
     // events are counted from (routes/a2a-store.ts).
-    await client.query(
+    const event = await client.query(
       `INSERT INTO claw_session_events (event_id, session_id, event, data)
        VALUES ($1, $2, 'UserMessage', $3::jsonb)
        ON CONFLICT (event_id, session_id) DO NOTHING`,
@@ -820,10 +924,19 @@ async function admitAndOpenA2AContextSend(
         data: { content: [{ type: "text", text: redactStoredText(text).text }] },
       })],
     );
-    return { kind: "opened", target, taskId };
+    return { kind: "opened", target, taskId, toolsAllowlist: resolved.tools, eventWritten: !!event.rowCount };
   });
   if (settled.kind === "opened" && settled.target.created) metrics.onSessionCreated("ok");
   return settled;
+}
+
+/** Waits until the send of a run is over, or `until`. Reads the row only: an admission takes the lock of the fleet. */
+async function untilSent(taskId: string, until: number): Promise<void> {
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, SENDING_POLL_MS));
+    const run = await db.query(`SELECT 1 FROM claw_tasks t WHERE t.task_id = $1 AND ${SENDING_SQL}`, [taskId]);
+    if (!run.rowCount) return;
+  }
 }
 
 async function openContextRun(input: OpenRunInput<A2AAuthContext>): Promise<ContextEntry> {
@@ -834,10 +947,20 @@ async function openContextRun(input: OpenRunInput<A2AAuthContext>): Promise<Cont
     return { kind: "error", error: makeInvalidParams(rpcId, a2aInvalidText(resolved)).error };
   }
   const contextId = message.contextId || `ctx-${randomUUID()}`;
-  const admitted = await admitAndOpenA2AContextSend(message, text, contextId, callerId, auth, resolved.spec);
+  const admit = () => admitAndOpenA2AContextSend(message, text, contextId, callerId, rpcId, auth, resolved.spec);
+  let admitted = await admit();
+  for (const until = Date.now() + SENDING_WAIT_MS; admitted.kind === "sending" && Date.now() < until;) {
+    await untilSent(admitted.taskId, until);
+    admitted = await admit();
+  }
   switch (admitted.kind) {
+    case "sending":
+      return { kind: "busy", taskId: admitted.taskId };
     case "opened": {
-      const internal: ContextOpened = { target: admitted.target, spec: resolved.spec, auth, messageId: message.messageId };
+      const spec: A2ARunSpec = { ...resolved.spec, toolsAllowlist: admitted.toolsAllowlist };
+      const internal: ContextOpened = {
+        target: admitted.target, spec, auth, messageId: message.messageId, eventWritten: admitted.eventWritten,
+      };
       return {
         kind: "opened", sessionId: admitted.target.taskId, contextId, taskId: admitted.taskId,
         messageId: message.messageId, internal,
@@ -858,7 +981,8 @@ async function publishContextRun(
   auth: A2AAuthContext,
   beforePublish?: () => Promise<void>,
 ): Promise<void> {
-  const { target, spec } = entry.internal as ContextOpened;
+  const { target, spec, messageId, eventWritten } = entry.internal as ContextOpened;
+  let sent = false;
   try {
     if (beforePublish) await beforePublish();
     // The turns the context already has, so a follow-up in it is a conversation
@@ -867,18 +991,18 @@ async function publishContextRun(
     // adds it itself.
     const { buildMessages } = await import("../sessions/context-builder.js");
     const history = await buildMessages(target.taskId, text, auth.userId);
+    sent = true;
     await publishA2AExecuteTask(target.taskId, text, auth, spec, history);
   } catch (err) {
-    await rollbackA2AAdmission(target, entry.taskId, err);
-    await db.query(
-      "DELETE FROM claw_session_events WHERE event_id = $1 AND session_id = $2 AND event = 'UserMessage'",
-      [spec.messageId, target.taskId],
-    ).catch(() => { /* the session row is the one that matters */ });
     // Push configurations written for the task that never ran (the table exists only with push on).
     await db.query("DELETE FROM claw_a2a_push_configs WHERE task_id = $1", [entry.taskId])
       .catch(() => { /* no table, nothing to remove */ });
+    await rollbackA2AAdmission(target, entry.taskId, err, { sent, messageId, eventWritten });
     throw err;
   }
+  // Best effort: a mark that is left ends by itself (SENDING_SQL).
+  await db.query("UPDATE claw_tasks SET metadata = metadata - 'a2a_sending' WHERE task_id = $1", [entry.taskId])
+    .catch((err) => { logger.warn({ err, taskId: entry.taskId }, "a2a.sending_mark_kept"); });
 }
 
 let contextV2: A2aV2<A2AAuthContext> | null = null;
@@ -984,6 +1108,7 @@ async function publishA2AExecuteTask(
     payload.plugin_tools = spec.pluginTools ?? null;
   }
   if (spec.topology) payload.topology = spec.topology;
+  if (spec.toolsAllowlist) payload.tools_allowlist = spec.toolsAllowlist;
   // Brain ensureHands requires `sandbox_image` to create a K8s workload, and
   // reads `request.resources` (top-level) for the workload spec.
   if (spec.sandboxImage) {
@@ -1002,14 +1127,22 @@ function publishWasPreDelivery(err: unknown): boolean {
   return err instanceof NatsError && PRE_DELIVERY_ERROR_CODES.has(err.code);
 }
 
+/** Whether a publish certainly stored nothing: as above, too large to send, or refused by JetStream itself. */
+function publishWasRefused(err: unknown): boolean {
+  return publishWasPreDelivery(err)
+    || (err instanceof NatsError && (err.code === ErrorCode.MaxPayloadExceeded || err.api_error !== undefined));
+}
+
 // Without this the row holds its slice of every ceiling until its deadline.
 async function rollbackA2AAdmission(
   target: SendTarget,
   taskId: string,
   err: unknown,
+  context?: { sent: boolean; messageId: string; eventWritten: boolean },
 ): Promise<void> {
   try {
-    if (!publishWasPreDelivery(err)) {
+    // Without contexts only `NoResponders` counts: a resend there does not wait for the send that it repeats.
+    if (context ? context.sent && !publishWasRefused(err) : !publishWasPreDelivery(err)) {
       // Through the one writer of `status`: its own UPDATE would skip the
       // queued-time accrual every transition carries.
       await applyTaskStatusTransition("cancelling", {
@@ -1022,15 +1155,54 @@ async function rollbackA2AAdmission(
       ).catch(() => { /* the row's deadline is the backstop */ });
       return;
     }
-    await db.query(
-      "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing'",
-      [taskId],
-    );
-    if (target.created) {
-      await db.query("DELETE FROM claw_sessions WHERE session_id = $1", [target.taskId]);
-      return;
-    }
-    await restoreTouchedTarget(db.query.bind(db) as Querier, target);
+    await inTransaction(async (q) => {
+      // A send into the context takes this row as well, so it sees all of what follows or nothing.
+      await q("SELECT 1 FROM claw_sessions WHERE session_id = $1 FOR UPDATE", [target.taskId]);
+      const deleted = await q(
+        `DELETE FROM claw_tasks t WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing' AND ($2::boolean OR ${SENDING_SQL})`,
+        [taskId, !context],
+      );
+      if (deleted.rowCount && context?.eventWritten) {
+        // With its run only: the events of a run that stays are counted from here (routes/a2a-store.ts).
+        await q(
+          "DELETE FROM claw_session_events WHERE event_id = $1 AND session_id = $2 AND event = 'UserMessage'",
+          [context.messageId, target.taskId],
+        );
+      }
+      if (!deleted.rowCount) {
+        // Its caller cancelled it, it was closed at its deadline, or a resend may have been answered with it. It stays,
+        // with the id of its message, and is closed here, since no worker has it. Its `tools_allowlist` is not its context's.
+        await q(
+          "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1 AND origin = 'a2a'",
+          [taskId, JSON.stringify({ a2a_unsent: true })],
+        );
+        await applyTaskStatusTransition("cancelled", {
+          where: "task_id = $1 AND origin = 'a2a' AND status = 'cancelling'", params: [taskId], query: q,
+        });
+        await applyTaskStatusTransition("failed", {
+          where: "task_id = $1 AND origin = 'a2a' AND status = 'preparing'", params: [taskId], query: q,
+        });
+      }
+      if (!target.created) {
+        await restoreTouchedTarget(q, target);
+        return;
+      }
+      if (!context) {
+        await q("DELETE FROM claw_sessions WHERE session_id = $1", [target.taskId]);
+        return;
+      }
+      // Kept for the run its caller cancelled, and for one that followed a run closed at its deadline.
+      const gone = await q(
+        "DELETE FROM claw_sessions WHERE session_id = $1 AND NOT EXISTS (SELECT 1 FROM claw_tasks WHERE session_id = $1)",
+        [target.taskId],
+      );
+      if (!gone.rowCount) {
+        await applySessionGateTransition({
+          sessionId: target.taskId, actor: null, intent: "release", status: "idle", owner: context.messageId,
+          q: { query: (t: string, p?: unknown[]) => q(t, p) },
+        });
+      }
+    });
   } catch (rollbackErr) {
     logger.error({ err: rollbackErr, taskId }, "a2a.publish_rollback_failed");
   }

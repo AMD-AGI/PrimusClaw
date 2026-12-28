@@ -847,7 +847,7 @@ domains are closed enumerations.
 |---|---|
 | `origin` | `chat`, `task`, `dag_node`, `a2a` |
 | `decision` | `admit`, `queue`, `reject`, `error` |
-| `reason` (rejected) | `runs_hard_limit`, `sandboxes_hard_limit`, `gpu_nodes_hard_limit`, `tree_nodes_exceeded`, `tree_depth_exceeded` |
+| `reason` (rejected) | `runs_hard_limit`, `runs_soft_limit`, `sandboxes_hard_limit`, `gpu_nodes_hard_limit`, `tree_nodes_exceeded`, `tree_depth_exceeded` |
 | `stage` | `pre_insert`, `post_insert` |
 | `dimension` | `soft_runs`, `hard_runs`, `soft_sandboxes`, `hard_sandboxes`, `soft_gpu_nodes`, `hard_gpu_nodes`, `tree_max_nodes`, `tree_max_depth` |
 | `path` | `chat`, `pending` |

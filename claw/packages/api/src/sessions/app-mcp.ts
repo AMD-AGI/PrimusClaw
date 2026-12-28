@@ -19,6 +19,7 @@
  */
 import pino from "pino";
 import { APP_RUNS_ENABLED, SANDBOX_ROUTER_AUTH_ENABLED } from "../config.js";
+import { isReadOnlyCredential } from "../auth/read-only-credential.js";
 import { db } from "../infra/db.js";
 import { openAppRunSecret } from "../crypto/app-run-secrets.js";
 import { applySandboxKeyPolicyToTask, githubReviewMcpServers } from "../github-review/session-tools.js";
@@ -113,6 +114,8 @@ export async function sessionAppMcpServers(
  * decided from the live row at the claim like the tools are.
  */
 export async function applyAppMcpToTask(task: Record<string, unknown>, sessionId: string): Promise<void> {
+  // A read-only turn has the servers its request carries: these authenticate as the owner by other credentials than its token.
+  if (isReadOnlyCredential(task.platform_key)) return;
   const merged = mergeAppMcpServers(
     await sessionAppMcpServers(sessionId),
     task.mcp_servers as McpServers | undefined,

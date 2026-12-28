@@ -55,6 +55,9 @@ export function sessionCredentialPatch(user: UserInfo): Record<string, unknown> 
   return sealedCredentialFields({ platformKey: user.platformKey || "", llmApiKey: resolveUserLlmKey(user) || "" });
 }
 
+/** The refusal of a turn of a read-only service (`CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`) for which no read-only token was issued. */
+export const READ_ONLY_CREDENTIAL_REQUIRED = "read_only_credential_required";
+
 /** Whether the caller's turn would run with no platform key to authenticate to SaFE. */
 function lacksPlatformKey(user: Pick<UserInfo, "platformKey">): boolean {
   return !user.platformKey;
@@ -82,6 +85,9 @@ export function assertSessionCredentialsForDispatch(
  * 401, shown to the person as a task that "ran into an error". Refused here instead, before a row, a message or a run is written,
  * in the words the assistant routes already use for it (`platform_key_required`), so that the service can tell the person what to do.
  *
+ * A service in `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS` runs its turns on a read-only token. When the provider issues none, its turn is
+ * refused as `read_only_credential_required`: no key of the person takes the token's place.
+ *
  * Not every keyless caller: a service that is not named for keys (one that only answers confirmations, a review's acting-as turn)
  * runs without any, as it always has, and a request that starts no turn is never judged here. Only a turn needs the key: the same
  * caller may still read, list and create a session that starts nothing.
@@ -93,7 +99,14 @@ export function keylessTurnRefusal(
   // Delegated, as the key allowlists are: a token that names a client but has no `act` is no service acting for a person.
   const { clientId, actorSub } = user.delegation ?? {};
   if (!clientId || !actorSub) return null;
-  const { ownKeyClientIds, delegatedKeyClientIds } = identityTokenSettings();
+  const { ownKeyClientIds, delegatedKeyClientIds, readOnlyClientIds } = identityTokenSettings();
+  if (readOnlyClientIds.includes(clientId)) {
+    return {
+      ok: false,
+      error: READ_ONLY_CREDENTIAL_REQUIRED,
+      message: "no turn can run for this caller: the identity provider gave no read-only token for the person this service acts for",
+    };
+  }
   if (!ownKeyClientIds.includes(clientId) && !delegatedKeyClientIds.includes(clientId)) return null;
   return {
     ok: false,
