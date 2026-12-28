@@ -181,6 +181,7 @@ export const TOOL_CATALOG: ToolCatalog = {
     listedAt: "2026-12-26",
     tools: {
       sandbox_create: W, sandbox_list: R, sandbox_get: R, sandbox_set_timeout: WD, sandbox_kill: WD,
+      sandbox_key_create: W, sandbox_key_list: R, sandbox_key_revoke: WD, sandbox_key_list_sandboxes: R, sandbox_key_kill_sandbox: WD,
       template_create: W, template_list: R, template_get: R, template_update: WD, template_delete: WD,
       sandbox_get_network: R, sandbox_set_network: WD,
       admin_owner_policy_list: R, admin_owner_policy_get: R, admin_owner_policy_put: WD, admin_owner_policy_delete: WD,
@@ -192,6 +193,8 @@ export const TOOL_CATALOG: ToolCatalog = {
     notForRouter: {
       sandbox_list: "sandbox operations are handled by a worker",
       sandbox_get: "sandbox operations are handled by a worker",
+      sandbox_key_list: "sandbox operations are handled by a worker",
+      sandbox_key_list_sandboxes: "sandbox operations are handled by a worker",
       template_list: "sandbox operations are handled by a worker",
       template_get: "sandbox operations are handled by a worker",
       sandbox_get_network: "sandbox operations are handled by a worker",

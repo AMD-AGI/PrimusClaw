@@ -72,6 +72,18 @@ Read tools carry `readOnlyHint: true`. Tools that remove or replace something ca
 
 `template_update` replaces the whole spec.
 
+### Sandbox keys
+
+| Tool | Endpoint | Access |
+| :--- | :--- | :--- |
+| `sandbox_key_create` | `POST /ext/v1/keys` | Platform API key (`ak-...`); caller must belong to the target workspace |
+| `sandbox_key_list` | `GET /ext/v1/keys` | Platform API key (`ak-...`) |
+| `sandbox_key_revoke` | `DELETE /ext/v1/keys/{keyId}` | Platform API key (`ak-...`) of the key owner |
+| `sandbox_key_list_sandboxes` | `GET /ext/v1/keys/{keyId}/sandboxes` | Platform API key (`ak-...`) of the key owner |
+| `sandbox_key_kill_sandbox` | `DELETE /ext/v1/keys/{keyId}/sandboxes/{sandboxId}` | Platform API key (`ak-...`) of the key owner |
+
+`sandbox_key_create` takes an optional `templates` list of 1 to 16 template IDs. A key issued with `templates` can only create sandboxes from those templates; any other template ID is rejected with `403 template_not_allowed`. `sandbox_key_list` returns the bound templates of each key.
+
 ### Egress policy
 
 | Tool | Endpoint | Access |

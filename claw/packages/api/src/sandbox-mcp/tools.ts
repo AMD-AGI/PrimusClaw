@@ -328,7 +328,7 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
 
   tool(
     "sandbox_key_create",
-    "Issue a short-lived sandbox key scoped to one workspace, mount allow-list, quota, and egress policy. Access: Platform API key (ak-...) only, and the caller must belong to the target workspace. Sandbox keys and grant keys are rejected with 403.",
+    "Issue a short-lived sandbox key scoped to one workspace, mount allow-list, quota, egress policy, and optional allowed template list (1 to 16 template IDs; creating from any other template returns 403 template_not_allowed). Access: Platform API key (ak-...) only, and the caller must belong to the target workspace. Sandbox keys and grant keys are rejected with 403.",
     {
       workspace: z.string().describe("Target workspace ID"),
       name: z.string().optional().describe("Optional key label (1-63 chars: letters, digits, '.', '_', '-')"),
@@ -336,6 +336,12 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
       maxSandboxes: z.number().int().min(0).optional().describe("Maximum concurrent sandboxes held by this key"),
       maxGpus: z.number().int().min(0).optional().describe("Maximum concurrent GPUs held by this key"),
       egressPolicy: z.enum(["llm-only"]).optional().describe("Optional egress restriction enforced on all sandboxes of this key"),
+      templates: z
+        .array(z.string().min(1))
+        .min(1)
+        .max(16)
+        .optional()
+        .describe("Optional list of 1 to 16 allowed template IDs; creating a sandbox with this key from any other template is rejected with 403 template_not_allowed"),
       mounts: z
         .array(
           z.object({

@@ -15,12 +15,15 @@ import { createSandboxMcpServer, registerSandboxMcpRoutes, sandboxMcpSettings } 
 
 const BASE = "http://router.test";
 const READ_TOOLS = [
-  "sandbox_list", "sandbox_get", "template_list", "template_get", "sandbox_get_network",
+  "sandbox_list", "sandbox_get", "sandbox_key_list", "sandbox_key_list_sandboxes",
+  "template_list", "template_get", "sandbox_get_network",
   "admin_owner_policy_list", "admin_owner_policy_get", "admin_user_quota_get", "admin_default_quota_get",
   "sandbox_health", "sandbox_gpu_status", "sandbox_jobs_status",
 ];
 const WRITE_TOOLS = [
-  "sandbox_create", "sandbox_set_timeout", "sandbox_kill", "template_create", "template_update", "template_delete",
+  "sandbox_create", "sandbox_set_timeout", "sandbox_kill",
+  "sandbox_key_create", "sandbox_key_revoke", "sandbox_key_kill_sandbox",
+  "template_create", "template_update", "template_delete",
   "sandbox_set_network", "admin_owner_policy_put", "admin_owner_policy_delete",
   "admin_user_quota_put", "admin_user_quota_delete", "admin_default_quota_put",
 ];
@@ -255,6 +258,22 @@ test("a dot segment in an identifier is refused before the Router is called", as
   ] as Array<[string, Record<string, unknown>]>) {
     const r = await call(name, args);
     assert.equal(r.isError, true, name);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("sandbox_key_create sends optional templates list (1-16) and rejects invalid lists", async () => {
+  const ok = await call("sandbox_key_create", { workspace: "ws-1", name: "k1", templates: ["tpl-a", "tpl-b"] });
+  assert.equal(ok.isError, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.method, "POST");
+  assert.equal(calls[0]!.url.pathname, "/ext/v1/keys");
+  assert.deepEqual(calls[0]!.body, { workspace: "ws-1", name: "k1", templates: ["tpl-a", "tpl-b"] });
+
+  calls = [];
+  for (const templates of [[], Array.from({ length: 17 }, (_, i) => `tpl-${i}`)]) {
+    const bad = await call("sandbox_key_create", { workspace: "ws-1", templates });
+    assert.equal(bad.isError, true);
   }
   assert.equal(calls.length, 0);
 });
