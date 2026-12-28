@@ -150,7 +150,7 @@ function maskTemplate(value: unknown, step = false): unknown {
   if (Array.isArray(value)) return value.map((item) => maskTemplate(item, step));
   if (!isObject(value)) return value;
   const types = fieldValues(value, "type").map((t) => (typeof t === "string" ? t.toLowerCase() : ""));
-  const envStep = types.includes("env");
+  const envStep = types.length > 0 && types.every((t) => t === "env");
   const plainStep = types.length > 0 && types.every((t) => PLAIN_STEPS.has(t));
   const variable = fieldValues(value, "name").some((n) => typeof n === "string") && fieldValues(value, "value").length > 0;
   return Object.fromEntries(Object.entries(value).map(([k, v]) => {

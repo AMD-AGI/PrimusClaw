@@ -359,6 +359,12 @@ test("a valueFrom that is not a reference keeps no value, and a reference keeps 
   assert.deepEqual(masked.spec.environment[1], { name: "B", valueFrom: { secretKeyRef: { name: "s", key: "k" } } });
 });
 
+test("a step whose type aliases disagree keeps no argument, whatever its case", () => {
+  const spec = { steps: [{ Type: "env", type: "run", args: ["printf 'PRIVATE_VALUE'"] }] };
+  const shown = maskToolResult("mcp__agent-sandbox__template_get", JSON.stringify({ spec }));
+  assert.ok(!shown.includes("PRIVATE_VALUE"));
+});
+
 test("a sidecar's or a container's arguments and command are hidden, whatever its fields say", () => {
   const name = "mcp__agent-sandbox__template_create";
   const sidecar = { name: "side", image: "img", type: "workdir", args: [`TOKEN=${FAKE}`], command: [`A=${FAKE}`] };

@@ -341,8 +341,20 @@ for _recorded_key in $CLAW_RECORDED_KEYS; do
   fi
   # Exported: deploy.sh builds its values JSON from the environment, and a
   # field the file left blank was never exported by sourcing it.
-  eval "[ -n \"\${${_recorded_key}:-}\" ] || ${_recorded_key}=\"\${_SHELL_${_recorded_key}}\"
-        export ${_recorded_key}"
+  case " SANDBOX_ROUTER_URL SANDBOX_ADMIN_URL " in
+    *" $_recorded_key "*)
+      # A blank endpoint stays unset, so the namespace-derived default in deploy.sh applies.
+      eval "_recorded_value=\${_SHELL_${_recorded_key}}"
+      if [ -z "${!_recorded_key:-}" ] && [ -n "$_recorded_value" ]; then
+        printf -v "$_recorded_key" '%s' "$_recorded_value"
+      fi
+      if [ -n "${!_recorded_key:-}" ]; then export "$_recorded_key"; fi
+      ;;
+    *)
+      eval "[ -n \"\${${_recorded_key}:-}\" ] || ${_recorded_key}=\"\${_SHELL_${_recorded_key}}\""
+      eval "export ${_recorded_key}"
+      ;;
+  esac
 done
 
 # Write the shell's choice back, so the run that turns a knob on is the only
