@@ -75,9 +75,11 @@ const flat = (v: unknown, max: number): string => clipOneLine(typeof v === "stri
 /** The name the user gave a seat, as it is now. */
 const aliasOf = (live: Pick<SeatLive, "seat">): string | null => (typeof live.seat.alias === "string" && live.seat.alias ? live.seat.alias : null);
 
+/** An item's number is an INT: the highest. */
+const SEQ_MAX = 2_147_483_647;
 /** Whether a brief fits in one prompt to a machine, whatever its number and the alias of its seat (four bytes a character at most). */
 export const errandFits = (brief: string, lang: RemoteLang): boolean =>
-  Buffer.byteLength(errandText(99_999_999, brief, lang, "\u{20000}".repeat(ALIAS_MAX))) <= REMOTE_AGENT_LIMITS.maxPromptBytes;
+  Buffer.byteLength(errandText(SEQ_MAX, brief, lang, "\u{20000}".repeat(ALIAS_MAX))) <= REMOTE_AGENT_LIMITS.maxPromptBytes;
 
 export type Target = { kind: "sandbox" } | { kind: "seats"; seats: string[]; sandbox: boolean };
 

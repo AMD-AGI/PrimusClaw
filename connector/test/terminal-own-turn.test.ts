@@ -165,12 +165,14 @@ describe("a turn the agent takes by itself in a terminal, through a real tmux", 
     await s.h.stop();
     s.h.connect({ timing: s.timing });
     s.h.start();
-    await wait(500);
+    // Answered: the connector is back and follows the terminal again (what is written there before that is history to it).
+    const next = s.h.prompt(s.sid, "say");
+    await s.h.turnEnd(s.sid, 4);
     assert.equal(s.own().length, 1);
     fs.writeFileSync(s.file("b"), "");
-    await s.h.turnEnd(s.sid, 4);
+    await s.h.turnEnd(s.sid, 5);
     await wait(300);
-    assert.deepEqual(s.told().slice(-4), ["finished a", "own", "finished b", "own"]);
+    assert.deepEqual(s.told().slice(-6), ["finished a", "own", "echo: say", next, "finished b", "own"]);
   });
 });
 

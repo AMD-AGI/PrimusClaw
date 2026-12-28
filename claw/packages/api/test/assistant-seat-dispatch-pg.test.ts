@@ -959,8 +959,8 @@ describe("seat dispatch", { skip }, () => {
     assert.match(errandText(7, "run it on docs", "en", "docs"), /^\(A task .*, item #7, to do in this very session: "docs" is its alias\. When you finish, .*\)\n\nrun it on docs$/);
     assert.match(errandText(7, "run it", "en", null), /^\(A task .*, item #7\. When you finish, /);
     assert.match(errandText(7, "跑一下", "zh", null), /^（你的助手 代你交代的任务，事项 #7。完成时/);
-    const room = protocol.REMOTE_AGENT_LIMITS.maxPromptBytes - Buffer.byteLength(errandText(99_999_999, "", "zh", "\u{20000}".repeat(16)));
-    assert.deepEqual([dispatch.errandFits("x".repeat(room), "zh"), dispatch.errandFits("x".repeat(room + 1), "zh")], [true, false], "the longest alias still fits");
+    const room = protocol.REMOTE_AGENT_LIMITS.maxPromptBytes - Buffer.byteLength(errandText(2_147_483_647, "", "zh", "\u{20000}".repeat(16)));
+    assert.deepEqual([dispatch.errandFits("x".repeat(room), "zh"), dispatch.errandFits("x".repeat(room + 1), "zh")], [true, false], "the longest alias and the highest number still fit");
   });
 
   test("D17 one more instruction to a running task passes the same gate: a card once the seat asks for one, sent when pressed", async () => {
