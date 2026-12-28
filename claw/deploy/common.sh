@@ -348,7 +348,7 @@ for _recorded_key in $CLAW_RECORDED_KEYS; do
       if [ -z "${!_recorded_key:-}" ] && [ -n "$_recorded_value" ]; then
         printf -v "$_recorded_key" '%s' "$_recorded_value"
       fi
-      if [ -n "${!_recorded_key:-}" ]; then export "$_recorded_key"; fi
+      if [ -n "${!_recorded_key:-}" ]; then export "$_recorded_key"; else unset "$_recorded_key"; fi
       ;;
     *)
       eval "[ -n \"\${${_recorded_key}:-}\" ] || ${_recorded_key}=\"\${_SHELL_${_recorded_key}}\""
@@ -1017,7 +1017,9 @@ keys = {
     "ADMIT_TREE_MAX_NODES", "ADMIT_TREE_MAX_DEPTH",
 }
 ceilings = {k: (os.environ.get(k) or "0") for k in sorted(keys)}
-print(json.dumps({"stringData": ceilings}))
+# The management Router is patched only when it is configured; otherwise the Secret keeps its own.
+admin_url = os.environ.get("SANDBOX_ADMIN_URL")
+print(json.dumps({"stringData": {**ceilings, **({"SANDBOX_ADMIN_URL": admin_url} if admin_url else {})}}))
 PY
 )"
   [ -n "$payload" ] || fail "could not build the admission Secret patch"

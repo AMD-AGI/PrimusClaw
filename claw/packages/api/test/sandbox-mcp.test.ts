@@ -250,6 +250,7 @@ test("a key's sandbox list returns the next page token, as the sandbox list does
   answer = () => Response.json([{ sandboxID: "a" }], { headers: { "X-Next-Token": "n2" } });
   const r = await call("sandbox_key_list_sandboxes", { keyID: "k1" });
   assert.equal(calls[0]!.url.pathname, "/ext/v1/keys/k1/sandboxes");
+  assert.equal(calls[0]!.url.searchParams.get("state"), "pending,running,paused");
   assert.deepEqual(r.data, { items: [{ sandboxID: "a" }], nextToken: "n2" });
 });
 

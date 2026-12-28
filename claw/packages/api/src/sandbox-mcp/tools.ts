@@ -408,7 +408,7 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
           method: "GET",
           path: `/ext/v1/keys/${encodeSegment(params.keyID)}/sandboxes`,
           query: {
-            state: params.state,
+            state: params.state ?? DEFAULT_SANDBOX_LIST_STATES,
             metadata: params.metadata,
             limit: params.limit,
             nextToken: params.nextToken,
