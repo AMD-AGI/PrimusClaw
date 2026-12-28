@@ -30,6 +30,9 @@ the server is the one it always was.
   refused with `UnsupportedOperationError` ("context busy", naming the task);
   wait for it, or cancel it. Sending the same `messageId` again returns the task
   it already started.
+- A send that fails and certainly did not go out leaves no task: send the same
+  `messageId` again. After a timeout, where that is not known, its task is
+  cancelled, and another try needs a new `messageId`.
 - A message with a `taskId` is only ever the **answer** to a task that is
   `INPUT_REQUIRED`; to a task in any other state it is refused.
 

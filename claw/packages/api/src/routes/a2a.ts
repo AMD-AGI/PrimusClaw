@@ -938,11 +938,6 @@ async function publishContextRun(
     sent = true;
     await publishA2AExecuteTask(target.taskId, text, auth, spec, history);
   } catch (err) {
-    // Before the run, which keeps the context busy: a retry under the same id writes the event again.
-    await db.query(
-      "DELETE FROM claw_session_events WHERE event_id = $1 AND session_id = $2 AND event = 'UserMessage'",
-      [spec.messageId, target.taskId],
-    ).catch(() => { /* the session row is the one that matters */ });
     // Push configurations written for the task that never ran (the table exists only with push on).
     await db.query("DELETE FROM claw_a2a_push_configs WHERE task_id = $1", [entry.taskId])
       .catch(() => { /* no table, nothing to remove */ });
@@ -1098,13 +1093,20 @@ async function rollbackA2AAdmission(
     await inTransaction(async (q) => {
       // A send into the context takes this row as well, so it sees all of what follows or nothing.
       await q("SELECT 1 FROM claw_sessions WHERE session_id = $1 FOR UPDATE", [target.taskId]);
+      // Also a run closed at its deadline meanwhile: the message may be sent again under its id.
       const deleted = await q(
-        "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing'",
+        `DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status IN ('preparing','failed')
+         RETURNING metadata->>'message_id' AS message_id`,
         [taskId],
       );
-      // Cancelled or closed at its deadline meanwhile. Its `tools_allowlist` is not its context's, and no worker has it
-      // to close it.
-      if (!deleted.rowCount) {
+      if (deleted.rowCount) {
+        // With its run only: the events of a run that stays are counted from here (routes/a2a-store.ts).
+        await q(
+          "DELETE FROM claw_session_events WHERE event_id = $1 AND session_id = $2 AND event = 'UserMessage'",
+          [(deleted.rows[0] as { message_id: string }).message_id, target.taskId],
+        );
+      } else {
+        // Its caller cancelled it. Its `tools_allowlist` is not its context's, and no worker has it to close it.
         await q(
           "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1 AND origin = 'a2a'",
           [taskId, JSON.stringify({ a2a_unsent: true })],

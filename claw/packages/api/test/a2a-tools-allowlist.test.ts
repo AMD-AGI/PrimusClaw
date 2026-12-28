@@ -259,19 +259,47 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     assert.match((await send(undefined, "ctx-successor")).error?.message ?? "", /busy/, "the successor still holds the context");
   });
 
-  test("T7 a message that did not go out may be sent again under its id", async () => {
+  test("T7 a message that certainly did not go out may be sent again under its id", async () => {
+    for (const closed of [false, true]) {
+      const { task } = await send(undefined);
+      assert.ok(task);
+      await finish(task.id);
+      const messageId = `m-again-${++seq}`;
+      const resend = () => send(undefined, task.contextId, "SendMessage", undefined, messageId);
+      beforeHistory = async () => {
+        if (closed) await query("UPDATE claw_tasks SET status = 'failed', completed_at = NOW() WHERE status = 'preparing'");
+      };
+      historyFails = true;
+      assert.ok((await resend()).error);
+      assert.equal((await query("SELECT 1 FROM claw_session_events WHERE event_id = $1", [messageId])).rowCount, 0);
+      beforeHistory = null;
+      historyFails = false;
+      const sent = executes.length;
+      const again = await resend();
+      assert.ok(again.task, again.body);
+      assert.equal(executes.length, sent + 1, `closed at its deadline: ${closed}`);
+      assert.equal((await query("SELECT 1 FROM claw_session_events WHERE event_id = $1", [messageId])).rowCount, 1);
+      await finish(again.task.id);
+    }
+  });
+
+  test("T7 what a run says after its send timed out is not the answer of the task before it", async () => {
+    const { loadRun, loadRunEvents } = await import("../src/routes/a2a-store.js");
     const { task } = await send(undefined);
     assert.ok(task);
     await finish(task.id);
-    const messageId = `m-half-${++seq}`;
-    const events = async () => (await query("SELECT 1 FROM claw_session_events WHERE event_id = $1", [messageId])).rowCount;
-    onPublish = async () => { throw new NatsError("no responders", ErrorCode.NoResponders); };
-    assert.ok((await send(undefined, task.contextId, "SendMessage", undefined, messageId)).error);
-    assert.equal(await events(), 0);
+    onPublish = async () => { throw new NatsError("timeout", ErrorCode.Timeout); };
+    assert.ok((await send(undefined, task.contextId)).error);
     onPublish = null;
-    const again = await send(undefined, task.contextId, "SendMessage", undefined, messageId);
-    assert.ok(again.task, again.body);
-    assert.equal(await events(), 1);
+    await query(
+      `INSERT INTO claw_session_events (event_id, session_id, event, data)
+       SELECT 'late', session_id, 'exec_complete', '{"type": "exec_complete", "final_text": "late"}'::jsonb
+         FROM claw_sessions WHERE context_id = $1`,
+      [task.contextId],
+    );
+    const before = await loadRun(task.id);
+    assert.ok(before);
+    assert.deepEqual((await loadRunEvents(before)).filter((event) => event.data.final_text === "late"), []);
   });
 
   test("T7 a list that failed to go out leaves the one the context has", async () => {
