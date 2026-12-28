@@ -21,7 +21,7 @@ import { applySessionGateTransition, openChatRun } from "../tasks/chat-run.js";
 import { createA2aV2, type A2aV2, type ContextEntry, type OpenRunInput } from "./a2a-v2.js";
 import { resultMessageState } from "./a2a-task-view.js";
 import { a2aContextTasksEnabled, identityCallerMayUseA2a } from "./a2a-flags.js";
-import { FOREIGN_CONTEXT, readOnlyA2aRefusal } from "./a2a-read-only.js";
+import { FOREIGN_CONTEXT, readOnlyA2aRefusal, type ReadOnlyA2aRefusal } from "./a2a-read-only.js";
 import { applyTaskStatusTransition } from "../tasks/db.js";
 import { toolsAllowlistProblem } from "../tasks/dags/admission.js";
 import { gpuNodesFromSpec, topologyErrors } from "../tasks/run-spec.js";
@@ -369,6 +369,13 @@ function makeInvalidParams(id: string | number, message: string, reason?: string
   return { error: makeJsonRpcError(id, JSON_RPC_INVALID_PARAMS, message, reason ? [makeA2AErrorDetail(reason)] : undefined) };
 }
 
+/** A refusal of a read-only service as the error of its request. */
+function readOnlyRefusalError(id: string | number, refusal: ReadOnlyA2aRefusal): JsonRpcErrorResponse {
+  return makeJsonRpcError(id, refusal.forbidden ? JSON_RPC_INVALID_REQUEST : JSON_RPC_INVALID_PARAMS, refusal.message, [
+    makeA2AErrorDetail(refusal.reason),
+  ]);
+}
+
 interface A2AAuthContext {
   userId: string;
   roles: string[];
@@ -711,7 +718,7 @@ type ContextAdmission =
   | { kind: "sending"; taskId: string }
   | { kind: "rejected"; reason: string }
   | { kind: "deferred" }
-  | { kind: "error"; error: JsonRpcResponse };
+  | { kind: "error"; error: JsonRpcResponse; status?: number };
 
 /** How long a resend waits for the send it repeats, and how often it looks. */
 const SENDING_WAIT_MS = 5_000;
@@ -772,7 +779,7 @@ async function resolveContextTarget(
   text: string,
   spec: A2ARunSpec,
   q: StatementRunner,
-): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { sending: string } | { busy: string } | { refused: string; reason?: string }> {
+): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { sending: string } | { busy: string } | { refused: string } | { foreign: true }> {
   const asked = spec.toolsAllowlist;
   await q.query(
     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -799,7 +806,7 @@ async function resolveContextTarget(
     return { target: { taskId: sessionId, contextId, created: true }, tools: asked };
   }
   if (spec.readOnlyService && row.read_only_service !== spec.readOnlyService) {
-    return { refused: FOREIGN_CONTEXT.message, reason: FOREIGN_CONTEXT.reason };
+    return { foreign: true };
   }
   const sessionId = String(row.session_id);
   // A resend of a message this context already ran is that run, whether or not
@@ -901,7 +908,8 @@ async function admitAndOpenA2AContextSend(
     if (decision.kind === "queue") return { kind: "deferred" };
 
     const resolved = await resolveContextTarget(message, contextId, callerId, auth, text, spec, client);
-    if ("refused" in resolved) return { kind: "error", error: makeInvalidParams(rpcId, resolved.refused, resolved.reason).error };
+    if ("refused" in resolved) return { kind: "error", error: makeInvalidParams(rpcId, resolved.refused).error };
+    if ("foreign" in resolved) return { kind: "error", error: readOnlyRefusalError(rpcId, FOREIGN_CONTEXT), status: 403 };
     if ("busy" in resolved) return { kind: "busy", taskId: resolved.busy };
     if ("sending" in resolved) return { kind: "sending", taskId: resolved.sending };
     if ("dupe" in resolved) {
@@ -1921,7 +1929,7 @@ async function dispatchContextTasks(
   const v2 = a2aV2();
   switch (method) {
     case A2A_METHODS.SendMessage:
-      return v2.sendMessage(p as unknown as SendMessageRequest, id, callerId, auth);
+      return v2.sendMessage(p as unknown as SendMessageRequest, id, callerId, auth, reply);
     case A2A_METHODS.SendStreamingMessage:
       await v2.sendStreamingMessage(p as unknown as SendMessageRequest, id, reply, callerId, auth);
       return null;
@@ -1992,9 +2000,7 @@ async function dispatch(
   if (refusal) {
     logger.warn({ method, clientId: readOnlyService?.slice(0, 128), reason: refusal.reason }, "a2a.read_only_service.refused");
     if (refusal.forbidden) reply.status(403);
-    return makeJsonRpcError(id, refusal.forbidden ? JSON_RPC_INVALID_REQUEST : JSON_RPC_INVALID_PARAMS, refusal.message, [
-      makeA2AErrorDetail(refusal.reason),
-    ]);
+    return readOnlyRefusalError(id, refusal);
   }
 
   if (pluginId !== undefined

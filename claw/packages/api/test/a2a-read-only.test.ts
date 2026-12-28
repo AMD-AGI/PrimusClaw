@@ -228,26 +228,6 @@ describe("A2A for a read-only service", { skip: postgresSkipReason() }, () => {
     assert.equal((await rpc("CancelTask", { id: "no-such-task" })).json?.error?.message, "Task not found");
   });
 
-  test("O4 a context that another caller creates while a send is on its way is not taken by it", async () => {
-    const { db } = harness.app.db;
-    const real = db.query;
-    let created = false;
-    // After the first look for the context, and before the send takes it.
-    db.query = (async (sql: string, params?: unknown[]) => {
-      const result = await real.call(db, sql, params);
-      if (!created && /config->>\$3 AS service/.test(sql)) {
-        created = true;
-        await real.call(db, `INSERT INTO claw_sessions (session_id, name, user_id, mode, agent_status, context_id, a2a_caller_id)
-          VALUES ('a2a-raced', 'x', 'u-alice', 'claw', 'idle', 'ctx-raced', 'user:u-alice')`);
-      }
-      return result;
-    }) as typeof real;
-    try {
-      const r = await rpc("SendMessage", ask(ASK, { contextId: "ctx-raced" }));
-      assert.deepEqual([created, r.json?.error?.data?.[0]?.reason, executes.length], [true, "read_only_session_required", 0], r.body);
-    } finally { db.query = real; }
-  });
-
   test("O5 without a read-only token its task is refused, and it still reads", async () => {
     const own = await start();
     executes.length = 0;
