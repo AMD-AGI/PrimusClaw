@@ -2144,6 +2144,11 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
     if (a?.type === "queued_command" && typeof a.prompt === "string") return [{ type: "queued_taken", update: { text: unwrapPasted(a.prompt) } }];
     return [];
   }
+  if (doc.type === "call-started") {
+    // (one that does not say its call whole is left to the `tool_use` line of that call)
+    const { toolUseId: id, name, input } = doc;
+    return typeof id === "string" && id && typeof name === "string" && name && isObject(input) ? [toolCall(id, name, input)] : [];
+  }
   if (doc.type !== "user" && doc.type !== "assistant") return [];
   const msg = isObject(doc.message) ? doc.message : null;
   if (!msg) return [];
@@ -2166,11 +2171,7 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
     if (block.type === "text" && typeof block.text === "string") {
       out.push(...text(doc.type === "user" ? "user_message_chunk" : "agent_message_chunk", block.text));
     } else if (doc.type === "assistant" && block.type === "tool_use" && typeof block.id === "string") {
-      // (`_meta.claudeCode.toolName`: where the Claude Code ACP adapter names the tool, so a phone counts the steps by tool alike)
-      out.push({ type: "tool_call", update: {
-        sessionUpdate: "tool_call", toolCallId: block.id, title: toolTitle(block.name, block.input), kind: "other", status: "in_progress",
-        rawInput: isObject(block.input) ? block.input : {}, _meta: { claudeCode: { toolName: toolName(block.name) } },
-      } });
+      out.push(toolCall(block.id, block.name, block.input));
     } else if (doc.type === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string") {
       const result = resultText(block.content);
       out.push({ type: "tool_call_update", update: {
@@ -2180,6 +2181,15 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
     }
   }
   return out;
+}
+
+/** A step that starts, the same from either line that names its call (its `tool_use` block, its `call-started` line). */
+function toolCall(id: string, name: unknown, input: unknown): TranscriptUpdate {
+  // (`_meta.claudeCode.toolName`: where the Claude Code ACP adapter names the tool, so a phone counts the steps by tool alike)
+  return { type: "tool_call", update: {
+    sessionUpdate: "tool_call", toolCallId: id, title: toolTitle(name, input), kind: "other", status: "in_progress",
+    rawInput: isObject(input) ? input : {}, _meta: { claudeCode: { toolName: toolName(name) } },
+  } };
 }
 
 function toolName(name: unknown): string {
@@ -2219,6 +2229,8 @@ const TAIL_MAX_LINE = 1024 * 1024;
 /** Of a line too long to hold, the start and the end are kept, to tell where it hangs in the conversation (see {@link oversizedEntry}). */
 const SKIP_HEAD = 512;
 const SKIP_TAIL = 1024;
+/** How many of the last calls told are remembered: the two lines of a call are a few seconds apart. */
+const TAIL_CALLS_KEPT = 1000;
 /** How many of the backlog's updates are passed on. */
 export const TAIL_BACKLOG_UPDATES = 20;
 /**
@@ -2245,6 +2257,12 @@ export class TranscriptTail {
   private decoder = new StringDecoder("utf8");
   /** Which prompts Claude Code took back into the terminal's box, as the lines read so far say. */
   private readonly rewinds = new PromptRewinds();
+  /**
+   * The ids of the calls told, oldest first (at most {@link TAIL_CALLS_KEPT}). Claude Code names a call on two lines: `call-started` as it
+   * starts, and the assistant's `tool_use`, which its auto mode writes seconds later (2.4-3.7 s on 2.1.358; at once in bypass mode, in
+   * either order; an older one writes only the latter). The first to come tells the step, and the other does not tell it again.
+   */
+  private readonly calls = new Set<string>();
   /** The prompts taken back in what a watch that starts again read of the end (see {@link fromEnd}), told with the next look. */
   private carried: TranscriptUpdate[] = [];
 
@@ -2261,8 +2279,19 @@ export class TranscriptTail {
       if (!doc) continue;
       const updates = docUpdates(doc);
       this.see(rewindEntry(doc, updates), out, docTime(doc), told);
-      for (const u of updates) out.push(u);
+      for (const u of updates) if (u.type !== "tool_call" || this.firstOf(String(u.update.toolCallId))) out.push(u);
     }
+  }
+
+  /** Whether no line read so far named this call. */
+  private firstOf(call: string): boolean {
+    if (this.calls.has(call)) return false;
+    this.calls.add(call);
+    for (const oldest of this.calls) {
+      if (this.calls.size <= TAIL_CALLS_KEPT) break;
+      this.calls.delete(oldest);
+    }
+    return true;
   }
 
   /**
@@ -2291,6 +2320,7 @@ export class TranscriptTail {
       this.offset = start + n;
       this.decoder = new StringDecoder("utf8");
       this.rewinds.reset();
+      this.calls.clear();
       this.skipping = false;
       // Through the decoder: a read that ends inside a character keeps its first bytes for the next poll.
       let text = this.decoder.write(buf.subarray(0, n));
@@ -2317,7 +2347,8 @@ export class TranscriptTail {
    * the connector was down is not sent, as for every event). What is there is read all the same, up to the very point the watch starts
    * from, to know which prompts nothing has come of yet, and the prompts taken back in it are told with the next look: a prompt shown
    * before the restart that a prompt written while the connector was down took back goes from the chat all the same (told twice for
-   * one that was told before, which a chat takes no notice of), and one a prompt written after it takes back is still known.
+   * one that was told before, which a chat takes no notice of), and one a prompt written after it takes back is still known. A call
+   * that started in it is known too: its other line, written after, does not tell it again.
    */
   fromEnd(): void {
     const file = this.locate();
@@ -2325,6 +2356,7 @@ export class TranscriptTail {
     this.skipping = false;
     this.decoder = new StringDecoder("utf8");
     this.rewinds.reset();
+    this.calls.clear();
     this.carried = [];
     this.offset = null;
     if (!file) return;

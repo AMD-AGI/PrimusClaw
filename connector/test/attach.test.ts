@@ -889,6 +889,118 @@ describe("reading a transcript another process writes", () => {
   });
 });
 
+describe("a step is told from the first line that names its call (Claude Code 2.1.358 writes a `call-started` line as a call starts)", () => {
+  // The shapes measured on 2.1.358, ids and words replaced. In its auto mode the `tool_use` line comes 2.4-3.7 s after the
+  // `call-started` one, for a short command together with its result; in bypass mode both come at once, in either order.
+  const at = (s: number) => new Date(Date.parse("2026-12-28T04:56:00.000Z") + s * 1000).toISOString();
+  const input = (n: number) => ({ command: `sleep ${n}`, description: `wait ${n} seconds` });
+  const started = (id: string, n: number, s: number, o: Record<string, unknown> = {}) =>
+    JSON.stringify({ type: "call-started", sessionId: REF, timestamp: at(s), toolUseId: id, name: "Bash", input: input(n), promptUuid: "p-1", lastRowUuid: "r-1", ...o });
+  const entry = (o: Record<string, unknown>) => JSON.stringify({ parentUuid: "r-1", isSidechain: false, uuid: "u-1", sessionId: REF, ...o });
+  const says = (text: string, s: number) => entry({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] }, timestamp: at(s) });
+  const call = (id: string, n: number, s: number, text?: string) => entry({
+    type: "assistant", timestamp: at(s),
+    message: { role: "assistant", content: [...(text ? [{ type: "text", text }] : []), { type: "tool_use", id, name: "Bash", input: input(n) }] },
+  });
+  const result = (id: string, s: number) => entry({ type: "user", timestamp: at(s), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] }, toolUseResult: {} });
+
+  type Updates = ReturnType<TranscriptTail["poll"]>;
+  /** One word per update: `start a`, `over a`, or the words said. */
+  const told = (us: Updates) => us.map((u) => (u.type === "tool_call" ? `start ${String(u.update.toolCallId)}` : u.type === "tool_call_update" ? `over ${String(u.update.toolCallId)}`
+    : String((u.update.content as { text?: string } | undefined)?.text ?? u.type)));
+  const transcript = (...lines: string[]) => {
+    const file = path.join(tmpdir("cc-tail-"), "t.jsonl");
+    const add = (...more: string[]) => fs.appendFileSync(file, more.map((l) => `${l}\n`).join(""));
+    fs.writeFileSync(file, "");
+    add(...lines);
+    return { file, add };
+  };
+  /** A watch of an empty transcript: what each look told, the lines of `looks[i]` written before it. */
+  const watched = (...looks: string[][]) => {
+    const { file, add } = transcript();
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    return looks.map((lines) => { add(...lines); return tail.poll(); });
+  };
+
+  test("call-started first: the step is told at once, as its tool_use line would have told it, dated when it started; that line then tells only its words", () => {
+    const [first, late, over] = watched([started("a", 2, 19)], [call("a", 2, 18, "Waiting a moment.")], [result("a", 21), says("Done.", 22)]);
+    const [, asToolUse] = transcriptUpdates(call("a", 2, 18, "Waiting a moment."));
+    assert.equal(asToolUse?.type, "tool_call");
+    assert.deepEqual(first, [{ ...asToolUse!, at: Date.parse(at(19)) }], "same title, input and tool name; its own time");
+    assert.equal(first![0]!.update.title, "Bash: wait 2 seconds");
+    assert.deepEqual(told(late!), ["Waiting a moment."]);
+    assert.deepEqual(told(over!), ["over a", "Done."]);
+  });
+
+  test("tool_use first, or both in one look, in either order: one step", () => {
+    assert.deepEqual(watched([call("a", 2, 18)], [started("a", 2, 19)], [result("a", 21)]).map(told), [["start a"], [], ["over a"]]);
+    assert.deepEqual(watched([started("a", 2, 19), call("a", 2, 18), result("a", 21)]).map(told), [["start a", "over a"]]);
+    assert.deepEqual(watched([call("a", 2, 18), started("a", 2, 19), result("a", 21)]).map(told), [["start a", "over a"]]);
+  });
+
+  test("an older Claude Code, which writes no such line: as before", () => {
+    assert.deepEqual(watched([call("a", 2, 18, "First."), result("a", 21)], [call("b", 3, 22), result("b", 25)]).map(told), [["First.", "start a", "over a"], ["start b", "over b"]]);
+  });
+
+  test("several calls of one message: each told once, in the order they started, whatever ends first", () => {
+    const both = entry({ type: "assistant", timestamp: at(18), message: { role: "assistant", content: ["a", "b", "c"].map((id, i) => ({ type: "tool_use", id, name: "Bash", input: input(i) })) } });
+    assert.deepEqual(watched([started("a", 0, 19), started("b", 1, 19)], [says("Three at once.", 18), both], [result("b", 20), result("a", 21), started("c", 2, 21)], [result("c", 23)]).map(told),
+      [["start a", "start b"], ["Three at once.", "start c"], ["over b", "over a"], ["over c"]]);
+    assert.deepEqual(watched([started("a", 0, 19), started("b", 1, 19), call("a", 0, 18), call("b", 1, 18), call("c", 2, 18), result("a", 20)]).map(told), [["start a", "start b", "start c", "over a"]],
+      "each call on a line of its own");
+  });
+
+  test("a call-started line that does not say its call tells nothing, and the tool_use line tells the step as before", () => {
+    for (const [what, o] of Object.entries({
+      "no id": { toolUseId: undefined }, "an id that is no text": { toolUseId: 7 }, "an empty id": { toolUseId: "" },
+      "no name": { name: undefined }, "a name that is no text": { name: { is: "Bash" } }, "no input": { input: undefined }, "an input that is no object": { input: "sleep 2" },
+      "a sub-agent's": { isSidechain: true },
+    })) {
+      const [first, late] = watched([started("a", 2, 19, o)], [call("a", 2, 18)]);
+      assert.deepEqual(told(first!), [], what);
+      assert.deepEqual(told(late!), ["start a"], what);
+      assert.equal(late![0]!.update.title, "Bash: wait 2 seconds", what);
+    }
+    const [undated] = watched([started("a", 2, 19, { timestamp: "soon" })]);
+    assert.deepEqual([told(undated!), undated![0]!.at], [["start a"], undefined], "no time: dated when it is sent");
+  });
+
+  test("the history a watch starts with has each call once, in order, and counts it once; what comes after it tells none again", () => {
+    const { file, add } = transcript(...Array.from({ length: 12 }, (_, i) => [started(`c${i}`, i, i), call(`c${i}`, i, i), result(`c${i}`, i + 1)]).flat(), started("last", 2, 50));
+    const tail = new TranscriptTail(() => file);
+    const want = Array.from({ length: 12 }, (_, i) => [`start c${i}`, `over c${i}`]).flat();
+    assert.deepEqual(told(tail.backlog()), [...want, "start last"].slice(-20), "the last twenty");
+    add(call("last", 2, 49, "The last one."), result("last", 52));
+    assert.deepEqual(told(tail.poll()), ["The last one.", "over last"]);
+    assert.deepEqual(told(tail.backlog()), [...want, "start last", "The last one.", "over last"].slice(-20), "a history read again is whole");
+  });
+
+  test("a watch that starts again from the end tells no call twice that started before it, and reads a line still being written whole", () => {
+    const { file, add } = transcript(started("a", 2, 19));
+    const line = started("b", 3, 20);
+    fs.appendFileSync(file, line.slice(0, 80));
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    assert.deepEqual(tail.poll(), []);
+    add(line.slice(80), call("a", 2, 18, "Two at once."), call("b", 3, 18));
+    assert.deepEqual(told(tail.poll()), ["start b", "Two at once."]);
+  });
+
+  test("a call-started line too long to hold is passed over; one that is only long is read", () => {
+    const long = (n: number) => ({ input: { ...input(2), content: "x".repeat(n) } });
+    assert.deepEqual(watched([started("a", 2, 19, long(900_000))], [call("a", 2, 18)]).map(told), [["start a"], []]);
+    assert.deepEqual(watched([started("a", 2, 19, long(1_500_000)), started("b", 2, 20)], [call("a", 2, 18)]).map(told), [["start b"], ["start a"]]);
+  });
+
+  test("the calls remembered are bounded: the oldest are forgotten first", () => {
+    const many = Array.from({ length: 1_001 }, (_, i) => started(`c${i}`, i, 19));
+    const [first, again] = watched(many, [call("c0", 0, 18), call("c1000", 1_000, 18), call("c500", 500, 18)]);
+    assert.equal(first!.length, 1_001);
+    assert.deepEqual(told(again!), ["start c0"]);
+  });
+});
+
 // ---- the connector, end to end ---------------------------------------------------------------------------
 
 const hs: Harness[] = [];
@@ -1251,6 +1363,30 @@ describe("attach end to end", () => {
       const at = ts("agent_message_chunk", (e) => e.data.update.content.text === text)!;
       assert.ok(at >= sentFrom - 1_000 && at <= Date.now(), `${text}: ${at - sentFrom}`);
     }
+  });
+
+  test("a watched terminal's step reaches Claw while its command still runs, from the line Claude Code writes as it starts, and only once", async () => {
+    const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing: { spectateMs: 20, spectateCheckMs: 60_000 } });
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const line = (doc: Record<string, unknown>) => fs.appendFileSync(file, `${JSON.stringify({ sessionId: REF, ...doc })}\n`);
+    line({ type: "user", message: { role: "user", content: "wait a bit" } });
+    const sid = await h.attach(REF);
+    const t0 = Date.now() - 1_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const input = { command: "sleep 2 && echo ghp_abcdefghijklmnopqrstuvwxyz0123", description: "wait two seconds" };
+    line({ type: "call-started", timestamp: iso(t0), toolUseId: "toolu_1", name: "Bash", input, promptUuid: "p", lastRowUuid: "p" });
+    const step = await h.claw.until("the step", () => h.claw.eventsOf(sid, "tool_call")[0]);
+    assert.deepEqual([step.data.update.toolCallId, step.data.update.title, step.data.update._meta, step.data.read_only, step.data.replay, step.ts],
+      ["toolu_1", "Bash: wait two seconds", { claudeCode: { toolName: "Bash" } }, true, undefined, t0]);
+    assert.ok(!JSON.stringify(step.data).includes("ghp_abcdef"), "scrubbed as every event is");
+    // (Claude Code's auto mode writes the assistant's entry seconds later, with the words before the call)
+    line({ type: "assistant", timestamp: iso(t0 - 300), message: { role: "assistant", content: [{ type: "text", text: "Waiting." }, { type: "tool_use", id: "toolu_1", name: "Bash", input }] } });
+    line({ type: "user", timestamp: iso(t0 + 900), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] } });
+    line({ type: "assistant", timestamp: iso(t0 + 950), message: { role: "assistant", content: [{ type: "text", text: "Done." }] } });
+    const live = () => h.claw.eventsOf(sid).filter((e) => e.type !== "session_started" && e.data.replay !== true).map((e) => [e.type, e.data.update.content?.text ?? e.data.update.status]);
+    await h.claw.until("the last words", () => live().some(([, what]) => what === "Done."));
+    assert.deepEqual(live(), [["tool_call", "in_progress"], ["agent_message_chunk", "Waiting."], ["tool_call_update", "completed"], ["agent_message_chunk", "Done."]]);
   });
 
   test("a takeover the person confirmed ends the terminal that has the conversation open, then resumes it; without it, the same request is only watched", async () => {

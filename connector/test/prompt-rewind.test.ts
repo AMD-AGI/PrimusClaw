@@ -177,6 +177,21 @@ describe("a prompt Claude Code put back into the box and the person sent again",
     assert.deepEqual(told(tail2.poll(), words).slice(0, 2), ["retracted: prompt one", "prompt: prompt one, edited"]);
   });
 
+  test("a call-started line, which has no place in the conversation, changes nothing of which prompt is taken back", () => {
+    // (Claude Code 2.1.358 writes one as a call starts: it names the entries around it, but has no id or parent of its own)
+    const started = (n: number) => JSON.stringify({
+      type: "call-started", sessionId: "s", timestamp: "2026-12-28T04:56:19.228Z", toolUseId: `toolu_${String(n)}`, name: "Bash", input: { command: "true" }, promptUuid: "p", lastRowUuid: "p",
+    });
+    for (const name of ["esc-before-output-first-prompt", "esc-before-output-first-prompt-with-hooks", "esc-before-output-later-turn", "esc-before-output-twice", "esc-after-output", "normal-turns", "rewind-over-answered-turn"]) {
+      const all = lines(`${name}.jsonl`);
+      const between = all.flatMap((l, i) => [l, started(i)]);
+      const calls = (got: string[][]) => got.map((look) => look.filter((w) => w !== "tool_call"));
+      assert.deepEqual(calls(looks(between, [between.length])), calls(looks(all, [all.length])), name);
+      // (and a look after every line)
+      assert.deepEqual(calls(looks(between, between.map((_, i) => i + 1))).flat(), calls(looks(all, all.map((_, i) => i + 1))).flat(), `${name}, line by line`);
+    }
+  });
+
   test("a line too long to be read whose place cannot be told lets go of what waits: no prompt is taken back that may have been answered", () => {
     const all = lines("esc-before-output-later-turn.jsonl");
     const first = promptAt(all, "prompt two");

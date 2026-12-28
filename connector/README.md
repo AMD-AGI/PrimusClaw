@@ -513,6 +513,8 @@ and sends each new line as the update an adapter would have sent (the user's wor
 and how they end; thinking and sub-agents are left out), scrubbed for credentials like every event and marked `read_only`.
 The transcript is read every 250 ms, and each event carries the time Claude Code wrote on its line (`ts`), not the time it was
 read; a step's `tool_call` names its tool in `_meta.claudeCode.toolName`, as the Claude Code ACP adapter does.
+It is sent once per call, from the first line that names the call: the assistant's `tool_use`, or the `call-started` line a newer Claude
+Code writes as the call starts (in its auto mode the `tool_use` comes seconds later, so words written before the call can follow the step).
 The last twenty updates already there are sent first, marked `replay`. `session_started` says `read_only: true` and
 `read_only_reason: "session_live"`. A prompt, a mode change or a decision sent to it is refused with
 `read_only_live_session` and reaches nothing that could write to the transcript; the server refuses them too

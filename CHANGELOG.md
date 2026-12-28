@@ -1167,6 +1167,10 @@ release version, and its `appVersion` stays `latest`.
   terminal has (`claude -p`, a program using the SDK, a background session) says `one_shot: true`, comes last and is only watched:
   a message for it is no longer typed into the pane it was started from. An open terminal carries the name its person gave it. A client that does
   not know `one_shot` lists such a run as before.
+- Connector 0.3.21: a step of a conversation open in a terminal is sent as it starts. In its auto permission mode Claude Code (measured on
+  2.1.358) writes the assistant's entry seconds after the command started, for a short command only together with its result, so a chat
+  showed the step only once it was over. The step is now read from whichever comes first, that entry or the line Claude Code writes at the
+  start, and sent once. Words the agent wrote before the call can then come after the step.
 - Personal agent 0.16.6, for a chat attached to an agent's session: `/stop` stops the assistant only and never the session, which has a
   Stop button of its own in the lists too; a card button that arrives twice is handled once; each message sent to a busy terminal is
   answered at once with where it is; the small text under an answer says the step that runs now; and `/agents` lists only what

@@ -61,6 +61,23 @@ describe("messages sent while a turn runs in the terminal, through a real tmux",
     assert.deepEqual(s.h.claw.eventsOf(s.sid, "terminal_input_queued").map((e) => e.data.cmd_seq), [], "none behind the first is said to wait");
   });
 
+  test("a turn whose step is told as it starts, its words and its tool_use line after it: one step, and the turn ends once, after its reply", async () => {
+    const s = await several(3_000);
+    const one = await s.first("one");
+    const line = (doc: Record<string, unknown>) => fs.appendFileSync(s.t.transcript, `${JSON.stringify({ sessionId: REF, timestamp: new Date().toISOString(), ...doc })}\n`);
+    line({ type: "call-started", toolUseId: "toolu_1", name: "Bash", input: { command: "sleep 2" }, promptUuid: "p", lastRowUuid: "p" });
+    await s.h.claw.until("the step", () => s.h.claw.eventsOf(s.sid, "tool_call")[0]);
+    assert.deepEqual(s.ends(), [], "told while the turn runs");
+    line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Waiting." }, { type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "sleep 2" } }] } });
+    line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] } });
+    await s.endOf(one);
+    const kinds = ["tool_call", "agent_message_chunk", "tool_call_update", "turn_end"];
+    assert.deepEqual(s.h.claw.eventsOf(s.sid).filter((e) => kinds.includes(e.type) && !e.data.replay).map((e) => [e.type, e.data.update?.content?.text ?? e.data.update?.toolCallId ?? e.data.cmd_seq]), [
+      ["tool_call", "toolu_1"], ["agent_message_chunk", "Waiting."], ["tool_call_update", "toolu_1"], ["agent_message_chunk", "echo: one"], ["turn_end", one],
+    ]);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined]]);
+  });
+
   test("messages Claude Code takes into the running turn end with it, in order; the same words twice are two messages", async () => {
     const s = await several(6_000, { FAKE_QUEUE: "absorb" });
     const one = await s.first("again");
