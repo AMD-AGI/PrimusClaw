@@ -465,10 +465,45 @@ for (const how of ["/agents", "/agent sessions"]) {
         [...connects(card)].sort(),
         [...five("a"), ...five("b"), ...five("c").slice(0, 4), "ref-c11"].sort(),
       );
-      assert.equal(count(card, "7 older sessions not shown."), 3, textsIn(card).join("\n"));
+      const more = "7 more open in a terminal: under Earlier sessions.";
+      assert.equal(count(card, more), 3, textsIn(card).join("\n"));
       assert.equal(count(card, "No terminal session is open") + count(card, "No session"), 0);
+      assert.equal(titles(card).filter((t) => t === "Earlier sessions (7)").length, 3, titles(card).join("\n"));
     }));
 }
+
+test("a terminal the list has no room for is under Earlier sessions, before what no terminal has open, and connects from there", () =>
+  remoteWorld(async (w) => {
+    const some = (from: number, to: number, one: (n: number) => Json) =>
+      Array.from({ length: to - from }, (_, n) => one(from + n));
+    const terminal = (n: number): Json => open(w, `ref-t${String(n)}`, `t${String(n)}`, 3 * DAY + n * 60);
+    const old = (n: number): Json => ended(w, `ref-e${String(n)}`, `e${String(n)}`, 60 + n);
+    const rows = { a: some(0, 12, terminal), b: [...some(12, 17, terminal), ...some(0, 7, old)], c: some(7, 19, old) };
+    const agents = ["a", "b", "c"].map((id) => [id, "attach", `Claude Code ${id}`] as const);
+    const caps = Object.fromEntries(
+      Object.entries(rows).map(([id, resumable]) => [id, { watch_live: true, terminal_input: true, resumable }]),
+    );
+    w.server.addConnector(ALICE, "dev-pod", agents, { version: "0.3.21", caps });
+    const list = await agentsCard(w);
+    assert.equal(count(list, "2 more open in a terminal: under Earlier sessions."), 1, textsIn(list).join("\n"));
+    const card = await press(w, list, "Earlier sessions (21)");
+    const said = textsIn(card);
+    assert.deepEqual(connects(card), ["ref-t15", "ref-t16"]);
+    assert.ok(said.indexOf("Also open in a terminal:") < said.indexOf("t15"), said.join("\n"));
+    assert.ok(said.indexOf("t16") < said.findIndex((t) => t.startsWith("Earlier conversations")), said.join("\n"));
+    assert.equal(count(card, "Not sure whether still open"), 0);
+    assert.equal(count(card, "6 older sessions not shown."), 1, said.join("\n"));
+    const asked = hides(w);
+    const hide = titles(card).find((t) => t.startsWith("Hide these")) ?? "";
+    assert.equal(hide, "Hide these 13 earlier conversations");
+    const next = await press(w, card, hide);
+    assert.deepEqual(
+      (asked[0]?.["refs"] as string[]).filter((r) => r.startsWith("ref-t")),
+      [],
+    );
+    await press(w, next, CONNECT, { settle: false });
+    assert.equal(starts(w).at(-1)?.["resume_ref"], "ref-t15");
+  }));
 
 for (const direct of [true, false]) {
   test(`a run of one prompt is watched, and nothing sends the person to a terminal it does not have: ${direct ? "the chat is its window" : "a status card"}`, () =>

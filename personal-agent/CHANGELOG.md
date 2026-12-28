@@ -19,8 +19,9 @@ feature needs), follow the repository's versioning rules in the root [CHANGELOG.
 
 A patch release over [0.16.5](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.5). It corrects the chat with an attached agent session: card buttons, message receipts, the small progress text, the session lists and `/stop`. No plugin port (core's `src/plugins/`) changed and the store is unchanged.
 
-**Connector:** the list of open terminals is complete with connector 0.3.21. With an older one, a terminal that is not among the twelve conversations written last is still missing from it, and a
-`claude -p` run is listed as a terminal while it runs. **Claw:** nothing newer is needed.
+**Connector:** of the twelve conversations an agent of a machine reports, connector 0.3.21 sends the open terminals first. With an
+older one, a terminal that is not among the twelve written last is still missing from the list, and a `claude -p` run is listed as
+a terminal while it runs. **Claw:** nothing newer is needed.
 
 **Incompatible:** `RemoteChat` of `@primusclaw/personal-agent` has no `stop` and no `currentTurn` any more, and the `RemoteTurn`
 type is gone: nothing sends `/stop` to an attached session. `remoteDomain` has no `shownSessions`, `SESSIONS_PER_AGENT`,

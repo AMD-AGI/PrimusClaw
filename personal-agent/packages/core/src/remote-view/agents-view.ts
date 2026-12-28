@@ -141,7 +141,7 @@ function agentBlock(
   const ofAgent = (c: ListedConversation): boolean => c.connector === connector && c.agent === agent;
   const conversations = conversationItems(listing.open.filter(ofAgent), input.now, lang);
   const more = listing.openMore.filter(ofAgent).length;
-  if (more > 0) conversations.push({ kind: "more", text: remoteText.in(lang).olderSessions({ n: more }) });
+  if (more > 0) conversations.push({ kind: "more", text: remoteText.in(lang).moreTerminals({ n: more }) });
   return {
     kind: "agent",
     slot,

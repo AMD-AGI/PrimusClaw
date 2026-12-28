@@ -151,7 +151,7 @@ function agentItem(
     said = shareNote(agent, listed.entry, lang);
   }
   const more = listing.openMore.filter(ofAgent).length;
-  if (more > 0) rows.push({ kind: "note", text: remoteText.in(lang).olderSessions({ n: more }) });
+  if (more > 0) rows.push({ kind: "note", text: remoteText.in(lang).moreTerminals({ n: more }) });
   if (rows.length === 0) return null;
   counters.agents += 1;
   return { kind: "agent", rowId: counters.agents, title: `${icon} ${lit(agent.name, 60) || label}`, rows };

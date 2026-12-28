@@ -79,6 +79,14 @@ test("Earlier sessions with 36 conversations and 15 old sessions is a card Teams
   fits(earlierCard(view), "the earlier sessions");
 });
 
+test("Earlier sessions with 21 more terminals open than the list has room for is a card Teams takes", () => {
+  const old = owned(15, "2025-10-20T05:00:00Z");
+  const view = remoteView.earlierView(id(2, 0), { ...common, ...old, connectors: [machine(0, 3, "live")] });
+  assert.ok(view);
+  assert.equal(view.items.filter((i) => i.kind === "conversation").length, 15);
+  fits(earlierCard(view), "the terminals under Earlier sessions");
+});
+
 test("the lists of three machines with twelve terminals open on each, and five sessions, are cards Teams takes", () => {
   const connectors = [0, 1, 2].map((m) => machine(m, 1, "live"));
   const input = { ...common, ...owned(5, new Date((NOW - HOUR) * 1000).toISOString()), connectors };

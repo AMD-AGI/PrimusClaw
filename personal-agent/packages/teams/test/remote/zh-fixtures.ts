@@ -358,6 +358,13 @@ function agentsCards(lang: Lang): Record<string, Rendered> {
       lang,
     }),
     "agents card, one-shot runs only": view({ connectors: [runs()], sessions: [], attached: null, now: NOW, lang }),
+    "agents card, more terminals than fit": view({
+      connectors: [terminals()],
+      sessions: [],
+      attached: null,
+      now: NOW,
+      lang,
+    }),
   };
 }
 
@@ -371,6 +378,7 @@ function earlierCards(lang: Lang): Record<string, Rendered> {
     "earlier card": view("c-on", { connectors: connectors(), sessions: sessions(), lead: "说明" }),
     "earlier card, hidden": view("c-hid", { connectors: [hiding()], sessions: [] }),
     "earlier card, one-shot runs": view("c-at", { connectors: [runs()], sessions: [] }),
+    "earlier card, terminals": view("c-at", { connectors: [terminals()], sessions: [] }),
     "earlier card, more than fit": view("c-hid", {
       connectors: [hiding()],
       sessions: Array.from({ length: 20 }, (_, n) =>
@@ -391,6 +399,21 @@ function runs() {
   return attaching(
     ["live", "idle"].map((state) => ({ ref: `o-${state}`, title: "一次", cwd: "/srv/proj", state, one_shot: true })),
   );
+}
+
+/** Twenty terminals open on one machine, more than a card lists. */
+function terminals() {
+  const open = (from: number) =>
+    Array.from({ length: 10 }, (_, n) => {
+      const ref = `t-${String(from + n)}`;
+      return { ref, title: ref, cwd: "/srv/proj", updated_at: NOW - from - n, state: "live", input: "terminal" };
+    });
+  const machine = attaching(open(0));
+  const capabilities = { watch_live: true, terminal_input: true, resumable: open(10) };
+  return connector({
+    ...machine,
+    agents: [...machine.agents, agent({ agentId: "at-2", kind: "attach", name: "at-main", capabilities })],
+  });
 }
 
 /** A machine whose one agent only lists the conversations of its own. */

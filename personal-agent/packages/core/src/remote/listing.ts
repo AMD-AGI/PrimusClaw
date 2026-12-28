@@ -81,9 +81,9 @@ export interface Listing {
   readonly shown: readonly ListedSession[];
   /** What a terminal has open now and this chat is not attached to: those that wait for their person, then the newest. */
   readonly open: readonly ListedConversation[];
-  /** The ones of them a card has no room for. */
+  /** The ones of them a card has no room for: they are behind "Earlier sessions". */
   readonly openMore: readonly ListedConversation[];
-  /** Behind "Earlier sessions": sessions nobody has used for a day, and conversations no terminal has open now. */
+  /** Behind "Earlier sessions": sessions nobody has used for a day, and the conversations `open` has not. */
   readonly earlier: {
     readonly sessions: readonly ListedSession[];
     readonly conversations: readonly ListedConversation[];
@@ -164,11 +164,12 @@ export function listSessions(from: Listable): Listing {
     .map((c) => ({ ...c, left: left.get(c.entry.ref) }));
   const inTerminals = offered.filter((c) => inTerminal(c.entry));
   const open = fitting(inTerminals, (c) => (needsYou(c.entry) ? Number.MAX_VALUE : usedAt(c)));
+  const openMore = inTerminals.filter((c) => !open.includes(c));
   return {
     shown,
     open,
-    openMore: inTerminals.filter((c) => !open.includes(c)),
-    earlier: { sessions: quiet, conversations: offered.filter((c) => !inTerminal(c.entry)) },
+    openMore,
+    earlier: { sessions: quiet, conversations: offered.filter((c) => !open.includes(c)) },
   };
 }
 

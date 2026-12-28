@@ -62,7 +62,7 @@ export function conversationHeading(entry: Conversation, now: number, lang: Lang
 export function openButton(listed: ListedConversation, lang: Lang, view?: string): RemoteButton {
   const { connector, agent, entry, left } = listed;
   const { title, style } = shareButton(agent, entry, lang);
-  const from = view ? { view } : {};
+  const from = view ? { view, connector_id: connector.connectorId } : {};
   return left
     ? remoteButton(title, "attach", style, { session_id: left, ...from })
     : remoteButton(title, "new", style, {
@@ -73,8 +73,14 @@ export function openButton(listed: ListedConversation, lang: Lang, view?: string
       });
 }
 
-/** The conversations of one online agent that a terminal has open. What connecting does is said once, under the first it is true of. */
-export function conversationItems(open: readonly ListedConversation[], now: number, lang: Lang): ConversationItem[] {
+/** Conversations of an online machine that a terminal has open. What connecting does is said once, under the first it is true of.
+ * `view`: as `openButton` has it. */
+export function conversationItems(
+  open: readonly ListedConversation[],
+  now: number,
+  lang: Lang,
+  view?: string,
+): ConversationItem[] {
   const words = remoteText.in(lang);
   const items: ConversationItem[] = [];
   let said = "";
@@ -88,7 +94,7 @@ export function conversationItems(open: readonly ListedConversation[], now: numb
     const note = (typesInto(agent, entry) ? "⌨ " : "👁 ") + shareNote(agent, entry, lang);
     if (note !== said) items.push({ kind: "note", text: note });
     said = note;
-    items.push({ kind: "buttons", buttons: [openButton(listed, lang)] });
+    items.push({ kind: "buttons", buttons: [openButton(listed, lang, view)] });
   }
   return items;
 }

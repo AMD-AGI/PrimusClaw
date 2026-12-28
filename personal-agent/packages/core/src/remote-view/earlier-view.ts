@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What is behind "Earlier sessions" of one machine: the sessions nobody has used for a day, the conversations no process runs (Take
- * over, Hide), those the connector cannot tell, and last the runs of a single prompt, which never were a terminal's. Only the newest
- * are listed (`CARD_ROWS_MAX`), and how many more there are. Then Hide these, the hidden ones, and back to the list.
+ * What is behind "Earlier sessions" of one machine: the sessions nobody has used for a day, the terminals the list had no room for,
+ * the conversations no process runs (Take over, Hide), those the connector cannot tell, and last the runs of a single prompt, which
+ * never were a terminal's. Only the newest are listed (`CARD_ROWS_MAX`; a terminal before anything else), and how many more there
+ * are. Then Hide these, the hidden ones, and back to the list.
  */
 import type { SessionsInput } from "../remote/ports.js";
 import type { Lang } from "../locales/lang.js";
@@ -21,7 +22,13 @@ import {
   usedAt,
 } from "../remote/listing.js";
 import { type Connector, agentById, connectorById } from "../remote/model.js";
-import { type ConversationItem, conversationHeading, hiddenCount, openButton } from "./conversations-view.js";
+import {
+  type ConversationItem,
+  conversationHeading,
+  conversationItems,
+  hiddenCount,
+  openButton,
+} from "./conversations-view.js";
 
 export interface EarlierView {
   readonly lang: Lang;
@@ -96,16 +103,24 @@ export function earlierView(connectorId: string, input: SessionsInput): EarlierV
   const lang = input.lang ?? "en";
   const words = remoteText.in(lang);
   const connector = connectorById(input.connectors, connectorId);
-  const { earlier } = listSessions(input);
+  const { earlier, openMore } = listSessions(input);
   const all = [
     ...earlier.sessions.filter((s) => s.session.connectorId === connectorId),
     ...earlier.conversations.filter((c) => c.connector.connectorId === connectorId),
   ];
   if (connector === undefined || all.length === 0) return null;
-  const shown = new Set(fitting(all, usedAt));
+  const terminals = new Set<ListedSession | ListedConversation>(openMore);
+  const shown = new Set(fitting(all, (one) => usedAt(one) + (terminals.has(one) ? Number.MAX_SAFE_INTEGER / 2 : 0)));
   const sessions = earlier.sessions.filter((s) => shown.has(s));
-  const conversations = earlier.conversations.filter((c) => shown.has(c));
+  const conversations = earlier.conversations.filter((c) => shown.has(c) && !terminals.has(c));
+  const open = conversationItems(
+    openMore.filter((c) => shown.has(c)),
+    input.now,
+    lang,
+    "earlier",
+  );
   const items: ConversationItem[] = sessions.flatMap((s) => sessionItems(connector, s, input));
+  if (open.length > 0) items.push({ kind: "group", text: words.terminalGroup, separator: items.length > 0 }, ...open);
   const groups: [string, (c: ListedConversation) => boolean][] = [
     [words.idleGroup, (c) => !c.entry.oneShot && c.entry.state === "idle"],
     [words.unknownGroup, (c) => !c.entry.oneShot && c.entry.state !== "idle"],
