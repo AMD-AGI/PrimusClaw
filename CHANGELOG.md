@@ -115,6 +115,9 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: an A2A message takes `metadata.tools_allowlist`, the tools its task may use, as `POST /v1/sessions/{id}/messages` does. With
+  `CLAW_A2A_CONTEXT_TASKS` on, the first list a context is given holds for every later task in it, and a later message may only
+  name tools within it. A message without the field is sent as before. See "Limiting the tools of a task" in `claw/docs/a2a.md`.
 - Assistant: the tool catalog knows the SaFE MCP server's tools for addons, faults, secrets, users, workspace members,
   cluster GPU statistics and platform service logs. Its new reads need no approval on a site that holds writes only; the
   assistant answers addon and fault status, storage nodes, the workspaces open to access requests and the user's own

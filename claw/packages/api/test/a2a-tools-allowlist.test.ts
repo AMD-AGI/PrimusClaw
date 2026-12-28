@@ -1,0 +1,171 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * `metadata.tools_allowlist` of an A2A message, driven through the real routes against a real Postgres, with NATS
+ * replaced by this file's own exports (as in a2a-context-tasks.test.ts).
+ *
+ * Coverage:
+ *   T1 the list of a message goes to Brain with its task, over SendMessage and SendStreamingMessage
+ *   T2 it holds for the context: a later message that names none has it too, and one may only name fewer tools
+ *   T3 a refused message starts nothing and leaves the context free
+ *   T4 a value that is no list of tools is refused, an empty list among them
+ *   T5 a message without the field is sent as it always was
+ */
+
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import test, { after, before, beforeEach, describe } from "node:test";
+
+import Fastify, { type FastifyInstance } from "fastify";
+import { StringCodec } from "nats";
+
+import { postgresSkipReason } from "./support/pg-cluster.js";
+import { startAdmissionCluster, type AdmissionCluster } from "./support/admission-cluster.js";
+
+const A2A_MODULE = new URL("../src/routes/a2a.ts", import.meta.url).href;
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL === A2A_MODULE && specifier === "../infra/nats.js") {
+      return { url: import.meta.url, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+export const sc = StringCodec();
+const executes: Record<string, unknown>[] = [];
+export const js = {
+  async publish(_subject: string, data: Uint8Array): Promise<void> {
+    executes.push(JSON.parse(sc.decode(data)));
+  },
+};
+export const nc = {
+  publish(): void { /* nothing here listens */ },
+  subscribe() {
+    return { unsubscribe(): void { /* ends at once */ }, async *[Symbol.asyncIterator]() { /* no events */ } };
+  },
+};
+
+const skip = postgresSkipReason();
+const ALICE = { userId: "u-alice", userName: "alice", roles: ["default"], platformKey: "pk-a", virtualKey: "vk-a" };
+const READS = ["mcp__safe__workload_get", "mcp__safe__workload_list", "mcp__docs__*"];
+
+describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
+  let harness: AdmissionCluster;
+  let app: FastifyInstance;
+  let seq = 0;
+
+  before(async () => {
+    harness = await startAdmissionCluster({ ADMIT_HARD_RUNS: "50", CLAW_A2A_CONTEXT_TASKS: "1" });
+    process.env.CLAW_A2A_CONTEXT_TASKS = "1";
+    const a2a = await import("../src/routes/a2a.js");
+    app = Fastify();
+    app.addHook("onRequest", async (req) => {
+      (req as unknown as { user: unknown }).user = ALICE;
+      (req as unknown as { authMethod: unknown }).authMethod = "api_key";
+    });
+    await a2a.registerA2ARoutes(app);
+    await app.ready();
+  });
+  after(async () => {
+    await app?.close();
+    await harness?.stop();
+  });
+  beforeEach(() => { executes.length = 0; });
+
+  const query = (sql: string, params: unknown[] = []) => harness.app.db.db.query(sql, params);
+
+  /** Sends a message and answers what came back: the task it opened, or the error. */
+  async function send(tools: unknown, contextId?: string, method = "SendMessage") {
+    const res = await app.inject({
+      method: "POST", url: "/a2a", headers: { "a2a-version": "1.0" },
+      payload: {
+        jsonrpc: "2.0", id: ++seq, method,
+        params: {
+          message: { messageId: `m-${++seq}`, role: "ROLE_USER", parts: [{ text: "look" }], ...(contextId ? { contextId } : {}) },
+          configuration: { returnImmediately: true },
+          ...(tools === undefined ? {} : { metadata: { tools_allowlist: tools } }),
+        },
+      },
+    });
+    const json = res.body.startsWith("{") ? JSON.parse(res.body) : null;
+    return { body: res.body, task: json?.result?.task as { id: string; contextId: string } | undefined, error: json?.error as { message: string } | undefined };
+  }
+  const finish = (taskId: string) =>
+    query("UPDATE claw_tasks SET status = 'completed', completed_at = NOW() WHERE task_id = $1", [taskId]);
+  const lastTools = () => executes.at(-1)?.tools_allowlist;
+
+  test("T1 the list goes to Brain with the task", async () => {
+    const r = await send(READS);
+    assert.ok(r.task, r.body);
+    assert.deepEqual(lastTools(), READS);
+    await send(READS, undefined, "SendStreamingMessage");
+    assert.equal(executes.length, 2);
+    assert.deepEqual(lastTools(), READS);
+  });
+
+  test("T2 it holds for the context, and a message may only name fewer tools", async () => {
+    const { task } = await send(READS);
+    assert.ok(task);
+    await finish(task.id);
+    for (const [tools, want] of [
+      [undefined, READS],
+      [["mcp__safe__workload_get"], ["mcp__safe__workload_get"]],
+      [["mcp__docs__search", "mcp__docs__read_*"], ["mcp__docs__search", "mcp__docs__read_*"]],
+      [undefined, READS],
+    ] as const) {
+      const next = await send(tools, task.contextId);
+      assert.ok(next.task, next.body);
+      assert.deepEqual(lastTools(), want);
+      await finish(next.task.id);
+    }
+  });
+
+  test("T3 a message that names another tool is refused, starts nothing and leaves the context free", async () => {
+    const { task } = await send(READS);
+    assert.ok(task);
+    await finish(task.id);
+    const sent = executes.length;
+    for (const tools of [["bash"], [...READS, "bash"], ["mcp__safe__*"], ["mcp__*"], ["*"], ["mcp__docs_"]]) {
+      const r = await send(tools, task.contextId);
+      assert.match(r.error?.message ?? r.body, /tools_allowlist/, JSON.stringify(tools));
+    }
+    assert.equal(executes.length, sent);
+    const runs = (await query(
+      "SELECT count(*)::int AS n FROM claw_tasks t JOIN claw_sessions s USING (session_id) WHERE s.context_id = $1", [task.contextId],
+    )).rows[0] as { n: number };
+    assert.equal(runs.n, 1);
+    const next = await send(undefined, task.contextId);
+    assert.ok(next.task, next.body);
+    assert.deepEqual(lastTools(), READS);
+  });
+
+  test("T2 a context that began without a list is held to the first one it is given", async () => {
+    const { task } = await send(undefined);
+    assert.ok(task);
+    assert.equal(lastTools(), undefined);
+    await finish(task.id);
+    const second = await send(READS, task.contextId);
+    assert.ok(second.task, second.body);
+    await finish(second.task.id);
+    const third = await send(undefined, task.contextId);
+    assert.ok(third.task, third.body);
+    assert.deepEqual(lastTools(), READS);
+  });
+
+  test("T4 a value that is no list of tools is refused", async () => {
+    for (const tools of ["bash", { bash: true }, [1], [""], ["bash", " "], []]) {
+      const r = await send(tools);
+      assert.match(r.error?.message ?? r.body, /tools_allowlist/, JSON.stringify(tools));
+    }
+    assert.equal(executes.length, 0);
+  });
+
+  test("T5 a message without the field carries none", async () => {
+    const r = await send(undefined);
+    assert.ok(r.task, r.body);
+    assert.equal("tools_allowlist" in executes[0]!, false);
+  });
+});

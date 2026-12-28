@@ -41,6 +41,24 @@ the server is the one it always was.
 | `COMPLETED` / `FAILED` | the run ended; the result is an artifact (`<taskId>-text`, and `<taskId>-tools` for tool calls) |
 | `CANCELED` | `CancelTask`, or the run was stopped |
 
+## Limiting the tools of a task
+
+`metadata.tools_allowlist` of `SendMessage` and `SendStreamingMessage` names the tools the task may use, as in
+`POST /v1/sessions/{id}/messages`: exact names, or a prefix ending in `*` such as `mcp__<server>__*`. Brain offers the
+model no other tool and refuses a call of one. A task without the field may use every tool.
+
+```json
+{"message": {"...": "..."}, "metadata": {"tools_allowlist": ["mcp__safe__workload_get", "mcp__docs__*"]}}
+```
+
+With the switch on, the first list a context is given holds for every later task in it. A message without a list runs
+with it, and a message with one may only name tools within it; any other is refused as invalid params and starts
+nothing. With the switch off a list holds for its own message. An empty list and a blank name are refused.
+
+The list limits the tools and not the credential: the caller's platform key is in the task's sandbox, so a list that
+is meant to keep a task from writing leaves out `bash` and the other tools that run code there. A turn the owner
+starts in the session from the web client has the tools of any other turn.
+
 ## Answering a task that needs the caller
 
 `status.message` of an `INPUT_REQUIRED` task has a text part (what is asked) and
