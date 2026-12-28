@@ -655,6 +655,13 @@ async function admitAndOpenA2ASend(
       // longer matches. Both runs finish and the task polls pending for ever.
       // Nothing executed, so nothing about the session should have moved.
       await restoreTouchedTarget(client.query.bind(client) as Querier, target);
+      const ran = (await client.query(
+        "SELECT tools_allowlist FROM claw_tasks WHERE session_id = $1 AND origin = 'a2a' AND metadata->>'message_id' = $2",
+        [target.taskId, spec.messageId],
+      )).rows?.[0] as { tools_allowlist: string[] } | undefined;
+      if (!resendWithin(spec.toolsAllowlist, ran?.tools_allowlist ?? [])) {
+        return { kind: "error", error: makeInvalidParams(rpcId, RESEND_REFUSED).error };
+      }
       return { kind: "duplicate", target };
     }
     return { kind: "opened", target, taskId };
@@ -1087,23 +1094,24 @@ async function rollbackA2AAdmission(
       ).catch(() => { /* the row's deadline is the backstop */ });
       return;
     }
+    // Before the run, which keeps the context busy: no other send can take a session that is about to go.
+    if (target.created) await db.query("DELETE FROM claw_sessions WHERE session_id = $1", [target.taskId]);
     const deleted = await db.query(
       "DELETE FROM claw_tasks WHERE task_id = $1 AND origin = 'a2a' AND status = 'preparing'",
       [taskId],
     );
-    // Its caller cancelled it meanwhile. No worker has it to close it, and its `tools_allowlist` is not its context's.
+    // Cancelled or closed at its deadline meanwhile. Its `tools_allowlist` is not its context's, and no worker has it
+    // to close it.
     if (!deleted.rowCount) {
+      await db.query(
+        "UPDATE claw_tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE task_id = $1 AND origin = 'a2a'",
+        [taskId, JSON.stringify({ a2a_unsent: true })],
+      );
       await applyTaskStatusTransition("cancelled", {
-        where: "task_id = $1 AND origin = 'a2a' AND status = 'cancelling'",
-        params: [taskId],
-        extra: { metadata: JSON.stringify({ a2a_unsent: true }) },
+        where: "task_id = $1 AND origin = 'a2a' AND status = 'cancelling'", params: [taskId],
       });
     }
-    if (target.created) {
-      await db.query("DELETE FROM claw_sessions WHERE session_id = $1", [target.taskId]);
-      return;
-    }
-    await restoreTouchedTarget(db.query.bind(db) as Querier, target);
+    if (!target.created) await restoreTouchedTarget(db.query.bind(db) as Querier, target);
   } catch (rollbackErr) {
     logger.error({ err: rollbackErr, taskId }, "a2a.publish_rollback_failed");
   }

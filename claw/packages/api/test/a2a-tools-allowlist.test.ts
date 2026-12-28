@@ -56,7 +56,9 @@ export const nc = {
 
 /** The history of a context, read before its task is sent. */
 let historyFails = false;
+let beforeHistory: (() => Promise<unknown>) | null = null;
 export async function buildMessages(): Promise<unknown[]> {
+  await beforeHistory?.();
   if (historyFails) throw new Error("history unavailable");
   return [];
 }
@@ -86,7 +88,7 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     await app?.close();
     await harness?.stop();
   });
-  beforeEach(() => { executes.length = 0; onPublish = null; historyFails = false; });
+  beforeEach(() => { executes.length = 0; onPublish = null; historyFails = false; beforeHistory = null; });
 
   const query = (sql: string, params: unknown[] = []) => harness.app.db.db.query(sql, params);
 
@@ -197,17 +199,20 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
       ["refused by JetStream", async () => {
         throw Object.assign(new NatsError("maximum messages exceeded", "400"), { api_error: { code: 400, err_code: 10077, description: "" } });
       }, false, false],
+      ["closed at its deadline before it was sent", "history-late", false, false],
       ["cancelled while it was sent, and nobody took it", async () => { await cancelled(); throw noResponders(); }, false, false],
       ["no answer in time", async () => { throw new NatsError("timeout", ErrorCode.Timeout); }, true, true],
     ] as const) {
       const { task } = await send(undefined);
       assert.ok(task);
       await finish(task.id);
-      if (fail === "history") historyFails = true;
+      if (typeof fail === "string") historyFails = true;
+      if (fail === "history-late") beforeHistory = () => query("UPDATE claw_tasks SET status = 'failed', completed_at = NOW() WHERE status = 'preparing'");
       else onPublish = fail;
       assert.ok((await send(["read"], task.contextId)).error, name);
       onPublish = null;
       historyFails = false;
+      beforeHistory = null;
       // What was certainly not sent leaves the context free. A run that may have been ends by itself.
       if (settles) await query("UPDATE claw_tasks SET status = 'cancelled', completed_at = NOW() WHERE status = 'cancelling'");
       const next = await send(["bash"], task.contextId);
@@ -215,6 +220,32 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
       else assert.ok(next.task, `${name}: ${next.body}`);
       if (next.task) await finish(next.task.id);
     }
+  });
+
+  test("T7 a send that did not go out takes nothing from one that follows it at once", async () => {
+    const { db } = harness.app.db;
+    const real = db.query;
+    let next: Awaited<ReturnType<typeof send>> | undefined;
+    onPublish = async () => { throw new NatsError("no responders", ErrorCode.NoResponders); };
+    db.query = (async (sql: string, params?: unknown[]) => {
+      const result = await real.call(db, sql, params);
+      if (/^DELETE FROM claw_tasks/.test(sql)) {
+        db.query = real;
+        onPublish = null;
+        next = await send(["grep"], "ctx-follows");
+      }
+      return result;
+    }) as typeof real;
+    try {
+      assert.ok((await send(["read"], "ctx-follows")).error);
+    } finally {
+      db.query = real;
+    }
+    assert.ok(next?.task, next?.body);
+    const kept = await query(
+      "SELECT 1 FROM claw_tasks t JOIN claw_sessions s USING (session_id) WHERE t.task_id = $1", [next.task.id],
+    );
+    assert.equal(kept.rowCount, 1);
   });
 
   test("T7 a list that failed to go out leaves the one the context has", async () => {
@@ -264,6 +295,23 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
         const r = await resend(first, again);
         assert.equal(r.again.task?.id, r.task.id, r.again.body);
       }
+    }
+  });
+
+  test("T9 so is a resend with the context model off", async () => {
+    process.env.CLAW_A2A_CONTEXT_TASKS = "";
+    try {
+      for (const method of ["SendMessage", "SendStreamingMessage"]) {
+        const { task } = await send(undefined);
+        assert.ok(task);
+        const messageId = `m-again-${++seq}`;
+        assert.ok((await send(undefined, undefined, "SendMessage", task.id, messageId)).task);
+        const r = await send(["read"], undefined, method, task.id, messageId);
+        assert.match(r.error?.message ?? r.body, /tools_allowlist/, method);
+        assert.equal((await send(undefined, undefined, "SendMessage", task.id, messageId)).task?.id, task.id);
+      }
+    } finally {
+      process.env.CLAW_A2A_CONTEXT_TASKS = "1";
     }
   });
 
