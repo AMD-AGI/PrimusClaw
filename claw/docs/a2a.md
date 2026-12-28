@@ -62,6 +62,9 @@ list the message carries; otherwise it is refused. With the switch off a list ho
 500 entries of at most 256 characters, none of them blank. A list on the answer to a task that is `INPUT_REQUIRED` is
 refused: a task keeps the tools it started with.
 
+The hooks of a plugin are shell commands that run beside the model, so a list without `bash` refuses a `plugin_id` whose
+plugin has hooks.
+
 An API replica of a version before this field ignores it and starts a task that may use every tool. Send a list only once
 every replica of the API is upgraded.
 

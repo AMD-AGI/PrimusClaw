@@ -14,6 +14,7 @@
  *   T6 the answer to a task that waits for input may not carry a list
  *   T7 a first list whose task was never delivered does not hold for the context; one whose delivery is unknown does
  *   T8 the row of a task holds the list the task runs with
+ *   T10 a plugin whose hooks run shell commands is refused under a list without bash
  *   T9 a resent message is its task only if that task may use no tool outside the list the message carries
  */
 
@@ -71,6 +72,7 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
   let harness: AdmissionCluster;
   let app: FastifyInstance;
   let seq = 0;
+  let pluginId: number | undefined;
 
   before(async () => {
     harness = await startAdmissionCluster({ ADMIT_HARD_RUNS: "50", CLAW_A2A_CONTEXT_TASKS: "1" });
@@ -88,7 +90,7 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     await app?.close();
     await harness?.stop();
   });
-  beforeEach(() => { executes.length = 0; onPublish = null; historyFails = false; beforeHistory = null; });
+  beforeEach(() => { executes.length = 0; onPublish = null; historyFails = false; beforeHistory = null; pluginId = undefined; });
 
   const query = (sql: string, params: unknown[] = []) => harness.app.db.db.query(sql, params);
 
@@ -101,7 +103,7 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
         params: {
           message: { messageId, role: "ROLE_USER", parts: [{ text: "look" }], ...(contextId ? { contextId } : {}), ...(taskId ? { taskId } : {}) },
           configuration: { returnImmediately: true },
-          ...(tools === undefined ? {} : { metadata: { tools_allowlist: tools } }),
+          metadata: { ...(tools === undefined ? {} : { tools_allowlist: tools }), ...(pluginId ? { plugin_id: pluginId } : {}) },
         },
       },
     });
@@ -283,6 +285,23 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     }
   });
 
+  test("T7 a message whose task its caller cancelled stays cancelled when it is sent again", async () => {
+    const { task } = await send(undefined);
+    assert.ok(task);
+    await finish(task.id);
+    const messageId = `m-cancelled-${++seq}`;
+    onPublish = async () => {
+      await query("UPDATE claw_tasks SET status = 'cancelling' WHERE status = 'preparing'");
+      throw new NatsError("no responders", ErrorCode.NoResponders);
+    };
+    assert.ok((await send(undefined, task.contextId, "SendMessage", undefined, messageId)).error);
+    onPublish = null;
+    const sent = executes.length;
+    const again = await send(undefined, task.contextId, "SendMessage", undefined, messageId);
+    assert.equal((again.task as { status?: { state?: string } } | undefined)?.status?.state, "TASK_STATE_CANCELED", again.body);
+    assert.equal(executes.length, sent);
+  });
+
   test("T7 what a run says after its send timed out is not the answer of the task before it", async () => {
     const { loadRun, loadRunEvents } = await import("../src/routes/a2a-store.js");
     const { task } = await send(undefined);
@@ -392,6 +411,36 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     await query("UPDATE claw_tasks SET created_at = created_at - INTERVAL '1 minute' WHERE task_id = $1", [narrower.task.id]);
     const next = await send(undefined, task.contextId);
     assert.ok(next.task, next.body);
+    assert.deepEqual(lastTools(), READS);
+  });
+
+  test("T10 a plugin with hooks runs only under a list that has bash", async () => {
+    const { MarketplaceDb } = harness.app.db;
+    let type = "hooks";
+    MarketplaceDb.pluginGetById = (async (id: number) => ({
+      id, name: "plugin", version: "1", images: [], resource: {}, tools: [{ id: 11 }], owner_user_id: ALICE.userId, is_public: false,
+    })) as typeof MarketplaceDb.pluginGetById;
+    MarketplaceDb.toolsGetByIds = (async () => [
+      { id: 11, type, name: "tool", description: "", config: {} },
+    ]) as typeof MarketplaceDb.toolsGetByIds;
+
+    const { task } = await send(READS);
+    assert.ok(task);
+    await finish(task.id);
+    const sent = executes.length;
+    pluginId = 7;
+    for (const [tools, contextId] of [[READS, undefined], [undefined, task.contextId], [READS, task.contextId]] as const) {
+      const r = await send(tools, contextId);
+      assert.match(r.error?.message ?? r.body, /hooks/, JSON.stringify([tools, contextId]));
+    }
+    assert.equal(executes.length, sent);
+    for (const tools of [undefined, ["bash", "read"], ["*"]]) {
+      const r = await send(tools);
+      assert.ok(r.task, r.body);
+    }
+    type = "mcp";
+    const r = await send(undefined, task.contextId);
+    assert.ok(r.task, r.body);
     assert.deepEqual(lastTools(), READS);
   });
 

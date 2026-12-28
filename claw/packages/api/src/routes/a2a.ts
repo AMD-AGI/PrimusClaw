@@ -450,6 +450,9 @@ async function resolveA2ARunSpec(
     pluginResource = plugin.resource;
   }
 
+  const hooksProblem = pluginHooksProblem(pluginTools, tools);
+  if (hooksProblem) return { invalidParams: hooksProblem };
+
   // Resolution order, as in routes/sessions.ts: metadata > plugin > default.
   const defaultResourceRow = await MarketplaceDb.resourceFirstByType("default");
   const defaultRes = asJsonObject(defaultResourceRow?.resource) || {};
@@ -702,6 +705,16 @@ function toolsWithin(asked: string[], held: string[]): boolean {
   });
 }
 
+/**
+ * Why a run with the plugin tools `plugin` cannot be held to `tools`, or null when it can. The hooks of a plugin are shell
+ * commands that Brain runs itself, so a list holds them only by naming `bash`.
+ */
+function pluginHooksProblem(plugin: unknown[] | null | undefined, tools: string[] | undefined): string | null {
+  const hooks = plugin?.some((tool) => /^hooks?$/i.test(String((tool as { type?: unknown } | null)?.type ?? "")));
+  return hooks && tools && !toolsWithin(["bash"], tools)
+    ? "metadata.plugin_id names a plugin with hooks, which run shell commands, and the tools_allowlist does not have bash" : null;
+}
+
 /** Whether a message sent again with the list `asked` may be answered with the run it started, which has the list `ran`. */
 function resendWithin(asked: string[] | undefined, ran: string[]): boolean {
   return !asked || (ran.length ? toolsWithin(ran, asked) : asked.includes("*"));
@@ -724,9 +737,10 @@ async function resolveContextTarget(
   callerId: string,
   auth: A2AAuthContext,
   text: string,
-  asked: string[] | undefined,
+  spec: A2ARunSpec,
   q: StatementRunner,
 ): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { busy: string } | { refused: string }> {
+  const asked = spec.toolsAllowlist;
   await q.query(
     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
     [JSON.stringify(["a2a-context", callerId, contextId])],
@@ -778,6 +792,8 @@ async function resolveContextTarget(
   if (held && asked && !toolsWithin(asked, held)) {
     return { refused: `metadata.tools_allowlist names a tool outside the list of this context: ${held.join(", ")}` };
   }
+  const hooksProblem = pluginHooksProblem(spec.pluginTools, asked ?? held);
+  if (hooksProblem) return { refused: hooksProblem };
   const preImage = Object.fromEntries(TOUCHED_TARGET_COLUMNS.map((c) => [c, row[c]]));
   // A session an earlier version minted under the shared owner becomes the caller's.
   if (!row.user_id || row.user_id === "a2a") {
@@ -845,7 +861,7 @@ async function admitAndOpenA2AContextSend(
     if (decision.kind === "reject") return { kind: "rejected", reason: decision.reason };
     if (decision.kind === "queue") return { kind: "deferred" };
 
-    const resolved = await resolveContextTarget(message, contextId, callerId, auth, text, spec.toolsAllowlist, client);
+    const resolved = await resolveContextTarget(message, contextId, callerId, auth, text, spec, client);
     if ("refused" in resolved) return { kind: "error", error: makeInvalidParams(rpcId, resolved.refused).error };
     if ("busy" in resolved) return { kind: "busy", taskId: resolved.busy };
     if ("dupe" in resolved) {
