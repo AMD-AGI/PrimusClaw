@@ -34,6 +34,8 @@ import {
 } from "@claw/protocol";
 import type { RunIdentity } from "../tasks/run-identity.js";
 import { safePreview, maskToolInput, maskToolResult } from "@claw/utils";
+import { redactEgressPayload } from "../events/redaction.js";
+import type { SandboxValues } from "../events/sandbox-values.js";
 import {
   HandsClient, isHandsNetworkError, isHandsToolTimeout, explainHandsError, handsNetworkErrorReason, type ToolImage,
 } from "../clients/hands.js";
@@ -521,7 +523,9 @@ export interface LoopOptions {
   runIdentity?: RunIdentity;
   /** Platform MCP clients (same map the parent is using), so sub-agents can
    *  reuse the parent's MCP connections without reconnecting. */
-  platformMcpClients?: Map<string, { sandbox?: boolean; callTool: (name: string, args: Record<string, unknown>) => Promise<string> }>;
+  platformMcpClients?: Map<string, { sandbox?: boolean; tools?: ReadonlySet<string>; callTool: (name: string, args: Record<string, unknown>) => Promise<string> }>;
+  /** Shared collector of Agent Sandbox environment values for this run (parent and sub-agents). */
+  sandboxValues?: SandboxValues;
   /** Optional in-flight sandbox rebuild hook. When the agent-loop sees enough
    *  consecutive Hands network errors (per `SANDBOX_REBUILD_THRESHOLD`) it
    *  invokes this to obtain a freshly-created sandbox. Caller is responsible
@@ -1743,6 +1747,7 @@ class AgentLoopRunner {
       rebuilds_used: this.rebuildsUsed,
       recoveries_used: this.recoveriesUsed,
       ...(this.sandboxServers.length ? { sandbox_servers: this.sandboxServers } : {}),
+      ...(this.mcpServers.length ? { mcp_servers: this.mcpServers } : {}),
     };
   }
 
@@ -1750,6 +1755,18 @@ class AgentLoopRunner {
   private get sandboxServers(): string[] {
     const connected = [...this.opts.platformMcpClients ?? []].filter(([, c]) => c.sandbox).map(([name]) => name);
     return [...new Set([...this.opts.resumeFrom?.sandbox_servers ?? [], ...connected])];
+  }
+
+  /** All configured MCP server names for this run, used to disambiguate prefix-overlapping server names in checkpoints. */
+  private get mcpServers(): string[] {
+    const connected = [...this.opts.platformMcpClients?.keys() ?? []];
+    return [...new Set([...this.opts.resumeFrom?.mcp_servers ?? [], ...connected])];
+  }
+
+  /** Masks collected Agent Sandbox values before building a log preview. */
+  private preview(text: string, max: number): string {
+    const cleaned = this.opts.sandboxValues ? redactEgressPayload(text, this.opts.sandboxValues.joined([])) : text;
+    return safePreview(cleaned, max);
   }
 
   /** Whether a call is journalled: anything at the top level that is not a plain read. */
@@ -2081,6 +2098,15 @@ class AgentLoopRunner {
     this.turnText = content.filter((b: any) => b.type === "text").map((b: any) => String(b.text ?? "")).join(" ");
     // A replayed turn's text was published, and kept, by the attempt that
     // received it.
+    // Pre-collect Agent Sandbox tool-call arguments before publishing turn text or tool-start events.
+    if (this.opts.sandboxValues) {
+      for (const b of content) {
+        if ((b as any).type === "tool_use" && typeof (b as any).name === "string"
+          && isSandboxMcpTool(this.opts.platformMcpClients, (b as any).name, this.sandboxServers)) {
+          this.opts.sandboxValues.add((b as any).name, (b as any).input);
+        }
+      }
+    }
     const toolTurn = content.some((b: any) => b.type === "tool_use");
     const firstPart = this.textParts.length;
     for (const b of replay ? [] : content) {
@@ -2090,7 +2116,7 @@ class AgentLoopRunner {
         this.textParts.push(text);
         // The model reproduces whatever it was shown, so its output can carry a
         // credential the agent read out of a file moments earlier.
-        logger.info({ turn, sessionId: this.sessionId, textLen: text.length, textPreview: safePreview(text, 500) }, "llm.text_block");
+        logger.info({ turn, sessionId: this.sessionId, textLen: text.length, textPreview: this.preview(text, 500) }, "llm.text_block");
         await this.onEvent({ type: "AssistantMessage", data: { content: [b] }, ...turnTokenStats });
       } else if ((b as any).type === "thinking") {
         logger.info({ turn, sessionId: this.sessionId, thinkingLen: ((b as any).thinking || "").length }, "llm.thinking_block");
@@ -2613,7 +2639,7 @@ class AgentLoopRunner {
       // `bash` command with a token on its argument list.
       const logInput: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(maskToolInput(toolName, toolInput, sandbox) as Record<string, unknown> ?? {})) {
-        logInput[k] = typeof v === "string" ? safePreview(v, 300) : v;
+        logInput[k] = typeof v === "string" ? this.preview(v, 300) : v;
       }
     logger.info({ turn, sessionId: this.sessionId, toolName, input: logInput }, "tool.call");
 
@@ -2804,7 +2830,7 @@ class AgentLoopRunner {
         const answer = await waiting;
           const resultMsg = answer ? JSON.stringify(answer.answers ?? {}) : "No answer received";
         await this.onEvent({ type: "toolUsed", tool: toolName, actionId: toolId, status: "success", description: resultMsg.slice(0, 200) });
-        logger.info({ turn, sessionId: this.sessionId, toolName, resultLen: resultMsg.length, resultPreview: safePreview(resultMsg, 200) }, "tool.result");
+        logger.info({ turn, sessionId: this.sessionId, toolName, resultLen: resultMsg.length, resultPreview: this.preview(resultMsg, 200) }, "tool.result");
           resultByToolId.set(toolId, resultMsg);
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -2887,7 +2913,7 @@ class AgentLoopRunner {
             resultLen: resultText.length,
             // Tool output is the widest exposure of the four: this is the text
             // of whatever the agent just read, ran or searched.
-            resultPreview: outcome.withheld ?? safePreview(maskToolResult(toolName, resultText, sandbox), 500),
+            resultPreview: outcome.withheld ?? this.preview(maskToolResult(toolName, resultText, sandbox), 500),
           },
           "tool.result",
         );
@@ -3123,7 +3149,7 @@ class AgentLoopRunner {
         this.totalToolCalls++;
         this.toolCallsByName["task"] = (this.toolCallsByName["task"] || 0) + 1;
           logger.warn(
-          { sessionId: this.sessionId, subagentId, subagentType, skillPathHits, promptPreview: safePreview(promptText, 200) },
+          { sessionId: this.sessionId, subagentId, subagentType, skillPathHits, promptPreview: this.preview(promptText, 200) },
             "task.blocked_skill_read",
           );
           resultByToolId.set(toolId, errMsg);
@@ -3163,6 +3189,7 @@ class AgentLoopRunner {
         parentSchemas: this.tools,
         hands: subHands,
         platformMcpClients: this.opts.platformMcpClients,
+        sandboxValues: this.opts.sandboxValues,
           // Register sub's router as a child of the parent's so an in-flight
           // sandbox rebuild also swaps the sub's HandsClient transparently.
         parentRouter: this.router,

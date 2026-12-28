@@ -21,14 +21,18 @@ export class SandboxValues {
 
   /** Records the values of the Agent Sandbox calls and answers that a state's conversation holds. */
   addState(state: CheckpointState): void {
-    const servers = state.sandbox_servers ?? [];
+    const sandboxSet = new Set(state.sandbox_servers ?? []);
+    const allServers = [...new Set([...(state.mcp_servers ?? []), ...sandboxSet])];
     const tools = new Map<unknown, string>();
     const read = (content: unknown): void => {
       if (!Array.isArray(content)) return;
       for (const b of content as Array<Record<string, unknown> | null>) {
-        if (b?.type === "tool_use" && typeof b.name === "string" && serverOfTool(servers, b.name) !== undefined) {
-          tools.set(b.id, b.name);
-          this.add(b.name, b.input);
+        if (b?.type === "tool_use" && typeof b.name === "string") {
+          const owner = serverOfTool(allServers, b.name);
+          if (owner !== undefined && sandboxSet.has(owner)) {
+            tools.set(b.id, b.name);
+            this.add(b.name, b.input);
+          }
         }
         const tool = b?.type === "tool_result" ? tools.get(b.tool_use_id) : undefined;
         if (tool === undefined) continue;

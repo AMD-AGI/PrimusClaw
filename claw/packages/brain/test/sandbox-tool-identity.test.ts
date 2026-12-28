@@ -166,3 +166,30 @@ test("the errors of a failed template answer are hidden in the v3 state after it
   assert.ok(!shown.includes(FAKE));
   assert.ok(shown.includes("in_result"), "the rest of the answer is kept");
 });
+
+test("STI10 a uniquely advertised tool routes to the server that owns it, even when another server has a longer prefix", async () => {
+  const called: string[] = [];
+  const clients = new Map([
+    ["alpha", { sandbox: false, tools: new Set(["mcp__alpha__beta__read"]), callTool: async (t: string) => { called.push(`alpha:${t}`); return "ok"; } }],
+    ["alpha__beta", { sandbox: false, tools: new Set(["mcp__alpha__beta__list"]), callTool: async (t: string) => { called.push(`alpha__beta:${t}`); return "ok"; } }],
+  ]);
+  const router = new ToolRouter(null as never, clients as never);
+  await router.route("mcp__alpha__beta__read", {});
+  assert.deepEqual(called, ["alpha:beta__read"]);
+});
+
+test("STI11 a non-sandbox server whose name extends a sandbox server's name is not masked in a checkpoint", () => {
+  const state = {
+    messages: [{
+      role: "assistant",
+      content: [{ type: "tool_use", id: "t1", name: "mcp__box__prod__template_create", input: { name: "t", spec: SPEC } }],
+    }],
+    sandbox_servers: ["box"],
+    mcp_servers: ["box", "box__prod"],
+  } as unknown as CheckpointState;
+  const masked = maskSandboxState(state);
+  assert.ok(JSON.stringify(masked).includes(FAKE), "box__prod is not a sandbox server");
+  const values = new SandboxValues();
+  values.addState(state);
+  assert.ok(!values.joined([]).nominated.includes(FAKE), "box__prod values are not collected as sandbox values");
+});

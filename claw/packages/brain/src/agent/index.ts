@@ -102,6 +102,8 @@ export interface CheckpointState {
   pending_turn?: PendingTurn;
   /** The names this run gives its Agent Sandbox MCP servers, so that a plaintext checkpoint masks their calls and answers. */
   sandbox_servers?: string[];
+  /** All configured MCP server names for this run, used to disambiguate prefix-overlapping server names. */
+  mcp_servers?: string[];
 }
 
 /**

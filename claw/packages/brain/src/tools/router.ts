@@ -3,12 +3,12 @@
 
 import pino from "pino";
 import { HandsClient, withHandsTimeout, type ShellClassProbe, type ToolImage } from "../clients/hands.js";
-import { serverOfTool, writesMaskedValue } from "@claw/utils";
+import { writesMaskedValue } from "@claw/utils";
 import { isSandboxTool, toolTimeoutCeilingSec } from "./hands.js";
 import { handleA2ACall } from "../clients/a2a.js";
 import { LEASE_LOST_ABORT_REASON, SIGTERM_ABORT_REASON } from "../tasks/abort-registry.js";
 import { callBackendMcpTool } from "../clients/backend-mcp.js";
-import { isSandboxMcpTool, type McpToolCaller } from "../clients/mcp.js";
+import { isSandboxMcpTool, resolveMcpToolServer, type McpToolCaller } from "../clients/mcp.js";
 import { getPluginToolScope } from "./scope.js";
 import { toolNotAllowedMessage, type ReadTaint, type ToolAllowlist } from "./allowlist.js";
 import type { RunCitations } from "./citations.js";
@@ -832,8 +832,8 @@ export class ToolRouter {
     }
 
     if (name.startsWith("mcp__")) {
-      // A server's name may itself contain "__": the configured name decides where the tool's own name begins.
-      const server = serverOfTool(this.platformMcp.keys(), name) ?? name.split("__")[1]!;
+      // Prefer the server that advertised this exact tool name; fall back to longest configured prefix.
+      const server = resolveMcpToolServer(this.platformMcp, name) ?? name.split("__")[1]!;
       const bare = name.slice(`mcp__${server}__`.length);
       const client = this.platformMcp.get(server);
       if (!client) throw new Error(`Unknown MCP server: ${server}`);

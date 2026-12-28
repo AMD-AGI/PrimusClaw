@@ -119,20 +119,38 @@ type CallTool = (
 /** A connected server's tools, as a run calls them. */
 export type McpToolCaller = {
   callTool: CallTool;
-  /** Whether this is the Agent Sandbox MCP server, by its URL. */
+  /** Whether this is the Agent Sandbox MCP server, by its name or URL. */
   sandbox?: boolean;
+  /** Full prefixed tool names advertised by this server (`mcp__<server>__<bare>`). */
+  tools?: ReadonlySet<string>;
 };
+
+/**
+ * Resolves the configured server owning `tool`: prefers an exact match in a server's advertised tool set,
+ * falling back to longest-prefix matching when tool sets are not populated.
+ */
+export function resolveMcpToolServer(
+  clients: ReadonlyMap<string, { tools?: ReadonlySet<string> }> | undefined,
+  tool: string,
+): string | undefined {
+  if (!clients) return undefined;
+  for (const [server, client] of clients) {
+    if (client.tools?.has(tool)) return server;
+  }
+  return serverOfTool(clients.keys(), tool);
+}
 
 /**
  * Whether a tool belongs to an Agent Sandbox MCP server, whatever name the run gives it: a connected one, or one that the
  * run's checkpoint recorded as such while it is down. `recorded` is the names the checkpoint gave those servers.
  */
 export function isSandboxMcpTool(
-  clients: ReadonlyMap<string, { sandbox?: boolean }> | undefined,
+  clients: ReadonlyMap<string, { sandbox?: boolean; tools?: ReadonlySet<string> }> | undefined,
   tool: string,
   recorded: readonly string[] = [],
 ): boolean {
-  const server = serverOfTool([...(clients?.keys() ?? []), ...recorded], tool);
+  const exact = clients ? [...clients].find(([, c]) => c.tools?.has(tool))?.[0] : undefined;
+  const server = exact ?? serverOfTool([...(clients?.keys() ?? []), ...recorded], tool);
   return server !== undefined && (clients?.get(server)?.sandbox === true || recorded.includes(server));
 }
 
@@ -706,13 +724,16 @@ export async function connectPlatformMcp(
       if (unknown.length) logger.warn({ name, unknown }, "mcp_client.tool_filter_names_unknown");
     }
     const sandbox = isAgentSandboxServer(name, spec);
+    const advertised = new Set(tools.map((t) => t.name));
     const caller: McpToolCaller = {
       sandbox,
+      tools: advertised,
       callTool: (toolName, args, outcome, meta, signal) => entry.callTool(toolName, args, outcome, meta, signal),
     };
     clients.set(name, filter
       ? {
           sandbox,
+          tools: advertised,
           callTool: (toolName, args, outcome, meta, signal) => filter.allows(toolName)
             ? caller.callTool(toolName, args, outcome, meta, signal)
             : Promise.reject(new Error(`Tool ${toolName} is not enabled on MCP server ${name}`)),

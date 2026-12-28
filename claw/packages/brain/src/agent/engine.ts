@@ -837,6 +837,7 @@ export class AgentEngine {
           runIdentity,
           toolAllowlist,
           platformMcpClients: mcpResult.clients,
+          sandboxValues: extras?.sandboxValues,
           recreateHands: extras?.recreateHands,
           hooks: hookRunner,
           hitl,

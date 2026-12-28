@@ -423,3 +423,14 @@ test("a Dockerfile's ENV values are collected in both forms, across continued li
     assert.ok(values.includes(v), `${v} in ${JSON.stringify(values)}`);
   }
 });
+
+test("a long Dockerfile ENV line without an equals sign finishes in linear time", () => {
+  const start = Date.now();
+  const values = sandboxEnvironmentValues("mcp__agent-sandbox__template_create", {
+    name: "t",
+    dockerfile: `FROM img\nENV ${"A".repeat(32768)}\nENV KEY=${FAKE}\n`,
+  });
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 200, `took ${elapsed}ms`);
+  assert.ok(values.includes(FAKE), JSON.stringify(values));
+});

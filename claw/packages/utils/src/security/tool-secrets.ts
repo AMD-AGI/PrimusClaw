@@ -288,19 +288,46 @@ const unquoted = (value: string): string => value.replace(/^(["'])(.*)\1$/s, "$2
 
 /**
  * The values a Dockerfile's ENV instructions set: `ENV KEY=VALUE ...` in any number of pairs, or the legacy `ENV KEY VALUE`
- * whose value is the rest of the line. A `\` at a line's end continues it.
+ * whose value is the rest of the line. A `\` at a line's end continues it. Scans linearly so long lines cannot stall.
  */
 function dockerfileEnvValues(dockerfile: string): string[] {
   const found: string[] = [];
-  for (const line of dockerfile.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
-    const rest = /^\s*ENV\s+(.+?)\s*$/i.exec(line)?.[1];
-    if (rest === undefined) continue;
-    const legacy = /^[^\s=]+\s+(.*)$/.exec(rest);
-    if (legacy) {
-      found.push(unquoted(legacy[1]!));
+  for (const raw of dockerfile.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+    const line = raw.trim();
+    const head = /^ENV\s+/i.exec(line);
+    if (!head) continue;
+    const rest = line.slice(head[0].length);
+    let i = 0;
+    while (i < rest.length && !/\s/.test(rest[i]!) && rest[i] !== "=") i++;
+    if (rest[i] !== "=") {
+      // Legacy form: ENV KEY VALUE
+      const value = rest.slice(i).trim();
+      if (value) found.push(unquoted(value));
       continue;
     }
-    for (const pair of rest.matchAll(/([^\s=]+)=("(?:[^"\\]|\\.)*"|'[^']*'|\S*)/g)) found.push(unquoted(pair[2]!));
+    // Key-value form: ENV KEY=VALUE [KEY2=VALUE2 ...]
+    let pos = 0;
+    while (pos < rest.length) {
+      while (pos < rest.length && /\s/.test(rest[pos]!)) pos++;
+      if (pos >= rest.length) break;
+      const eq = rest.indexOf("=", pos);
+      if (eq < 0) break;
+      let valStart = eq + 1;
+      let valEnd = valStart;
+      const quote = rest[valStart];
+      if (quote === '"' || quote === "'") {
+        valEnd++;
+        while (valEnd < rest.length) {
+          if (quote === '"' && rest[valEnd] === "\\") { valEnd += 2; continue; }
+          if (rest[valEnd] === quote) { valEnd++; break; }
+          valEnd++;
+        }
+      } else {
+        while (valEnd < rest.length && !/\s/.test(rest[valEnd]!)) valEnd++;
+      }
+      found.push(unquoted(rest.slice(valStart, valEnd)));
+      pos = valEnd;
+    }
   }
   return found;
 }

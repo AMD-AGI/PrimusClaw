@@ -468,7 +468,12 @@ export function redactEgressPayload<T>(
  */
 export function maskSandboxState(state: CheckpointState): CheckpointState {
   const tools = new Map<string, string>();
-  const isSandbox = (tool: string): boolean => serverOfTool(state.sandbox_servers ?? [], tool) !== undefined;
+  const sandboxSet = new Set(state.sandbox_servers ?? []);
+  const allServers = [...new Set([...(state.mcp_servers ?? []), ...sandboxSet])];
+  const isSandbox = (tool: string): boolean => {
+    const owner = serverOfTool(allServers, tool);
+    return owner !== undefined && sandboxSet.has(owner);
+  };
   const maskText = (id: unknown, text: string): string => {
     const tool = tools.get(id as string);
     return tool === undefined ? text : maskToolResult(tool, text, isSandbox(tool));

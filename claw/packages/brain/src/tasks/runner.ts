@@ -3773,6 +3773,7 @@ class TaskRunner {
           onProgress: this.onScriptProgress,
         }, this.onEvent);
       } else {
+        if (this.resumeCheckpoint) this.sandboxValues.addState(this.resumeCheckpoint);
         result = await this.engine.execute(this.request, this.onEvent, this.abortCtrl.signal, this.workHands(), {
           recreateHands: this.recreateHands,
           onCheckpoint: this.onCheckpoint,
