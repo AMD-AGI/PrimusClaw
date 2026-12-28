@@ -19,7 +19,7 @@
     "@claw/utils": "*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "adm-zip": "^0.6.1",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "dotenv": "^18.0.10",
     "fastify": "^5.12.8",
     "lru-cache": "^11.5.3",

@@ -136,4 +136,31 @@ for (const endpoint of ENDPOINTS) {
       await app.close();
     }
   });
+
+  test(`${endpoint.name} refuses a code change's session whose artifacts are held, and deletes nothing`, async () => {
+    healthyPorts();
+    let held = true;
+    dbStub = stubDb((sql) => {
+      if (/FROM claw_sessions WHERE session_id = \$1/.test(sql)) {
+        return [{ session_id: SID, user_id: OWNER.userId, config: { code_change: {} }, code_change: true }];
+      }
+      if (/^\s*SELECT 1 FROM claw_task_artifacts/.test(sql)) return held ? [{ "?column?": 1 }] : [];
+      return [];
+    });
+    const app = await appWith(endpoint.register);
+
+    try {
+      const res = await app.inject({ method: "DELETE", url: endpoint.url });
+      assert.equal(res.statusCode, 409);
+      assert.match(res.body, /task_artifacts_held/);
+      assert.ok(dbStub!.ran(/INSERT INTO claw_task_artifacts/), "an attempt's missing task row is written before the check");
+      assert.equal(dbStub!.ran(/UPDATE claw_sessions SET deleted_at/), false);
+
+      held = false;
+      const released = await app.inject({ method: "DELETE", url: endpoint.url });
+      assert.equal(released.statusCode, 200, released.body);
+    } finally {
+      await app.close();
+    }
+  });
 }

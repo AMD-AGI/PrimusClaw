@@ -15,6 +15,7 @@ import { lockBoundedMigrationClient, type MigrationLockPolicy } from "./migratio
 import { normalizeOverridable } from "../marketplace/plugin-overrides.js";
 import { isTemporaryPublicViolation, requestedPluginExpiry, temporaryPublicError } from "../marketplace/plugin-expiry.js";
 import { ensureCodeChangeSchema } from "../code-changes/schema.js";
+import { ensureTaskArtifactSchema } from "../task-artifacts/schema.js";
 import pino from "pino";
 import {
   REQUIRED_SCHEMA,
@@ -2854,8 +2855,12 @@ export async function initDb(): Promise<void> {
       )
     `);
 
-    // Code changes and their attempts (code-changes/schema.ts). Always created: a session delete reads them.
-    await ensureCodeChangeSchema(client);
+    // Task artifacts (task-artifacts/schema.ts), then code changes and their attempts (code-changes/schema.ts),
+    // whose first start on this release moves the attempts' retention to the task artifacts. Always created: a
+    // session delete reads them.
+    await ensureTaskArtifactSchema(client);
+    const moved = await ensureCodeChangeSchema(client, MIGRATION_LOCK_POLICY);
+    if (moved > 0) logger.info({ moved }, "db.code_change_retention_moved");
 
     // Off by default: a deployment that has not opted in gets no new tables.
     if (CLAW_NOTIFICATIONS_ENABLED) await ensureNotificationSchema(client);

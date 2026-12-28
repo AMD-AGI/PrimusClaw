@@ -12,8 +12,10 @@
  * the expiry sweep when no caller reads it: the
  * stored artifacts are hashed into a manifest and held until the caller
  * confirms, by the manifest's digest, that it persisted them, which deletes
- * them, or the hold (CODE_CHANGE_HOLD_DAYS) runs out. While held, the
- * attempt's session cannot be deleted, by its owner or by retention.
+ * them, or the hold (TASK_ARTIFACT_HOLD_DAYS) runs out. The attempt's run is a
+ * task: its artifacts are read and released through the task's routes
+ * (`task-artifacts/routes.ts`). While held, the attempt's session cannot be
+ * deleted, by its owner or by retention.
  *
  * Sessions and runs are started, read and cancelled through their own routes
  * (`app.inject`, with the caller's credentials), so every check those routes
@@ -21,23 +23,22 @@
  */
 import { createHash } from "node:crypto";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import pino from "pino";
 import {
-  CODE_CHANGE_MAX_VERIFICATION_FILES, codeChangeArtifactKey, codeChangeInputKey, decideCancel, decideRelease, decideRetry,
-  parseCodeChangeSpec, retentionAt,
+  codeChangeInputKey, decideCancel, decideRetry, parseCodeChangeSpec, retentionAt,
   type CodeChangeInputFile, type CodeChangeTurn,
 } from "@claw/protocol";
 import { getUser } from "../auth/middleware.js";
 import { S3_BUCKET } from "../config.js";
 import { db } from "../infra/db.js";
 import { getS3Client } from "../infra/s3-client.js";
-import { artifactsGone, deleteArtifactsUnder, retentionOf } from "../task-artifacts/retention.js";
-import { deleteStoredObjects, s3ArtifactStore, sendStoredArtifact, type ArtifactStore } from "../task-artifacts/store.js";
+import { retentionOf } from "../task-artifacts/retention.js";
+import { s3ArtifactStore, type ArtifactStore } from "../task-artifacts/store.js";
 import { sessionWorkspacePrefix } from "../workspace/prefix.js";
 import { assessAttempt, attemptRunOf } from "./settle.js";
 import {
-  deleteUnstartedAttempt, getChange, insertAttempt, listAttempts, releaseAttempt, setAttemptRun, settleAttempt,
+  adoptAttemptTasks, deleteUnstartedAttempt, getAttemptByRun, getChange, insertAttempt, listAttempts, setAttemptRun, settleAttempt,
   upsertChange,
   type AttemptRow, type CodeChangeRow, type CodeChangeRunOptions,
 } from "./store.js";
@@ -52,7 +53,7 @@ interface Injected { status: number; body: Record<string, unknown> }
 /** Call another route of this API as the caller. */
 export type RouteCaller = (method: "GET" | "POST" | "DELETE", url: string, payload?: unknown) => Promise<Injected>;
 
-function callerFor(app: FastifyInstance, req: FastifyRequest): RouteCaller {
+export function callerFor(app: FastifyInstance, req: FastifyRequest): RouteCaller {
   const headers: Record<string, string> = {};
   for (const name of FORWARDED_HEADERS) {
     const v = req.headers[name];
@@ -78,22 +79,14 @@ function callerFor(app: FastifyInstance, req: FastifyRequest): RouteCaller {
 export interface CodeChangeDeps {
   store: ArtifactStore;
   putInput(key: string, bytes: Buffer): Promise<void>;
-  /** Stream a stored artifact to the reply; false when there is none. */
-  sendArtifact(reply: FastifyReply, key: string, contentType: string): Promise<boolean>;
-  deleteObjects(keys: readonly string[]): Promise<void>;
   now(): Date;
 }
-
-/** The most artifact objects one release lists and deletes: the patch, the result and every verification file. */
-const RELEASE_MAX_KEYS = CODE_CHANGE_MAX_VERIFICATION_FILES + 2;
 
 export const defaultDeps: CodeChangeDeps = {
   store: s3ArtifactStore,
   async putInput(key, bytes) {
     await getS3Client().send(new PutObjectCommand({ Bucket: S3_BUCKET, Key: key, Body: bytes, ContentType: "application/octet-stream" }));
   },
-  sendArtifact: sendStoredArtifact,
-  deleteObjects: deleteStoredObjects,
   now: () => new Date(),
 };
 
@@ -123,6 +116,8 @@ function attemptView(row: AttemptRow, now: Date) {
     attempt: row.attempt,
     session_id: row.session_id,
     run_id: row.run_id,
+    // The task whose artifacts routes read and release this attempt's artifacts.
+    task_id: row.run_id,
     state: row.outcome !== null ? "ended" : row.run_id ? "running" : "starting",
     outcome: row.outcome,
     violations: row.violations ?? [],
@@ -174,16 +169,20 @@ export async function settleFromRun(
 }
 
 /**
- * Delete a released attempt's artifacts from the object store: everything
- * under its `out/`. Its input files stay, since a retry reads them back.
- * False when the store could not be listed or a deletion failed.
+ * Settle the code-change attempt whose run is this task, if its run has ended,
+ * for the task artifact routes. False when the task is not an attempt's.
  */
-export async function deleteArtifacts(
-  row: Pick<AttemptRow, "owner_user_id" | "session_id" | "change_id" | "attempt">,
-  deps: Pick<CodeChangeDeps, "store" | "deleteObjects">,
+export async function settleCodeChangeTask(
+  owner: string, taskId: string, call: RouteCaller, deps: Pick<CodeChangeDeps, "store"> = defaultDeps,
 ): Promise<boolean> {
-  const prefix = codeChangeArtifactKey(sessionWorkspacePrefix(row.owner_user_id, row.session_id), "");
-  return deleteArtifactsUnder(prefix, RELEASE_MAX_KEYS, deps, { changeId: row.change_id, attempt: row.attempt });
+  await adoptAttemptTasks({ owner, runId: taskId });
+  const row = await getAttemptByRun(owner, taskId);
+  const change = row ? await getChange(owner, row.change_id) : null;
+  if (!row || !change) return false;
+  if (row.outcome !== null) return true;
+  const res = await call("GET", `/v1/runs/${encodeURIComponent(taskId)}`);
+  if (res.status === 200) await settleFromRun(change, row, res.body, deps);
+  return true;
 }
 
 /** How long a start may take; an attempt still without a run after this was left by a start that did not finish. */
@@ -226,6 +225,7 @@ async function deleteSession(sessionId: string, changeId: string, call: RouteCal
 
 /** The attempts, each settled if its run has ended; with `reclaim`, abandoned starts taken back first. */
 async function settledAttempts(change: CodeChangeRow, call: RouteCaller, deps: CodeChangeDeps, reclaim = false): Promise<AttemptRow[]> {
+  await adoptAttemptTasks({ owner: change.owner_user_id, changeId: change.change_id });
   const rows = await listAttempts(change.owner_user_id, change.change_id);
   const out: AttemptRow[] = [];
   for (const row of rows) {
@@ -323,12 +323,6 @@ async function storedInputs(change: CodeChangeRow, deps: CodeChangeDeps): Promis
   return out;
 }
 
-const CONTENT_TYPES: Record<string, string> = {
-  patch: "text/x-diff; charset=utf-8",
-  result: "application/json",
-  verification: "application/octet-stream",
-};
-
 export async function registerCodeChangeRoutes(app: FastifyInstance, deps: CodeChangeDeps = defaultDeps): Promise<void> {
   const ownerOf = (req: FastifyRequest) => getUser(req)?.userId ?? "default";
 
@@ -359,53 +353,6 @@ export async function registerCodeChangeRoutes(app: FastifyInstance, deps: CodeC
     if (!change) return reply.status(404).send({ ok: false, error: "code_change_not_found" });
     const attempts = await settledAttempts(change, callerFor(app, req), deps);
     return { ok: true, data: changeView(change, attempts, deps.now()) };
-  });
-
-  app.get<{ Params: { change_id: string; n: string; "*": string } }>(
-    "/v1/code-changes/:change_id/attempts/:n/artifacts/*",
-    async (req, reply) => {
-      const change = await getChange(ownerOf(req), req.params.change_id);
-      if (!change) return reply.status(404).send({ ok: false, error: "code_change_not_found" });
-      const row = (await listAttempts(change.owner_user_id, change.change_id)).find((a) => String(a.attempt) === req.params.n);
-      if (!row) return reply.status(404).send({ ok: false, error: "attempt_not_found" });
-      const settled = await settleIfEnded(change, row, callerFor(app, req), deps);
-      if (!settled.manifest) return reply.status(409).send({ ok: false, error: "attempt_not_ended" });
-      const gone = artifactsGone(settled, deps.now());
-      if (gone) return reply.status(410).send({ ok: false, error: gone });
-      const artifact = settled.manifest.artifacts.find((a) => a.name === req.params["*"]);
-      if (!artifact) return reply.status(404).send({ ok: false, error: "artifact_not_found" });
-      const key = codeChangeArtifactKey(sessionWorkspacePrefix(settled.owner_user_id, settled.session_id), artifact.name);
-      reply.header("x-claw-artifact-sha256", artifact.sha256);
-      if (!(await deps.sendArtifact(reply, key, CONTENT_TYPES[artifact.kind]))) {
-        return reply.status(410).send({ ok: false, error: "artifact_gone" });
-      }
-      return reply;
-    },
-  );
-
-  app.post<{ Params: { change_id: string; n: string } }>("/v1/code-changes/:change_id/attempts/:n/release", async (req, reply) => {
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    if (typeof body.manifest_digest !== "string") return reply.status(400).send({ ok: false, error: "manifest_digest required" });
-    const change = await getChange(ownerOf(req), req.params.change_id);
-    if (!change) return reply.status(404).send({ ok: false, error: "code_change_not_found" });
-    const row = (await listAttempts(change.owner_user_id, change.change_id)).find((a) => String(a.attempt) === req.params.n);
-    if (!row) return reply.status(404).send({ ok: false, error: "attempt_not_found" });
-    const settled = await settleIfEnded(change, row, callerFor(app, req), deps);
-    const decision = decideRelease(retentionOf(settled), settled.manifest_digest, body.manifest_digest, deps.now());
-    if (decision.action === "refuse") {
-      return reply.status(decision.error === "expired" ? 410 : 409).send({ ok: false, error: decision.error });
-    }
-    // The row decides a release racing the expiry or another release: read it again and say what it holds.
-    if (decision.action === "release") await releaseAttempt(settled, body.manifest_digest);
-    const current = (await listAttempts(change.owner_user_id, change.change_id)).find((a) => a.attempt === settled.attempt)!;
-    const after = retentionOf(current);
-    if (after?.state !== "released") {
-      const expired = after && retentionAt(after, deps.now()).state === "expired";
-      return reply.status(expired ? 410 : 409).send({ ok: false, error: expired ? "expired" : "not_released" });
-    }
-    // Released is recorded first, so a deletion that fails leaves nothing held; a repeated release deletes again.
-    const deleted = await deleteArtifacts(current, deps);
-    return { ok: true, data: { ...attemptView(current, deps.now()), artifacts_deleted: deleted } };
   });
 
   app.post<{ Params: { change_id: string } }>("/v1/code-changes/:change_id/retry", async (req, reply) => {

@@ -74,6 +74,10 @@ func (in *GrantSandboxKey) DeepCopy() *GrantSandboxKey {
 		out.Mounts = make([]GrantMount, len(in.Mounts))
 		copy(out.Mounts, in.Mounts)
 	}
+	if in.Templates != nil {
+		out.Templates = make([]string, len(in.Templates))
+		copy(out.Templates, in.Templates)
+	}
 	return out
 }
 

@@ -12,9 +12,9 @@
 import { createHash } from "node:crypto";
 import {
   CODE_CHANGE_MAX_VERIFICATION_FILES, CODE_CHANGE_PATCH_FILE, CODE_CHANGE_RESULT_FILE, CODE_CHANGE_STORE_DIR,
-  CODE_CHANGE_VERIFICATION_DIR, artifactNameError, classifyCodeChange, codeChangeSetupKey, manifestDigest,
-  parseCodeChangeSetup,
-  type CodeChangeArtifact, type CodeChangeFacts, type CodeChangeManifest, type CodeChangeSpec, type CodeChangeVerdict,
+  CODE_CHANGE_VERIFICATION_DIR, artifactNameError, classifyCodeChange, codeChangeSetupKey, parseCodeChangeSetup,
+  taskManifestDigest,
+  type CodeChangeArtifact, type CodeChangeFacts, type CodeChangeSpec, type CodeChangeVerdict, type TaskArtifactManifest,
 } from "@claw/protocol";
 import type { ArtifactStore } from "../task-artifacts/store.js";
 
@@ -39,7 +39,7 @@ const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 
 export interface AttemptAssessment {
   verdict: CodeChangeVerdict;
-  manifest: CodeChangeManifest;
+  manifest: TaskArtifactManifest;
   manifest_digest: string;
 }
 
@@ -117,16 +117,21 @@ export async function assessAttempt(
   const judged = classifyCodeChange(spec, facts);
   const fromSetup = judged.outcome === "base_unavailable" || judged.outcome === "input_failed" || judged.outcome === "artifacts_unavailable";
   const verdict: CodeChangeVerdict = fromSetup && setup.detail ? { ...judged, detail: setup.detail } : judged;
-  const manifest: CodeChangeManifest = {
+  // The attempt's run is its task: the same `ktsk_` id under both names.
+  const manifest: TaskArtifactManifest = {
     version: 1,
-    change_id: spec.change_id,
-    attempt: input.attempt,
+    task_id: input.runId,
     run_id: input.runId,
-    spec_digest: input.specDigest,
-    base_commit: spec.repo.commit,
-    outcome: verdict.outcome,
-    violations: verdict.violations,
+    task_kind: "code_change",
     artifacts,
+    code_change: {
+      change_id: spec.change_id,
+      attempt: input.attempt,
+      spec_digest: input.specDigest,
+      base_commit: spec.repo.commit,
+      outcome: verdict.outcome,
+      violations: verdict.violations,
+    },
   };
-  return { verdict, manifest, manifest_digest: manifestDigest(manifest) };
+  return { verdict, manifest, manifest_digest: taskManifestDigest(manifest) };
 }

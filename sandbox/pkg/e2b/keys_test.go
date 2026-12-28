@@ -422,6 +422,132 @@ func TestSandboxKeyCreateLimits(t *testing.T) {
 	}
 }
 
+// TestSandboxKeyTemplates checks that a sandbox key issued with templates creates from these only: another template the
+// account may use is refused, as is one after the field was dropped from the spec of the record. A template that no
+// create with the key could use is refused at the issue, with the answer of such a create, and a key without the field
+// creates from every template of the account.
+func TestSandboxKeyTemplates(t *testing.T) {
+	plane, runner, cl, _, _ := keyPlane(t, nil)
+	ctx := context.Background()
+	putStorageTemplate(t, cl, "eval-tpl", "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+	putStorageTemplate(t, cl, "on-tpl", "lab", "u-2", "")
+	putStorageTemplate(t, cl, "prod-tpl", "prod", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+	putStorageTemplate(t, cl, "alice-tpl", "lab", "u-1", runtimev1alpha1.WorkspaceStorageOff)
+	for name, change := range map[string]func(*runtimev1alpha1.CodeInterpreterSpec){
+		"no-image-tpl": func(spec *runtimev1alpha1.CodeInterpreterSpec) { spec.Template.FromImage = "" },
+		"no-cpu-tpl": func(spec *runtimev1alpha1.CodeInterpreterSpec) {
+			delete(spec.Template.Resources.Limits, corev1.ResourceCPU)
+		},
+		"no-memory-tpl": func(spec *runtimev1alpha1.CodeInterpreterSpec) {
+			delete(spec.Template.Resources.Limits, corev1.ResourceMemory)
+		},
+		"sized-by-create-tpl": func(spec *runtimev1alpha1.CodeInterpreterSpec) {
+			spec.Overrides = &runtimev1alpha1.TemplateOverrides{Resources: &runtimev1alpha1.ResourceOverride{Max: spec.Template.Resources.Limits}}
+			spec.Template.Resources = corev1.ResourceRequirements{}
+		},
+	} {
+		putStorageTemplate(t, cl, name, "lab", "u-2", runtimev1alpha1.WorkspaceStorageOff)
+		var ci runtimev1alpha1.CodeInterpreter
+		if err := cl.Get(ctx, types.NamespacedName{Namespace: "agent-sandbox-system", Name: name}, &ci); err != nil {
+			t.Fatal(err)
+		}
+		change(&ci.Spec)
+		if err := cl.Update(ctx, &ci); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	many := make([]string, maxKeyTemplates+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("tpl-%d", i)
+	}
+	for _, c := range []struct {
+		name      string
+		templates []string
+		egress    string
+		status    int
+		reason    string
+	}{
+		{"an unknown template", []string{"eval-tpl", "gone-tpl"}, "", http.StatusNotFound, "template_not_found"},
+		{"a template of another account", []string{"alice-tpl"}, "", http.StatusNotFound, "template_not_found"},
+		{"a template of another workspace", []string{"prod-tpl"}, "", http.StatusForbidden, "workspace_not_allowed"},
+		{"workspace storage on", []string{"on-tpl"}, "", http.StatusForbidden, "template_not_allowed"},
+		{"no image", []string{"no-image-tpl"}, "", http.StatusForbidden, "template_not_allowed"},
+		{"no cpu", []string{"no-cpu-tpl"}, "", http.StatusForbidden, "template_not_allowed"},
+		{"no memory", []string{"eval-tpl", "no-memory-tpl"}, "", http.StatusForbidden, "template_not_allowed"},
+		{"no egress control for a key with an egress policy", []string{"eval-tpl"}, "llm-only", http.StatusForbidden, "template_not_allowed"},
+		{"a template named twice", []string{"eval-tpl", "eval-tpl"}, "", http.StatusBadRequest, "invalid_key_request"},
+		{"an empty id", []string{""}, "", http.StatusBadRequest, "invalid_key_request"},
+		{"too many", many, "", http.StatusBadRequest, "invalid_key_request"},
+	} {
+		_, err := plane.CreateKey(ctx, "ak-bob", KeyBody{Workspace: "lab", Templates: c.templates, EgressPolicy: c.egress})
+		if op := (*grant.OpError)(nil); !errors.As(err, &op) || op.Status != c.status || op.Reason != c.reason {
+			t.Errorf("%s: %v, want %d %s", c.name, err, c.status, c.reason)
+		}
+	}
+	if _, err := plane.CreateKey(ctx, "ak-bob", KeyBody{Templates: []string{"eval-tpl"}}); err == nil || !strings.Contains(err.Error(), "workspace is required") {
+		t.Errorf("no workspace: %v", err)
+	}
+	if keys, err := plane.ListKeys(ctx, "ak-bob"); err != nil || len(keys) != 0 {
+		t.Fatalf("refused requests left keys: %+v, %v", keys, err)
+	}
+
+	sized := issueKey(t, plane, KeyBody{Templates: []string{"sized-by-create-tpl"}})
+	if err := plane.DeleteKey(ctx, "ak-bob", sized.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	bound, free := issueKey(t, plane, KeyBody{Templates: []string{"eval-tpl"}}), issueKey(t, plane, KeyBody{})
+	create := func(key, template string) error {
+		resp, _, err := plane.Create(ctx, key, CreateBody{TemplateID: template})
+		if err != nil {
+			return err
+		}
+		return plane.Kill(ctx, key, resp.SandboxID)
+	}
+	refused := func() {
+		t.Helper()
+		started := len(runner.created)
+		for _, template := range []string{"off-tpl", "gone-tpl", "alice-tpl"} {
+			wantOp(t, create(bound.Key, template), http.StatusForbidden, "template_not_allowed")
+		}
+		if len(runner.created) != started {
+			t.Fatalf("refused creates started %d sandboxes", len(runner.created)-started)
+		}
+		if err := create(bound.Key, "eval-tpl"); err != nil {
+			t.Fatalf("the template of the key: %v", err)
+		}
+	}
+	refused()
+	for _, template := range []string{"off-tpl", "eval-tpl"} {
+		if err := create(free.Key, template); err != nil {
+			t.Errorf("a key without templates, %s: %v", template, err)
+		}
+	}
+	keys, err := plane.ListKeys(ctx, "ak-bob")
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("list: %+v, %v", keys, err)
+	}
+	for _, key := range keys {
+		want := map[string]string{bound.ID: "eval-tpl", free.ID: ""}[key.ID]
+		if strings.Join(key.Templates, ",") != want {
+			t.Errorf("templates of %s in the list: %v, want %q", key.ID, key.Templates, want)
+		}
+	}
+
+	// A CRD without the field, as of an earlier release, drops it from the record. The key stays bound.
+	var record runtimev1alpha1.SandboxGrant
+	at := types.NamespacedName{Namespace: "agent-sandbox-system", Name: bound.ID}
+	if err := cl.Get(ctx, at, &record); err != nil {
+		t.Fatal(err)
+	}
+	record.Spec.SandboxKey.Templates = nil
+	if err := cl.Update(ctx, &record); err != nil {
+		t.Fatal(err)
+	}
+	refused()
+}
+
 // TestSandboxKeyCreateWithOverrides checks that a sandbox key sets the image,
 // resources and mounts of a create within the overrides of its user template,
 // that the GPU count it chooses stays within the key's maxGpus and the quota
@@ -1558,6 +1684,10 @@ func TestSandboxKeyRequestBody(t *testing.T) {
 		`{"workspace":"lab","mounts":"/shared/models"}`:                                    "field mounts has a malformed value",
 		`{"workspace":"lab","ttlSeconds":"60"}`:                                            "field ttlSeconds has a malformed value",
 		`{"workspace":"lab","maxGpus":1.5}`:                                                "field maxGpus has a malformed value",
+		`{"workspace":"lab","templates":[]}`:                                               "templates must name at least one template when specified",
+		`{"workspace":"lab","templates":null}`:                                             "templates must name at least one template when specified",
+		`{"workspace":"lab","templates":"off-tpl"}`:                                        "field templates has a malformed value",
+		`{"workspace":"lab","templates":["off-tpl"],"templates":["on-tpl"]}`:               `field \"templates\" is set more than once`,
 		`{"workspace":"lab","egressPolicy":null}`:                                          "egressPolicy must be llm-only when specified",
 		`{"workspace":"lab","egressPolicy":""}`:                                            "egressPolicy must be llm-only when specified",
 		`{"workspace":"lab","egressPolicy":"default"}`:                                     "egressPolicy must be llm-only when specified",

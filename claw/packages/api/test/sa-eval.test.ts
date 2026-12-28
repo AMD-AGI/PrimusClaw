@@ -491,6 +491,11 @@ test("S15 runnable oracles, and what the judge is shown", () => {
   assert.match(withCalls, /Tools it has for this request: mcp__github__issue_search\n/);
   assert.match(withCalls, /Tool calls it made in this turn: mcp__github__issue_search \(failed\), web_search \(ok\)\n/);
   assert.doesNotMatch(withCalls, /secret-ish/, "no tool output");
+  // A cited answer writes [1] and carries the address beside its text: the judge is shown it, right after the reply.
+  const release = caseOf({ rubric: "names the release and links its page" });
+  const linked = judgePrompt(release, [{ user: "最新版？给链接" }], "v0.36.0 [1]", [], [], undefined, ["https://example.com/releases/v0.36.0"]);
+  assert.match(linked, /final reply:\nv0\.36\.0 \[1\]\n\nLinks the user sees under the reply[^\n]*\n- https:\/\/example\.com\/releases\/v0\.36\.0\n\nRubric:/);
+  assert.doesNotMatch(judgePrompt(release, [{ user: "q" }], "v0.36.0 [1]"), /Links the user sees/, "none carried, none told");
   // The values the run read are given as the truth, newer than the judge may know ("ROCm 10.x does not exist"), with what the
   // fact check means: every value of a fact is required, and a value's `a||b` alternatives are each enough (`names`). A fact with no
   // value is left out, and without values there is no such line.
@@ -933,6 +938,20 @@ test("S25c a number above the person's highest item number is no item of theirs"
   assert.deepEqual(named("另一个相近的是 #48043。", 312), []);
   assert.deepEqual(named("另一个相近的是 #48043。"), ["items named by title"]);
   assert.deepEqual(named("已完成的是 #7。", 312), ["items named by title"]);
+});
+
+test("S25d a number far below the person's highest item number is no recent item of theirs", () => {
+  for (const text of ["✅ 两个都是 2026-11-07 合入的\n\n- #444：19:47\n- #445：20:39", "现状（main-daily-ci，#92）：stopped",
+    "- #97、#96 已关闭", "- #1153：feat(sandbox): add owner quota"]) {
+    assert.equal(bareItemNumber(text, 2914), null, text);
+    assert.notEqual(bareItemNumber(text), null, `without the board's numbers: ${text}`);
+  }
+  assert.equal(bareItemNumber("还剩 #2900。", 2914), "#2900", "a recent item is still bare");
+  assert.equal(bareItemNumber("还剩 #2415。", 2914), "#2415", "the lowest number read as an item");
+  assert.equal(bareItemNumber("还剩 #2414。", 2914), null);
+  assert.equal(bareItemNumber("- #97 已关闭\n- #2913：完成", 2914), "#2913", "a low number does not hide a recent item after it");
+  assert.equal(bareItemNumber("还剩 #1。", 499), "#1", "a small board has no number far below it");
+  assert.equal(bareItemNumber("已接手，编号 92", 2914), "编号 92", "a number the reply calls an item's is one, however low");
 });
 
 test("S27 internal text: a sandbox workload's name and a system prompt as a subject are not leaks", () => {

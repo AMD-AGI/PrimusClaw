@@ -339,6 +339,7 @@ func (s *Service) resolveUserTemplate(ctx context.Context, who caller, id string
 		MountPaths:    ut.MountPaths,
 		Overrides:     ut.Overrides,
 		EgressControl: ut.EgressControl,
+		Missing:       ut.Missing,
 	}, nil
 }
 
@@ -401,13 +402,13 @@ func (s *Service) Create(ctx context.Context, apiKey string, body CreateBody) (S
 		return SandboxResponse{}, 0, err
 	}
 	// A create takes the limits of the spec only: a record without them is no sandbox key here.
-	// The egress policy is the one lookup read, which the record also keeps outside the spec.
+	// The egress policy and the templates are the ones lookup read, which the record also keeps outside the spec.
 	limits := who.key
 	who.key = snap.SandboxKey
 	if who.key != nil {
 		who.userID = snap.UserID
 		if limits != nil {
-			who.key.EgressPolicy = limits.EgressPolicy
+			who.key.EgressPolicy, who.key.Templates = limits.EgressPolicy, limits.Templates
 		}
 	}
 	plan, err := s.admitCreate(ctx, who, snap, apiKey, body)

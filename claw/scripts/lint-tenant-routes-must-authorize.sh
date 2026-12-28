@@ -59,28 +59,34 @@ if [ "$#" -gt 0 ]; then
   esac
 fi
 
-routes_dir="claw/packages/api/src/routes"
+# src/task-artifacts registers `/v1/tasks/:taskId/artifacts` outside src/routes.
+routes_dirs="claw/packages/api/src/routes claw/packages/api/src/task-artifacts"
+dirs_re=$(echo "$routes_dirs" | sed 's/ /|/g')
 
 if [ "$mode" = "staged" ]; then
   files=$(git diff --cached --name-only --diff-filter=ACMR \
-           | grep -E "^${routes_dir}/.*\.ts$" || true)
+           | grep -E "^(${dirs_re})/.*\.ts$" || true)
   [ -z "$files" ] && exit 0
 else
-  # Loudly, not as a warning. This guard scans a hardcoded directory, so a
-  # missing or emptied one means the routes moved and the check has nothing
-  # left to say -- which CI cannot tell apart from "no violations". Exiting 0
-  # here retired a security guard on the first rename, silently.
-  if [ ! -d "$routes_dir" ]; then
-    echo "ERROR: $routes_dir not found in working tree." >&2
-    echo "       This guard scans a hardcoded path. If the routes moved, update" >&2
-    echo "       \$routes_dir in this script; do not let the check retire." >&2
-    exit 2
-  fi
-  files=$(find "$routes_dir" -name '*.ts' | sort)
-  if [ -z "$files" ]; then
-    echo "ERROR: $routes_dir contains no .ts files; the guard scanned nothing." >&2
-    exit 2
-  fi
+  files=""
+  for routes_dir in $routes_dirs; do
+    # Loudly, not as a warning. This guard scans hardcoded directories, so a
+    # missing or emptied one means the routes moved and the check has nothing
+    # left to say -- which CI cannot tell apart from "no violations". Exiting 0
+    # here retired a security guard on the first rename, silently.
+    if [ ! -d "$routes_dir" ]; then
+      echo "ERROR: $routes_dir not found in working tree." >&2
+      echo "       This guard scans a hardcoded path. If the routes moved, update" >&2
+      echo "       \$routes_dirs in this script; do not let the check retire." >&2
+      exit 2
+    fi
+    found=$(find "$routes_dir" -name '*.ts' | sort)
+    if [ -z "$found" ]; then
+      echo "ERROR: $routes_dir contains no .ts files; the guard scanned nothing." >&2
+      exit 2
+    fi
+    files="$files $found"
+  done
 fi
 
 # Only double-quoted path literals: a template literal like

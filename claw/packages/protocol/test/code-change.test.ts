@@ -11,11 +11,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   classifyCodeChange, decideCancel, decideRelease, decideRetry, digestOf, canonicalJson,
-  isPathAllowed, manifestDigest, parseCodeChangeSpec, patchPaths, pathViolations, retentionAt,
+  isPathAllowed, parseCodeChangeSpec, patchPaths, pathViolations, retentionAt,
   artifactNameError, CODE_CHANGE_OUTCOMES, codeChangeArtifactKey, codeChangeInputKey, codeChangeSetupKey,
   isCodeChangeStorePath, parseCodeChangeSetup, parseCodeChangeTurn,
-  type CodeChangeFacts, type CodeChangeManifest, type CodeChangeSpec,
+  type CodeChangeFacts, type CodeChangeSpec,
 } from "../src/code-change.js";
+import { taskManifestDigest, type TaskArtifactManifest } from "../src/task-artifacts.js";
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const hex = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
@@ -376,10 +377,12 @@ test("the outcome list is closed and has no repeats", () => {
 
 // --- manifest ------------------------------------------------------------------------
 
-function manifest(over: Partial<CodeChangeManifest> = {}): CodeChangeManifest {
+function manifest(over: Partial<TaskArtifactManifest> = {}): TaskArtifactManifest {
   return {
-    version: 1, change_id: "change-1", attempt: 1, run_id: "ktsk_example", spec_digest: "sha256:" + "0".repeat(64),
-    base_commit: COMMIT, outcome: "changed", violations: [],
+    version: 1, task_id: "ktsk_example", run_id: "ktsk_example", task_kind: "code_change",
+    code_change: {
+      change_id: "change-1", attempt: 1, spec_digest: "sha256:" + "0".repeat(64), base_commit: COMMIT, outcome: "changed", violations: [],
+    },
     artifacts: [
       { name: "patch.diff", kind: "patch", size: 10, sha256: "1".repeat(64) },
       { name: "result.json", kind: "result", size: 2, sha256: "2".repeat(64) },
@@ -391,10 +394,10 @@ function manifest(over: Partial<CodeChangeManifest> = {}): CodeChangeManifest {
 
 test("the manifest digest is stable across key order and moves with any artifact", () => {
   const m = manifest();
-  const shuffled = JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(m).reverse()))) as CodeChangeManifest;
-  assert.equal(manifestDigest(shuffled), manifestDigest(m));
+  const shuffled = JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(m).reverse()))) as TaskArtifactManifest;
+  assert.equal(taskManifestDigest(shuffled), taskManifestDigest(m));
   const other = manifest({ artifacts: [{ ...m.artifacts[0], sha256: "4".repeat(64) }, ...m.artifacts.slice(1)] });
-  assert.notEqual(manifestDigest(other), manifestDigest(m));
+  assert.notEqual(taskManifestDigest(other), taskManifestDigest(m));
   assert.equal(canonicalJson({ b: 1, a: [true, null, "x"] }), '{"a":[true,null,"x"],"b":1}');
   assert.equal(digestOf({}), `sha256:${hex("{}")}`);
 });
@@ -427,15 +430,15 @@ const NOW = new Date("2026-12-01T00:00:00Z");
 const HELD = { state: "held" as const, hold_until: "2026-12-08T00:00:00Z" };
 
 test("artifacts are held until the caller confirms the digest it persisted", () => {
-  const digest = manifestDigest(manifest());
+  const digest = taskManifestDigest(manifest());
   assert.deepEqual(decideRelease(HELD, digest, digest, NOW), { action: "release" });
-  assert.deepEqual(decideRelease(HELD, digest, manifestDigest(manifest({ attempt: 2 })), NOW), { action: "refuse", error: "digest_mismatch" });
+  assert.deepEqual(decideRelease(HELD, digest, taskManifestDigest(manifest({ task_id: "ktsk_other", run_id: "ktsk_other" })), NOW), { action: "refuse", error: "digest_mismatch" });
   assert.deepEqual(decideRelease({ state: "released", released_at: NOW.toISOString() }, digest, digest, NOW), { action: "already_released" });
   assert.deepEqual(decideRelease(null, null, digest, NOW), { action: "refuse", error: "not_terminal" });
 });
 
 test("a hold past its hold_until is expired, and a late confirmation says so", () => {
-  const digest = manifestDigest(manifest());
+  const digest = taskManifestDigest(manifest());
   const later = new Date("2026-12-08T00:00:00Z");
   assert.deepEqual(retentionAt(HELD, NOW), HELD);
   assert.deepEqual(retentionAt(HELD, later), { state: "expired", hold_until: HELD.hold_until });
