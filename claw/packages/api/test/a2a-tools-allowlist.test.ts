@@ -255,6 +255,19 @@ describe("metadata.tools_allowlist of an A2A message", { skip }, () => {
     assert.deepEqual(lastTools(), READS);
   });
 
+  test("T2 the first list is that of the first task to take the context, not of the first transaction to begin", async () => {
+    const { task } = await send(READS);
+    assert.ok(task);
+    await finish(task.id);
+    const narrower = await send(["mcp__docs__search"], task.contextId);
+    assert.ok(narrower.task, narrower.body);
+    await finish(narrower.task.id);
+    await query("UPDATE claw_tasks SET created_at = created_at - INTERVAL '1 minute' WHERE task_id = $1", [narrower.task.id]);
+    const next = await send(undefined, task.contextId);
+    assert.ok(next.task, next.body);
+    assert.deepEqual(lastTools(), READS);
+  });
+
   test("T4 a value that is no list of tools is refused", async () => {
     const many = Array.from({ length: 501 }, (_, i) => `tool_${i}`);
     for (const tools of ["bash", { bash: true }, [1], [""], ["bash", " "], [], many, ["x".repeat(257)]]) {

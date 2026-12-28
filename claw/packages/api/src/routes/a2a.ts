@@ -754,10 +754,11 @@ async function resolveContextTarget(
     [sessionId],
   );
   if (live.rows?.[0]) return { busy: String((live.rows[0] as { task_id: string }).task_id) };
+  // In the order the tasks took the context: this clock is read under its lock, and `created_at` before it.
   const held = ((await q.query(
     `SELECT tools_allowlist FROM claw_tasks
       WHERE session_id = $1 AND origin = 'a2a' AND tools_allowlist <> '[]'::jsonb
-      ORDER BY created_at, task_id LIMIT 1`,
+      ORDER BY run_time_epoch_at, task_id LIMIT 1`,
     [sessionId],
   )).rows?.[0] as { tools_allowlist: string[] } | undefined)?.tools_allowlist;
   if (held && asked && !toolsWithin(asked, held)) {

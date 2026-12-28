@@ -58,6 +58,9 @@ that is not known, it does. With the switch off a list holds for its own message
 256 characters, none of them blank. A list on the answer to a task that is `INPUT_REQUIRED` is refused: a task keeps the
 tools it started with.
 
+An API replica of a version before this field ignores it and starts a task that may use every tool. Send a list only once
+every replica of the API is upgraded.
+
 The list limits the tools and not the credential: the caller's platform key is in the task's sandbox, so a list that
 is meant to keep a task from writing leaves out `bash` and the other tools that run code there. A turn the owner
 starts in the session from the web client has the tools of any other turn.
