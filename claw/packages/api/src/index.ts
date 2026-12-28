@@ -79,6 +79,7 @@ import { registerTaskDagRoutes } from "./routes/task-dags.js";
 import { registerTaskRoutes } from "./routes/tasks.js";
 import { registerRunRoutes } from "./runs/routes.js";
 import { registerCodeChangeRoutes } from "./code-changes/routes.js";
+import { registerTaskArtifactRoutes } from "./task-artifacts/routes.js";
 import { startCodeChangeExpirySweep } from "./code-changes/expiry.js";
 import { registerWorkbenchRoutes } from "./workbenches/routes.js";
 import { registerTriggerRoutes } from "./routes/triggers.js";
@@ -457,6 +458,7 @@ async function main() {
   await registerTaskRoutes(app);
   await registerRunRoutes(app);
   await registerCodeChangeRoutes(app);
+  await registerTaskArtifactRoutes(app);
   await registerWorkbenchRoutes(app);
   await registerModelsRoutes(app);
   await registerMeRoutes(app);

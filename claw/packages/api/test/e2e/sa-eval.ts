@@ -678,7 +678,7 @@ async function judge(c: EvalCase, turns: Turn[], o: Observed, checksPass: boolea
   // Every case, not only those with content only a judge can grade: the no-false-denial rule is in every prompt.
   if (!url || !model || !keyFile) return null;
   const key = readFileSync(keyFile, "utf8").trim();
-  const prompt = judgePrompt(c, turns, o.final, o.calls, o.factValues, o.capabilities);
+  const prompt = judgePrompt(c, turns, o.final, o.calls, o.factValues, o.capabilities, o.finalSources);
   const first = await judgeOnce(url, model, key, prompt);
   if (first.failed || first.pass || !checksPass) return first;
   const votes = [first, await judgeOnce(url, model, key, prompt)];
