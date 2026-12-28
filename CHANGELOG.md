@@ -1189,7 +1189,8 @@ release version, and its `appVersion` stays `latest`.
 - Connector 0.3.22: a conversation open in a terminal: when Claude Code answers background work that a message sent from the chat or a
   task started there, the connector now ends that turn with a `turn_end` that names no prompt (`agent_initiated`), so the late answer
   is told. It was sent without an end, and nobody was told of it. Work the person at the terminal started is left alone. A personal
-  agent before 0.16.7 can take that end for the end of a message sent meanwhile: upgrade it first.
+  agent before 0.16.7 can take that end for the end of a message sent meanwhile: upgrade it first. A message that starts with a code
+  comment (`//`, `/*`) or with a file's path is typed into the terminal: Claude Code takes it as a prompt. It was refused as a command.
 - Connector 0.3.21: the conversations a heartbeat reports (`capabilities.resumable`, at most twelve) are first those a terminal has open or
   the connector holds, then the newest others, so a terminal left alone for a day is no longer pushed out by newer runs. A run no
   terminal has (`claude -p`, a program using the SDK, a background session) says `one_shot: true`, comes last and is only watched:

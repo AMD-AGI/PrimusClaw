@@ -607,7 +607,8 @@ refused (`terminal_screen_unknown`); while it waits the phone is
 told why (`terminal_input_queued`). Connectors 0.1.8 to 0.1.13 refused a mode the agent's approval did not allow
 (`terminal_mode_not_allowed`, `terminal_mode_unknown`); this one no longer sends those. A message that starts with `!`
 (Claude Code runs the rest as a shell command, with no question) or `/` (a slash command such as `/permissions` or `/add-dir`) is
-never typed, in any mode (`terminal_command_refused`). The audit log records each message typed (`terminal_input`: the pid, the pane, its length, line count and a digest,
+never typed, in any mode (`terminal_command_refused`); code with a comment first (`//`, `/*`) and
+a file's path (`/var/log/x.log`) are prompts to Claude Code and are typed (before connector 0.3.22 they were refused too). The audit log records each message typed (`terminal_input`: the pid, the pane, its length, line count and a digest,
 never its words). The heartbeat marks such a conversation `input: "terminal"` and the agent's capabilities say `terminal_input: true`.
 
 Only the terminal of this connector's own user is typed into, and only one that is proven: exactly one local process holds the

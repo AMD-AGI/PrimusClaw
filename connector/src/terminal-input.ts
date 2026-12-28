@@ -243,10 +243,16 @@ export const MODES_THAT_DO_NOT_ASK: readonly string[] = ["auto", "bypassPermissi
 /**
  * Whether a message would act as a command in Claude Code's input box instead of being a prompt: `!` runs the rest as a shell
  * command with no permission question, and `/` runs a slash command (`/permissions`, `/add-dir` change what the session may do).
- * Such a message is never typed.
+ * Such a message is never typed. Two kinds that start with `/` are prompts to Claude Code and are typed (measured on 2.1.351 and
+ * 2.1.358, alone and with more words): code with a comment first (`//compact` too), and a file's path, a first word with another
+ * `/` in it. No built-in command has such a name, and a command in a folder is written with a colon (`/apps:web`,
+ * `/apps/web:deploy`), so a first word with a colon is not typed. Only a skill its owner named like the path would run.
  */
 export function actsAsCommand(text: string): boolean {
-  return /^[!/]/.test(text.trimStart());
+  const first = /^\S*/.exec(text.trimStart())![0];
+  if (first.startsWith("!")) return true;
+  if (!first.startsWith("/") || /^\/[/*]/.test(first)) return false;
+  return !/^\/[^/:]+\/[^:]*$/.test(first);
 }
 
 /**
