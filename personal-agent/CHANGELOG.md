@@ -15,10 +15,11 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
-## [Unreleased]
+## 0.16.6
 
-**Connector:** the list of open terminals is complete with the connector release that has `one_shot` in its entry of the root
-changelog. With an older one, a terminal that is not among the twelve conversations written last is still missing from it, and a
+A patch release over [0.16.5](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.5). It corrects the chat with an attached agent session: card buttons, message receipts, the small progress text, the session lists and `/stop`. No plugin port (core's `src/plugins/`) changed and the store is unchanged.
+
+**Connector:** the list of open terminals is complete with connector 0.3.21. With an older one, a terminal that is not among the twelve conversations written last is still missing from it, and a
 `claude -p` run is listed as a terminal while it runs. **Claw:** nothing newer is needed.
 
 **Incompatible:** `RemoteChat` of `@primusclaw/personal-agent` has no `stop` and no `currentTurn` any more, and the `RemoteTurn`
