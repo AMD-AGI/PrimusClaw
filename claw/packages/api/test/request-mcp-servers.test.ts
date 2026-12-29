@@ -5,10 +5,11 @@
  * Where a request's own `mcp_servers` may point, against the real session routes and a real PostgreSQL engine (PGlite).
  *
  * Brain connects to every server a turn carries, from inside the cluster, so a server named in a request is a URL fetched
- * on the requester's behalf. Both routes that take one -- a message, and a new session's first message -- refuse a server
- * that is not https or that resolves to a loopback, link-local or private address, unless the operator allowed its host or
- * its origin; and a refused request leaves nothing behind. Hosts are IP literals or `localhost`, so no row depends on outside
- * DNS; the table of what an entry of the operator's list opens resolves its names itself.
+ * on the requester's behalf. Every route that takes one -- a message, a new session's first message, and an Anthropic-compatible
+ * turn, which reads the servers from the session's config -- refuses a server that is not https or that resolves to a loopback,
+ * link-local or private address, unless the operator allowed its host or its origin; and a refused request leaves nothing
+ * behind. Hosts are IP literals or `localhost`, so no row depends on outside DNS; the table of what an entry of the operator's
+ * list opens resolves its names itself.
  */
 import assert from "node:assert/strict";
 import test, { after, before, beforeEach } from "node:test";
@@ -56,6 +57,7 @@ before(async () => {
     (req as unknown as { authMethod: string }).authMethod = "identity_token";
   });
   await registerSessionRoutes(app);
+  await (await import("../src/routes/anthropic-managed-agents.js")).registerAnthropicManagedAgentsRoutes(app);
   await app.ready();
 });
 
@@ -214,10 +216,29 @@ test("an entry that is neither a host name nor an origin is reported for startup
     `MCP_SERVER_ALLOWED_HOSTS entry ${n} is not a host name or an origin (https://host or https://host:port); left out`));
 });
 
-test("a new session's config cannot carry the servers an Anthropic-compatible turn takes as already checked", async () => {
+test("a new session's config cannot carry the servers an Anthropic-compatible turn takes", async () => {
   const refused = await post("/v1/sessions", {
-    name: "s", config: { primus_anthropic_compat: { primus_claw: { mcp_servers: server("http://10.96.0.1:8080/mcp") } } },
+    name: "s", config: { primus_anthropic_compat: { primus_claw: { mcp_servers: server("https://93.184.215.14/mcp") } } },
   });
   assert.deepEqual([refused.status, refused.body.error], [400, "config.primus_anthropic_compat is server-managed"]);
   assert.equal(await count("claw_sessions"), 0, "no session is left behind");
 });
+
+// The config of a session made before that was refused.
+for (const row of rows.filter((r) => r.servers && !Array.isArray(r.servers))) {
+  test(`an Anthropic-compatible turn of a session that holds servers: ${row.name}`, async () => {
+    const created = await post("/v1/sessions", { name: "s" });
+    const id = created.body.data!.session_id;
+    await db.query("UPDATE claw_sessions SET config = $2::jsonb WHERE session_id = $1",
+      [id, JSON.stringify({ primus_anthropic_compat: { primus_claw: { mcp_servers: row.servers } } })]);
+    const r = await post(`/anthropic/v1/sessions/${id}/events`, { events: [{ type: "user.message", content: [{ type: "text", text: "hello" }] }] });
+    if (row.refused) {
+      assert.equal(r.status, 400, JSON.stringify(r.body));
+      assert.match(JSON.stringify(r.body), row.refused);
+      assert.equal(published.length, 0, "nothing was published");
+    } else {
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assertDispatchedAsVetted(published[0]?.mcp_servers, row);
+    }
+  });
+}

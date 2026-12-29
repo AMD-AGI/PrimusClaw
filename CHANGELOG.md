@@ -1068,8 +1068,8 @@ release version, and its `appVersion` stays `latest`.
 ### Fixed
 
 - `POST /v1/sessions` (API): `config.primus_anthropic_compat` is refused with `400 config.primus_anthropic_compat is server-managed`. Only
-  the Anthropic-compatible routes write it, and their turns take the MCP servers, the workspace and the resources in it as already
-  checked.
+  the Anthropic-compatible routes write it. The MCP servers a session already holds there are checked at each of its turns as those of a
+  message are.
 - Sandbox: under `llm-only`, TCP from a sandbox to its own pod IP was redirected to the transparent proxy, which accepted the connection
   and then dropped it, and other packets to the pod IP were rejected; only 127.0.0.0/8 was exempt. A program that listens on the pod IP
   and connects to itself there could not start: `ray start --head` waits for its GCS at the pod IP and fails after about 13 minutes with
