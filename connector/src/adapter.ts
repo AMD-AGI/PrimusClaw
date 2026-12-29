@@ -50,6 +50,8 @@ export class AdapterProcess {
   /** The last sign-in it reported, if it reports one; see {@link waitAuthStatus}. */
   authStatus: AuthStatus | null = null;
   exited = false;
+  /** Once it has exited: settled when what it left running in its process group is gone too. */
+  reaped: Promise<void> = Promise.resolve();
   private conn!: acp.ClientConnection;
   private authWaiters: Array<() => void> = [];
 
@@ -102,7 +104,7 @@ export class AdapterProcess {
     child.stdin!.on("error", () => { /* the adapter went away; the exit handler reports it */ });
     child.once("exit", (code, signal) => {
       a.exited = true;
-      void o.registry.reap(pid).catch(() => undefined);
+      a.reaped = o.registry.reap(pid).catch(() => undefined);
       o.hooks.onExit({ code, signal }, a);
     });
 

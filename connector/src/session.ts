@@ -329,6 +329,8 @@ export class Session {
    */
   private answerOnlySpan: { mode: string | null; deferred: { modeId: string; cmdId: string | null } | null; userPresent: boolean } | null = null;
   private launching: Promise<void> | null = null;
+  /** Settled once the last agent that went away is gone, with all it had started (see {@link clearDead}). */
+  private leaving: Promise<void> = Promise.resolve();
   private idle: NodeJS.Timeout | undefined;
   /**
    * The conversation is open in a terminal: this session only reads its transcript and shows it (see {@link spectate}).
@@ -1158,8 +1160,7 @@ export class Session {
 
   /** For an attach agent, nothing is started until no other process holds the session open. */
   private async guardedLaunch(how: "new" | "resume"): Promise<void> {
-    // What is left of an agent whose connection closed is stopped first: beside a new one it would be a second writer.
-    if (this.adapter) await this.dropAdapter();
+    await this.clearDead();
     if (!this.agent.attach) return this.doLaunch(how);
     const support = this.env.attach.get(this.agent.id);
     if (!support) throw new SessionRefusal("attach_unavailable", "this agent has no takeover support");
@@ -1207,7 +1208,9 @@ export class Session {
    */
   private watchTwins(support: AttachSupport, ref: string): { finish(): Promise<boolean>; stop(): void } {
     let seen = false;
-    const own = () => (this.adapter && !this.adapter.exited ? this.adapter.pid : null);
+    // (the agent of this work also once it has died: what it had started can take a moment to go, still in its process group)
+    let group = this.adapter?.pid ?? null;
+    const own = () => (group = this.adapter?.pid ?? group);
     const look = () => {
       if (seen) return;
       const r = support.peek(ref, own());
@@ -1491,6 +1494,7 @@ export class Session {
       return;
     }
     this.adapter = null;
+    this.leaving = adapter.reaped;
     const hadTurn = this.turnRunning;
     // A turn the agent took by itself ends with it (before the cards close, as a prompt's turn ends with its own error).
     if (this.agentTurn) this.endAgentTurn("adapter_exited", { stopReason: "error", error: "adapter_exited" });
@@ -2035,7 +2039,8 @@ export class Session {
     const support = this.env.attach.get(this.agent.id);
     const ref = this.acpId;
     if (!support || !ref) return { reason: "twin_check_failed", detail: "no takeover support" };
-    let live = this.adapter?.alive ? this.adapter : null;
+    if (!this.adapter?.alive) await this.clearDead();
+    let live = this.adapter;
     if (live && this.twinSeen) {
       // A terminal opened the conversation while the turn ran and may be gone now: what it wrote is in the transcript
       // (the mark below took it for the agent's own) and not in this agent's memory.
@@ -2043,11 +2048,12 @@ export class Session {
       await this.dropAdapter();
       live = null;
     }
-    // Without an adapter of its own the session is about to be started: that is the full check, transcript included.
-    // (one whose connection closed while its process is still there is this connector's own too; the start stops it first)
-    const verdict = await support.check(ref, { ownPgid: this.adapter && !this.adapter.exited ? this.adapter.pid : null, transcript: live === null });
+    // Without an adapter of its own the session is about to be started: that is the full check, transcript included. Not when this
+    // connector's own agent wrote it last (it died a moment ago): that is no reason to send the prompt back, and the start waits for
+    // the transcript's quiet itself.
+    const verdict = await support.check(ref, { ownPgid: live?.pid ?? null, transcript: live === null && !(await this.wroteLast(support, ref)) });
     if (!verdict.ok) {
-      if (this.adapter) await this.dropAdapter();
+      if (live) await this.dropAdapter();
       return { reason: verdict.reason, detail: verdict.detail, ...(verdict.reason === "recently_written" ? { waitS: waitSeconds(verdict.waitMs) } : {}) };
     }
     if (live && this.transcriptMark !== null) {
@@ -2068,6 +2074,13 @@ export class Session {
       }
     }
     return null;
+  }
+
+  /** Whether nobody but this connector's own agent, gone now, has written to the transcript since its last turn ended. */
+  private async wroteLast(support: AttachSupport, ref: string): Promise<boolean> {
+    if (this.twinSeen || this.transcriptMark === null) return false;
+    const now = support.transcriptSize(ref);
+    return now !== null && (now === this.transcriptMark || (await this.ownGrowth(support, ref, this.transcriptMark)).by === "self");
   }
 
   /**
@@ -2273,7 +2286,21 @@ export class Session {
     this.adapter = null;
     this.ownWriter = null;
     this.ownTasks.clear();
-    if (a) await a.kill();
+    if (a) await (this.leaving = a.kill());
+  }
+
+  /**
+   * Nothing of an earlier agent is left when this returns: what remains of one whose connection closed is stopped, and one that
+   * exited is waited for with what it had started. Beside a new agent it would be a second writer, and the look at who holds the
+   * conversation open would take it for a terminal.
+   */
+  private async clearDead(): Promise<void> {
+    const a = this.adapter;
+    if (a && !a.alive) {
+      this.adapter = null;
+      this.leaving = a.kill();
+    }
+    await this.leaving;
   }
 
   /** `close`, and the common end of every refusal. */

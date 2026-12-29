@@ -2090,6 +2090,33 @@ describe("attach end to end", () => {
     assert.equal(h.connector.registry.list().length, 1);
   });
 
+  for (const [how, crash] of [["its connection seen to close first", "hangup 5000"], ["its process seen to exit", "crash"]] as const) {
+    test(`an agent that died a moment ago does not send the next prompt back as recently_written: it wrote that itself (${how})`, async () => {
+      const h = await attachHarness({ env: { FAKE_TRANSCRIPT: "1" }, timing: { recentWriteMs: 2_000 } });
+      const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, jl(...typedTurn));
+      const old = (Date.now() - 3_600_000) / 1000;
+      fs.utimesSync(file, old, old);
+      const sid = await h.attach(REF);
+      h.prompt(sid, crash);
+      h.prompt(sid, "say after");
+      assert.equal((await h.turnEnd(sid, 1)).data.stopReason, "error");
+      const end = await h.turnEnd(sid, 2);
+      assert.equal(end.data.stopReason, "end_turn", JSON.stringify(end.data));
+      assert.equal(h.claw.eventsOf(sid, "command_rejected").length, 0);
+      assert.deepEqual(h.messages(sid), ["after"]);
+      assert.equal(h.connector.registry.list().length, 1);
+      // A terminal that wrote since is still a reason to hold the next one back.
+      h.prompt(sid, crash);
+      await h.turnEnd(sid, 3);
+      fs.appendFileSync(file, jl(...typedTurn));
+      h.prompt(sid, "say more");
+      assert.equal((await h.turnEnd(sid, 4)).data.error, "recently_written");
+      assert.equal(h.claw.eventsOf(sid, "session_closed").length, 0);
+    });
+  }
+
   test("what the agent writes on its own between turns (a background task it started finishing) neither refuses the next prompt nor discards the agent", async () => {
     // A window far longer than the test: a check of the transcript's age would refuse every prompt below.
     const h = await attachHarness({ env: { FAKE_TRANSCRIPT: "1" }, timing: { recentWriteMs: 600_000 } });
