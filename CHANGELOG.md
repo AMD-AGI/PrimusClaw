@@ -140,6 +140,12 @@ release version, and its `appVersion` stays `latest`.
   sandbox and no platform defaults. Such a service creates sessions, sends turns to those it created and reads; every other route is
   closed to it. Its turns use only the MCP servers in `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` (default none). It works with either `CLAW_AUTH_PROVIDER`. The rules and what the provider has to grant are in
   [identity-client.md](claw/docs/identity-client.md).
+- `MCP_SERVER_ALLOWED_HOSTS` (API): an entry may be an origin, `https://mcp.example.com` or `https://mcp.example.com:8443`. A request's
+  own MCP server at a private address is then accepted at that scheme, host and port only, with any path. A host name still opens every
+  port of the host, over https and http, so replace it with an origin for a server that listens on one port. An API replica of an
+  earlier version ignores an origin: make the change once every replica is upgraded. An entry that is neither (one with a path, a query
+  or credentials, or `host:port` without a scheme) opens nothing, as before; its place in the list is now logged at startup
+  (`startup.config_refused`).
 - Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
   as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.
@@ -1061,6 +1067,9 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- `POST /v1/sessions` (API): `config.primus_anthropic_compat` is refused with `400 config.primus_anthropic_compat is server-managed`. Only
+  the Anthropic-compatible routes write it, and their turns take the MCP servers, the workspace and the resources in it as already
+  checked.
 - Sandbox: under `llm-only`, TCP from a sandbox to its own pod IP was redirected to the transparent proxy, which accepted the connection
   and then dropped it, and other packets to the pod IP were rejected; only 127.0.0.0/8 was exempt. A program that listens on the pod IP
   and connects to itself there could not start: `ray start --head` waits for its GCS at the pod IP and fails after about 13 minutes with
