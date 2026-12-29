@@ -156,6 +156,27 @@ describe("a turn's end in a terminal nobody is at", () => {
     }
   });
 
+  test("E4c a chat that followed the turn's end has shown it: not told when that chat leaves within the wait; the next end is", async () => {
+    let chat = true;
+    const r = rig({ attached: () => chat, awayMs: 150 });
+    r.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "seen in the chat" }, claude);
+    chat = false;
+    await wait(300);
+    assert.deepEqual([r.ends().length, r.opened.length, r.skipped()], [0, 0, ["attached"]]);
+    r.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "ended after it left" }, claude);
+    await until(() => r.ends().length === 1);
+    assert.equal(r.ends()[0]!.data.message, "ended after it left");
+
+    // An end not told yet goes with the one the chat shows: the newer end stands for it.
+    const both = rig({ attached: () => chat, awayMs: 150 });
+    both.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "before the chat" }, claude);
+    chat = true;
+    both.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "in the chat" }, claude);
+    chat = false;
+    await wait(300);
+    assert.deepEqual([both.ends().length, both.skipped()], [0, ["superseded", "attached"]]);
+  });
+
   test("E4b a Stop that asks the person is told with background work still running; one that does not ask is held", async () => {
     const running = [{ id: "b1" }];
     // The turn ended on a question or a wait for the person's decision: the background work does not answer it, so the end is told.
