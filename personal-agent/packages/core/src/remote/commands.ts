@@ -13,12 +13,13 @@ import { AGENT_USAGE } from "../locales/commands.js";
 import { remoteAgentText } from "../locales/remote-agents.js";
 import { type Conversation, type OutMessage, richMessage, textMessage } from "../ports/surface.js";
 import { startsUnattended } from "./agents.js";
-import { backLine, readOnlyRefused } from "./lines.js";
+import { backLine } from "./lines.js";
 import { agentsText } from "./listing.js";
 import { neutral } from "../text/neutral.js";
 import type { StatusBoard } from "./board.js";
 import { personOf } from "./chat-key.js";
 import type { RemoteContext } from "./context.js";
+import { WATCH_STATE } from "./conversations.js";
 import type { Provider } from "./ended.js";
 import type { FollowControl } from "./follow/control.js";
 import { type AgentsAnswer, type Lists, RemoteOff } from "./lists.js";
@@ -112,11 +113,11 @@ export class AgentCommands {
   private run(call: CommandCall, verb: string, rest: string): Promise<void> {
     switch (verb) {
       case "new":
-        return this.newSession(call, rest);
+        return this.p.starts.alone(call.chatKey, () => this.newSession(call, rest));
       case "sessions":
         return this.sessions(call);
       case "attach":
-        return this.attach(call, rest);
+        return this.p.starts.alone(call.chatKey, () => this.attach(call, rest));
       case "detach":
         return this.detach(call);
       case "mode":
@@ -145,7 +146,7 @@ export class AgentCommands {
       return this.agents(call, remoteAgentText.in("en").newUsage);
     }
     const lang = this.lang(call);
-    if (this.p.state.chats.turns.has(call.chatKey)) return this.say(call, saidIn(lang, "stopFirst"));
+    if (this.p.state.chats.turns.has(call.chatKey)) return this.say(call, saidIn(lang, "leaveFirst"));
     const now = this.p.ctx.clock.epochMs() / 1000;
     const chosen = resolveAgent((await this.p.lists.machines(call.key)).connectors, ref, now, lang);
     if (chosen.kind === "refusal") return this.say(call, chosen.text);
@@ -157,8 +158,12 @@ export class AgentCommands {
     await this.start(call, { kind: "start", connector: chosen.connector, agent: chosen.agent, entry: null, path });
   }
 
-  /** Start a session (taking over its conversation, when there is one), say so, and watch for the agent's first word. */
+  /** Start a session (of its conversation, when there is one), say so, and watch for the agent's first word. */
   private async start(call: CommandCall, target: Extract<Target, { kind: "start" }>): Promise<void> {
+    if (target.entry !== null) {
+      const kept = await this.p.starts.kept(call.chatKey, call.key, target.connector, target.entry);
+      if (kept !== null) return kept ? this.say(call, kept) : undefined;
+    }
     const { ticket, refusal } = this.p.starts.takeUnattendedStart(call.chatKey, target.agent);
     if (refusal) return this.say(call, refusal);
     const was = this.p.state.attached(call.chatKey);
@@ -170,13 +175,15 @@ export class AgentCommands {
       conversation: target.entry?.title ?? "",
       ticket,
     });
-    await this.p.board.showEntered(call.chatKey, call.to, was, "starting", "", startsUnattended(target.agent));
-    this.p.watches.spawn(call.chatKey, (signal) =>
-      this.p.watches.start(
-        { chatKey: call.chatKey, sessionId, key: call.key, provider: call.provider, to: call.to, want: null, ticket },
-        signal,
-      ),
-    );
+    const joins = target.entry?.state === WATCH_STATE;
+    if (!joins || !this.p.state.direct(call.chatKey))
+      // (what a direct chat hears of a terminal's conversation is said by its watch)
+      await this.p.starts.shown(() =>
+        this.p.board.showEntered(call.chatKey, call.to, was, "starting", "", startsUnattended(target.agent)),
+      );
+    const { chatKey, key, provider, to } = call;
+    const watch = { chatKey, sessionId, key, provider, to, want: null, ticket, joins };
+    this.p.watches.spawn(chatKey, (signal) => this.p.watches.start(watch, signal));
   }
 
   private async sessions(call: CommandCall): Promise<void> {
@@ -186,7 +193,7 @@ export class AgentCommands {
   private async attach(call: CommandCall, rest: string): Promise<void> {
     const lang = this.lang(call);
     if (!rest) return this.say(call, saidIn(lang, "attachHow"));
-    if (this.p.state.chats.turns.has(call.chatKey)) return this.say(call, saidIn(lang, "stopFirst"));
+    if (this.p.state.chats.turns.has(call.chatKey)) return this.say(call, saidIn(lang, "leaveFirst"));
     const { connectors } = await this.p.lists.machines(call.key);
     const { sessions } = await this.p.lists.sessions(call.key);
     const listing = this.p.ctx.remoteState.getRemote(call.chatKey)?.listing ?? [];
@@ -199,13 +206,15 @@ export class AgentCommands {
       ref,
       this.p.ctx.clock.epochMs() / 1000,
       lang,
+      this.p.ctx.sessionNames.remoteSessionNames(call.chatKey),
     );
     if (target.kind === "refusal") return this.say(call, target.text);
     if (target.kind === "start") return this.start(call, target); // nothing to go back to: a session is started
     const was = this.p.state.attached(call.chatKey);
     const hooks = this.p.ops.attachHooks(call.chatKey, call.key, call.provider, call.to);
     const attached = await this.p.starts.attach(call.chatKey, call.key, target.session, hooks);
-    if (!attached.ok) return this.say(call, attached.text);
+    if (attached.already && !attached.text) return; // (it is being opened: its watch says how that went)
+    if (!attached.ok || attached.already) return this.say(call, attached.text);
     await this.p.board.showEntered(call.chatKey, call.to, was, attached.phase, attached.lead);
     await attached.followUp();
   }
@@ -261,7 +270,7 @@ export class AgentCommands {
     const state = this.p.state.attached(call.chatKey);
     if (state === null) return saidIn(lang, "notAttached");
     if (await this.p.state.knownWatch(call.chatKey, call.key, state)) {
-      return readOnlyRefused(lang, this.p.state.offersTakeover(call.chatKey)); // (the terminal's session: nothing here changes it)
+      return this.p.state.readOnlyLine(call.chatKey); // (the terminal's session: nothing here changes it)
     }
     const refused = this.p.ops.modeRefusal(call.chatKey, state, mode, lang);
     if (refused) return refused;
@@ -294,8 +303,9 @@ export class AgentCommands {
     if (!rest && state === null) return this.say(call, saidIn(lang, "notAttached"));
     const target = rest ? await this.pickSession(call, rest) : (state?.sessionId ?? null);
     if (target === null) return;
-    const { done, text } = await this.p.ops.close(call.chatKey, call.key, target);
-    if (done && state?.sessionId === target) {
+    const { sessions } = await this.p.lists.sessions(call.key);
+    const { done, text } = await this.p.ops.close(call.chatKey, call.key, target, { sessions });
+    if (done && state !== null && this.p.state.attached(call.chatKey) === null) {
       await this.p.board.editStatus(call.chatKey, call.to, this.p.board.statusOf(call.chatKey, state, "ended"));
     }
     await this.say(call, text);

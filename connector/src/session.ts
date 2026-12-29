@@ -154,6 +154,16 @@ export interface SessionEnv {
 
 export interface ModeInfo { id: string; name?: string; description?: string }
 
+/** A message for the terminal that was not typed yet. */
+interface QueuedTyping {
+  text: string; cmdId: string | null; cmdSeq: number | null; started: () => void; mayRun?: MayRun;
+  /**
+   * The reason the phone was last given for its wait, or `terminal_working` when it was sent behind another of the phone's the
+   * terminal did not have yet (a chat says so by itself): once the terminal has it, the phone is told ({@link Session.tellThere}).
+   */
+  waits?: string;
+}
+
 /** A message typed (or being typed) into the terminal, until its `turn_end` has gone. */
 interface TerminalTurn {
   cmdId: string | null; cmdSeq: number | null; text: string; sentAt: number; seen: boolean; idleSince: number | null;
@@ -204,9 +214,11 @@ interface TerminalTurn {
   started?: () => void;
   /**
    * What the phone was told of the message waiting for the terminal's running turn (`terminal_working`): `slow` (the paste is
-   * drawn late), then `held` once Claude Code's own queue has it. Each is said at most once.
+   * drawn late), then `held` once the terminal has it. Each is said at most once.
    */
   toldWorking?: "slow" | "held";
+  /** Why the phone may believe it is not in the terminal yet ({@link QueuedTyping.waits}). */
+  waits?: string;
 }
 
 /** A refusal that closes the session, with a stable reason a client can show. */
@@ -225,6 +237,8 @@ const BYPASS_HINT = ` (Claude Code offers it to root only with IS_SANDBOX set, a
 
 const MAX_TOOL_OUTPUT_BYTES = 8 * 1024;
 const MAX_QUEUED_PROMPTS = 5;
+/** How many of the background tasks a terminal's messages started are kept for a restart: the newest. */
+const OWN_TASKS_KEPT = 100;
 /** How long after the Esc that stopped a message's turn the box is watched for Claude Code to put the message back. */
 const OWN_TAKE_BACK_MS = 3_000;
 /** How long a prompt waits for an entry the agent is still writing to the transcript to be complete: 8 × 250 ms. */
@@ -262,7 +276,10 @@ export class Session {
    * the agent has taken a turn, and again when it is discarded.
    */
   private ownWriter: string | null = null;
-  /** The background tasks the agent started (their ids), so that only their notifications count as its own. */
+  /**
+   * The background tasks the agent started (their ids), so that only their notifications count as its own. Of a conversation typed into
+   * its terminal: those started in the turns of what was sent from here ({@link noteTask}).
+   */
   private ownTasks = new Set<string>();
   /**
    * Another process was seen holding the conversation open while this connector's own agent was running a turn on
@@ -278,8 +295,10 @@ export class Session {
    * usage the agent reports at the end of every model turn (a `usage_update` with its cost), else once it has been quiet for
    * `agentTurnQuietMs` (`agentTurnToolQuietMs` while a tool call of it runs; never while a permission request waits), and when a prompt
    * starts or the agent exits. Without it Claw reads the session as working for good, and the seat's queue never goes on.
+   * In a conversation typed into its terminal it is read from the transcript instead ({@link noteTask}): it opens with the notification
+   * and ends as a typed message's turn does, by the end the transcript records or an idle terminal (`idleSince`).
    */
-  private agentTurn: { timer: NodeJS.Timeout | undefined; tools: Set<string> } | null = null;
+  private agentTurn: { timer: NodeJS.Timeout | undefined; tools: Set<string>; idleSince: number | null } | null = null;
   /**
    * The connector is going away (stopped, or restarted by its supervisor) and will come back. What this process cannot
    * finish is left recorded for the next run instead of being ended here: the running turn (no `turn_end`), its waiting
@@ -322,7 +341,7 @@ export class Session {
    * still {@link readOnly} here (no agent is started, nothing else writes), but not to Claw: it takes prompts.
    */
   private terminal: TerminalInput | null = null;
-  private terminalQueue: Array<{ text: string; cmdId: string | null; cmdSeq: number | null; started: () => void; mayRun?: MayRun }> = [];
+  private terminalQueue: QueuedTyping[] = [];
   /**
    * The messages typed (or being typed) into the terminal whose `turn_end` has not gone yet, in the order they were sent. Each
    * is typed once the one before it is recorded (submitted, or in Claude Code's queue), never after that one's turn ends, so
@@ -520,6 +539,7 @@ export class Session {
         if (pane.ok && !this.closed) this.terminal = new TerminalInput(pane.pane, tmuxRunner(this.agent.attach?.tmux ?? "tmux", pane.pane.socket), this.env.timing.terminalShowMs);
         else if (!pane.ok) this.audit("terminal_input_lost", { why: pane.why.slice(0, 300) });
       }).finally(() => { this.terminalRestoring = null; });
+      for (const id of this.env.store.get(this.id)?.own_tasks ?? []) this.ownTasks.add(id);
     }
     this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
     this.tail.fromEnd();
@@ -558,6 +578,10 @@ export class Session {
 
   private emitTranscript(u: TranscriptUpdate, replay: boolean): void {
     const open = replay ? [] : this.terminalTurns.filter((t) => !t.end);
+    if (u.type === "task_started" || u.type === "task_notified") {
+      if (!replay) this.noteTask(u, open.some((t) => t.seen));
+      return;
+    }
     if (u.type === "turn_done" || u.type === "turn_interrupted") {
       const how = u.type === "turn_done" ? "end_turn" : "cancelled";
       // (every message that turn took in ends with it; one still in Claude Code's queue does not)
@@ -566,6 +590,7 @@ export class Session {
         // (the turn of a prompt kept in mind ended before the echo wait did: if that prompt is taken as the message's, so is this end)
         else if (t.candidate) t.candidateEnd = how;
       }
+      this.endAgentTurn("result", { stopReason: how });
       return;
     }
     // What Claude Code did with a message submitted while a turn ran: queued it (taken: the echo), took it into that turn (its start
@@ -578,7 +603,7 @@ export class Session {
         if (t) {
           t.queued = true;
           t.queuedNo = ++this.queuedCount;
-          this.tellWorking(t, true);
+          this.tellThere(t, "terminal_working");
           t.done();
         } else if (isPersonPrompt({}, said)) {
           // (one queued before the chat attached is ahead of the chat's as well, as far back as the backlog read then goes)
@@ -596,6 +621,8 @@ export class Session {
       return;
     }
     const prompted = u.type === "user_message_chunk" ? String((u.update.content as { text?: unknown } | undefined)?.text ?? "") : null;
+    // (a prompt starts a turn: one Claude Code took by itself that is still open failed, which leaves no end in the transcript)
+    if (prompted !== null) this.endAgentTurn("prompt", { stopReason: "end_turn" });
     // (a prompt of the person's with no message of the phone's to be taken for: out of the queue, or typed at a prompt with nothing queued)
     if (prompted !== null && !open.length && !this.personsFirst(prompted, undefined) && isPersonPrompt({}, prompted)) this.personWaiting = [];
     if (prompted !== null && open.length) {
@@ -609,6 +636,7 @@ export class Session {
         this.personQueued = false;   // (submitted straight at a prompt: nothing was waiting in the queue)
         echoed.seen = true;
         echoed.own = true;
+        this.tellThere(echoed);
         return echoed.done();
       }
       // (taken already, uncertain, for a prompt that came before it: this one, matching, is the message's after all)
@@ -659,6 +687,8 @@ export class Session {
    * gets the reply (`folded`).
    */
   private takeInQueued(t: TerminalTurn, absorbed: boolean): void {
+    // (into a turn Claude Code took by itself: its end is this message's now, said once and with all that turn wrote)
+    this.endAgentTurn("prompt", null);
     // (the queue is taken in order: whatever the person had queued before it is out of it as well)
     this.personWaiting = this.personWaiting.filter((p) => t.queuedNo !== undefined && p.no > t.queuedNo);
     t.folded = this.terminalTurns.some((o) => o !== t && !o.end && o.seen);
@@ -666,6 +696,27 @@ export class Session {
     t.absorbed = absorbed;
     t.own = t.behindOwn === true && !this.personQueued;
     t.done();
+  }
+
+  /**
+   * Work put in the background in the terminal, and the turn Claude Code takes by itself when it is notified of it ({@link agentTurn}).
+   * Only work started in the turn of a message typed from here (`inTurn`: one runs), or in such a turn of its own, is followed: a turn
+   * that answers what the person at the terminal started is theirs, and gets no end, as their own turns get none.
+   */
+  private noteTask(u: TranscriptUpdate, inTurn: boolean): void {
+    if (u.type === "task_started") {
+      const task = String(u.update.task);
+      if ((!inTurn && !this.agentTurn) || this.ownTasks.has(task)) return;
+      this.ownTasks.add(task);
+      this.env.store.patch(this.id, { own_tasks: [...this.ownTasks].slice(-OWN_TASKS_KEPT) });
+      return;
+    }
+    // A turn starts here, whatever work it answers: work that is over while a turn runs is taken into that turn and recorded as a queued
+    // command (an `attachment`), never as this entry, or waits for its end (measured on 2.1.358). So one still open here failed.
+    this.endAgentTurn("prompt", { stopReason: "end_turn" });
+    if (inTurn || !(u.update.tasks as string[]).some((id) => this.ownTasks.has(id))) return;
+    this.agentTurn = { timer: undefined, tools: new Set(), idleSince: null };
+    this.audit("agent_turn_started", { update: u.type });
   }
 
   // --- typing into the terminal ------------------------------------------------------------
@@ -679,7 +730,8 @@ export class Session {
   private enqueueTerminal(text: string, cmdId: string | null, cmdSeq: number | null, started: () => void, mayRun?: MayRun): void {
     // (those typed and still waiting behind the first count with those not typed yet)
     if (this.terminalQueue.length + Math.max(0, this.terminalTurns.length - 1) >= MAX_QUEUED_PROMPTS) { this.rejectCommand("prompt", cmdId, "too_many_queued_prompts", cmdSeq); return started(); }
-    this.terminalQueue.push({ text, cmdId, cmdSeq, started, mayRun });
+    const behind = this.terminalQueue.length > 0 || this.terminalTurns.some((t) => !t.end && !t.seen && !t.queued);
+    this.terminalQueue.push({ text, cmdId, cmdSeq, started, mayRun, ...(behind ? { waits: "terminal_working" } : {}) });
     void this.pumpTerminal();
   }
 
@@ -771,6 +823,7 @@ export class Session {
           if (why !== told || (why === WAIT_WHY.dialog && dialog !== toldDialog)) {
             told = why;
             toldDialog = dialog;
+            next.waits = why;
             this.emit("terminal_input_queued", { reason: why, cmd_id: next.cmdId, cmd_seq: next.cmdSeq, queued: this.terminalQueue.length, ...this.waitDetail(term, why, dialog) });
           }
           await sleep(Math.max(200, Math.min(1_000, this.env.timing.spectateMs * 5)));
@@ -796,7 +849,7 @@ export class Session {
         let done = () => {};
         const recordedThere = new Promise<void>((resolve) => { done = resolve; });
         // (`typing` from the start: until its text went in, no echo is waited for, so a wait below never ends it as unconfirmed)
-        const turn: TerminalTurn = { cmdId: next.cmdId, cmdSeq: next.cmdSeq, text, sentAt: Date.now(), startedAt, seen: false, idleSince: null, done, started: next.started, typing: true };
+        const turn: TerminalTurn = { cmdId: next.cmdId, cmdSeq: next.cmdSeq, text, sentAt: Date.now(), startedAt, seen: false, idleSince: null, done, started: next.started, typing: true, waits: next.waits };
         this.terminalTurns.push(turn);
         // Still waiting to be typed, or typed and not ended: not taken back or ended from elsewhere.
         const wanted = () => !turn.end && this.terminalTurns.includes(turn);
@@ -847,7 +900,10 @@ export class Session {
         try {
           // (a question that shows after the text went in holds the Enter until it is gone; the phone is told why it waits)
           await term.type(text, {
-            onDialog: (dialog) => this.emit("terminal_input_queued", { reason: WAIT_WHY.dialog, cmd_id: next.cmdId, cmd_seq: next.cmdSeq, queued: this.terminalQueue.length + 1, ...this.waitDetail(term, WAIT_WHY.dialog, dialog) }),
+            onDialog: (dialog) => {
+              turn.waits = WAIT_WHY.dialog;
+              this.emit("terminal_input_queued", { reason: WAIT_WHY.dialog, cmd_id: next.cmdId, cmd_seq: next.cmdSeq, queued: this.terminalQueue.length + 1, ...this.waitDetail(term, WAIT_WHY.dialog, dialog) });
+            },
             stillWanted: () => !this.closed && !this.stopping && wanted() && this.sameHolder(term),
             submitted: () => turn.seen || turn.queued === true,
             onPaste: () => { turn.pasted = true; },
@@ -856,7 +912,7 @@ export class Session {
               turn.behindOwn = this.terminalTurns.some((t) => t !== turn && !t.end && (t.own === true || t.behindOwn === true));
             },
             // (a busy terminal draws the paste late: the phone is told the message waits there)
-            onSlow: () => this.tellWorking(turn, false),
+            onSlow: () => this.tellSlow(turn),
           });
           turn.typing = false;
           turn.sentAt = Date.now();
@@ -914,6 +970,10 @@ export class Session {
   private watchTerminalTurn(support: AttachSupport): void {
     const term = this.terminal;
     if (!term) return;
+    // (one Claude Code took by itself that failed: nothing in the transcript says it ended)
+    if (this.agentTurn && this.overThere(this.agentTurn, support.holderStatus(term.ref.pid, this.acpId ?? "", term.ref.procStart))) {
+      this.endAgentTurn("quiet", { stopReason: "end_turn" });
+    }
     for (const turn of this.terminalTurns.filter((t) => !t.end)) {
       const now = Date.now();
       const status = support.holderStatus(term.ref.pid, this.acpId ?? "", term.ref.procStart);
@@ -931,6 +991,7 @@ export class Session {
           turn.seen = true;
           turn.uncertain = true;
           turn.own = false;
+          this.tellThere(turn);
           this.audit("terminal_input_uncertain", { cmd_id: turn.cmdId });
           turn.done();
           // (its turn already ended, and nothing else may end it now: a terminal whose state cannot be read waits for that end alone)
@@ -938,30 +999,35 @@ export class Session {
         }
         continue;
       }
-      if (status === "other") { this.endTerminalTurn(turn, "end_turn"); continue; }
-      // (`unread`: nothing says it is idle; the transcript's own end of the turn, `turn_done`, ends it)
-      if (isIdleStatus(status)) {
-        turn.idleSince ??= now;
-        if (now - turn.idleSince >= this.env.timing.terminalIdleMs) this.endTerminalTurn(turn, "end_turn");
-      } else {
-        turn.idleSince = null;
-      }
+      if (this.overThere(turn, status)) this.endTerminalTurn(turn, "end_turn");
     }
   }
 
+  /** Whether a turn that ran in the terminal is over by what its process says: on another conversation, or idle for `terminalIdleMs`. */
+  private overThere(turn: { idleSince: number | null }, status: string | null): boolean {
+    if (status === "other") return true;
+    // (`unread`: nothing says it is idle; the transcript's own end of the turn, `turn_done`, ends it)
+    turn.idleSince = isIdleStatus(status) ? turn.idleSince ?? Date.now() : null;
+    return turn.idleSince !== null && Date.now() - turn.idleSince >= this.env.timing.terminalIdleMs;
+  }
+
+  /** The busy terminal draws the message's paste late: the phone is told it waits for the turn running there, once. */
+  private tellSlow(turn: TerminalTurn): void {
+    if (turn.toldWorking) return;
+    turn.toldWorking = "slow";
+    turn.waits = "terminal_working";
+    this.emit("terminal_input_queued", { reason: "terminal_working", cmd_id: turn.cmdId, cmd_seq: turn.cmdSeq, queued: this.terminalQueue.length + 1 });
+  }
+
   /**
-   * The phone's message waits for the turn the terminal is running (`terminal_input_queued`, `terminal_working`): said when the
-   * busy terminal draws the paste late, and when Claude Code's queue takes it (`held: "terminal"`: it is in Claude Code's queue
-   * now, taken in at that turn's next step or once it ends; only the terminal can take it back from there). Each at most once, and
-   * nothing after `held`. Said of the first message only: one sent behind another of the phone's was said to wait when it was
-   * sent, and a chat would put this on the turn it is reading.
+   * The terminal has the message (`terminal_input_queued` with `held: "terminal"`), said once and nothing of its wait after it: when
+   * Claude Code's queue takes it (taken in at the running turn's next step or once that turn ends; only the terminal can take it
+   * back from there), and, for one the phone may believe waits (`waits`), when it went in at the prompt.
    */
-  private tellWorking(turn: TerminalTurn, held: boolean): void {
-    if (this.terminalTurns[0] !== turn || turn.toldWorking === "held" || (turn.toldWorking === "slow" && !held)) return;
-    turn.toldWorking = held ? "held" : "slow";
-    this.emit("terminal_input_queued", {
-      reason: "terminal_working", cmd_id: turn.cmdId, cmd_seq: turn.cmdSeq, queued: this.terminalQueue.length + 1, ...(held ? { held: "terminal" } : {}),
-    });
+  private tellThere(turn: TerminalTurn, reason = turn.waits): void {
+    if (reason === undefined || turn.toldWorking === "held") return;
+    turn.toldWorking = "held";
+    this.emit("terminal_input_queued", { reason, cmd_id: turn.cmdId, cmd_seq: turn.cmdSeq, queued: this.terminalQueue.length + 1, held: "terminal" });
   }
 
   private endTerminalTurn(turn: TerminalTurn, stopReason: string, error?: string): void {
@@ -1429,7 +1495,7 @@ export class Session {
   /** Something of a turn the agent takes by itself: it opens one when none is open, and its quiet is counted from here. */
   private agentActivity(update: AcpParams | null, type: string | null): void {
     if (!this.agentTurn) {
-      this.agentTurn = { timer: undefined, tools: new Set() };
+      this.agentTurn = { timer: undefined, tools: new Set(), idleSince: null };
       this.audit("agent_turn_started", { update: type });
     }
     const t = this.agentTurn;

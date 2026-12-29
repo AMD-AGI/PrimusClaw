@@ -177,7 +177,8 @@ app:
   envelope `send` would publish, built without sending), `deliver(envelope)` (publish a stored envelope, possibly in
   another process), `openStream(replyTo, status)`, plus `replyTo` (the message this reference was read from), `edited`
   (the messages this conversation tried to replace) and `markSettled(id)` (count a card message as settled without editing
-  it, when it is about to be deleted).
+  it, when it is about to be deleted). A surface that answers a press with a placeholder card (`invoke`, below) also has
+  `redraw(id)`: the message once more as it was last edited, for a press that arrived twice.
 - **`LiveStream`**: `inform(status)`, `emit(text)` (the whole text so far; it only grows), `finish(message)`.
 
 **`SurfaceCaps`** says what the surface can do. Core reads the identity and the limits itself; the booleans describe the
@@ -214,7 +215,8 @@ Core acts on three kinds of [`InboundEvent`](../packages/core/src/ports/surface.
 | `action`  | A button on a message the bot posted. | `verb` (the button data's `primusclaw` field, copied, never interpreted), `data` (the button's data with any inputs on the card merged in), `cardMessageId` (the message to settle), `invoke` (the platform expects the card replaced in its answer), `clickVerb` (for a log line only).         |
 | `vote`    | A thumbs up or down on a bot message. | `messageId`, `reaction`, `comment`.                                                                                                                                                                                                                                                              |
 
-Every event carries `id` (the platform's id; handling is idempotent per id), `sender` (a
+Every event carries `id` (the platform's id; handling is idempotent per id, and core handles a press once even when it
+arrives twice under two ids, a second or so apart), `sender` (a
 [`UserRef`](../packages/core/src/ports/surface.ts): `id` is the person's **stable directory id**, the key everything is
 stored under; `channelUserId` the platform's id of them; `name`; `email` only when the platform gave it),
 `conversation` (a `ConversationRef`: `id`, `kind` of `personal`, `group` or `channel`, `tenantId`, and `wire`, the

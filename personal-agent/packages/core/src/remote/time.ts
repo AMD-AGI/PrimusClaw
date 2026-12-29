@@ -79,10 +79,16 @@ export function clock(seconds: number, zone: string): string {
   return `${p["hour"]}:${p["minute"]}`;
 }
 
-/** `HH:MM:SSZ` of `seconds` in UTC. */
-export function utcClock(seconds: number): string {
-  const p = parts(seconds, "UTC");
-  return `${p["hour"]}:${p["minute"]}:${p["second"]}Z`;
+/** `HH:MM:SS` of `seconds` in the time zone `zone`. */
+export function clockSeconds(seconds: number, zone: string): string {
+  const p = parts(seconds, zone);
+  return `${p["hour"]}:${p["minute"]}:${p["second"]}`;
+}
+
+/** `MM-DD HH:MM` of `seconds` in the time zone `zone`. */
+export function stamp(seconds: number, zone: string): string {
+  const p = parts(seconds, zone);
+  return `${p["month"]}-${p["day"]} ${p["hour"]}:${p["minute"]}`;
 }
 
 /** `MM-DD HH:MMZ` of `seconds` in UTC. */

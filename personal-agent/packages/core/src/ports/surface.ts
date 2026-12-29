@@ -437,6 +437,12 @@ export interface Conversation {
    * with the signal's reason (a stop that must not let a late progress edit overwrite what it shows).
    */
   update(id: MessageId, message: OutMessage, options?: UpdateOptions): Promise<void>;
+  /**
+   * Edit message `id` once more to what it was last edited to, by whichever conversation object did (nothing when that is not
+   * known, or it was deleted since). For a channel that shows a placeholder on a clicked card (`InboundAction.invoke`): a click
+   * that arrives twice is handled once, and its second placeholder must not stay on a card the first one was answered on.
+   */
+  redraw?(id: MessageId): Promise<void>;
   delete(id: MessageId): Promise<Result<void, DeleteUnsupported>>;
   /** The envelope `send` would publish for `message` (masked in a group), built without sending it. */
   outgoing(message: OutMessage): Envelope;

@@ -25,7 +25,8 @@ export type RemoteOp =
   | "send"
   | "hide"
   | "hidden"
-  | "unhide";
+  | "unhide"
+  | "earlier";
 
 /** A button's look: the primary act (`positive`), a primary act that stops or removes (`destructive`), or plain. */
 export type ButtonStyle = "positive" | "destructive" | "default";

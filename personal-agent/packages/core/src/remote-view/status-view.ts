@@ -14,7 +14,7 @@ import { type RemoteButton, remoteButton } from "../remote/actions.js";
 import { lit, plain } from "../remote/inert.js";
 import { botLine, whereLine } from "../remote/lines.js";
 import { pyStrip } from "../text/py-text.js";
-import { utcClock } from "../remote/time.js";
+import { clockSeconds } from "../remote/time.js";
 
 /** Where a chat stands with its session. */
 import type { StatusPhase } from "../remote/lines.js";
@@ -87,7 +87,7 @@ function linesOf(input: StatusInput, attached: boolean, named: string, where: st
   const folder = lit(input.cwd, 120) + (input.mode ? words.modeSuffix({ mode: lit(input.mode, 40) }) : "");
   if (pyStrip(folder)) lines.push({ kind: "folder", text: folder });
   if (attached) lines.push(...attachedLines(input, lang));
-  lines.push({ kind: "updated", text: words.updated({ stamp: utcClock(input.at) }) });
+  lines.push({ kind: "updated", text: words.updated({ stamp: clockSeconds(input.at, input.zone ?? "UTC") }) });
   return lines;
 }
 

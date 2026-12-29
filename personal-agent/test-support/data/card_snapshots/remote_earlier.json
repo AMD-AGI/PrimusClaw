@@ -1,0 +1,297 @@
+{
+ "attachments": [
+  {
+   "content": {
+    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+    "actions": [
+     {
+      "data": {
+       "connector_id": "c1",
+       "op": "hide",
+       "primusclaw": "remote",
+       "refs": "r-1\nr-2",
+       "view": "earlier"
+      },
+      "title": "隐藏这 2 段历史对话",
+      "type": "Action.Execute",
+      "verb": "primusclaw.remote_hide"
+     },
+     {
+      "data": {
+       "connector_id": "c1",
+       "op": "hidden",
+       "primusclaw": "remote"
+      },
+      "title": "显示隐藏的会话",
+      "type": "Action.Execute",
+      "verb": "primusclaw.remote_hidden"
+     },
+     {
+      "data": {
+       "op": "list",
+       "primusclaw": "remote"
+      },
+      "title": "返回列表",
+      "type": "Action.Execute",
+      "verb": "primusclaw.remote_list"
+     }
+    ],
+    "body": [
+     {
+      "items": [
+       {
+        "size": "Medium",
+        "text": "🗂️ robin-dev 上较早的会话",
+        "type": "TextBlock",
+        "weight": "Bolder",
+        "wrap": true
+       }
+      ],
+      "type": "Container"
+     },
+     {
+      "spacing": "Small",
+      "text": "修复解析器",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "isSubtle": true,
+      "size": "Small",
+      "spacing": "None",
+      "text": "Claude Code · /home/robin/work/active · 7 天前",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "actions": [
+       {
+        "data": {
+         "connector_id": "c1",
+         "op": "attach",
+         "primusclaw": "remote",
+         "session_id": "rs-1",
+         "view": "earlier"
+        },
+        "style": "positive",
+        "title": "接入",
+        "type": "Action.Execute",
+        "verb": "primusclaw.remote_attach"
+       },
+       {
+        "data": {
+         "connector_id": "c1",
+         "op": "close",
+         "primusclaw": "remote",
+         "session_id": "rs-1",
+         "view": "earlier"
+        },
+        "style": "destructive",
+        "title": "关闭",
+        "type": "Action.Execute",
+        "verb": "primusclaw.remote_close"
+       }
+      ],
+      "type": "ActionSet"
+     },
+     {
+      "isSubtle": true,
+      "separator": true,
+      "size": "Small",
+      "text": "历史对话（没有进程在跑，接管后在这里接着聊）：",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "spacing": "Small",
+      "text": "修 flaky 测试",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "isSubtle": true,
+      "size": "Small",
+      "spacing": "None",
+      "text": "/home/robin/work/docs · 2 小时前",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "actions": [
+       {
+        "data": {
+         "agent_id": "a1-sessions",
+         "connector_id": "c1",
+         "op": "new",
+         "primusclaw": "remote",
+         "resume": "r-1",
+         "view": "earlier"
+        },
+        "style": "positive",
+        "title": "接管",
+        "type": "Action.Execute",
+        "verb": "primusclaw.remote_new"
+       },
+       {
+        "data": {
+         "connector_id": "c1",
+         "op": "hide",
+         "primusclaw": "remote",
+         "ref": "r-1",
+         "view": "earlier"
+        },
+        "title": "隐藏",
+        "type": "Action.Execute",
+        "verb": "primusclaw.remote_hide"
+       }
+      ],
+      "type": "ActionSet"
+     },
+     {
+      "spacing": "Small",
+      "text": "重构连接器",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "isSubtle": true,
+      "size": "Small",
+      "spacing": "None",
+      "text": "/home/robin/work/docs · 1 天前",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "actions": [
+       {
+        "data": {
+         "agent_id": "a1-sessions",
+         "connector_id": "c1",
+         "op": "new",
+         "primusclaw": "remote",
+         "resume": "r-2",
+         "view": "earlier"
+        },
+        "style": "positive",
+        "title": "接管",
+        "type": "Action.Execute",
+        "verb": "primusclaw.remote_new"
+       },
+       {
+        "data": {
+         "connector_id": "c1",
+         "op": "hide",
+         "primusclaw": "remote",
+         "ref": "r-2",
+         "view": "earlier"
+        },
+        "title": "隐藏",
+        "type": "Action.Execute",
+        "verb": "primusclaw.remote_hide"
+       }
+      ],
+      "type": "ActionSet"
+     },
+     {
+      "isSubtle": true,
+      "separator": true,
+      "size": "Small",
+      "text": "拿不准是否还开着：",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "spacing": "Small",
+      "text": "写文档",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "isSubtle": true,
+      "size": "Small",
+      "spacing": "None",
+      "text": "/home/robin/work/docs · 1 天前",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "actions": [
+       {
+        "data": {
+         "connector_id": "c1",
+         "op": "hide",
+         "primusclaw": "remote",
+         "ref": "r-3",
+         "view": "earlier"
+        },
+        "title": "隐藏",
+        "type": "Action.Execute",
+        "verb": "primusclaw.remote_hide"
+       }
+      ],
+      "type": "ActionSet"
+     },
+     {
+      "isSubtle": true,
+      "separator": true,
+      "size": "Small",
+      "text": "一次性运行（不是终端会话）：",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "spacing": "Small",
+      "text": "⏳ 正在做 · 总结收件箱",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "isSubtle": true,
+      "size": "Small",
+      "spacing": "None",
+      "text": "/home/robin/work/docs · 刚刚",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "isSubtle": true,
+      "size": "Small",
+      "spacing": "None",
+      "text": "还在运行",
+      "type": "TextBlock",
+      "wrap": true
+     },
+     {
+      "actions": [
+       {
+        "data": {
+         "agent_id": "a1-sessions",
+         "connector_id": "c1",
+         "op": "new",
+         "primusclaw": "remote",
+         "resume": "r-4",
+         "view": "earlier"
+        },
+        "title": "只看",
+        "type": "Action.Execute",
+        "verb": "primusclaw.remote_new"
+       }
+      ],
+      "type": "ActionSet"
+     },
+     {
+      "isSubtle": true,
+      "size": "Small",
+      "text": "已隐藏 2 段对话（不删除）。",
+      "type": "TextBlock",
+      "wrap": true
+     }
+    ],
+    "type": "AdaptiveCard",
+    "version": "1.5"
+   },
+   "contentType": "application/vnd.microsoft.card.adaptive"
+  }
+ ],
+ "type": "message"
+}

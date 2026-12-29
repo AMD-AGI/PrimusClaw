@@ -33,8 +33,9 @@ export const remoteWindowCardText = defineCatalog({
     switch: "Switch",
     takeOver: "Take over…",
     send: "Send",
-    stop: "Stop",
-    stopTerminal: "Stop (interrupts the turn running in the terminal)",
+    /** The session's own turn, never the assistant's (that is `/stop`). */
+    stop: "Stop the session's turn",
+    stopTerminal: "Stop the session's turn (interrupts the terminal)",
   },
   zh: {
     title: (p) => `会话窗口 · ${p.where}`,
@@ -64,7 +65,7 @@ export const remoteWindowCardText = defineCatalog({
     switch: "切换会话",
     takeOver: "接管…",
     send: "发送",
-    stop: "停止",
-    stopTerminal: "停止（会打断终端里正在跑的这一轮）",
+    stop: "停止会话当前任务",
+    stopTerminal: "停止会话当前任务（会打断终端）",
   },
 });

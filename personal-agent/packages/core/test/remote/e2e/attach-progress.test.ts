@@ -2,20 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 // A turn of a session on the machine shows its progress while it runs: the agent's words as they come, and one line counting its
-// steps by tool, in a progress message edited every few seconds (or the stream, where the chat has one). A message that waits for
-// the terminal's running turn is said so at once, once. The events are the ones the connector sends for a conversation open in a
-// terminal (connector/src/attach.ts `transcriptUpdates`, connector/src/session.ts `tellWorking`).
+// steps by what they do, in a progress message edited every few seconds (or the step running now in the stream's floating status,
+// where the chat has one). A message sent into the terminal's running turn is said at once, once, to be there. The events are the
+// ones the connector sends for a conversation open in a terminal (connector/src/attach.ts `transcriptUpdates`,
+// connector/src/session.ts `tellWorking`).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { remoteAgentText } from "../../../src/locales/remote-agents.js";
 import { REMOTE_EDIT_SECONDS } from "../../../src/remote/turns/chat-turn.js";
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
 import type { Recorded } from "../../../../../test-support/surface.js";
 import { type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, attached } from "./helpers.js";
-
-const zh = remoteAgentText.in("zh");
+import { AAD, attached, en } from "./helpers.js";
 
 /** Claw's number of a command, as the fake answers it. */
 function seqOf(w: RemoteWorld, cmd: FakeCommand | undefined): number {
@@ -115,7 +113,7 @@ const textOf = (r: Recorded): string =>
       ? r.text
       : "";
 
-const STEPS = "正在：Bash ×3, Read ×2";
+const STEPS = "已做：执行命令 ×3、读取文件 ×2";
 
 /** The live view's waits stay virtual, but the stream's own closing before the chat's limit (minutes) does not come within a test. */
 function neverPastAMinute(w: RemoteWorld): void {
@@ -149,7 +147,7 @@ test("a tool-heavy turn on the machine shows the agent's words and its steps by 
     await w.until(() => progress().some((t) => t.includes(STEPS) && t.includes("有两个失败，我去看看。")));
     const shown = progress().find((t) => t.includes(STEPS)) ?? "";
     assert.ok(shown.includes("先看一下测试是怎么跑的。"), shown);
-    assert.ok(shown.includes("⏳ Bash: git diff"), shown);
+    assert.ok(shown.includes("⏳ 执行命令：git diff"), shown);
     assert.ok(!w.said().some((t) => t.includes("全部修好了")), "the answer is not out yet");
     // One message, edited in place, never more often than every REMOTE_EDIT_SECONDS.
     const posts = ops.filter(({ op }) => op.op === "post" && textOf(op).includes("正在处理（"));
@@ -169,7 +167,7 @@ test("a tool-heavy turn on the machine shows the agent's words and its steps by 
     assert.equal(w.answer(), "全部修好了，测试通过。");
   }));
 
-test("with a stream, the floating status counts the steps by tool until the agent writes, and its words fill the bubble before the turn ends", () =>
+test("with a stream, the floating status says the step running now until the agent writes, and its words fill the bubble before the turn ends", () =>
   remoteWorld(
     async (w) => {
       neverPastAMinute(w);
@@ -184,9 +182,7 @@ test("with a stream, the floating status counts the steps by tool until the agen
       await step(w.server, sid, "toolu_2", "Bash", { command: "npm test" });
       await stepDone(w.server, sid, "toolu_2");
       await step(w.server, sid, "toolu_3", "Bash", { command: "npm test -- a" });
-      await w.until(() =>
-        ops("stream.inform").some((t) => t.includes("正在：Bash ×2, Read ×1") && t.includes("⏳ Bash: npm test -- a")),
-      );
+      await w.until(() => ops("stream.inform").includes("⏳ 执行命令：npm test -- a"));
       await stepDone(w.server, sid, "toolu_3");
       await words(w.server, sid, "有两个失败，我去看看。");
       await w.until(() => ops("stream.emit").some((t) => t.includes("有两个失败，我去看看。")));
@@ -203,7 +199,7 @@ test("with a stream, the floating status counts the steps by tool until the agen
     { direct: true, streaming: true },
   ));
 
-test("a message the busy terminal queues is said so in the chat at once, once, with how to take it back", () =>
+test("a message the busy terminal takes into its running turn is said so in the chat at once, in one text", () =>
   remoteWorld(async (w) => {
     w.setLang(AAD, "zh");
     const { sid, prompts } = await manual(w);
@@ -221,15 +217,11 @@ test("a message the busy terminal queues is said so in the chat at once, once, w
         ...(held ? { held: "terminal" } : {}),
       });
     await queued(true);
-    const notice = zh.terminalBusyHeld;
-    assert.equal(
-      notice,
-      "已送进终端。agent 正忙，会在下一步或当前回合结束后处理。要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
-    );
+    const notice = "已送进终端，agent 做完手上这一步就会读到。";
     await w.until(() => w.said().includes(notice));
     assert.ok(
-      !w.said().some((line) => line.includes(zh.terminalBusy)),
-      "a message already in the terminal is not said to go in only when the turn ends",
+      !w.said().some((line) => line.includes("排队") || line.includes("送不进")),
+      "a message already in the terminal is not said to wait for it",
     );
     await queued(true);
     await step(w.server, sid, "toolu_9", "Bash", { command: "npm run lint" });
@@ -250,8 +242,9 @@ test("a message the busy terminal queues is said so in the chat at once, once, w
       cmd_seq: seqOf(w, next),
       queued: 1,
     });
-    await w.until(() => w.said().includes(zh.terminalBusy));
-    // (the busy terminal drew the paste late, then Claude Code's queue took it: where it is now, said once)
+    const waits = "暂时送不进终端（会话正忙），能送时会自动送进去。";
+    await w.until(() => w.said().includes(waits));
+    // (the busy terminal drew the paste late, then Claude Code's queue took it: the same message now says so)
     const nowHeld = () =>
       w.server.emit(sid, "terminal_input_queued", {
         reason: "terminal_working",
@@ -261,13 +254,14 @@ test("a message the busy terminal queues is said so in the chat at once, once, w
         held: "terminal",
       });
     await nowHeld();
-    await w.until(() => w.said().includes(zh.terminalBusyNowHeld));
+    const changed = () => w.surface.outbox.filter((r) => r.op === "update" && textOf(r).includes(notice));
+    await w.until(() => changed().length === 1);
     await nowHeld();
     await words(w.server, sid, "好了。");
     await endOf(w, sid, next);
     await w.idle();
-    assert.equal(w.said().filter((t) => t.startsWith(zh.terminalBusy)).length, 1, "said of this one only");
-    assert.equal(w.said().filter((t) => t === zh.terminalBusyNowHeld).length, 1, w.said().join("\n"));
+    assert.equal(w.said().filter((t) => t === waits).length, 1, "said of this one only");
+    assert.equal(changed().length, 1, w.said().join("\n"));
   }));
 
 test("a wait that is not the terminal's running turn, another message's, or no message's says nothing more than the floating line", () =>
@@ -296,7 +290,7 @@ test("a wait that is not the terminal's running turn, another message's, or no m
     await words(w.server, sid, "Done.");
     await endOf(w, sid, cmd);
     await w.idle();
-    const busy = remoteAgentText.in("en").terminalBusy;
-    assert.ok(!w.said().some((t) => t.startsWith(busy)), w.said().join("\n"));
+    const said = w.said().join("\n");
+    assert.ok(!said.includes(en.inTerminal) && !said.includes("cannot go into the terminal"), said);
     assert.equal(w.answer(), "Done.");
   }));

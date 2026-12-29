@@ -41,7 +41,7 @@ export const reviewStartText = {
   limited: (pull: string, zh: string, en: string) => `${pull} 没有开始 review：${zh}\n\n${en}`,
   limitedShort: "你发起 review 的次数达到了每人的上限，请稍后再试",
   overTasks: (running: number, limit: number) =>
-    `你同时运行的任务已经有 ${String(running)} 个，到了上限 ${String(limit)} 个；等有任务结束，或在那个聊天里发 /stop 停掉一个，再发一次`,
+    `你同时运行的任务已经有 ${String(running)} 个，到了上限 ${String(limit)} 个；等有任务结束，或在那个聊天里发 /stop 停掉一个（接入的会话不受影响），再发一次`,
   readAs: (repo: string) => (repo ? `（按 ${repo} 处理）` : ""),
   unreadNumbers: (numbers: string) =>
     `\n\n这些数字没有当作 PR：${numbers}。如果它们也要 review 合入，请写成 owner/repo#编号再发一次。`,

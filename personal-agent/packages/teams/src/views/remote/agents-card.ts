@@ -74,7 +74,7 @@ function agentContainer(agent: remoteView.AgentBlock): CardElement {
   if (agent.unattendedNote) items.push(warningNote(agent.unattendedNote, (v) => text(v, { size: "Small" })));
   if (agent.start) items.push(...startBlocks(agent.slot, agent.start));
   items.push(...conversationBlocks(agent.conversations));
-  if (agent.nothingToTakeOver) items.push(block(agent.nothingToTakeOver, { isSubtle: true }));
+  if (agent.nothingOpen) items.push(block(agent.nothingOpen, { isSubtle: true }));
   return { type: "Container", id: `row-agent-${String(agent.slot)}`, items, separator: true, spacing: "Medium" };
 }
 
@@ -98,6 +98,8 @@ function item(view: remoteView.AgentsView, entry: remoteView.AgentsItem): CardEl
       return block(entry.text, { isSubtle: true });
     case "agent":
       return agentContainer(entry);
+    case "more":
+      return actionSet(entry.buttons);
     case "heading":
       return block(entry.text, { separator: true });
     case "session":

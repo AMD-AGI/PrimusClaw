@@ -8,10 +8,12 @@
  */
 import { ClawError, ClawUnreachable } from "../claw/errors.js";
 import type { Lang } from "../locales/lang.js";
+import { remoteText } from "../locales/remote.js";
 import type { RemotePermission, RemoteState } from "../ports/store/remote.js";
 import { groupConversationOf, isGroupKey, personOf } from "./chat-key.js";
 import type { ChatRegistry } from "./chats.js";
 import type { RemoteContext } from "./context.js";
+import { readOnlyRefused } from "./lines.js";
 import { isTerminalPermission } from "./terminal-asks.js";
 import { WindowView } from "./window/view.js";
 
@@ -68,9 +70,31 @@ export class ChatState {
   }
 
   /**
+   * The session is a terminal's and nothing sent from here is open in it. What runs there, if anything, was started at the terminal,
+   * and its connector interrupts no such turn for a chat: it answers a `cancel` with an end that names no message.
+   */
+  runsOnlyItsOwn(chatKey: string, state: RemoteState): boolean {
+    return !this.sentOpen(chatKey, state) && this.typesIntoTerminal(chatKey, state);
+  }
+
+  /**
+   * Whether a Stop would reach what runs in the session, as far as is known: something sent from here is open in it, or it is no
+   * terminal's (one that could not be read back after a restart, `knownWatch`, may be).
+   */
+  stopReaches(chatKey: string, state: RemoteState): boolean {
+    if (this.sentOpen(chatKey, state)) return true;
+    return this.chats.knowsWatch(chatKey, state.sessionId ?? "") && !this.typesIntoTerminal(chatKey, state);
+  }
+
+  /** Something sent from this chat is not over in the session. */
+  private sentOpen(chatKey: string, state: RemoteState): boolean {
+    return state.turnOpen || this.chats.turns.has(chatKey) || this.chats.promptsOpen(state.sessionId);
+  }
+
+  /**
    * `watches`, with the marker read back from the session itself the first time this process is asked (a worker that restarted
    * knows its chats' sessions, not which of them only watch): the newest `session_started`/`session_resumed` among its first events
-   * says. When that cannot be read the marker as it is answers.
+   * says. When that cannot be read, or the session has not said it yet, the marker as it is answers.
    */
   async knownWatch(chatKey: string, key: string, state: RemoteState): Promise<boolean> {
     const sid = state.sessionId ?? "";
@@ -83,14 +107,18 @@ export class ChatState {
         throw error;
       }
       const said = rows.filter((r) => r.type === "session_started" || r.type === "session_resumed").at(-1);
-      if (said) {
-        this.chats.markReadOnly(chatKey, sid, said.data?.["read_only"] === true);
-        // (and whether what is sent is typed into a terminal: the follower's timings, `follow/control.ts`)
-        this.chats.markTerminal(chatKey, sid, said.data?.["input"] === "terminal");
-      }
-      this.chats.learnedWatch(chatKey, sid);
+      if (said) this.learned(chatKey, sid, said.data?.["read_only"] === true, said.data?.["input"] === "terminal");
     }
     return this.watches(chatKey, state);
+  }
+
+  /**
+   * The session said what it is: whether it only watches, and whether what is sent is typed into a terminal (the follower's timings,
+   * `follow/control.ts`, and what the chat says of a message).
+   */
+  learned(chatKey: string, sid: string, readOnly: boolean, terminal: boolean): void {
+    this.chats.markReadOnly(chatKey, sid, readOnly);
+    this.chats.markTerminal(chatKey, sid, terminal);
   }
 
   /** The watched session has ended (the terminal let the conversation go). False when it is on, or cannot be read now. */
@@ -108,6 +136,13 @@ export class ChatState {
   offersTakeover(chatKey: string): boolean {
     const state = this.attached(chatKey);
     return Boolean(state?.conversationRef) && (this.chats.agentTakeover.get(chatKey) ?? true);
+  }
+
+  /** What a message to the watched session is answered with: it was not sent, and what makes sending possible. */
+  readOnlyLine(chatKey: string): string {
+    const lang = this.lang(chatKey);
+    if (this.chats.oneShot.get(chatKey)) return remoteText.in(lang).readOnlyRun;
+    return readOnlyRefused(lang, this.offersTakeover(chatKey));
   }
 
   phase(chatKey: string): ChatPhase {

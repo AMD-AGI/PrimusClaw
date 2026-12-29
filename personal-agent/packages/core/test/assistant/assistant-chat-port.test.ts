@@ -199,6 +199,28 @@ it("stop interrupts what the assistant is doing and says how to stop a task", as
   assert.ok(w.texts().at(-1)?.startsWith("I am not busy right now."));
 });
 
+it("stop in a chat attached to an agent's session says that session goes on, and offers no words the session would read", async () => {
+  const w = await AssistantWorld.start();
+  await w.say("hello");
+  const sid = w.claw.sessionOf("ak-alice");
+  for (const [lang, stopped, idle] of [
+    [
+      "en",
+      "Stopped what I was doing. The attached session goes on.",
+      "I have nothing running. The attached session goes on.",
+    ],
+    ["zh", "已停下刚才在做的事，接入的会话照常继续。", "我没有在运行的任务，接入的会话照常继续。"],
+  ] as const) {
+    w.claw.running.add(sid);
+    await w.chat.stop(ALICE, "ak-alice", w.conversation(), undefined, lang, true);
+    assert.equal(w.claw.running.has(sid), false);
+    assert.equal(w.texts().at(-1), stopped);
+    await w.chat.stop(ALICE, "ak-alice", w.conversation(), undefined, lang, true);
+    assert.equal(w.texts().at(-1), idle);
+  }
+  assert.equal(w.claw.calls.filter((c) => c === "interrupt").length, 2);
+});
+
 const ITEM_DEFAULTS = { kind: "task", params: {}, pull: null, updatedAt: "" };
 const READ: readonly [string, unknown, WorkItem | undefined][] = [
   [

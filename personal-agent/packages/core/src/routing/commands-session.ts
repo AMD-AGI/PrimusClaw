@@ -48,14 +48,25 @@ export class SessionCommands {
     await chat.say(said.newSession);
   }
 
+  /**
+   * `/stop` stops what the assistant itself is doing, in a 1:1 chat and in a group. A session the chat is attached to is never
+   * told: it goes on, what was sent to it stays sent, the chat stays attached, and the answer says so. What interrupts the
+   * session is the Stop button of its own card (`SessionClicks.stop`).
+   */
   async stop(chat: Chat, key: string, scope = ""): Promise<void> {
-    const { remote, assistant } = this.ctx.deps;
-    if (!scope && (await remote.stop(chat.sender, key, chat.conversation))) return; // (an attached agent is the one to stop)
+    const { assistant } = this.ctx.deps;
     if (!scope && assistant.on(chat.sender.id)) {
-      await assistant.stop(chat.sender.id, key, chat.conversation, undefined, chat.lang()); // (what the assistant does this moment)
+      // (what the assistant does this moment)
+      await assistant.stop(chat.sender.id, key, chat.conversation, undefined, chat.lang(), this.attached(chat, scope));
       return;
     }
     await this.stopTurn(chat, key, scope);
+  }
+
+  /** The chat (in a group: the sender's own binding there) is attached to an agent's session. */
+  private attached(chat: Chat, scope: string): boolean {
+    const { remote } = this.ctx.deps;
+    return remote.attached(scope ? remote.groupChatKey(chat.sender.id, scope) : chat.sender.id);
   }
 
   /**
@@ -72,7 +83,7 @@ export class SessionCommands {
     // (before the interrupt: the running turn's end must not hand over to a message being given up)
     const dropped = only === undefined ? this.ctx.turns.withdrawQueued(turnKey) : 0;
     const droppedLine = dropped > 0 ? routingText.in(chat.lang()).queueDropped({ n: dropped }) : "";
-    await this.interrupt(chat, key, sessionId, this.running(turnKey), droppedLine);
+    await this.interrupt(chat, key, sessionId, this.running(turnKey), droppedLine, this.attached(chat, scope));
     return true;
   }
 
@@ -88,12 +99,17 @@ export class SessionCommands {
     sessionId: string | null,
     turn: ActiveTurn | undefined,
     droppedLine: string,
+    attached: boolean,
   ): Promise<void> {
     const { claw } = this.ctx.deps;
     const said = routingText.in(chat.lang());
-    const say = (line: string): Promise<void> => chat.say(line + droppedLine); // (what was given up is said with every answer)
+    // (what was given up is said with every answer, and that a session the chat is attached to goes on)
+    const goesOn = droppedLine + (attached ? said.attachedGoesOn : "");
+    const say = (line: string): Promise<void> => chat.say(line + goesOn);
+    const sayIdle = (): Promise<void> =>
+      attached && !droppedLine ? chat.say(said.nothingRunningAttached) : say(said.nothingRunning);
     if (sessionId === null) {
-      await say(said.nothingRunning);
+      await sayIdle();
       return;
     }
     if (turn !== undefined) turn.stopRequested = true;
@@ -101,7 +117,7 @@ export class SessionCommands {
       // With no turn of mine Claw can still be busy on the session (syncing the workspace after an answer): that is the
       // person's to stop as well.
       if (turn === undefined && !(await claw.sessions.turn(key, sessionId)).running) {
-        await say(said.nothingRunning);
+        await sayIdle();
         return;
       }
       await claw.sessions.interrupt(key, sessionId);
@@ -110,9 +126,14 @@ export class SessionCommands {
         turn.stopped.set();
       }
     } catch (error) {
+      if (error instanceof ClawUnreachable) {
+        await say(sessionText.in(chat.lang()).stopUnreachable);
+        return;
+      }
       if (!(error instanceof ClawError)) throw error;
       const gone = turn === undefined && error.status === 404; // (the session was deleted in the console)
-      await say(gone ? said.nothingRunning : sessionText.in(chat.lang()).stopFailed({ status: error.status }));
+      if (gone) await sayIdle();
+      else await say(sessionText.in(chat.lang()).stopFailed({ status: error.status }));
       return;
     }
     if (turn === undefined) await say(sessionText.in(chat.lang()).busyStopped);

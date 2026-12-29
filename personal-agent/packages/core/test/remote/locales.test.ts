@@ -26,6 +26,7 @@ function said(catalog: Catalog<Messages>, lang: "en" | "zh"): Map<string, string
     command: "cmd",
     version: "0.1.2",
     reason: "gone",
+    why: "box in use",
     bot: "PrimusClaw Assistant",
     now: "",
   };

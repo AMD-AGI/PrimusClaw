@@ -26,6 +26,8 @@ export const stepText = defineCatalog({
     boardListWhat: (p: { verb: string }) => p.verb,
     skill: (p: { skill: string }) => `Using the ${p.skill} skill`,
     generic: (p: { what: string }) => `Working: ${p.what}`,
+    /** A step of an agent on the person's machine, with what it works on. */
+    detailed: (p: { label: string; detail: string }) => `${p.label}: ${p.detail}`,
     failed: (p: { label: string }) => `⚠️ ${p.label} failed, continuing`,
     safeQuery: (p: { what: string }) => `Checking SaFE ${p.what}`,
     query: (p: { server: string }) => `Querying ${p.server}`,
@@ -49,6 +51,7 @@ export const stepText = defineCatalog({
     boardListWhat: () => "列表",
     skill: (p) => `使用 ${p.skill} 技能`,
     generic: (p) => `处理中：${p.what}`,
+    detailed: (p) => `${p.label}：${p.detail}`,
     failed: (p) => `⚠️ ${p.label}失败，已继续`,
     safeQuery: (p) => `查询 SaFE ${p.what}`,
     query: (p) => `查询 ${p.server}`,

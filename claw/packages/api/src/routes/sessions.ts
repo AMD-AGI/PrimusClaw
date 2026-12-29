@@ -23,6 +23,7 @@ import { kv, nc, sc } from "../infra/nats.js";
 import { buildAnswerMessage, buildDecisionMessage } from "../sessions/decision-message.js";
 import { getUser } from "../auth/middleware.js";
 import { getAuthMethod } from "../auth/request-credential.js";
+import { READ_ONLY_SERVICE_KEY, readOnlyServiceOf, readOnlySessionConfig } from "../auth/read-only-service.js";
 import { keylessTurnRefusal } from "../auth/session-credentials.js";
 import {
   canAccessSession,
@@ -1164,6 +1165,8 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       "placement",
       // Written only by the code-change routes (`code-changes/routes.ts`), after the input files are stored.
       "code_change",
+      // Set below from the verified caller.
+      READ_ONLY_SERVICE_KEY,
     ];
     const suppliedReservedKey = reservedConfigKeys.find((key) =>
       Object.prototype.hasOwnProperty.call(sessionConfig, key)
@@ -1174,6 +1177,9 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
         error: `config.${suppliedReservedKey} is server-managed`,
       });
     }
+
+    const readOnlyService = readOnlyServiceOf(user);
+    if (readOnlyService !== null) Object.assign(sessionConfig, readOnlySessionConfig(readOnlyService));
 
     // The repository this session is bound to. Checked here, before any row or
     // run exists, so a malformed url or branch leaves nothing behind. The value
@@ -2019,6 +2025,8 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
         return reply.status(403).send({ ok: false, error: "only the session creator can send messages" });
       case "refused":
         return reply.status(403).send({ ok: false, error: submitted.reason });
+      case "busy":
+        return reply.status(409).send({ ok: false, error: "session_running", message: "the session is running a turn; send the message again when it has ended" });
       case "queued":
         // No `run_id`: what this call accepted is a queued message, and the run
         // row is opened later by the drain -- see docs/run-api.md. The message id

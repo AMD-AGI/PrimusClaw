@@ -11,6 +11,7 @@ export const sessionText = defineCatalog({
       "session there, and `/agent detach` sends your messages to PrimusClaw again; then `/new` " +
       "starts a fresh PrimusClaw session.",
     stopFailed: (p: { status: number }) => `PrimusClaw could not stop the task (error ${String(p.status)}).`,
+    stopUnreachable: "I could not reach PrimusClaw to stop it. Please send /stop again in a moment.",
     busyStopped: "PrimusClaw is still busy on this session (I have no reply open for it). I sent it a stop.",
     noRepoYet: (p: { usage: string }) => `You have not picked a repository yet. ${p.usage}`,
     tapRepo: "Tap a repository to start a new session in it, or send `/repo owner/name [branch]`.",
@@ -46,6 +47,7 @@ export const sessionText = defineCatalog({
       "session there, and `/agent detach` sends your messages to PrimusClaw again; then `/new` " +
       "starts a fresh PrimusClaw session.",
     stopFailed: (p) => `PrimusClaw 没能停下这个任务（错误 ${String(p.status)}）。`,
+    stopUnreachable: "暂时连不上 PrimusClaw，没能停下。请稍后再发一次 /stop。",
     busyStopped: "PrimusClaw 还在这个会话上忙（我这边没有等着它的回复）。我已经让它停下。",
     noRepoYet: (p) => `你还没有选过仓库。${p.usage}`,
     tapRepo: "点一个仓库，在它里面开始新会话；或者发送 `/repo owner/name [branch]`。",

@@ -59,8 +59,13 @@
  * FAKE_ENTER_IGNORE=n: the first n Enters in the box are dropped (a Claude Code that lost the key): the text stays in the box.
  * FAKE_RECORD_LAG_MS: a submitted prompt is recorded in the transcript this much later (a busy Claude Code writing late); the turn
  * starts at once (the row says `busy`).
+ * A prompt `background <file>` puts a command in the background, which is over once that file exists: the terminal is then notified of it
+ * as Claude Code 2.1.358 is (measured): the notification is queued, and at an idle prompt it comes out at once and starts a turn, whose
+ * answer is `finished <file's name>`; while a turn runs it waits as a queued message does. A file that holds `fail`: that turn fails (an
+ * API error), so the transcript has no end of it.
  */
 import fs from "node:fs";
+import path from "node:path";
 import { bashQuestion, toolLine } from "./claude-question.mjs";
 
 const transcript = process.env.FAKE_TRANSCRIPT;
@@ -98,6 +103,8 @@ const QUESTION = {
   warning: "Dangerous rm operation on statically-unresolvable target: command substitution output", width: 100,
 };
 const queue = [];
+const tasks = [];   // (the commands put in the background: { id, call, file, told })
+const NOTICE = "<task-notification>";
 const takenIn = [];   // (FAKE_QUEUE=absorb-now: taken into the running turn, answered at its end)
 const footer = () => (mode === "none" ? "  ? for shortcuts" : mode === "default"
   ? "  \x1b[38;5;246m⏸ manual mode on · ? for shortcuts\x1b[39m"
@@ -133,13 +140,45 @@ function draw() {
   process.stdout.write(`\x1b[2J\x1b[H${queued}${working ? "✻ Working…" : "  ready"}\r\n${top}\r\n${box.join("\r\n")}\r\n${rule}\r\n${footer()}${working ? " · esc to interrupt" : ""}\r\n${question}`);
 }
 
+/** What the turn that `text` started answers. */
+const answerTo = (text) => {
+  const task = text.startsWith(NOTICE) && tasks.find((t) => text.includes(`<task-id>${t.id}</task-id>`));
+  if (!task) return `echo: ${text}`;
+  return fs.readFileSync(task.file, "utf8") === "fail" ? null : `finished ${path.basename(task.file)}`;
+};
+const queuedCommand = (q) => ({ type: "attachment", attachment: { type: "queued_command", prompt: q, commandMode: q.startsWith(NOTICE) ? "task-notification" : "prompt" } });
+
+function startTask(file) {
+  const id = `b${String(tasks.length + 1).padStart(8, "0")}`;
+  const call = `toolu_${id}`;
+  tasks.push({ id, call, file, told: false });
+  line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: call, name: "Bash", input: { command: `wait-for ${file}`, run_in_background: true } }], stop_reason: "tool_use" } });
+  line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: call, content: `Command running in background with ID: ${id}.` }] }, toolUseResult: { stdout: "", stderr: "", interrupted: false, isImage: false, backgroundTaskId: id } });
+}
+
+/** The commands in the background that are over: the terminal is notified of each, once. */
+function notify() {
+  for (const t of tasks.filter((t) => !t.told && fs.existsSync(t.file))) {
+    t.told = true;
+    const notice = `${NOTICE}\n<task-id>${t.id}</task-id>\n<tool-use-id>${t.call}</tool-use-id>\n<status>completed</status>\n<summary>Background command "wait-for ${t.file}" completed (exit code 0)</summary>\n</task-notification>`;
+    line({ type: "queue-operation", operation: "enqueue", content: notice });
+    if (working) {
+      queue.push(notice);
+      if (process.env.FAKE_QUEUE === "absorb-now") setTimeout(takeIn, 300);
+      continue;
+    }
+    line({ type: "queue-operation", operation: "dequeue" });
+    dequeued([notice]);
+  }
+}
+
 /** The oldest queued message goes into the running turn now, as at its next step. */
 function takeIn() {
   const q = queue.shift();
   if (q === undefined || !working) return;
   takenIn.push(q);
   line({ type: "queue-operation", operation: "remove", content: q, reason: "absorbed_mid_turn" });
-  line({ type: "attachment", attachment: { type: "queued_command", prompt: q, commandMode: "prompt" } });
+  line(queuedCommand(q));
   draw();
 }
 
@@ -164,19 +203,28 @@ function runTurn(text, ms) {
   status("busy");
   draw();
   turnText = text;
+  const background = /^background (\S+)$/.exec(text ?? "");
+  if (background) startTask(background[1]);
   const end = () => {
     if (process.env.FAKE_HOLD_FILE && fs.existsSync(process.env.FAKE_HOLD_FILE)) { turnTimer = setTimeout(end, 50); return; }
     turnTimer = null;
     turnText = null;
-    if (text !== null) line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `echo: ${text}` }], stop_reason: "end_turn" } });
+    const answer = text === null ? undefined : answerTo(text);
+    if (answer === null) {
+      line({ type: "assistant", isApiErrorMessage: true, message: { role: "assistant", content: [{ type: "text", text: "API Error: 400" }], stop_reason: "stop_sequence" } });
+      working = false;
+      status(idleStatus);
+      return draw();
+    }
+    if (answer !== undefined) line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: answer }], stop_reason: "end_turn" } });
     if (process.env.FAKE_QUEUE === "absorb") {
       for (const q of queue.splice(0)) {
         line({ type: "queue-operation", operation: "remove", content: q, reason: "absorbed_mid_turn" });
-        line({ type: "attachment", attachment: { type: "queued_command", prompt: q, commandMode: "prompt" } });
-        line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `echo: ${q}` }], stop_reason: "end_turn" } });
+        line(queuedCommand(q));
+        line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: answerTo(q) }], stop_reason: "end_turn" } });
       }
     }
-    for (const q of takenIn.splice(0)) line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `echo: ${q}` }], stop_reason: "end_turn" } });
+    for (const q of takenIn.splice(0)) line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: answerTo(q) }], stop_reason: "end_turn" } });
     line({ type: "system", subtype: "turn_duration", durationMs: ms });
     working = false;
     status(idleStatus);
@@ -190,7 +238,10 @@ function runTurn(text, ms) {
 
 /** The queued messages `texts` come out of the queue and start one turn. */
 function dequeued(texts) {
-  for (const t of texts) line({ type: "user", message: { role: "user", content: expand(t) }, promptSource: "queued", origin: { kind: "human" } });
+  for (const t of texts) {
+    if (t.startsWith(NOTICE)) line({ type: "user", message: { role: "user", content: t }, promptSource: "system", origin: { kind: "task-notification", producer: "session-task" } });
+    else line({ type: "user", message: { role: "user", content: expand(t) }, promptSource: "queued", origin: { kind: "human" } });
+  }
   runTurn(texts.join("\n"), workMs);
 }
 
@@ -324,6 +375,7 @@ setInterval(() => {
   const m = readMode();
   if (m !== mode) { mode = m; draw(); }
   if (questionUp() !== asking) { asking = !asking; draw(); }
+  notify();
   if (dialog && process.env.FAKE_DIALOG_DISMISS) {
     if (fs.existsSync(process.env.FAKE_DIALOG_DISMISS)) {
       dialog = false;

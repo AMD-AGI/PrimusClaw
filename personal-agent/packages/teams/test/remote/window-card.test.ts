@@ -82,7 +82,9 @@ test("the card in both languages", () => {
     // a running turn's card has no text box (and no Send): it is edited every few seconds
     assert.deepEqual(
       titles(c),
-      lang === "zh" ? ["停止", "回到助理", "切换会话"] : ["Stop", "Back to assistant", "Switch"],
+      lang === "zh"
+        ? ["停止会话当前任务", "回到助理", "切换会话"]
+        : ["Stop the session's turn", "Back to assistant", "Switch"],
     );
     assert.ok(!hasBox(c));
     assert.ok(
@@ -93,7 +95,9 @@ test("the card in both languages", () => {
     const idle = card(lang, view, [], "idle");
     assert.deepEqual(
       titles(idle),
-      lang === "zh" ? ["发送", "停止", "回到助理", "切换会话"] : ["Send", "Stop", "Back to assistant", "Switch"],
+      lang === "zh"
+        ? ["发送", "停止会话当前任务", "回到助理", "切换会话"]
+        : ["Send", "Stop the session's turn", "Back to assistant", "Switch"],
     );
     assert.ok((idle["body"] as Json[]).some((b) => b["type"] === "Input.Text" && b["id"] === "window_text"));
     assert.equal(
@@ -181,8 +185,8 @@ test("a waiting approval and a busy terminal are its state", () => {
 
 test("stop says it interrupts the terminal where messages are typed into one", () => {
   const shared = card("zh", windowOf(), [], "working", { terminal: true, mode: null, hasModes: false });
-  assert.equal(titles(shared)[0], "停止（会打断终端里正在跑的这一轮）");
-  assert.equal(titles(card("zh", windowOf()))[0], "停止");
+  assert.equal(titles(shared)[0], "停止会话当前任务（会打断终端）");
+  assert.equal(titles(card("zh", windowOf()))[0], "停止会话当前任务");
   const st = status({
     label: "🟠 Claude Code",
     host: "h",
@@ -193,7 +197,7 @@ test("stop says it interrupts the terminal where messages are typed into one", (
     at: 0,
     terminal: true,
   });
-  assert.ok(words(st).includes("Stop (interrupts the turn running in the terminal)"));
+  assert.ok(words(st).includes("Stop the session's turn (interrupts the terminal)"));
 });
 
 test("a watched session can be taken over and a starting one says when the box comes", () => {

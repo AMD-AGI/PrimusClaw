@@ -6,7 +6,7 @@ import { remoteDomain, remoteView } from "@primusclaw/personal-agent";
 
 import { SETUP, agent, connector, session } from "../../../../test-support/card-catalog/remote.js";
 import { cardOf } from "../../../../test-support/adaptive-card.js";
-import { agentsCard, sessionsCard, statusCard } from "../../src/views/remote/index.js";
+import { agentsCard, earlierCard, sessionsCard, statusCard } from "../../src/views/remote/index.js";
 
 export { SETUP, agent, connector, session };
 
@@ -85,6 +85,13 @@ type Json = Record<string, unknown>;
 export function agents(input: Omit<remoteDomain.AgentsInput, "setup">): { card: Json; listing: readonly string[] } {
   const view = remoteView.agentsView({ ...input, setup: SETUP });
   return { card: cardOf(agentsCard(view)), listing: view.listing };
+}
+
+/** What is behind "Earlier sessions" of one machine. */
+export function earlier(connectorId: string, input: Omit<remoteDomain.SessionsInput, "setup">): Json {
+  const view = remoteView.earlierView(connectorId, { ...input, setup: SETUP });
+  if (view === null) throw new Error(`nothing earlier on ${connectorId}`);
+  return cardOf(earlierCard(view));
 }
 
 /** The sessions card and the session ids it lists. */

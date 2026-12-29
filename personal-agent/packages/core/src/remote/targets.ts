@@ -10,16 +10,18 @@
 import type { Lang } from "../locales/lang.js";
 import { remoteAgentText } from "../locales/remote-agents.js";
 import { remoteText } from "../locales/remote.js";
-import { agentRoots, canTakeOver, watchesLive } from "./agents.js";
+import { agentRoots, canTakeOver, typesInto, watchesLive } from "./agents.js";
 import {
   type Conversation,
   TAKEOVER_STATES,
   WATCH_STATE,
   cleanSubfolder,
+  inTerminal,
   joinPath,
   resumableOf,
 } from "./conversations.js";
 import { AGENT_BLOCKS_MAX } from "./limits.js";
+import { activeSessions, newestFirst } from "./listing.js";
 import { neutral } from "../text/neutral.js";
 import type { ChatRegistry } from "./chats.js";
 import { textOf } from "./fields.js";
@@ -67,7 +69,7 @@ export class Targets {
   /**
    * What `/agent attach REF` goes to: a session, or (for an agent) its newest active session, else the newest conversation it
    * offers to take over that no terminal has open, else a new session in its first folder, else the one a terminal has open,
-   * watched. `now`: wall-clock seconds.
+   * watched. A conversation's ref means the session this chat has on it (`names`), else a new one. `now`: wall-clock seconds.
    */
   target(
     chatKey: string,
@@ -77,12 +79,22 @@ export class Targets {
     ref: string,
     now: number,
     lang: Lang,
+    names: ReadonlyMap<string, { readonly conversationRef: string }>,
   ): Target {
     const found = sessionsByRef(listing, sessions, ref);
     const one = found[0];
     if (found.length === 1 && one) return { kind: "session", session: one };
     if (found.length === 0 && ref.length >= MIN_ID_PREFIX) {
-      const taken = this.conversationByRef(chatKey, connectors, ref, now);
+      const refOf = (s: Session): string => names.get(s.sessionId)?.conversationRef.toLowerCase() ?? "";
+      const mine = newestFirst(activeSessions(sessions)).filter(
+        (s) => s.readOnly !== true && refOf(s).startsWith(ref.toLowerCase()),
+      );
+      const here = mine[0];
+      if (here) {
+        const several = mine.some((s) => refOf(s) !== refOf(here));
+        return several ? refusal(remoteAgentText.in(lang).whichConversation) : { kind: "session", session: here };
+      }
+      const taken = this.conversationByRef(chatKey, connectors, ref, now, lang);
       if (taken !== null) return taken;
     }
     if (/^\d+$/u.test(ref)) return refusal(saidIn(lang, "whichSession")); // (a number: no agent is called that)
@@ -107,12 +119,12 @@ export class Targets {
     const newest = mine[0];
     if (newest) return { kind: "session", session: newest };
     const entries = resumableOf(agent);
-    const idle = entries.find((e) => e.state === "idle");
+    const idle = entries.find((e) => e.state === "idle" && !e.oneShot);
     if (idle) return { kind: "start", connector, agent, entry: idle, path: idle.cwd };
     const root = agentRoots(agent)[0];
     if (root !== undefined && agent.kind !== "attach")
       return { kind: "start", connector, agent, entry: null, path: root };
-    const live = watchesLive(agent) ? entries.find((e) => e.state === WATCH_STATE) : undefined;
+    const live = watchesLive(agent) ? entries.find(inTerminal) : undefined;
     if (live) return { kind: "start", connector, agent, entry: live, path: live.cwd }; // all it has is open in a terminal: watched
     return refusal(remoteText.in(lang).noSessionYet({ ref: neutral(agentRefOf(connector, agent), 120) }));
   }
@@ -126,6 +138,7 @@ export class Targets {
     connectors: readonly Connector[],
     ref: string,
     now: number,
+    lang: Lang,
   ): Target | null {
     const want = ref.toLowerCase();
     const hits = connectors.flatMap((c) =>
@@ -135,13 +148,17 @@ export class Targets {
           .map((e) => ({ c, a, e })),
       ),
     );
-    const hit = hits[0];
+    // (two agents that share a directory both report it: the one whose terminal can be typed into, else one that is online)
+    const hit = hits.find(({ c, a, e }) => c.online && typesInto(a, e)) ?? hits.find(({ c }) => c.online) ?? hits[0];
     if (hit === undefined) return null;
-    const en = remoteAgentText.in("en");
-    if (hits.length > 1) return refusal(en.whichConversation);
-    if (!hit.c.online) return refusal(en.offlineNamed({ name: neutral(hit.c.name, 80) }));
-    const taken = this.takeoverOf(chatKey, hit.c, hit.a, { resume: hit.e.ref }, now, "en");
-    if (taken.entry === null) return refusal(taken.problem.replace("tap Take over again", "send this again"));
+    const words = remoteAgentText.in(lang);
+    if (hits.some(({ e }) => e.ref !== hit.e.ref)) return refusal(words.whichConversation);
+    if (!hit.c.online) return refusal(words.offlineNamed({ name: neutral(hit.c.name, 80) }));
+    const taken = this.takeoverOf(chatKey, hit.c, hit.a, { resume: hit.e.ref }, now, lang);
+    if (taken.entry === null)
+      return refusal(
+        taken.problem.replace("tap Take over again", "send this again").replace("再点一次「接管」", "再发一次"),
+      );
     return { kind: "start", connector: hit.c, agent: hit.a, entry: taken.entry, path: taken.entry.cwd };
   }
 

@@ -24,9 +24,8 @@ import { createAssistantMcpServer } from "../../src/assistant/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import * as seats from "../../src/assistant/seats.js";
-import { errandText } from "../../src/assistant/remote-items.js";
 import {
-  errandClosed, errandNotStarted, errandRunning, newSessionRefusal, parseTarget, seatRefusal, sendKey, whyCard, type Target,
+  errandClosed, errandFits, errandNotStarted, errandRunning, newSessionRefusal, parseTarget, seatRefusal, sendKey, whyCard, type Target,
 } from "../../src/assistant/seat-dispatch.js";
 import type { ToolRefused } from "../../src/assistant/tools.js";
 import { REMOTE_AGENT_LIMITS } from "@claw/protocol";
@@ -352,7 +351,7 @@ export class DispatchStub {
     const notStarted = errandNotStarted(p as Parameters<typeof errandNotStarted>[0]);
     if (notStarted) return refused(notStarted, refuse);
     if (this.c.wake) return refuse("not_from_user", "only the user's own message can send more to their machine: a report or a wake cannot");
-    if (Buffer.byteLength(errandText(99_999_999, text, this.c.lang)) > REMOTE_AGENT_LIMITS.maxPromptBytes) {
+    if (!errandFits(text, this.c.lang)) {
       return refuse("brief_too_long", `the instruction is too long to send to a machine (at most ${REMOTE_AGENT_LIMITS.maxPromptBytes} bytes)`);
     }
     const s = seatOf(seatId);

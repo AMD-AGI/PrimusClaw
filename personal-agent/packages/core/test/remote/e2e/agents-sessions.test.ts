@@ -1,15 +1,15 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Remote agents from the chat: /stop, the sessions, attach, detach, mode and close, through the real Claw client.
+// Remote agents from the chat: the session's Stop, the sessions, attach, detach, mode and close, through the real Claw client.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { CODEX_OPTIONS, type FakeCommand, type FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, BOB, TWO_AGENTS, attached, oneTurn } from "./helpers.js";
+import { AAD, BOB, TWO_AGENTS, attached, en, oneTurn, seen } from "./helpers.js";
 
-// --- /stop --------------------------------------------------------------------------------------------------------------
+// --- the session's Stop --------------------------------------------------------------------------------------------------------------
 
 test("stop cancels the agents turn and the turn ends as stopped", () =>
   remoteWorld(async (w) => {
@@ -20,7 +20,8 @@ test("stop cancels the agents turn and the turn ends as stopped", () =>
     await attached(w, script);
     await w.send("run everything");
     await w.until(() => w.progressTexts().some((t) => t.includes("⏳ Run the whole test suite")));
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.equal(w.server.commandsOf("cancel").length, 1);
     assert.ok(w.said().includes("Stopping the agent.") && w.answer() === "Stopped.", w.said().join(" | "));
     assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.turnOpen, false);
@@ -29,8 +30,9 @@ test("stop cancels the agents turn and the turn ends as stopped", () =>
 test("stop when nothing runs sends nothing", () =>
   remoteWorld(async (w) => {
     await attached(w);
-    await w.say("/stop");
-    assert.equal(w.last(), "Nothing is running.");
+    await w.pressStop();
+    await w.idle();
+    assert.equal(w.last(), "The session has nothing running.");
     assert.equal(w.server.commandsOf("cancel").length, 0);
   }));
 
@@ -44,11 +46,12 @@ test("stop for a machine that went offline queues the cancel and stops watching"
     await w.send("long task");
     await w.until(() => w.progressTexts().some((t) => t.includes("busy")));
     w.server.connector(cid).online = false;
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.equal(w.server.commandsOf("cancel").length, 1);
     assert.ok(w.last().includes("That machine is offline"), w.last());
     assert.equal(w.remote.busyChats().length, 0);
-    assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.turnOpen, false); // /stop clears it
+    assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.turnOpen, false); // the press clears it
     w.server.connector(cid).online = true; // the machine is back, and the agent ends what it was doing
     await w.server.say(sid, "and it ended after all.");
     await w.server.end(sid, "cancelled");
@@ -123,10 +126,10 @@ test("a second stop stops waiting for an agent that does not end its turn", () =
     await attached(w, script);
     await w.send("go");
     await w.until(() => w.progressTexts().some((t) => t.includes("stuck")));
-    await w.send("/stop");
+    await w.pressStop();
     assert.equal(w.last(), "Stopping the agent.");
     assert.ok(w.remote.busyChats().length > 0);
-    await w.send("/stop");
+    await w.pressStop({ later: true });
     assert.ok(w.last().startsWith("I stopped watching the agent"), w.last());
     assert.equal(w.server.commandsOf("cancel").length, 1);
     await w.until(() => w.remote.busyChats().length === 0);
@@ -142,12 +145,13 @@ test("sessions are listed numbered and only mine", () =>
     const bobs = w.server.addConnector(BOB, "bobs-box", TWO_AGENTS);
     const mine = w.server.addSession(ALICE, cid, "codex", { cwd: "/home/me/a" });
     const other = w.server.addSession(ALICE, cid, "claude", { cwd: "/home/me/b" });
-    w.server.session(other).updated_at = "2026-10-29T07:00:00.000Z";
+    w.server.session(mine).updated_at = seen(60);
     w.server.addSession(BOB, bobs, "codex", { cwd: "/home/bob/secret" });
     await w.say("/agent sessions");
     assert.ok(!w.last().includes("/home/bob/secret"));
     assert.ok(
-      w.last().includes("⬛ Codex 1. /home/me/a") && w.last().includes("\u{1f7e0} Claude Code 2. /home/me/b"),
+      w.last().includes("⬛ Codex 1. **New session** · /home/me/a") &&
+        w.last().includes("\u{1f7e0} Claude Code 2. **New session** · /home/me/b"),
       w.last(),
     );
     assert.deepEqual(w.test.store.remoteState.getRemote(AAD)?.listing, [mine, other]);
@@ -214,7 +218,7 @@ test("an id whose first characters are all digits is still an id and a short num
     const cid = w.server.addConnector(ALICE, "dev-pod", TWO_AGENTS);
     const digits = w.server.addSession(ALICE, cid, "codex", { cwd: "/a", sid: "12345678-0000-4000-8000-000000000001" });
     const other = w.server.addSession(ALICE, cid, "codex", { cwd: "/b", sid: "87654321-0000-4000-8000-000000000002" });
-    w.server.session(other).updated_at = "2026-10-29T09:00:00.000Z";
+    w.server.session(digits).updated_at = seen(60);
     w.server.onCommand = new Script().hook;
     await w.say("/agent sessions");
     assert.deepEqual(w.test.store.remoteState.getRemote(AAD)?.listing, [other, digits]);
@@ -230,7 +234,8 @@ test("attach to a session on an offline machine works but sends no resume", () =
     const cid = w.server.addConnector(ALICE, "dev-pod", TWO_AGENTS, { online: false });
     const sid = w.server.addSession(ALICE, cid, "codex");
     await w.say("/agent sessions");
-    await w.say("/agent attach 1");
+    assert.deepEqual(w.test.store.remoteState.getRemote(AAD)?.listing, []); // (nothing on it can be used now)
+    await w.say(`/agent attach ${sid.slice(0, 8)}`);
     assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.sessionId, sid);
     assert.ok(w.last().includes("the machine is offline"), w.last());
     assert.equal(w.server.commandsOf("resume").length, 0);
@@ -271,9 +276,14 @@ test("detach new and attach wait for a running turn", () =>
     const { sid } = await attached(w, script);
     await w.send("long");
     await w.until(() => w.progressTexts().some((t) => t.includes("busy")));
-    for (const text of ["/agent new codex /other", "/agent attach 1", "/agent close"]) {
+    // (another session can be used without stopping this one: it is only left; closing it would end it)
+    for (const [text, refusal] of [
+      ["/agent new codex /other", en.leaveFirst],
+      ["/agent attach 1", en.leaveFirst],
+      ["/agent close", en.stopFirst],
+    ] as const) {
       await w.send(text); // (a turn is running: `say` would wait for it)
-      assert.equal(w.last(), "A task is still running. Send /stop first.", text);
+      assert.equal(w.last(), refusal, text);
     }
     assert.equal(w.test.store.remoteState.attachedRemote(AAD)?.sessionId, sid);
     const before = w.server.commands.length;
@@ -358,8 +368,7 @@ test("close by number closes that one and keeps the attachment", () =>
   remoteWorld(async (w) => {
     const { cid, sid } = await attached(w);
     const other = w.server.addSession(ALICE, cid, "claude", { cwd: "/elsewhere" });
-    w.server.session(other).updated_at = "2026-10-29T01:00:00.000Z";
-    w.server.session(sid).updated_at = "2026-10-29T09:00:00.000Z";
+    w.server.session(other).updated_at = seen(60);
     await w.say("/agent sessions");
     await w.say("/agent close 2");
     assert.equal(w.server.session(other).status, "closed");

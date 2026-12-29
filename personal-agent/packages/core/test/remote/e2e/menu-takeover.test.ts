@@ -17,6 +17,7 @@ import {
   attachCaps,
   buttonsIn,
   dataOf,
+  earlierCard,
   insides,
   inputsIn,
   lastStatus,
@@ -42,32 +43,36 @@ test("an agent that takes over conversations lists them and offers the ones that
     // the agent of kind `attach` starts no conversation of its own: no folder, no New session; the other agent keeps both
     assert.deepEqual(Object.keys(inputsIn(card)), ["root1", "dir1"]);
     assert.equal(titles(card).filter((t) => t === "New session").length, 1);
-    // one this connector already holds is a session of this chat: listed under "Your sessions", not here
-    assert.ok(text.includes("Fix the parser") && text.includes("/home/me/work/parser · 10 min ago"), text);
-    assert.ok(!text.includes("Held by this connector"));
+    // first, only what a terminal has open; one this connector already holds is a session of this chat, not listed here
+    assert.ok(text.includes("Open in a terminal | /home/me/work/term · 1 h ago"), text);
+    for (const other of ["Fix the parser", "Cannot tell", "Held by this connector"]) assert.ok(!text.includes(other));
+    assert.deepEqual(titles(card).slice(0, 3), [WATCH_ONLY, "New session", "Earlier sessions (2)"]);
     const resumes = (title: string, of: Json) =>
       buttonsIn(of)
         .filter((b) => b["title"] === title)
         .map((b) => dataOf(b)["resume"]);
-    assert.deepEqual(resumes("Take over", card), ["r-idle"]);
-    // a terminal's conversation first; then, each group labelled, the ones no process runs and the ones it cannot tell
-    const order = textsIn(card).filter(
+    assert.deepEqual(resumes("Take over", card), []);
+    assert.ok(text.includes("Open in a terminal: this machine's connector cannot type into a terminal yet"), text);
+    // behind "Earlier sessions", each group labelled, the ones no process runs and the ones it cannot tell
+    const earlier = await earlierCard(w);
+    const past = textsIn(earlier).join(" | ");
+    assert.deepEqual(resumes("Take over", earlier), ["r-idle"]);
+    assert.ok(past.includes("Fix the parser | /home/me/work/parser · 10 min ago"), past);
+    const order = textsIn(earlier).filter(
       (t) =>
-        ["Open in a terminal", "Fix the parser", "Cannot tell"].includes(t) ||
+        ["Fix the parser", "Cannot tell"].includes(t) ||
         t.endsWith("go on here):") ||
         t === "Not sure whether still open:",
     );
     assert.deepEqual(order, [
-      "Open in a terminal",
       "Earlier conversations (no process runs them; take one over to go on here):",
       "Fix the parser",
       "Not sure whether still open:",
       "Cannot tell",
     ]);
-    assert.ok(text.includes("Open in a terminal: this machine's connector cannot type into a terminal yet"), text);
-    assert.ok(text.includes("Cannot tell whether it is open in a terminal."), text);
+    assert.deepEqual(titles(earlier).slice(0, 3), ["Take over", "Hide", "Hide"]); // (one it cannot tell is never taken over)
     assert.ok(
-      buttonsIn(card)
+      [...buttonsIn(card), ...buttonsIn(earlier)]
         .filter((b) => ["Take over", WATCH_ONLY].includes(String(b["title"])))
         .every((b) => dataOf(b)["connector_id"] && dataOf(b)["agent_id"] === "claude-attach"),
     );
@@ -85,7 +90,7 @@ test("take over starts the session with the conversations own ref and folder and
   remoteWorld(async (w) => {
     const cid = w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: attachCaps(nowOf(w)) });
     w.server.onCommand = new Script().hook;
-    const card = await agentsCard(w);
+    const card = await earlierCard(w);
     await press(w, card, "Take over");
     assert.deepEqual(starts(w), [
       { connector_id: cid, agent_id: "claude-attach", cwd: "/home/me/work/parser", resume_ref: "r-idle" },
@@ -124,7 +129,7 @@ for (const [label, change, data, expected] of CHECKED) {
     remoteWorld(async (w) => {
       const caps = attachCaps(nowOf(w));
       const cid = w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps });
-      const card = await agentsCard(w);
+      const card = await earlierCard(w);
       change(caps);
       const agent = w.server.connector(cid).agents[0];
       if (agent) agent.capabilities = caps["claude-attach"] ?? {};
@@ -140,7 +145,7 @@ test("going back to a taken over conversation still names it", () =>
     const caps = attachCaps(nowOf(w));
     const cid = w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps });
     w.server.onCommand = new Script().hook;
-    await press(w, await agentsCard(w), "Take over");
+    await press(w, await earlierCard(w), "Take over");
     const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
     await w.say("/agent detach");
     // the connector now lists the conversation as the one it holds

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -69,6 +70,8 @@ type SandboxKeyRequest struct {
 	TTLSeconds int64
 	// Mounts are the only directories the key may mount.
 	Mounts []runtimev1alpha1.GrantMount
+	// Templates are the only templates the key creates from; empty is every template the account may use.
+	Templates []string
 	// MaxSandboxes and MaxGPUs cap the key; nil is the cap of the account.
 	MaxSandboxes *int32
 	MaxGPUs      *int32
@@ -81,6 +84,7 @@ type SandboxKeyView struct {
 	Workspace    string
 	EgressPolicy string
 	Mounts       []runtimev1alpha1.GrantMount
+	Templates    []string
 	MaxSandboxes int32
 	MaxGPUs      int32
 	ExpiresAt    time.Time
@@ -283,11 +287,15 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 				Name:         req.Name,
 				EgressPolicy: req.EgressPolicy,
 				Mounts:       append([]runtimev1alpha1.GrantMount(nil), req.Mounts...),
+				Templates:    append([]string(nil), req.Templates...),
 			},
 		},
 	}
 	if req.EgressPolicy != "" {
 		obj.Annotations[sandboxKeyEgressAnnotation] = req.EgressPolicy
+	}
+	if len(req.Templates) > 0 {
+		obj.Annotations[sandboxKeyTemplatesAnnotation] = strings.Join(req.Templates, ",")
 	}
 	if err := s.client.Create(ctx, obj); err != nil {
 		return SandboxKeyView{}, "", opWrap(http.StatusInternalServerError, "grant_create_failed", "", err)
@@ -311,6 +319,10 @@ func (s *Service) IssueSandboxKey(ctx context.Context, req SandboxKeyRequest) (S
 		if g.Spec.SandboxKey == nil || g.Spec.SandboxKey.EgressPolicy != req.EgressPolicy {
 			return opErr(http.StatusInternalServerError, "egress_policy_not_stored",
 				"the SandboxGrant CRD of the cluster does not store spec.sandboxKey.egressPolicy; apply the CRD of this release")
+		}
+		if !slices.Equal(g.Spec.SandboxKey.Templates, req.Templates) {
+			return opErr(http.StatusInternalServerError, "templates_not_stored",
+				"the SandboxGrant CRD of the cluster does not store spec.sandboxKey.templates; apply the CRD of this release")
 		}
 		g.Status.State = runtimev1alpha1.GrantStateActive
 		g.Status.KeyHashes = hashes
@@ -759,13 +771,17 @@ func (s *Service) keyLimitExceeded(held int) error {
 // was issued with. It stays when a CRD without spec.sandboxKey.egressPolicy is applied.
 const sandboxKeyEgressAnnotation = "agent-sandbox.io/sandbox-key-egress-policy"
 
+// sandboxKeyTemplatesAnnotation repeats, on the record of a sandbox key, the templates the key was
+// issued with, separated by commas. It stays when a CRD without spec.sandboxKey.templates is applied.
+const sandboxKeyTemplatesAnnotation = "agent-sandbox.io/sandbox-key-templates"
+
 // sandboxKeyLimits returns a copy of the limits of the sandbox key record g, with the egress
-// policy of sandboxKeyEgressAnnotation where the spec has none. It returns nil for a record that
-// has neither, which is no sandbox key.
+// policy of sandboxKeyEgressAnnotation and the templates of sandboxKeyTemplatesAnnotation where
+// the spec has none. It returns nil for a record that has none of them, which is no sandbox key.
 func sandboxKeyLimits(g *runtimev1alpha1.SandboxGrant) *runtimev1alpha1.GrantSandboxKey {
 	limits := g.Spec.SandboxKey.DeepCopy()
-	policy := g.Annotations[sandboxKeyEgressAnnotation]
-	if policy == "" {
+	policy, templates := g.Annotations[sandboxKeyEgressAnnotation], g.Annotations[sandboxKeyTemplatesAnnotation]
+	if policy == "" && templates == "" {
 		return limits
 	}
 	if limits == nil {
@@ -774,16 +790,21 @@ func sandboxKeyLimits(g *runtimev1alpha1.SandboxGrant) *runtimev1alpha1.GrantSan
 	if limits.EgressPolicy == "" {
 		limits.EgressPolicy = policy
 	}
+	if len(limits.Templates) == 0 && templates != "" {
+		limits.Templates = strings.Split(templates, ",")
+	}
 	return limits
 }
 
 // sandboxKeyView renders the record of a sandbox key. A record past its expiry reads expired.
 func sandboxKeyView(g *runtimev1alpha1.SandboxGrant, now time.Time) SandboxKeyView {
+	limits := sandboxKeyLimits(g)
 	out := SandboxKeyView{
 		ID:           g.Name,
 		Name:         g.Spec.SandboxKey.Name,
-		EgressPolicy: sandboxKeyLimits(g).EgressPolicy,
-		Mounts:       append([]runtimev1alpha1.GrantMount(nil), g.Spec.SandboxKey.Mounts...),
+		EgressPolicy: limits.EgressPolicy,
+		Mounts:       limits.Mounts,
+		Templates:    limits.Templates,
 		ExpiresAt:    g.Spec.ExpiresAt.Time,
 		State:        g.Status.State,
 	}

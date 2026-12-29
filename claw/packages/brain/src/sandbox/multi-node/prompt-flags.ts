@@ -521,7 +521,9 @@ export function resolveTopology(
  * caller rather than of this function, and `claw_tasks.topology` is already
  * reserved for a path that has no admission check yet.
  */
-export function isMultiNodeRequest(request: { prompt?: string; topology?: unknown; sandbox_profile?: unknown }): boolean {
+export function isMultiNodeRequest(request: { prompt?: string; topology?: unknown; sandbox_profile?: unknown; sandbox_spec?: unknown }): boolean {
+  // A run without a sandbox has no cluster, whatever its prompt says.
+  if (request.sandbox_spec === "none") return false;
   if (isReviewProfileRequest(request)) return false;
   if (request.topology !== undefined && request.topology !== null) {
     const checked = validateTopology(request.topology);

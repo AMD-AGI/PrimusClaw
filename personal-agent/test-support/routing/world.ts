@@ -8,6 +8,7 @@
  */
 import {
   ClawError,
+  ClawUnreachable,
   integrationRegistry,
   noRouteHandlers,
   textMessage,
@@ -54,7 +55,7 @@ export class FakeClaw {
   /** key -> the person's memory; a number: reading it fails with that status. */
   memory: Map<string, { enabled: boolean; available: boolean; items: string[] }> | number = new Map();
   memoryWrites: boolean[] = [];
-  interruptFails: number | undefined;
+  interruptFails: number | "unreachable" | undefined;
   github: { readsWith: string; login: string; missing: string; bindingReads: boolean } | null | number = null;
   /** The answers to question cards Claw was sent: (key, session, tool use id, answers, skipped). */
   readonly answers: unknown[][] = [];
@@ -85,7 +86,11 @@ export class FakeClaw {
         this.calls.push(["interrupt", key, sessionId]);
         return this.interruptFails === undefined
           ? Promise.resolve()
-          : Promise.reject(new ClawError(this.interruptFails));
+          : Promise.reject(
+              this.interruptFails === "unreachable"
+                ? new ClawUnreachable("timeout", "interrupt")
+                : new ClawError(this.interruptFails),
+            );
       },
     };
     const settings = {
@@ -173,12 +178,10 @@ const OFF_REMOTE: RemoteChat = {
   chatContext: () => Promise.resolve(null),
   attachment: () => undefined,
   prompt: () => Promise.resolve(),
-  stop: () => Promise.resolve(false),
   agents: () => Promise.resolve(),
   agent: () => Promise.resolve(),
   forgetPerson: () => undefined,
   groupChatKey: (userId, scope) => `${userId}|${scope}`,
-  currentTurn: () => undefined,
   windowed: () => false,
 };
 
