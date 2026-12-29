@@ -2471,6 +2471,11 @@ async function provisionHands(
     throw new Error("a session that acts as a user cannot be given a multi-node sandbox");
   }
 
+  // Before the local Hands as well: a run without a sandbox is given none.
+  if (request.sandbox_spec === "none") {
+    throw new Error("ensureHands called for sandbox_spec='none'; caller must short-circuit");
+  }
+
   // Local dev mode: Hands is running locally — treat as "not created" (no
   // lifecycle, no need to restore workspace from S3).
   //
@@ -2483,8 +2488,7 @@ async function provisionHands(
   // Ahead of the reuse check now, because the reuse check needs the parsed
   // request and parsing throws for the imageless chat requests that are the
   // whole point of local-dev mode.
-  const callerWantsRealSandbox = !!request.sandbox_spec
-    && request.sandbox_spec !== "none";
+  const callerWantsRealSandbox = !!request.sandbox_spec;
   if (HANDS_MCP_URL && !callerWantsRealSandbox) {
     if (!AUTH_INTERNAL_TOKEN) {
       logger.error({ sessionId }, "auth_failed_missing_internal_token");

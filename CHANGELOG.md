@@ -115,6 +115,17 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: an A2A message takes `metadata.tools_allowlist`, the tools its task may use, as `POST /v1/sessions/{id}/messages` does. With
+  `CLAW_A2A_CONTEXT_TASKS` on, the first list a context is given holds for every later task in it, and a later message may only
+  name tools within it. A message without the field is sent as before. An API replica of an earlier version ignores the field:
+  send it only once every replica is upgraded. See "Limiting the tools of a task" in `claw/docs/a2a.md`.
+- Agent Sandbox: `POST /ext/v1/keys` takes an optional `templates`, a list of 1 to 16 template ids. A sandbox key with it creates
+  from these templates only (`403 template_not_allowed` for any other), so the images and sizes the `overrides` of a template
+  allow bind the key. The templates are checked when the key is issued. A key without `templates` creates from every template its
+  account may use, as before. The `SandboxGrant` CRD gains `spec.sandboxKey.templates`: apply `sandbox/deploy/crds/runtime/` and
+  roll out every control-plane replica before issuing such a key. A key whose record does not store the field is not issued
+  (`500 grant_status_failed`, with `templates_not_stored` in the message), and a replica of an earlier version does not enforce it.
+  See `sandbox/docs/E2B.md`, "Sandbox keys".
 - Assistant: the tool catalog knows the SaFE MCP server's tools for addons, faults, secrets, users, workspace members,
   cluster GPU statistics and platform service logs. Its new reads need no approval on a site that holds writes only; the
   assistant answers addon and fault status, storage nodes, the workspaces open to access requests and the user's own
@@ -123,6 +134,12 @@ release version, and its `appVersion` stays `latest`.
   uses `requires_approval: true` with an `auto_approve` list adds the new reads to the list, but leaves `addon_get` out,
   as the catalog's derived policy does: it gives system administrators an addon's Helm values, which may hold
   credentials.
+- `CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS` (API, default none): a turn that a named service starts for a person with a delegated
+  identity token runs on a read-only token in place of the person's key. The API exchanges the service's token for one for SaFE's
+  audience with the scopes `safe.read` and `safe.llm`; the turn's model calls and MCP servers authenticate with it, and it has no
+  sandbox and no platform defaults. Such a service creates sessions, sends turns to those it created and reads; every other route is
+  closed to it. Its turns use only the MCP servers in `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` (default none). It works with either `CLAW_AUTH_PROVIDER`. The rules and what the provider has to grant are in
+  [identity-client.md](claw/docs/identity-client.md).
 - Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
   as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.
@@ -1044,6 +1061,18 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Sandbox: under `llm-only`, TCP from a sandbox to its own pod IP was redirected to the transparent proxy, which accepted the connection
+  and then dropped it, and other packets to the pod IP were rejected; only 127.0.0.0/8 was exempt. A program that listens on the pod IP
+  and connects to itself there could not start: `ray start --head` waits for its GCS at the pod IP and fails after about 13 minutes with
+  "Timed out while waiting for GCS to become available", and a `torchrun` or Gloo job on one node ends with "Connection closed by peer" or
+  "Failed to recv, got 0 bytes". The nat and filter chains now also let through packets to the sandbox's own
+  addresses (`-m addrtype --dst-type LOCAL`), which never leave its network namespace. Takes effect for sandboxes whose network is cut after
+  envd is updated. See `sandbox/docs/egress-control.md`.
+- A task the assistant hands to a session by the name the user gave it ("let docs run the tests") now tells the agent that the name is
+  the session it is in. The agent did not know the name, could take it for another machine, and answered that it could not find it.
+- The assistant asks "I think <session> handles ..." only about a conversation in use: one its machine says is open, except a run of a
+  single prompt (connector 0.3.21 and later say which are), or one a chat used within a day. It used to ask about any conversation
+  written within a week. A guess the user asks for is still put to them whatever its age.
 - Assistant: a Chinese, Japanese or Korean reply written as plain text no longer starts with the short English note the model
   wrote to itself before using a tool ("Need the policy first."). Brain also sends the answer without those one-line notes on
   the completion (`answer_text`); any other text is kept.
@@ -1162,6 +1191,28 @@ release version, and its `appVersion` stays `latest`.
   taken in at the agent's next step or once the current turn ends, no longer to go in only when that turn ends.
 - Personal agent 0.16.5: an assistant's answer to a message sent from a phone or a tablet carries the worker's own rating card
   instead of Teams' thumbs, which there never reach the worker.
+- Connector 0.3.22: a conversation open in a terminal: when Claude Code answers background work that a message sent from the chat or a
+  task started there, the connector now ends that turn with a `turn_end` that names no prompt (`agent_initiated`), so the late answer
+  is told. It was sent without an end, and nobody was told of it. Work the person at the terminal started is left alone. A personal
+  agent before 0.16.7 can take that end for the end of a message sent meanwhile: upgrade it first. A message that starts with a code
+  comment (`//`, `/*`) or with a file's path is typed into the terminal: Claude Code takes it as a prompt. It was refused as a command.
+- Connector 0.3.21: the conversations a heartbeat reports (`capabilities.resumable`, at most twelve) are first those a terminal has open or
+  the connector holds, then the newest others, so a terminal left alone for a day is no longer pushed out by newer runs. A run no
+  terminal has (`claude -p`, a program using the SDK, a background session) says `one_shot: true`, comes last and is only watched:
+  a message for it is no longer typed into the pane it was started from. An open terminal carries the name its person gave it. A client that does
+  not know `one_shot` lists such a run as before.
+- Connector 0.3.21: a step of a conversation open in a terminal is sent as it starts. In its auto permission mode Claude Code (measured on
+  2.1.358) writes the assistant's entry seconds after the command started, for a short command only together with its result, so a chat
+  showed the step only once it was over. The step is now read from whichever comes first, that entry or the line Claude Code writes at the
+  start, and sent once. Words the agent wrote before the call can then come after the step.
+- Connector 0.3.21: once the terminal has a message, the phone is told so for each message (`terminal_input_queued` with
+  `held: "terminal"`), also for one sent behind another and for one that waited for a question or someone's half-typed text and then
+  went in at the prompt. It was said of the first open message only, so a chat went on showing that the others waited. A personal
+  agent before 0.16.6 shows that notice on the answer it is reading, until the next step: upgrade it first.
+- Personal agent 0.16.6, for a chat attached to an agent's session: `/stop` stops the assistant only and never the session, which has a
+  Stop button of its own in the lists too; a card button that arrives twice is handled once; each message sent to a busy terminal is
+  answered at once with where it is; the small text under an answer says the step that runs now; and `/agents` lists only what
+  can be used now, with the rest behind "Earlier sessions". See its own changelog.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next

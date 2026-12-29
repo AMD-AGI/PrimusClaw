@@ -125,6 +125,7 @@ test("every table sentence and fixed reply has its chinese", () => {
     "unreachable",
     "unreachableTail",
     "stopFirst",
+    "leaveFirst",
     "notAttached",
     "sessionGone",
     "approvalInactive",

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Messages sent behind the running turn of a conversation that is typed into a terminal. The connector types each one at once,
-// so `/stop` does not give them up in the chat: each is read on until the connector ends it or refuses it by name.
+// so the session's Stop does not give them up in the chat: each is read on until the connector ends it or refuses it by name.
 // The connector here is the test's: each prompt is only recorded, and the test says what the machine does and when.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -15,7 +15,7 @@ import { describe } from "../../../src/remote/connector/reasons.js";
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
 import { AAD, en } from "./helpers.js";
-import { ATTACH_AGENT, type Json, agentsCard, attachCaps, press } from "./menu.js";
+import { ATTACH_AGENT, type Json, agentsCard, attachCaps, buttonsIn, dataOf, press } from "./menu.js";
 
 const CONNECT = { en: "Connect (the terminal keeps working)", zh: "连上（终端照常用）" };
 const nowOf = (w: RemoteWorld): number => w.test.clock.epochMs() / 1000;
@@ -73,14 +73,14 @@ async function twoSent(w: RemoteWorld): Promise<{ sid: string; prompts: FakeComm
   await w.send("write the report");
   await w.until(() => prompts.length === 1);
   await w.send("second");
-  await w.until(() => w.last() === en.queuedTyped({ n: 1 }));
+  await w.until(() => w.last() === en.inTerminal);
   return { sid, prompts };
 }
 
-test("/stop keeps reading the message the terminal already has: it is not said withdrawn, and its reply comes back", () =>
+test("Stop keeps reading the message the terminal already has: it is not said withdrawn, and its reply comes back", () =>
   remoteWorld(async (w) => {
     const { sid, prompts } = await twoSent(w);
-    await w.send("/stop");
+    await w.pressStop();
     await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
     assert.ok(
       !w
@@ -95,10 +95,23 @@ test("/stop keeps reading the message the terminal already has: it is not said w
     assert.equal(w.answer(), "Second answered.");
   }));
 
-test("/stop whose connector does not have the queued message yet: it is refused by name and the person is told", () =>
+test("where messages are typed into a terminal, the Stop on the session's row says it interrupts the terminal", () =>
   remoteWorld(async (w) => {
     const { sid, prompts } = await twoSent(w);
-    await w.send("/stop");
+    await w.send("/agents");
+    const stops: Json[] = buttonsIn(w.cards().at(-1) ?? {}).filter((b) => dataOf(b)["op"] === "stop");
+    assert.deepEqual(
+      stops.map((b) => b["title"]),
+      ["Stop the session's turn (interrupts the terminal)"],
+    );
+    for (const cmd of prompts.slice()) await end(w, sid, cmd);
+    await w.idle();
+  }));
+
+test("Stop whose connector does not have the queued message yet: it is refused by name and the person is told", () =>
+  remoteWorld(async (w) => {
+    const { sid, prompts } = await twoSent(w);
+    await w.pressStop();
     await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
     await w.server.emit(sid, "command_rejected", {
       type: "prompt",
@@ -106,29 +119,29 @@ test("/stop whose connector does not have the queued message yet: it is refused 
       cmd_id: prompts[1]?.cmd_id ?? null,
       cmd_seq: seqOf(w, prompts[1] as FakeCommand),
     });
-    await w.until(() => w.said().some((t) => t.startsWith(remoteAgentText.in("en").queuedRefused({ reason: "" }))));
+    await w.until(() => w.said().some((t) => t.startsWith(en.notThrough({ reason: "" }))));
     await end(w, sid, prompts[0] as FakeCommand, "cancelled");
     await w.idle(); // (no turn is read for the refused message)
   }));
 
-test("no message sent behind a turn in a terminal is answered with an offer to /stop, up to the one past the limit", () =>
+test("no message sent behind a running turn is answered with an offer to /stop, up to the one past the limit", () =>
   remoteWorld(async (w) => {
     const { sid, prompts } = await twoSent(w);
     for (let n = 2; n <= QUEUED_PROMPTS_MAX; n++) {
       await w.send(`message ${String(n)}`);
-      await w.until(() => w.last() === en.queuedTyped({ n }));
+      await w.until(() => w.said().filter((t) => t === en.inTerminal).length === n);
     }
     await w.send("one too many");
     await w.until(() => w.last() === en.queueFull({ n: QUEUED_PROMPTS_MAX, typed: true }));
     assert.doesNotMatch(w.said().join("\n"), /\/stop/);
     for (const lang of ["en", "zh"] as const) {
       const said = remoteAgentText.in(lang);
-      const all = [said.queuedTyped({ n: 1 }), said.queuedTyped({ n: 2 }), said.queueFull({ n: 5, typed: true })];
-      assert.doesNotMatch(
-        [...all, said.terminalBusy, said.terminalBusyHeld, said.terminalBusyNowHeld].join("\n"),
-        /\/stop/,
-        lang,
+      const all = [said.inTerminal, said.notInTerminalYet({ why: "x" }), said.notThrough({ reason: "x" })];
+      all.push(
+        ...[1, 2].map((n) => said.queuedBehind({ n })),
+        ...[true, false].map((typed) => said.queueFull({ n: 5, typed })),
       );
+      assert.doesNotMatch(all.join("\n"), /\/stop/, lang);
     }
     for (const cmd of prompts.slice()) await end(w, sid, cmd);
     await w.idle();
@@ -177,7 +190,7 @@ test("in a streaming chat nothing is opened for a `folded` message: no bubble, n
 test("a folded end that was stopped says nothing either", () =>
   remoteWorld(async (w) => {
     const { sid, prompts } = await twoSent(w);
-    await w.send("/stop");
+    await w.pressStop();
     await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
     await end(w, sid, prompts[0] as FakeCommand, "cancelled");
     await w.server.emit(sid, "turn_end", {
@@ -190,12 +203,12 @@ test("a folded end that was stopped says nothing either", () =>
     assert.equal(w.said().filter((t) => t === en.stopped).length, 1, w.said().join("\n"));
   }));
 
-test("a second /stop before the stopped turn's end was read keeps reading the queued message, as it says", () =>
+test("a second Stop before the stopped turn's end was read keeps reading the queued message, as it says", () =>
   remoteWorld(async (w) => {
     const { sid, prompts } = await twoSent(w);
-    await w.send("/stop");
+    await w.pressStop();
     await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
-    await w.send("/stop");
+    await w.pressStop({ later: true });
     await w.until(() => w.said().includes(en.stoppedWatching + en.queuedKept({ n: 1 })));
     await end(w, sid, prompts[0] as FakeCommand, "cancelled");
     await w.server.say(sid, "Second answered.");
@@ -204,10 +217,10 @@ test("a second /stop before the stopped turn's end was read keeps reading the qu
     assert.equal(w.answer(), "Second answered.");
   }));
 
-test("/stop the connector did not interrupt anything for: the chat says so, and the turn is not told as stopped", () =>
+test("Stop the connector did not interrupt anything for: the chat says so, and the turn is not told as stopped", () =>
   remoteWorld(async (w) => {
     const { sid, prompts } = await twoSent(w);
-    await w.send("/stop");
+    await w.pressStop();
     await w.until(() => w.said().includes(en.stopping + en.queuedKept({ n: 1 })));
     await w.server.emit(sid, "command_rejected", { type: "cancel", reason: "terminal_not_interrupted", cmd_id: "c-9" });
     await w.until(() => w.said().includes(describe("terminal_not_interrupted", "en")));

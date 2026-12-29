@@ -39,12 +39,9 @@ test("the sessions card lists every machine and session and what a terminal has 
   });
   const texts = textsOf(card).join(" | ");
   assert.deepEqual(listing, ["s1", "s2"]);
-  assert.ok(texts.includes("(在线)"));
-  assert.ok(
-    texts.includes("离线（最后在线 11-06 03:45Z）") &&
-      texts.includes("终端里正在用，暂时只能在终端操作") &&
-      texts.includes("（当前）"),
-  );
+  assert.ok(texts.includes("**dev-pod**（在线）"));
+  assert.ok(texts.includes("**laptop**（离线，最后在线 11-06 03:45）") && texts.includes("（当前）"));
+  assert.ok(!texts.includes("Fix it") && !texts.includes("Idle one")); // (nothing on it can be used until it is back)
   const watch = sessions({
     connectors: [C0, laptop({ ...caps, watch_live: true }, true)],
     sessions: SESSIONS,
@@ -98,10 +95,17 @@ test("the sessions card lists every machine and session and what a terminal has 
     ["row", "s2"],
     ["switch", "s2"],
   ]); // Back to the status card, Refresh
-  const online = buttonsOf(
-    sessions({ connectors: [laptop(caps, true)], sessions: [], attached: null, now: 0 }).card,
-  ).map((b) => [data(b)["op"], data(b)["resume"]]);
-  assert.ok(online.some(([o, r]) => o === "new" && r === "r2") && !online.some(([o, r]) => o === "new" && r === "r1"));
+  // online: what a terminal has open is listed (an older connector cannot share it), what ended is behind Earlier sessions
+  const online = sessions({ connectors: [laptop(caps, true)], sessions: [], attached: null, now: 0, lang: "zh" }).card;
+  assert.ok(textsOf(online).includes("终端里正在用，暂时只能在终端操作"));
+  assert.ok(!textsOf(online).join(" | ").includes("Idle one"));
+  assert.deepEqual(
+    buttonsOf(online).map((b) => [b["title"], data(b)["op"]]),
+    [
+      ["较早的会话（1）", "earlier"],
+      ["刷新", "switch"],
+    ],
+  );
 });
 
 const WAITING = agent({
@@ -154,10 +158,10 @@ test("the sessions card puts what waits for the user first and says so", () => {
   );
   assert.equal(heads.get("dev-pod")?.["color"], "good");
   assert.ok(heads.get("laptop")?.["isSubtle"] && !("color" in (heads.get("laptop") ?? {})));
-  assert.ok(texts.some((t) => t.startsWith("⚠️ **等你批准** · 1. /a")));
+  assert.ok(texts.some((t) => t.startsWith("1. ⚠️ **等你批准** · **新会话** · /a")));
   const conv = texts.filter((t) => t.includes("· /w"));
   assert.ok(conv[0]?.startsWith("⚠️ **等你**（input needed） · Needs me"), String(conv[0]));
-  assert.ok(conv[1]?.startsWith("⏳ 正在做 · Newest, busy") && conv[2]?.startsWith("Idle one"));
+  assert.ok(conv[1]?.startsWith("⏳ 正在做 · Newest, busy") && conv[2]?.startsWith("Odd"));
   assert.equal(conv.length, 3);
   assert.ok(conv[0]?.endsWith("· 16 分钟前") && conv[1]?.endsWith("· 刚刚"));
   const en = textsOf(sessions({ connectors, sessions: [], attached: null, now: 1_761_720_000.0 }).card);

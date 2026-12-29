@@ -27,7 +27,7 @@ import { teamsCaps, type OutboundMode } from "./caps.js";
 import { isObject, type JsonObject } from "./cards/json.js";
 import type { Style } from "./config/style.js";
 import type { AckRegistry } from "./messenger/acks.js";
-import { TeamsConversation } from "./messenger/conversation.js";
+import { LastEdits, TeamsConversation } from "./messenger/conversation.js";
 import type { Masker } from "./messenger/masker.js";
 import { isDirect, type ConnectorMember, type Outbox } from "./outbound/outbox.js";
 import { BusyConversations } from "./stream/busy.js";
@@ -76,6 +76,7 @@ export class TeamsSurface implements Surface {
   readonly caps: SurfaceCaps;
   readonly delegated: DelegatedAccess | undefined;
   private readonly busy: BusyConversations;
+  private readonly edits = new LastEdits();
   private readonly logger: Logger;
 
   constructor(private readonly parts: TeamsSurfaceParts) {
@@ -92,6 +93,7 @@ export class TeamsSurface implements Surface {
       caps: this.caps,
       outbox: parts.outbox,
       acks: parts.acks,
+      edits: this.edits,
       clock: parts.clock,
       random: parts.random,
       render: {

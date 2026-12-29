@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { remoteText } from "../../../src/locales/remote.js";
 import type { Failure } from "../../../../../test-support/remote-fake-data.js";
 import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, BOB, TWO_AGENTS, idleTurn, turnsOf } from "./helpers.js";
+import { AAD, BOB, TWO_AGENTS, en, idleTurn, turnsOf } from "./helpers.js";
 import {
   ASKING_BY_DEFAULT,
   ASKING_FIXED,
@@ -28,7 +28,7 @@ import {
   titles,
 } from "./menu.js";
 
-const STATUS_TITLES = ["Switch", "Back to assistant", "Stop", "Mode"];
+const STATUS_TITLES = ["Switch", "Back to assistant", "Stop the session's turn", "Mode"];
 const MODES = ["default", "plan", "bypassPermissions"];
 const FLAGS = { default: false, plan: false, bypassPermissions: true };
 
@@ -219,7 +219,7 @@ const CANNOT_START: readonly (readonly [string, (w: RemoteWorld, cid: string) =>
     (w) => {
       turnsOf(w).set(AAD, idleTurn());
     },
-    "A task is still running. Send /stop first.",
+    en.leaveFirst,
   ],
   [
     "the session limit",

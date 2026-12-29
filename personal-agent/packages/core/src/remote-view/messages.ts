@@ -5,6 +5,7 @@
 import { viewMessage } from "../remote/cards.js";
 import type { RemoteViews } from "../remote/ports.js";
 import { agentsView } from "./agents-view.js";
+import { earlierView } from "./earlier-view.js";
 import { hiddenView } from "./hidden-view.js";
 import { RemoteLiveView } from "./live-view.js";
 import { disconnectView, machineChoiceView, modeView, takeoverView } from "./machine-views.js";
@@ -67,6 +68,10 @@ export function createRemoteViews(): RemoteViews {
     hidden: (connector, now, lang) => {
       const model = hiddenView(connector, now, lang);
       return viewMessage({ name: "remoteHidden", model }, model.title);
+    },
+    earlier: (connectorId, input) => {
+      const model = earlierView(connectorId, input);
+      return model === null ? null : viewMessage({ name: "remoteEarlier", model }, model.title);
     },
     optionButtons: (options, sessionId, actionId, lang) => optionButtons(options, sessionId, actionId, lang),
     liveView: (label, lang) => new RemoteLiveView(label, lang),

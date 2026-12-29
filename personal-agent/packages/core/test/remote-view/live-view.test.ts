@@ -178,6 +178,28 @@ test("the live view of a remote turn says its step in the floating status and ne
   assert.equal(v.statusLines().at(-1), "⚠️ make test failed, continuing");
 });
 
+test("the floating status says a step in the person's words, and between two steps how the last one ended", () => {
+  const v = new RemoteLiveView("Claude Code", "zh");
+  const run = (id: string, title: string, more: { name?: string; about?: string; status?: string } = {}) => {
+    v.apply(remoteStep({ tool: { id, title, status: "in_progress", ...more } }));
+    return v.statusLines();
+  };
+  const end = (id: string, status = "completed") => run(id, "", { status });
+  assert.deepEqual(run("t1", "Bash: 跑测试", { name: "Bash", about: "跑测试" }), ["⏳ 跑测试"]);
+  assert.deepEqual(run("t1", ""), ["⏳ 跑测试"]); // (an update that names nothing keeps its words)
+  assert.deepEqual(end("t1"), ["✓ 跑测试 · 思考中…"]);
+  assert.deepEqual(run("t2", "Edit: C:\\repo\\src\\a.ts", { name: "Edit" }), ["⏳ 修改文件：a.ts"]);
+  assert.deepEqual(end("t2", "failed"), ["⚠️ 修改文件：a.ts 失败了，继续执行"]);
+  assert.deepEqual(run("t3", "Agent", { name: "Agent" }), ["⏳ 执行子任务"]); // (not the failed one any more)
+  assert.deepEqual(end("t3"), ["✓ 执行子任务 · 思考中…"]);
+  assert.deepEqual(run("t4", "Check the build", { name: "Bash" }), ["⏳ Check the build"]); // (the agent's own words)
+  assert.deepEqual(run("t5", ""), ["⏳ 一个步骤"]);
+  // the turn in front is over: what it ran is not this one's
+  v.apply(remoteStep({ endsSeq: 7 }));
+  assert.deepEqual(v.statusLines(), []);
+  assert.deepEqual(end("t9"), []); // (the end of a step nothing names says nothing)
+});
+
 test("the remote live view cuts off a raw error while the turn still runs", () => {
   const host = "llm-gw.cluster.internal";
   const brainError =
@@ -214,7 +236,7 @@ test("the wait line goes once anything of the turn shows a plan too", () => {
   }
 });
 
-test("the steps of the turn are counted by tool, each once, the most used first, in the floating status and the progress message", () => {
+test("the steps of the turn are counted by what they do, each once, the most frequent first, in the progress message only", () => {
   const v = new RemoteLiveView("Claude Code", "zh");
   const run = (id: string, name: string, status = "in_progress") =>
     v.apply(remoteStep({ tool: { id, title: `${name}: x`, status, name } }));
@@ -226,17 +248,18 @@ test("the steps of the turn are counted by tool, each once, the most used first,
   run("t3", "Bash");
   run("t4", "Read");
   run("t5", "Bash");
-  assert.equal(v.stepsLine(), "正在：Bash ×3, Read ×2");
-  assert.ok(v.statusLines().includes("正在：Bash ×3, Read ×2"), JSON.stringify(v.statusLines()));
-  assert.ok(v.render().includes("正在：Bash ×3, Read ×2"), v.render());
+  assert.equal(v.stepsLine(), "已做：执行命令 ×3、读取文件 ×2");
+  assert.ok(v.render().includes("已做：执行命令 ×3、读取文件 ×2"), v.render());
+  assert.deepEqual(v.statusLines(), ["⏳ 执行命令：x"]); // (a phone shows only the start of it: the step running now)
   // (a step the event does not name is not counted; it still runs on the running line)
   v.apply(remoteStep({ tool: { id: "t6", title: "something", status: "in_progress" } }));
-  assert.equal(v.stepsLine(), "正在：Bash ×3, Read ×2");
+  assert.equal(v.stepsLine(), "已做：执行命令 ×3、读取文件 ×2");
   assert.equal(v.statusLines().at(-1), "⏳ something");
-  for (const [i, name] of ["Grep", "Edit", "Write", "WebFetch"].entries()) run(`u${String(i)}`, name);
-  assert.equal(v.stepsLine(), "正在：Bash ×3, Read ×2, Grep ×1, Edit ×1, +2");
+  for (const [i, name] of ["Edit", "Write", "Grep", "WebFetch", "mcp__repo__list_issues"].entries())
+    run(`u${String(i)}`, name);
+  assert.equal(v.stepsLine(), "已做：执行命令 ×3、读取文件 ×2、修改文件 ×2、搜索文件 ×1、+2");
   assert.equal(new RemoteLiveView("cx").stepsLine(), null);
   const en = new RemoteLiveView("cx");
   en.apply(remoteStep({ tool: { id: "a", title: "", status: "in_progress", name: "Bash" } }));
-  assert.equal(en.stepsLine(), "Working: Bash ×1");
+  assert.equal(en.stepsLine(), "So far: Running a command ×1");
 });

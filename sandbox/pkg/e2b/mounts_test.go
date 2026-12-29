@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -27,7 +28,13 @@ func putStorageTemplate(t *testing.T, cl client.Client, name, workspace, userID 
 	ci := &runtimev1alpha1.CodeInterpreter{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "agent-sandbox-system",
 			Labels: map[string]string{grant.TemplateWorkspaceLabel: workspace, grant.TemplateUserLabel: userID}},
-		Spec: runtimev1alpha1.CodeInterpreterSpec{Template: &runtimev1alpha1.CodeInterpreterSandboxTemplate{WorkspaceStorage: mode}},
+		Spec: runtimev1alpha1.CodeInterpreterSpec{Template: &runtimev1alpha1.CodeInterpreterSandboxTemplate{
+			FromImage:        "docker.io/library/python:3.12",
+			WorkspaceStorage: mode,
+			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
+			}},
+		}},
 	}
 	if err := cl.Create(context.Background(), ci); err != nil {
 		t.Fatal(err)

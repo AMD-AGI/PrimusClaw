@@ -31,6 +31,7 @@ import { ClawError } from "../../src/claw/errors.js";
 import { SayPlanner } from "../../src/assistant/say.js";
 import { silentLogger } from "../../src/ports/logger.js";
 import type { OutMessage } from "../../src/ports/surface.js";
+import { REPEAT_MS } from "../../src/routing/presses.js";
 import { ALICE, BOB } from "../routing/fixtures.js";
 import { clickOf, link, message, said, world } from "../routing/world.js";
 
@@ -271,6 +272,7 @@ test("CC8 a send that threw is given back: never shown as picked, and the next p
   assert.equal(back.model.note, "没有发出去，请再点一次发送。");
   assert.ok(!said(w).some((t) => t.startsWith("你选了")), "never said to be sent");
 
+  await w.clock.advance(REPEAT_MS); // (the person has read it: pressed again, not the same press come twice)
   await w.router.handle(clickOf(VERB, { primusclaw: VERB, card: id, choice: "1" }));
   await w.router.handle(clickOf(VERB, { primusclaw: VERB, card: id, choice: "1" }));
   await w.router.settled();

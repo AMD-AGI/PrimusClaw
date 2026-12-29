@@ -39,7 +39,7 @@
      {
       "color": "good",
       "separator": true,
-      "text": "**robin-dev** (在线)",
+      "text": "**robin-dev**（在线）",
       "type": "TextBlock",
       "wrap": true
      },
@@ -56,7 +56,7 @@
        {
         "id": "row-session-1",
         "spacing": "Small",
-        "text": "⚠️ **等你批准** · 1. /home/robin/work/active · 5 分钟前",
+        "text": "1. ⚠️ **等你批准** · **新会话** · /home/robin/work/active · 5 分钟前",
         "type": "TextBlock",
         "wrap": true
        },
@@ -132,64 +132,32 @@
         "text": "终端里正在用，暂时只能在终端操作",
         "type": "TextBlock",
         "wrap": true
-       },
-       {
-        "id": "row-conv-3",
-        "spacing": "Small",
-        "text": "写文档 · /home/robin/work/docs · 1 小时前",
-        "type": "TextBlock",
-        "wrap": true
-       },
-       {
-        "actions": [
-         {
-          "data": {
-           "agent_id": "a1-sessions",
-           "connector_id": "c1",
-           "op": "new",
-           "primusclaw": "remote",
-           "resume": "r-3",
-           "view": "sessions"
-          },
-          "title": "接管并切到它",
-          "type": "Action.Execute",
-          "verb": "primusclaw.remote_new"
-         }
-        ],
-        "type": "ActionSet"
        }
       ],
       "spacing": "Small",
       "type": "Container"
+     },
+     {
+      "actions": [
+       {
+        "data": {
+         "connector_id": "c1",
+         "op": "earlier",
+         "primusclaw": "remote"
+        },
+        "title": "较早的会话（1）",
+        "type": "Action.Execute",
+        "verb": "primusclaw.remote_earlier"
+       }
+      ],
+      "type": "ActionSet"
      },
      {
       "isSubtle": true,
       "separator": true,
-      "text": "**laptop** (离线)",
+      "text": "**laptop**（离线）",
       "type": "TextBlock",
       "wrap": true
-     },
-     {
-      "id": "row-agent-3",
-      "items": [
-       {
-        "spacing": "Small",
-        "text": "⬛ Codex",
-        "type": "TextBlock",
-        "weight": "Bolder",
-        "wrap": true
-       },
-       {
-        "isSubtle": true,
-        "size": "Small",
-        "spacing": "None",
-        "text": "没有会话",
-        "type": "TextBlock",
-        "wrap": true
-       }
-      ],
-      "spacing": "Small",
-      "type": "Container"
      }
     ],
     "type": "AdaptiveCard",

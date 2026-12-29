@@ -26,6 +26,13 @@ import { isTransport } from "./state.js";
 import { slotOf } from "./targets.js";
 import { own } from "../own.js";
 
+/** Where a New session tap starts (`whereTo`). */
+interface StartPlace {
+  readonly path: string;
+  readonly entry: Conversation | null;
+  readonly want: string | null;
+}
+
 export class StartClicks {
   constructor(
     private readonly p: CommandParts,
@@ -49,20 +56,41 @@ export class StartClicks {
   }
 
   /** New session: on an agent the person has, in a folder it reports or a conversation it offers. */
-  async newSession(click: Click): Promise<void> {
+  newSession(click: Click): Promise<void> {
+    return this.p.starts.alone(click.chatKey, () => this.newOne(click));
+  }
+
+  /** The connector, agent and place a New session tap starts on; null (said) when it cannot. */
+  private async startOf(click: Click): Promise<{ connector: Connector; agent: Agent; where: StartPlace } | null> {
+    const refused = async (text: string): Promise<null> => {
+      await this.c.home(click, text);
+      return null;
+    };
     const lang = this.c.lang(click);
-    if (this.p.state.chats.turns.has(click.chatKey)) return this.c.home(click, saidIn(lang, "stopFirst"));
+    if (this.p.state.chats.turns.has(click.chatKey)) return refused(saidIn(lang, "leaveFirst"));
     const named = await this.named(click);
-    if (named === null) return;
+    if (named === null) return null;
     const { connector, agent } = named;
     if (!connector.online && !reconnecting(connector, this.now()))
-      return this.c.home(click, offlineText(connector, this.now(), lang));
+      return refused(offlineText(connector, this.now(), lang));
     const where = this.whereTo(click, connector, agent);
-    if ("problem" in where) return this.c.home(click, where.problem);
+    return "problem" in where ? refused(where.problem) : { connector, agent, where };
+  }
+
+  private async newOne(click: Click): Promise<void> {
+    const start = await this.startOf(click);
+    if (start === null) return;
+    const { connector, agent, where } = start;
+    const entry = where.entry;
+    const inTerminal = entry?.state === WATCH_STATE;
+    const takeover = inTerminal && Boolean(click.data["takeover"]);
+    const joins = inTerminal && !takeover;
+    if (entry !== null && !takeover) {
+      const kept = await this.p.starts.kept(click.chatKey, click.key, connector, entry);
+      if (kept !== null) return this.stay(click, kept);
+    }
     const { ticket, refusal } = this.p.starts.takeUnattendedStart(click.chatKey, agent);
     if (refusal) return this.c.home(click, refusal);
-    const entry = where.entry;
-    const takeover = entry !== null && entry.state === WATCH_STATE && Boolean(click.data["takeover"]);
     if (takeover) await this.closeWatchOf(click, entry.ref);
     const sessionId = await this.p.starts.begin(click.chatKey, click.key, {
       connector,
@@ -74,10 +102,12 @@ export class StartClicks {
       ticket,
     });
     const state = this.p.state.attached(click.chatKey);
-    await this.becomeStatus(
-      click,
-      state ? await this.p.ops.rowCard(click.chatKey, click.key, state, "", agent, "starting") : null,
-      true,
+    await this.p.starts.shown(async () =>
+      this.becomeStatus(
+        click,
+        state ? await this.p.ops.rowCard(click.chatKey, click.key, state, "", agent, "starting") : null,
+        joins ? "joining" : "starting",
+      ),
     );
     const watch = {
       chatKey: click.chatKey,
@@ -87,6 +117,7 @@ export class StartClicks {
       to: click.to,
       want: where.want,
       ticket,
+      joins,
     };
     this.p.watches.spawn(click.chatKey, (signal) => this.p.watches.start(watch, signal));
   }
@@ -95,11 +126,7 @@ export class StartClicks {
    * Where a New session tap starts: the conversation it takes over (where it lives is what the agent reported), or the folder the
    * card names; and the kind of session the card asked for when it is not how the agent starts. Or why not.
    */
-  private whereTo(
-    click: Click,
-    connector: Connector,
-    agent: Agent,
-  ): { path: string; entry: Conversation | null; want: string | null } | { problem: string } {
+  private whereTo(click: Click, connector: Connector, agent: Agent): StartPlace | { problem: string } {
     const lang = this.c.lang(click);
     if ("resume" in click.data) {
       const taken = this.p.targets.takeoverOf(click.chatKey, connector, agent, click.data, this.now(), lang);
@@ -127,10 +154,26 @@ export class StartClicks {
     }
   }
 
+  /** The chat is attached to what the tap asks for: it says so (`text`; "" when that is said once it is open) and its card goes. */
+  private async stay(click: Click, text: string): Promise<void> {
+    const state = this.p.state.attached(click.chatKey);
+    if (state && click.tapped && this.p.ctx.remoteState.getRemote(click.chatKey)?.statusCard === click.tapped) {
+      // (the chat's own status card is never taken away)
+      await this.c.end(click, (await this.p.ops.rowCard(click.chatKey, click.key, state, text)).message, text);
+      return;
+    }
+    if (text) await click.to.send(textMessage(text));
+    if (click.tapped) await this.removeTapped(click);
+  }
+
   /** Attach: to one of the person's sessions, as the list showed it. */
-  async attach(click: Click): Promise<void> {
+  attach(click: Click): Promise<void> {
+    return this.p.starts.alone(click.chatKey, () => this.attachOne(click));
+  }
+
+  private async attachOne(click: Click): Promise<void> {
     const lang = this.c.lang(click);
-    if (this.p.state.chats.turns.has(click.chatKey)) return this.c.home(click, saidIn(lang, "stopFirst"));
+    if (this.p.state.chats.turns.has(click.chatKey)) return this.c.home(click, saidIn(lang, "leaveFirst"));
     const wanted = textOf(click.data["session_id"]);
     const session = (await this.p.lists.sessions(click.key)).sessions.find((s) => s.sessionId === wanted);
     if (session === undefined) return this.c.home(click, saidIn(lang, "sessionNotFound"));
@@ -138,6 +181,7 @@ export class StartClicks {
     const attached = await this.p.starts.attach(click.chatKey, click.key, session, hooks);
     const state = this.p.state.attached(click.chatKey);
     if (!attached.ok || state === null) return this.c.home(click, attached.text);
+    if (attached.already) return this.stay(click, attached.text);
     const card = await this.p.ops.rowCard(click.chatKey, click.key, state, attached.lead, undefined, attached.phase);
     await this.becomeStatus(click, card);
     await attached.followUp();
@@ -178,16 +222,21 @@ export class StartClicks {
    * and the tapped card deleted (a phone does not redraw an edit). Where no new card can be sent, the tapped card becomes the
    * status card in place.
    */
-  async becomeStatus(click: Click, card: Shown | null, starting = false): Promise<void> {
+  async becomeStatus(
+    click: Click,
+    card: Shown | null,
+    now: "starting" | "joining" | "attached" = "attached",
+  ): Promise<void> {
     const lang = this.c.lang(click);
     const state = this.p.state.attached(click.chatKey);
     if (card === null || state === null) return this.c.home(click, saidIn(lang, "sessionUnavailable"));
     const old = this.p.ctx.remoteState.getRemote(click.chatKey)?.statusCard ?? "";
     if (this.p.state.direct(click.chatKey)) {
       // the chat is the window: the line that says where messages go now (for a new session: what starts where, and where
-      // messages go once it has started), and the tapped card goes
-      if (starting) await this.p.board.sayStarting(click.chatKey, click.to, state);
-      else await this.p.board.sayEntered(click.chatKey, click.to, state);
+      // messages go once it has started; for a conversation open in a terminal only that, said by its watch), and the tapped
+      // card goes
+      if (now === "starting") await this.p.board.sayStarting(click.chatKey, click.to, state);
+      else if (now === "attached") await this.p.board.sayEntered(click.chatKey, click.to, state);
       if (click.tapped) await this.removeTapped(click);
       return;
     }

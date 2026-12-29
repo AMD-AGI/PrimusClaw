@@ -315,14 +315,16 @@ test("with the push switched off nothing is read between turns", () =>
 test("stop while the agent works on its own tells it to cancel and with nothing going on says so", () =>
   remoteWorld(async (w) => {
     const { sid } = await attachedClaude(w);
-    await w.say("/stop");
-    assert.equal(w.last(), "Nothing is running.");
+    await w.pressStop();
+    await w.idle();
+    assert.equal(w.last(), "The session has nothing running.");
     assert.deepEqual(w.server.commandsOf("cancel"), []);
     await w.server.say(sid, "Busy with a thing I started myself");
     await w.server.tool(sid, "t1", "make", "pending");
     await sleep(200);
     const before = w.said().length;
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.ok(w.said().slice(before).includes("Stopping the agent."), w.said().slice(before).join(" | "));
     assert.equal(w.server.commandsOf("cancel").length, 1);
     // (the agent ends its turn as cancelled: what it had said is delivered at once)

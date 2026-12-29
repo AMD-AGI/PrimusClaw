@@ -33,7 +33,7 @@ function asPython(tail: Awaited<ReturnType<typeof readTail>>): Record<string, un
     read_only: tail.readOnly,
     terminal: tail.terminal,
     active: tail.active,
-    steps: tail.steps,
+    steps: tail.steps.map((step) => step.id),
     pending: tail.pending,
     asked: tail.asked,
   };

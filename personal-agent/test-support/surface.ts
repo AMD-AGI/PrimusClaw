@@ -238,6 +238,16 @@ class FakeConversation implements Conversation {
     return Promise.race([hold().then(record), aborted]);
   }
 
+  /** Records the message's last edit once more, unless it was deleted since. */
+  redraw(id: MessageId): Promise<void> {
+    const last = this.surface
+      .of(this.ref.id)
+      .filter((r) => "id" in r && r.id === id)
+      .at(-1);
+    if (last?.op === "update") this.surface.record({ ...last });
+    return Promise.resolve();
+  }
+
   delete(id: MessageId): Promise<Result<void, DeleteUnsupported>> {
     if (!this.surface.caps.delete) {
       return Promise.resolve(err({ kind: "delete_unsupported", reason: "this channel cannot delete" }));

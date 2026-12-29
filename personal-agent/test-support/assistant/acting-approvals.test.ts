@@ -12,6 +12,7 @@ import { it } from "node:test";
 
 import { ClawError, type OutMessage } from "@primusclaw/personal-agent";
 
+import { REPEAT_MS } from "../../packages/core/src/routing/presses.js";
 import { RENDERERS, renderView } from "../../packages/teams/src/views/index.js";
 import { ALICE, BOB, CONV, PR, groupMessage } from "../review-world.js";
 import {
@@ -127,6 +128,7 @@ for (const chat of ["group", "1:1"] as const) {
         assert.deepEqual(titles(edit), ["Approve", "Deny"]);
         assert.ok(!said(w).includes(ALICE_KEY));
         // connected again: the same card is answered, as a token
+        await w.clock.advance(REPEAT_MS);
         w.exchange.down = false;
         w.exchange.bound.add("aad-a");
         await press(w, { chat, id: "a2" });

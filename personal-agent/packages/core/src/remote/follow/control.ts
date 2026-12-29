@@ -15,6 +15,7 @@ import { errorName } from "../../errors.js";
 import { Follower } from "./follower.js";
 import { RETRACT_RETRY_MS, RETRY_MS, STOP_WAIT_MS, type FollowTimings } from "./timings.js";
 import type { RemoteState } from "../../ports/store/remote.js";
+import type { ToolUpdate } from "../events.js";
 
 /** How the follower says a session's end and shows a permission request (the domain's own sentences and cards). */
 export interface FollowHooks {
@@ -25,6 +26,8 @@ export interface FollowHooks {
     request: Readonly<Record<string, unknown>>,
     to: import("../../ports/surface.js").Conversation,
   ): Promise<void>;
+  /** The machine refused a message of the chat's that no turn is read for (it was sent before the chat left the session and came back). */
+  messageRefused(chatKey: string, sessionId: string, cmdSeq: number, reason: string): Promise<void>;
 }
 
 export class FollowControl {
@@ -42,10 +45,10 @@ export class FollowControl {
 
   /**
    * Make sure an attached chat has its reader, unless a turn or a short watch is reading the session. `active`: the agent was seen
-   * at work just now, so `/stop` reaches it before its next event. `steps`, `asks`: the steps still running and the permission
-   * requests still waiting at that moment.
+   * at work just now, so the session's Stop reaches it before its next event. `steps`, `asks`: the steps still running and the
+   * permission requests still waiting at that moment.
    */
-  ensure(chatKey: string, active = false, steps: readonly string[] = [], asks: readonly string[] = []): void {
+  ensure(chatKey: string, active = false, steps: readonly ToolUpdate[] = [], asks: readonly string[] = []): void {
     const chats = this.state.chats;
     if (!this.follows || chats.unlinked.has(chatKey)) return;
     const attached = this.state.attached(chatKey);
@@ -81,7 +84,12 @@ export class FollowControl {
       stream: (key, sid, after, signal) => this.ctx.claw.stream(key, sid, after, signal),
       // (a group binding's chat key reads with its binder's credential)
       credential: () => this.ctx.credentialFor(personOf(chatKey)),
-      newTurn: () => new RemoteTurnState(this.ctx.errors),
+      newTurn: () =>
+        new RemoteTurnState(this.ctx.errors, undefined, (seq, refused) => {
+          const sid = attached.sessionId ?? "";
+          chats.promptEnded(sid, seq);
+          if (refused !== null) void this.hooks.messageRefused(chatKey, sid, seq, refused);
+        }),
     });
     chats.followers.set(chatKey, follower);
     follower.start(active, steps, asks);
@@ -94,13 +102,13 @@ export class FollowControl {
     follower?.drop();
   }
 
-  /** Stop the reader before a message goes to the agent, with what it has read delivered: true when there was one to stop. */
-  async stop(chatKey: string): Promise<boolean> {
+  /** Stop the reader before a message goes to the agent, with what it has read delivered: the one stopped, null for none. */
+  async stop(chatKey: string): Promise<Follower | null> {
     const follower = this.state.chats.followers.get(chatKey);
     this.state.chats.followers.delete(chatKey);
-    if (follower?.alive !== true) return false;
+    if (follower?.alive !== true) return null;
     await follower.stop(true);
-    return true;
+    return follower;
   }
 
   /**

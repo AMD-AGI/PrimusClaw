@@ -25,6 +25,7 @@ import {
   Watching,
   agentsCard,
   attachCaps,
+  earlierCard,
   insides,
   press,
   starts,
@@ -107,7 +108,7 @@ for (const how of ["the Watch button", "a Take over tapped after a terminal open
       if (how === "the Watch button") {
         done = await press(w, await agentsCard(w), WATCH_ONLY);
       } else if (how.startsWith("a Take over")) {
-        const card = await agentsCard(w);
+        const card = await earlierCard(w);
         const first = resumable(caps)[0];
         if (first) first["state"] = "live";
         const agent = w.server.connector(cid).agents[0];
@@ -132,7 +133,8 @@ for (const how of ["the Watch button", "a Take over tapped after a terminal open
       // nor does a mode change or a stop: the terminal runs it
       await w.say("/agent mode plan");
       assert.ok(w.last().startsWith(READ_ONLY), w.last());
-      await w.say("/stop");
+      await w.pressStop();
+      await w.idle();
       assert.equal(w.last(), "This is a read-only watch: the terminal is using it, so stop it there.");
       assert.deepEqual(w.server.commandsOf("set_mode"), []);
       assert.deepEqual(w.server.commandsOf("cancel"), []);
@@ -222,10 +224,10 @@ test("a conversation open in a terminal its connector types into takes messages 
       .runner;
     const request = { chatKey: AAD, to: w.conversationOf(), state };
     await runner.apply(request, step, display);
-    assert.deepEqual(seen, ["⏳ Queued"]);
+    assert.deepEqual(seen, ["⏳ Session busy"]);
     w.setLang(AAD, "zh");
     await runner.apply(request, step, display);
-    assert.equal(seen.at(-1), "⏳ 已排队");
+    assert.equal(seen.at(-1), "⏳ 会话正忙");
   }));
 
 /** What a connector says of a question on the terminal's screen, as it says it (connector session.ts `terminal_input_queued`). */
@@ -266,7 +268,7 @@ class AtAQuestion extends Script {
         await srv.emit(sid, "terminal_input_queued", {
           reason: "terminal_dialog",
           cmd_id: cmd.cmd_id ?? null,
-          cmd_seq: 1,
+          cmd_seq: srv.commands.indexOf(cmd) + 1,
           queued: 1,
           dialog,
           registry_row_unreadable: true,
@@ -385,7 +387,7 @@ test("a wait for a question on the terminal is the whole line in the live view a
     queuedNote("terminal_dialog", null, "zh"),
     "⏳ 终端在等你确认，在这里发消息答不了它：有审批卡就点卡片，没有就到终端里答；答完后，你的消息会自动发过去。",
   );
-  assert.equal(queuedNote("terminal_working", null, "zh"), "⏳ 已排队");
+  assert.equal(queuedNote("terminal_working", null, "zh"), "⏳ 会话正忙");
 });
 
 test("what is typed at the shared terminal shows on the phone before its reply and leaving ends nothing there", () =>
@@ -584,7 +586,7 @@ test("after a worker restart a watch is read back from the session before anythi
     await w.idle();
     memory(w).readOnly.clear(); // (a new worker process: nothing of this in memory)
     memory(w).readOnlyKnown.clear();
-    await w.say("stop it");
+    await w.pressStop();
     await w.say("/agent mode plan");
     await w.say("run the tests");
     assert.ok(w.last().startsWith(READ_ONLY), w.last());

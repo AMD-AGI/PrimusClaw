@@ -39,7 +39,7 @@
      {
       "color": "good",
       "separator": true,
-      "text": "**robin-dev** (在线)",
+      "text": "**robin-dev**（在线）",
       "type": "TextBlock",
       "wrap": true
      },
@@ -94,14 +94,6 @@
         "wrap": true
        },
        {
-        "isSubtle": true,
-        "size": "Small",
-        "spacing": "None",
-        "text": "终端里正在用：这台机器的连接器还不能往终端里输入（需要 0.1.9 或更新），现在只能看",
-        "type": "TextBlock",
-        "wrap": true
-       },
-       {
         "actions": [
          {
           "data": {
@@ -123,14 +115,6 @@
         "id": "row-conv-3",
         "spacing": "Small",
         "text": "写文档 · /home/robin/work/docs · 1 小时前",
-        "type": "TextBlock",
-        "wrap": true
-       },
-       {
-        "isSubtle": true,
-        "size": "Small",
-        "spacing": "None",
-        "text": "终端里正在用：这台机器的连接器还不能往终端里输入（需要 0.1.9 或更新），现在只能看",
         "type": "TextBlock",
         "wrap": true
        },

@@ -42,7 +42,7 @@ import {
   errandNotice, errandText, errandWorkerSessionId, langOf, noteErrandPrompt, noteRemoteEvents, REMOTE_EVENT_COMMAND_REJECTED, REMOTE_EVENT_TURN_END, reportErrand,
   SEAT_QUEUE_REASONS, type ErrandParams, type ErrandQueue, type RemoteLang,
 } from "./remote-items.js";
-import { SEAT_QUEUE_MAX, seatDispatchOn, seatDisplayName, seatsLive, syncSeats, terminalFactsOf, type SeatLive } from "./seats.js";
+import { ALIAS_MAX, SEAT_QUEUE_MAX, seatDispatchOn, seatDisplayName, seatsLive, syncSeats, terminalFactsOf, type SeatLive } from "./seats.js";
 import { QUEUE_SUSPECT_MS, queueLooksWrong } from "./prompts.js";
 import type { AssistantTokenClaims } from "./token.js";
 import { assertLiveRun, attendedTurn, ToolRefused } from "./tools.js";
@@ -71,6 +71,15 @@ const DUPLICATE_WINDOW = "10 minutes";
 const LABEL_MAX = 40;
 
 const flat = (v: unknown, max: number): string => clipOneLine(typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ") : "", max);
+
+/** The name the user gave a seat, as it is now. */
+const aliasOf = (live: Pick<SeatLive, "seat">): string | null => (typeof live.seat.alias === "string" && live.seat.alias ? live.seat.alias : null);
+
+/** An item's number is an INT: the highest. */
+const SEQ_MAX = 2_147_483_647;
+/** Whether a brief fits in one prompt to a machine, whatever its number and the alias of its seat (four bytes a character at most). */
+export const errandFits = (brief: string, lang: RemoteLang): boolean =>
+  Buffer.byteLength(errandText(SEQ_MAX, brief, lang, "\u{20000}".repeat(ALIAS_MAX))) <= REMOTE_AGENT_LIMITS.maxPromptBytes;
 
 export type Target = { kind: "sandbox" } | { kind: "seats"; seats: string[]; sandbox: boolean };
 
@@ -104,7 +113,7 @@ export function parseTarget(raw: unknown): Target | null {
  * `/agents` shows), else that name, else `<machine>/<agent>`; one line of at most 40 code points.
  */
 export function seatLabel(live: Pick<SeatLive, "machine" | "seat"> & { names?: readonly string[] }): string {
-  const alias = typeof live.seat.alias === "string" && live.seat.alias ? live.seat.alias : null;
+  const alias = aliasOf(live);
   return flat(seatDisplayName(alias, live.names ?? []) ?? `${live.machine}/${String(live.seat.agent_id)}`, LABEL_MAX);
 }
 
@@ -435,7 +444,7 @@ export async function dispatchErrand(
     await db.query("UPDATE claw_work_items SET params = params || jsonb_build_object('sending_cmd', $2::text) WHERE item_id = $1", [itemId, cmdId]);
     let sent: Awaited<ReturnType<typeof executeSend>>;
     try {
-      sent = await executeSend(owner, planned.plan, errandText(Number(item.seq), String(item.params.brief ?? ""), lang), cmdId, lang, onlineWindowMs,
+      sent = await executeSend(owner, planned.plan, errandText(Number(item.seq), String(item.params.brief ?? ""), lang, aliasOf(live!)), cmdId, lang, onlineWindowMs,
         { errandItemId: itemId, parkPermissions: caps?.permission_park === true });
     } catch (err) {
       // Still under the seat's lock, so no stop or other dispatch of this seat can come between: the command may have been queued before
@@ -513,7 +522,7 @@ async function followupLocked(
     cwd: String(live!.seat.cwd), label: `${p.machine}/${p.agent_id}`,
   };
   const caps = live!.agent?.capabilities as Row | undefined;
-  const sent = await executeSend(owner, plan, errandText(Number(item.seq), text, lang), cmdId ?? `errand:${itemId}:f:${randomUUID().slice(0, 8)}`, lang,
+  const sent = await executeSend(owner, plan, errandText(Number(item.seq), text, lang, aliasOf(live!)), cmdId ?? `errand:${itemId}:f:${randomUUID().slice(0, 8)}`, lang,
     onlineWindowMs, { errandItemId: itemId, parkPermissions: caps?.permission_park === true, queueBehind: true });
   if (!sent.ok) return { error: sent.error, message: sent.message };
   return { dispatch: "sent", session_id: sent.session_id };
@@ -553,7 +562,7 @@ export async function seatWorkCreate(claims: AssistantTokenClaims, args: SeatCre
   if (!message) throw new ToolRefused("not_from_user", "only the user's own message can hand a task to their machine: a report or a wake cannot");
   const lang = langOf(message.content);
   const zh = lang === "zh";
-  if (Buffer.byteLength(errandText(99_999_999, brief, lang)) > REMOTE_AGENT_LIMITS.maxPromptBytes) {
+  if (!errandFits(brief, lang)) {
     throw new ToolRefused("brief_too_long", `the brief is too long to send to a machine (at most ${REMOTE_AGENT_LIMITS.maxPromptBytes} bytes)`);
   }
   let attendedRefusal: string | null = null;
@@ -1068,7 +1077,7 @@ async function errandWorkSendOnce(
   const message = await turnMessage(q, claims.sid, claims.mid);
   if (!message) throw new ToolRefused("not_from_user", "only the user's own message can send more to their machine: a report or a wake cannot");
   const lang = langOf(message.content);
-  if (Buffer.byteLength(errandText(99_999_999, text, lang)) > REMOTE_AGENT_LIMITS.maxPromptBytes) {
+  if (!errandFits(text, lang)) {
     throw new ToolRefused("brief_too_long", `the instruction is too long to send to a machine (at most ${REMOTE_AGENT_LIMITS.maxPromptBytes} bytes)`);
   }
   let attendedRefusal: string | null = null;
@@ -1322,7 +1331,7 @@ export async function drainAfterHeartbeat(owner: string): Promise<void> {
 }
 
 /** Refusals a queued task never gets past. */
-const PERMANENT = new Set(["seat_not_found", "seat_retired", "seat_gone", "seat_unbound", "seat_new_session", "seat_unsupported", "item_closed", "needs_card", "seat_unattended"]);
+const PERMANENT = new Set(["seat_not_found", "seat_retired", "seat_gone", "seat_unbound", "seat_new_session", "seat_unsupported", "item_closed", "needs_card", "seat_unattended", "prompt_too_large"]);
 
 /** A task that waited in a queue and will not go: it fails, said as such, and the router hears of it. */
 async function failQueued(owner: string, itemId: string, why: string): Promise<void> {

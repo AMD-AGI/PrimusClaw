@@ -18,7 +18,7 @@ import { remoteText } from "../locales/remote.js";
 import { cpLength, cpSlice, pyLstrip, pyRstrip } from "../text/py-text.js";
 import type { StatusPhase } from "../remote/lines.js";
 import { whereLine } from "../remote/lines.js";
-import { clock, utcClock } from "../remote/time.js";
+import { clock, clockSeconds } from "../remote/time.js";
 
 /** The output the card shows at once (a phone screen of it), and behind its "more" toggle. */
 export const TAIL_CHARS = 900;
@@ -244,7 +244,7 @@ export function windowView(input: WindowInput): WindowCardView {
     ...approvalsOf(input),
     ...boxOf(input),
     chatBox: chatBoxLine(input.group ? "group" : "card", input.lang, input.bot),
-    updated: words.updated({ stamp: utcClock(input.at) }),
+    updated: words.updated({ stamp: clockSeconds(input.at, input.zone ?? "UTC") }),
     actions: actionsOf(input),
     takesInput: takesInput(input.phase),
   };

@@ -72,6 +72,8 @@ export interface Resumable {
    * typed there (terminal-input.ts) instead of being refused. Absent: it can only be watched (or taken over).
    */
   input?: "terminal";
+  /** For a `live` one that no terminal has open: a run of a single prompt (`claude -p`, a program using the SDK) or a background session. */
+  one_shot?: true;
 }
 
 export type LiveActivity = "working" | "waiting" | "idle";
@@ -93,6 +95,10 @@ export interface LiveEntry {
   waitingFor?: string | null;
   /** The directory the process registered (the registry only). */
   cwd?: string | null;
+  /** The name the person gave the session (the registry only; the names Claude Code makes up itself are left out). */
+  name?: string;
+  /** The process has no terminal, by its own row (the registry only): see {@link Resumable.one_shot}. */
+  oneShot?: true;
   /** Registered by a process this machine cannot see (another host or container sharing the directory): not provably gone. */
   foreign: boolean;
   /**
@@ -281,6 +287,16 @@ function notifiedTasks(o: Record<string, unknown>): string[] {
 function backgroundTaskId(o: Record<string, unknown>): string | null {
   const r = o.toolUseResult;
   return isObject(r) && typeof r.backgroundTaskId === "string" && r.backgroundTaskId ? r.backgroundTaskId : null;
+}
+
+/**
+ * The same of any tool, by the id Claude Code's notifications name it with (measured on 2.1.358): a command (one moved to the background
+ * too), a monitor or a workflow (`taskId`), an agent (`agentId`, with `isAsync`).
+ */
+function startedTask(o: Record<string, unknown>): string | null {
+  const r = isObject(o.toolUseResult) ? o.toolUseResult : {};
+  const id = backgroundTaskId(o) ?? r.taskId ?? (r.isAsync === true ? r.agentId : null);
+  return typeof id === "string" && id ? id : null;
 }
 
 export type Resolved = { ok: true; item: Listed } | { ok: false; reason: "unknown_session" | "catalog_unavailable" };
@@ -706,7 +722,7 @@ export class AttachSupport {
     const out = new Map<string, number>();
     if (!live) return out;
     const now = this.now();
-    const wanted = this.listed.slice(0, MAX_REPORTED).filter((l) =>
+    const wanted = this.listed.filter((l) =>
       live.some((e) => e.foreign && e.at !== undefined && isIdleStatus(e.status) && now - e.at <= FOREIGN_ROW_MAX_AGE_MS && e.sessionId.toLowerCase() === l.ref));
     await Promise.all(wanted.map(async (l) => {
       let look = this.writesLooks.get(l.ref);
@@ -755,7 +771,9 @@ export class AttachSupport {
   }
 
   /**
-   * The newest conversations with their state, as the heartbeat says it, from what holds them open: `live` (null: the list of the
+   * The conversations with their state, as the heartbeat says it: those a terminal has open or this connector holds, then the newest others,
+   * and last the runs no terminal has, at most {@link MAX_REPORTED}, so that a terminal left alone for a day is not pushed out by the
+   * conversations written since. From what holds them open: `live` (null: the list of the
    * processes could not be had) and `scanned` (the processes whose registry row cannot be read; null: the scan did not answer in
    * time, which is no evidence either way: every idle conversation is then "unknown", as it is when the live list cannot be had).
    * The one place that says it, so that what a look compares (`summarize`) is what a heartbeat reports.
@@ -774,7 +792,7 @@ export class AttachSupport {
       const g = groupOf.get(e.pid);
       return g != null && own.has(g);
     };
-    return this.listed.slice(0, MAX_REPORTED).map((l) => {
+    const judged = this.listed.map((l) => {
       const listedHolders = live?.filter((e) => e.sessionId.toLowerCase() === l.ref) ?? [];
       // This connector's own adapter is no terminal (a session started from the phone, by another agent of this connector that shares
       // the Claude config directory): reported as `live`, its permission card that waited a minute on the phone was said to be "waiting
@@ -797,7 +815,14 @@ export class AttachSupport {
       // client offers to take over, starting a second writer), but "unknown".
       // One proven to have a conversation open holds that one (it is among `live`) and no other.
       if (state === "idle" && (blind === null || blind.some((b) => b.sessionId === null && mayHold(b, l.cwd)))) state = "unknown";
-      const out: Resumable = { ref: l.ref, title: l.title, cwd: l.cwd, updated_at: Math.floor(l.updatedAt / 1000), state };
+      const oneShot = state === "live" && occupying.every((e) => e.oneShot);
+      const rank = oneShot ? 2 : state === "live" || state === "attached" ? 0 : 1;
+      return { l, holders, occupying, state, oneShot, rank };
+    });
+    return judged.sort((a, b) => a.rank - b.rank).slice(0, MAX_REPORTED).map(({ l, holders, occupying, state, oneShot }) => {
+      const name = occupying.find((e) => e.name)?.name;
+      const out: Resumable = { ref: l.ref, title: name ? cleanTitle(name) : l.title, cwd: l.cwd, updated_at: Math.floor(l.updatedAt / 1000), state };
+      if (oneShot) out.one_shot = true;
       if (state === "live") {
         Object.assign(out, liveActivity(occupying));
         if (out.activity === "waiting") {
@@ -815,7 +840,8 @@ export class AttachSupport {
           }
         }
         // (a row of another pid domain does not stop typing: see `terminalPane`)
-        if (this.typesIntoTerminals() && holders.some((e) => !e.foreign && paneHint(e.pid))) out.input = "terminal";
+        // (a run started from a terminal inherits its pane, which is not where the run takes its input)
+        if (!oneShot && this.typesIntoTerminals() && holders.some((e) => !e.foreign && paneHint(e.pid))) out.input = "terminal";
       }
       return out;
     });
@@ -1258,7 +1284,13 @@ export class AttachSupport {
       // number in a namespace this one does not share; it is neither matched against the command's pids nor dropped
       // because the command did not list it.
       const seen = new Set(viaCli.map((e) => e.pid));
-      out = [...viaCli, ...registry.filter((e) => e.foreign || !seen.has(e.pid))];
+      // (the name and the kind of program are the registry's to say, whichever of the two listed the process)
+      const said = new Map(registry.filter((e) => !e.foreign).map((e) => [e.pid, e]));
+      const rows = viaCli.map((e): LiveEntry => {
+        const row = said.get(e.pid);
+        return row?.sessionId === e.sessionId ? { ...e, ...(row.name ? { name: row.name } : {}), ...(row.oneShot ? { oneShot: true } : {}) } : e;
+      });
+      out = [...rows, ...registry.filter((e) => e.foreign || !seen.has(e.pid))];
     } else if (!registryError) {
       out = registry;
     } else {
@@ -1320,6 +1352,8 @@ export class AttachSupport {
     const holders = live.filter((e) => e.sessionId.toLowerCase() === want && !e.foreign);
     const pids = [...new Set(holders.map((e) => e.pid))];
     if (pids.length !== 1) return { ok: false, why: pids.length ? `${pids.length} processes have it open` : "no process has it open" };
+    // (a run started from a terminal inherits its pane, where a message would reach the session that started the run)
+    if (holders.some((e) => e.oneShot)) return { ok: false, why: "it is a run of a single prompt, which no terminal has" };
     const pid = pids[0]!;
     if (!(await this.provenLocalHolders(want)).has(pid)) return { ok: false, why: `cannot tell that process ${pid} on this machine is the one holding it` };
     const owner = processUid(pid);
@@ -1891,9 +1925,12 @@ function registryEntry(doc: unknown, localDomain: string | null, fileTime: numbe
   }
   // Only a row of another domain is ever judged by its age (`occupants`): a row of this machine has its process to ask.
   const at = foreign ? (typeof doc.updatedAt === "number" && Number.isFinite(doc.updatedAt) ? doc.updatedAt : fileTime ?? undefined) : undefined;
+  // `claude -p` and the SDKs say `sdk-cli`, `sdk-ts`, `sdk-py`; a background session is of kind `bg`.
+  const oneShot = (typeof doc.entrypoint === "string" && doc.entrypoint.startsWith("sdk-")) || (typeof doc.kind === "string" && doc.kind !== "interactive");
   return { pid: doc.pid, sessionId: doc.sessionId, status: typeof doc.status === "string" ? doc.status : null, foreign,
     waitingFor: typeof doc.waitingFor === "string" ? doc.waitingFor : null, cwd: typeof doc.cwd === "string" ? doc.cwd : null,
-    ...(at !== undefined ? { at } : {}) };
+    ...(doc.nameSource === "user" && typeof doc.name === "string" && doc.name.trim() ? { name: doc.name } : {}),
+    ...(oneShot ? { oneShot } : {}), ...(at !== undefined ? { at } : {}) };
 }
 
 /** The process group of a process, or null when it cannot be read. */
@@ -1938,8 +1975,8 @@ export function cleanTitle(raw: string): string {
 }
 
 /**
- * The capabilities an attach agent reports, with as many of the newest sessions as fit under the limit Claw puts on
- * them. `base` is the rest of the capabilities; the list is cut from the oldest end, and when not even an empty list
+ * The capabilities an attach agent reports, with as many of the sessions as fit under the limit Claw puts on
+ * them. `base` is the rest of the capabilities; the list is cut from its end, and when not even an empty list
  * fits the key is left out, so that this never makes a heartbeat invalid that would have been valid without it.
  */
 export function fitResumable(base: Record<string, unknown>, items: Resumable[], limit = REMOTE_AGENT_LIMITS.maxCapabilitiesBytes): Record<string, unknown> {
@@ -1973,8 +2010,11 @@ export interface TranscriptUpdate {
    * Claude Code put it back into the terminal's box (Esc before anything came back) and the person sent another prompt in its
    * place, so the conversation the terminal shows no longer has it ({@link PromptRewinds}). Sent on, so that a chat that showed it can
    * take it away. Never for a prompt Claude Code went on with.
+   * `task_started`: a call put work in the background (`update.task`, its id). `task_notified`: Claude Code starts a turn by itself on a
+   * notification of such work (`update.tasks`): it finished, or a monitor saw something. Never sent on either.
    */
-  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn" | "user_message_retracted";
+  type: "user_message_chunk" | "agent_message_chunk" | "tool_call" | "tool_call_update" | "turn_done" | "turn_interrupted" | "queued" | "queued_taken" | "queue_withdrawn" | "user_message_retracted"
+    | "task_started" | "task_notified";
   update: Record<string, unknown>;
   /**
    * When Claude Code wrote the entry (its `timestamp`, ms since the epoch), absent when the entry does not say. The event goes out
@@ -2117,9 +2157,15 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
     if (a?.type === "queued_command" && typeof a.prompt === "string") return [{ type: "queued_taken", update: { text: unwrapPasted(a.prompt) } }];
     return [];
   }
+  if (doc.type === "call-started") {
+    // (one that does not say its call whole is left to the `tool_use` line of that call)
+    const { toolUseId: id, name, input } = doc;
+    return typeof id === "string" && id && typeof name === "string" && name && isObject(input) ? [toolCall(id, name, input)] : [];
+  }
   if (doc.type !== "user" && doc.type !== "assistant") return [];
   const msg = isObject(doc.message) ? doc.message : null;
   if (!msg) return [];
+  if (doc.type === "user" && isObject(doc.origin) && doc.origin.kind === TASK_NOTIFICATION) return [{ type: "task_notified", update: { tasks: notifiedTasks(doc) } }];
   const user = doc;
   const text = (type: "user_message_chunk" | "agent_message_chunk", t: string): TranscriptUpdate[] => {
     if (!t.trim()) return [];
@@ -2139,11 +2185,7 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
     if (block.type === "text" && typeof block.text === "string") {
       out.push(...text(doc.type === "user" ? "user_message_chunk" : "agent_message_chunk", block.text));
     } else if (doc.type === "assistant" && block.type === "tool_use" && typeof block.id === "string") {
-      // (`_meta.claudeCode.toolName`: where the Claude Code ACP adapter names the tool, so a phone counts the steps by tool alike)
-      out.push({ type: "tool_call", update: {
-        sessionUpdate: "tool_call", toolCallId: block.id, title: toolTitle(block.name, block.input), kind: "other", status: "in_progress",
-        rawInput: isObject(block.input) ? block.input : {}, _meta: { claudeCode: { toolName: toolName(block.name) } },
-      } });
+      out.push(toolCall(block.id, block.name, block.input));
     } else if (doc.type === "user" && block.type === "tool_result" && typeof block.tool_use_id === "string") {
       const result = resultText(block.content);
       out.push({ type: "tool_call_update", update: {
@@ -2152,7 +2194,18 @@ function updatesOf(doc: Record<string, unknown>): TranscriptUpdate[] {
       } });
     }
   }
+  const task = doc.type === "user" ? startedTask(doc) : null;
+  if (task !== null) out.push({ type: "task_started", update: { task } });
   return out;
+}
+
+/** A step that starts, the same from either line that names its call (its `tool_use` block, its `call-started` line). */
+function toolCall(id: string, name: unknown, input: unknown): TranscriptUpdate {
+  // (`_meta.claudeCode.toolName`: where the Claude Code ACP adapter names the tool, so a phone counts the steps by tool alike)
+  return { type: "tool_call", update: {
+    sessionUpdate: "tool_call", toolCallId: id, title: toolTitle(name, input), kind: "other", status: "in_progress",
+    rawInput: isObject(input) ? input : {}, _meta: { claudeCode: { toolName: toolName(name) } },
+  } };
 }
 
 function toolName(name: unknown): string {
@@ -2192,6 +2245,8 @@ const TAIL_MAX_LINE = 1024 * 1024;
 /** Of a line too long to hold, the start and the end are kept, to tell where it hangs in the conversation (see {@link oversizedEntry}). */
 const SKIP_HEAD = 512;
 const SKIP_TAIL = 1024;
+/** How many of the last calls told are remembered: the two lines of a call are a few seconds apart. */
+const TAIL_CALLS_KEPT = 1000;
 /** How many of the backlog's updates are passed on. */
 export const TAIL_BACKLOG_UPDATES = 20;
 /**
@@ -2218,6 +2273,12 @@ export class TranscriptTail {
   private decoder = new StringDecoder("utf8");
   /** Which prompts Claude Code took back into the terminal's box, as the lines read so far say. */
   private readonly rewinds = new PromptRewinds();
+  /**
+   * The ids of the calls told, oldest first (at most {@link TAIL_CALLS_KEPT}). Claude Code names a call on two lines: `call-started` as it
+   * starts, and the assistant's `tool_use`, which its auto mode writes seconds later (2.4-3.7 s on 2.1.358; at once in bypass mode, in
+   * either order; an older one writes only the latter). The first to come tells the step, and the other does not tell it again.
+   */
+  private readonly calls = new Set<string>();
   /** The prompts taken back in what a watch that starts again read of the end (see {@link fromEnd}), told with the next look. */
   private carried: TranscriptUpdate[] = [];
 
@@ -2234,8 +2295,19 @@ export class TranscriptTail {
       if (!doc) continue;
       const updates = docUpdates(doc);
       this.see(rewindEntry(doc, updates), out, docTime(doc), told);
-      for (const u of updates) out.push(u);
+      for (const u of updates) if (u.type !== "tool_call" || this.firstOf(String(u.update.toolCallId))) out.push(u);
     }
+  }
+
+  /** Whether no line read so far named this call. */
+  private firstOf(call: string): boolean {
+    if (this.calls.has(call)) return false;
+    this.calls.add(call);
+    for (const oldest of this.calls) {
+      if (this.calls.size <= TAIL_CALLS_KEPT) break;
+      this.calls.delete(oldest);
+    }
+    return true;
   }
 
   /**
@@ -2264,6 +2336,7 @@ export class TranscriptTail {
       this.offset = start + n;
       this.decoder = new StringDecoder("utf8");
       this.rewinds.reset();
+      this.calls.clear();
       this.skipping = false;
       // Through the decoder: a read that ends inside a character keeps its first bytes for the next poll.
       let text = this.decoder.write(buf.subarray(0, n));
@@ -2290,7 +2363,8 @@ export class TranscriptTail {
    * the connector was down is not sent, as for every event). What is there is read all the same, up to the very point the watch starts
    * from, to know which prompts nothing has come of yet, and the prompts taken back in it are told with the next look: a prompt shown
    * before the restart that a prompt written while the connector was down took back goes from the chat all the same (told twice for
-   * one that was told before, which a chat takes no notice of), and one a prompt written after it takes back is still known.
+   * one that was told before, which a chat takes no notice of), and one a prompt written after it takes back is still known. A call
+   * that started in it is known too: its other line, written after, does not tell it again.
    */
   fromEnd(): void {
     const file = this.locate();
@@ -2298,6 +2372,7 @@ export class TranscriptTail {
     this.skipping = false;
     this.decoder = new StringDecoder("utf8");
     this.rewinds.reset();
+    this.calls.clear();
     this.carried = [];
     this.offset = null;
     if (!file) return;

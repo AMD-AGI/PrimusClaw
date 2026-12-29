@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { ALICE, type RemoteWorld, Script, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, BOB, TWO_AGENTS, attached, idleTurn, promptScript, turnsOf } from "./helpers.js";
+import { AAD, BOB, TWO_AGENTS, attached, en, idleTurn, promptScript, seen, turnsOf } from "./helpers.js";
 import {
   CAPS,
   agentsCard,
@@ -22,8 +22,8 @@ import {
   titles,
 } from "./menu.js";
 
-const STATUS_TITLES = ["Switch", "Back to assistant", "Stop", "Mode"];
-const STOP_FIRST = "A task is still running. Send /stop first.";
+const STATUS_TITLES = ["Switch", "Back to assistant", "Stop the session's turn", "Mode"];
+const STOP_FIRST = en.stopFirst;
 
 test("attach goes back to the session the tapped card becomes the status card and one line says so", () =>
   remoteWorld(async (w) => {
@@ -108,7 +108,7 @@ const REFUSED_ATTACH: readonly (readonly [
       return undefined;
     },
     "own",
-    STOP_FIRST,
+    en.leaveFirst,
   ],
   [
     "its machine was disconnected",
@@ -203,7 +203,7 @@ test("close from the list closes one session only and the list comes back withou
     const cid = w.server.addConnector(ALICE, "dev-pod", TWO_AGENTS, { caps: CAPS });
     const keep = w.server.addSession(ALICE, cid, "codex", { cwd: "/home/me/keep" });
     const drop = w.server.addSession(ALICE, cid, "codex", { cwd: "/home/me/drop" });
-    w.server.session(drop).updated_at = "2026-10-29T08:00:00.000Z";
+    w.server.session(keep).updated_at = seen(60);
     const card = await agentsCard(w);
     const done = await press(w, card, "Close"); // the first Close is the newest session's
     assert.deepEqual(

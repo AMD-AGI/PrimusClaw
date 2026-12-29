@@ -6,10 +6,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { IDLE_SHOWN } from "../../../src/remote/limits.js";
 import type { FakeCommand, FakeRemote } from "../../../../../test-support/remote-fake.js";
 import { ALICE, type RemoteWorld, Script, USER_A, remoteWorld } from "../../../../../test-support/remote-world.js";
-import { AAD, BOB, TWO_AGENTS, attached, idleTurn, turnsOf } from "./helpers.js";
+import { remoteAgentText } from "../../../src/locales/remote-agents.js";
+import { AAD, BOB, TWO_AGENTS, attached, en, idleTurn, turnsOf } from "./helpers.js";
 import {
   ATTACH_AGENT,
   CAPS,
@@ -19,6 +19,7 @@ import {
   attachCaps,
   buttonsIn,
   dataOf,
+  earlierCard,
   openTakeover,
   press,
   pressData,
@@ -71,7 +72,7 @@ test("a take over of someone elses machine or an offline one starts nothing", ()
   remoteWorld(async (w) => {
     const cid = w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: attachCaps(nowOf(w)) });
     const bobs = w.server.addConnector(BOB, "bobs-box", ATTACH_AGENT, { caps: attachCaps(nowOf(w)) });
-    const card = await agentsCard(w);
+    const card = await earlierCard(w);
     let done = await pressData(w, { op: "new", connector_id: bobs, agent_id: "claude-attach", resume: "r-idle" });
     assert.deepEqual(starts(w), []);
     assert.ok(textsIn(done)[1]?.includes("not available any more"));
@@ -85,7 +86,7 @@ test("a connector that refuses the takeover says why and the chat stays with cla
   remoteWorld(async (w) => {
     w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: attachCaps(nowOf(w)) });
     w.server.onCommand = new Refusing("session_live").hook;
-    await press(w, await agentsCard(w), "Take over");
+    await press(w, await earlierCard(w), "Take over");
     assert.equal(
       w.last(),
       "The session could not start in `/home/me/work/parser`: That conversation is still open in a terminal on that machine. Quit it " +
@@ -106,7 +107,7 @@ test("an agent with nothing to take over and one that reports junk show nothing 
     w.server.addConnector(ALICE, "plain", TWO_AGENTS.slice(0, 1), { caps: CAPS });
     const card = await agentsCard(w);
     assert.ok(!titles(card).includes("Take over"));
-    assert.equal(textsIn(card).join(" ").split("No conversation to take over yet.").length - 1, 2);
+    assert.equal(textsIn(card).join(" ").split("No terminal session is open.").length - 1, 2);
   }));
 
 test("a terminal conversation this chat is connected to says so and offers disconnect which leaves the terminal alone", () =>
@@ -118,26 +119,19 @@ test("a terminal conversation this chat is connected to says so and offers disco
     const sid = w.test.store.remoteState.attachedRemote(AAD)?.sessionId ?? "";
     const card = await agentsCard(w);
     const text = textsIn(card).join(" | ");
-    // under the machine: the conversation says this chat is on it, with Disconnect instead of Connect
-    assert.ok(text.includes("📱 Connected from this chat (your session 1)"), text);
+    // it is listed once, as this chat's session, with Disconnect instead of Connect
+    assert.equal(text.split("Open in a terminal").length - 1, 1, text);
+    assert.ok(text.includes("No other terminal session is open."), text);
     assert.ok(!titles(card).includes(CONNECT));
     // (the session said it runs the terminal's conversation itself: joined, so listed there as connected)
     assert.deepEqual([...w.test.store.remoteSessionNames.remoteSessionAcps(AAD)], [[sid, "r-live"]]);
     const disconnect = buttonsIn(card).filter((b) => b["title"] === DISCONNECT);
     assert.deepEqual(
       disconnect.map((b) => [dataOf(b)["op"], dataOf(b)["session_id"]]),
-      [
-        ["close", sid],
-        ["close", sid],
-      ],
-    ); // (above, and below)
-    // below, the session is named after the conversation it joined
-    assert.ok(
-      textsIn(card).some((t) =>
-        t.startsWith("1. 🤖 Claude Code (existing sessions) · **Open in a terminal** · term · dev-pod"),
-      ),
-      text,
+      [["close", sid]],
     );
+    // the session is named after the conversation it joined
+    assert.ok(textsIn(card).includes("1. **Open in a terminal** · term · dev-pod (attached)"), text);
     await press(w, card, DISCONNECT);
     await w.idle();
     assert.ok(w.server.commandsOf("close").length > 0);
@@ -159,7 +153,7 @@ test("a new session is named on the card by the first thing sent to it", () =>
     await w.idle();
     const card = await agentsCard(w);
     const line = textsIn(card).find((t) => t.startsWith("1. ")) ?? "";
-    assert.ok(line.startsWith("1. 🟠 Claude Code · **please make the flaky parser…** · repo · dev-pod ("), line);
+    assert.ok(line.startsWith("1. **please make the flaky parser…** · Claude Code · repo · dev-pod ("), line);
     // (a session this chat made is closed; only a joined terminal's is a Disconnect)
     assert.deepEqual(
       buttonsIn(card)
@@ -190,7 +184,7 @@ test("the conversation of a session this chat started is not offered again as on
     assert.ok(
       textsIn(card)
         .find((t) => t.startsWith("1. "))
-        ?.startsWith("1. 🟠 Claude Code · **New session**"),
+        ?.startsWith("1. **New session** · Claude Code"),
     );
   }));
 
@@ -205,9 +199,9 @@ test("older conversations than the card lists are counted", () =>
     }));
     w.server.addConnector(ALICE, "dev-pod", ATTACH_AGENT, { caps: { "claude-attach": { resumable: many } } });
     const card = await agentsCard(w);
-    // with no terminal's conversation among them, the earlier ones are a short labelled group and the rest is counted
-    assert.equal(titles(card).filter((t) => t === "Take over").length, IDLE_SHOWN);
-    assert.ok(textsIn(card).join(" ").includes("7 older conversations not shown."));
+    assert.deepEqual(titles(card), ["Earlier sessions (9)", "Refresh", "Connect a new machine"]);
+    assert.ok(textsIn(card).includes("No terminal session is open."), textsIn(card).join(" | "));
+    assert.equal(titles(await earlierCard(w)).filter((t) => t === "Take over").length, 9);
   }));
 
 // --- taking over a conversation a terminal has open (the person confirms; the connector ends the terminal first) ------------------
@@ -385,7 +379,7 @@ test("row buttons refused in a chinese chat say so in chinese", () =>
     for (const op of ["close", "set_mode"]) {
       const done = await pressData(w, { op, session_id: sid, mode: "plan" }, { settle: false });
       const said = textsIn(done).join(" ");
-      assert.ok(said.includes("还有任务在运行。先发 /stop。") && !said.includes("Send /stop first"), `${op}: ${said}`);
+      assert.ok(said.includes(remoteAgentText.in("zh").stopFirst) && !said.includes(en.stopFirst), `${op}: ${said}`);
     }
     turnsOf(w).delete(AAD);
     let done = await pressData(w, { op: "detach", session_id: "some-earlier-session" });

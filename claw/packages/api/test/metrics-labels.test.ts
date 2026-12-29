@@ -47,7 +47,7 @@ const ADMISSION_DECISIONS = [
 ] as const satisfies readonly AdmissionDecisionLabel[];
 const ADMISSION_STAGES = ["pre_insert", "post_insert"] as const satisfies readonly AdmissionStage[];
 const ADMISSION_REJECT_REASONS = [
-  "runs_hard_limit", "sandboxes_hard_limit", "gpu_nodes_hard_limit",
+  "runs_hard_limit", "runs_soft_limit", "sandboxes_hard_limit", "gpu_nodes_hard_limit",
   "tree_nodes_exceeded", "tree_depth_exceeded",
 ] as const satisfies readonly AdmissionRejectReasonLabel[];
 

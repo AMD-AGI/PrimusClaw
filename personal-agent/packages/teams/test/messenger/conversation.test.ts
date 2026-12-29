@@ -12,6 +12,7 @@ import { DEFAULT_STYLE } from "../../src/config/style.js";
 import { teamsMasker } from "../../src/activity/redact-activity.js";
 import type { Renderers } from "../../src/views/registry.js";
 import { RecordingDirect, RecordingQueue } from "../helpers/outboxes.js";
+import { LastEdits } from "../../src/messenger/conversation.js";
 import { build, ref } from "./fixtures.js";
 
 const ROOT = "https://schema.org/Message";
@@ -127,6 +128,25 @@ test("the queue cannot delete; a direct send can", async () => {
     activity: { type: "message" },
     activity_id: "m-1",
   });
+});
+
+test("a message is redrawn as it was last edited by any conversation of the surface, until it is deleted", async () => {
+  const direct = new RecordingDirect();
+  const edits = new LastEdits();
+  const { conversation: pressed } = build(direct, { edits });
+  const { conversation: other } = build(direct, { edits });
+  const { conversation: elsewhere } = build(direct, { edits, ref: ref("another-chat") });
+  await pressed.redraw("card"); // (never edited: nothing is known of it)
+  await pressed.update("card", textMessage("stopping"));
+  await other.update("card", textMessage("stopped"));
+  await elsewhere.redraw("card");
+  const before = direct.sent.length;
+  await pressed.redraw("card");
+  assert.equal(before, 2);
+  assert.deepEqual(direct.sent[2], direct.sent[1]);
+  await other.delete("card");
+  await pressed.redraw("card");
+  assert.equal(direct.sent.length, 4); // (the delete, and nothing after it)
 });
 
 test("a direct send's id comes back at once, and a stored envelope is delivered as it was built", async () => {

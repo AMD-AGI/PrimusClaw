@@ -11,6 +11,7 @@ import { SETUP, agent, connector, session } from "../../../../test-support/card-
 import {
   agentsCard,
   decidedCard,
+  earlierCard,
   hiddenCard,
   disconnectCard,
   machineChoiceCard,
@@ -79,7 +80,10 @@ export function connectors() {
       health: health(),
     }),
   });
-  const one = entries().slice(2, 3);
+  const one = (ref: string) =>
+    entries()
+      .slice(2, 3)
+      .map((e) => ({ ...e, ref }));
   return [
     connector({
       connectorId: "c-on",
@@ -89,9 +93,19 @@ export function connectors() {
       versionStatus: "current",
       agents: [
         full,
-        agent({ agentId: "ag-l", kind: "claude", name: "cl-main", capabilities: { watch_live: true, resumable: one } }),
-        agent({ agentId: "ag-k", kind: "claude", name: "tk-main", capabilities: { takeover: true, resumable: one } }),
-        agent({ agentId: "ag-n", kind: "claude", name: "nv-main", capabilities: { resumable: one } }),
+        agent({
+          agentId: "ag-l",
+          kind: "claude",
+          name: "cl-main",
+          capabilities: { watch_live: true, resumable: one("r-l") },
+        }),
+        agent({
+          agentId: "ag-k",
+          kind: "claude",
+          name: "tk-main",
+          capabilities: { takeover: true, resumable: one("r-k") },
+        }),
+        agent({ agentId: "ag-n", kind: "claude", name: "nv-main", capabilities: { resumable: one("r-n") } }),
         agent({ agentId: "ag-t", kind: "attach", name: "at-main" }),
         agent({ agentId: "ag-b", kind: "cursor" }),
         ...[0, 1, 2].map((n) => agent({ agentId: `x${String(n)}`, kind: "codex", name: `x${String(n)}-main` })),
@@ -173,9 +187,11 @@ function liveView(lang: Lang): string {
   const view = new remoteView.RemoteLiveView("cx-main", lang);
   view.apply(remoteDomain.remoteStep({ tool: { id: "t1", title: "", status: "in_progress" } }));
   view.apply(remoteDomain.remoteStep({ tool: { id: "t1", title: "", status: "failed" } }));
-  view.apply(remoteDomain.remoteStep({ tool: { id: "t2", title: "", status: "in_progress" } }));
-  view.apply(remoteDomain.remoteStep({ tool: { id: "t3", title: "", status: "in_progress", name: "Bash" } }));
-  return [view.render(), ...view.statusLines()].join("\n");
+  view.apply(remoteDomain.remoteStep({ tool: { id: "t2", title: "", status: "in_progress", name: "Bash" } }));
+  view.apply(remoteDomain.remoteStep({ tool: { id: "t2", title: "", status: "completed" } }));
+  const between = view.statusLines();
+  view.apply(remoteDomain.remoteStep({ tool: { id: "t3", title: "", status: "in_progress" } }));
+  return [view.render(), ...between, ...view.statusLines()].join("\n");
 }
 
 function lines(lang: Lang): string {
@@ -196,6 +212,7 @@ function lines(lang: Lang): string {
     remoteDomain.terminalClosedLine(lang, "PrimusClaw Assistant"),
     remoteDomain.readOnlyRefused(lang),
     remoteDomain.readOnlyRefused(lang, true),
+    remoteView.remoteText.in(lang).readOnlyRun,
     remoteDomain.botLine(lang, "PrimusClaw Assistant"),
     remoteDomain.typedLine("修复一下", lang),
     remoteDomain.typedTakenBackLine(lang),
@@ -296,7 +313,6 @@ function agentsCards(lang: Lang): Record<string, Rendered> {
       }),
     ],
   });
-  const shown = remoteDomain.shownSessions(ss)[0]?.sessionId ?? "";
   return {
     "agents card": view({ connectors: cs, sessions: ss, attached: ATTACHED, now: NOW, lang }),
     "agents card, sessions only": view({
@@ -321,12 +337,106 @@ function agentsCards(lang: Lang): Record<string, Rendered> {
       attached: ATTACHED,
       now: NOW,
       lang,
-      names: new Map([[shown, { title: "修复测试", ref: "r-typed" }]]),
+      names: new Map([[ATTACHED, { title: "修复测试", ref: "r-typed" }]]),
     }),
     "agents card, many earlier": view({ connectors: [many], sessions: [], attached: null, now: NOW, lang }),
     // hiding: an agent with earlier conversations, some hidden
     "agents card, hidden": view({ connectors: [hiding()], sessions: [], attached: null, now: NOW, lang }),
+    "agents card, one terminal, connected": view({
+      connectors: [attaching(entries().slice(1, 2))],
+      sessions: [session({ sessionId: "on", connectorId: "c-at", agentId: "at", status: "active" })],
+      attached: "on",
+      now: NOW,
+      lang,
+      names: new Map([["on", { title: "重构", ref: "r-typed" }]]),
+    }),
+    "agents card, none can be told": view({
+      connectors: [attaching(entries().slice(3, 4))],
+      sessions: [],
+      attached: null,
+      now: NOW,
+      lang,
+    }),
+    "agents card, one-shot runs only": view({ connectors: [runs()], sessions: [], attached: null, now: NOW, lang }),
+    "agents card, more terminals than fit": view({
+      connectors: [terminals()],
+      sessions: [],
+      attached: null,
+      now: NOW,
+      lang,
+    }),
   };
+}
+
+function earlierCards(lang: Lang): Record<string, Rendered> {
+  const view = (connectorId: string, input: Pick<remoteDomain.SessionsInput, "connectors" | "sessions" | "lead">) => {
+    const found = remoteView.earlierView(connectorId, { ...input, attached: null, now: NOW, lang, setup: SETUP });
+    if (found === null) throw new Error("the fixtures lost their earlier sessions");
+    return earlierCard(found);
+  };
+  return {
+    "earlier card": view("c-on", { connectors: connectors(), sessions: sessions(), lead: "说明" }),
+    "earlier card, hidden": view("c-hid", { connectors: [hiding()], sessions: [] }),
+    "earlier card, one-shot runs": view("c-at", { connectors: [runs()], sessions: [] }),
+    "earlier card, terminals": view("c-at", { connectors: [terminals()], sessions: [] }),
+    "earlier card, more than fit": view("c-hid", {
+      connectors: [hiding()],
+      sessions: Array.from({ length: 20 }, (_, n) =>
+        session({
+          sessionId: `old-${String(n)}`,
+          connectorId: "c-hid",
+          agentId: "at",
+          cwd: "/srv/proj",
+          status: "active",
+        }),
+      ),
+    }),
+  };
+}
+
+/** Two runs of one prompt: one still going, one that ended. */
+function runs() {
+  return attaching(
+    ["live", "idle"].map((state) => ({ ref: `o-${state}`, title: "一次", cwd: "/srv/proj", state, one_shot: true })),
+  );
+}
+
+/** The agents card of a person with an approval open in more sessions than it lists. */
+function waitingCard(lang: Lang): Rendered {
+  const sessions = Array.from({ length: 17 }, (_, n) =>
+    session({ sessionId: `wait-${String(n)}`, connectorId: "c-at", agentId: "at", status: "active" }),
+  );
+  const waiting = new Set(sessions.map((s) => s.sessionId));
+  const connectors = [terminals()];
+  return agentsCard(
+    remoteView.agentsView({ connectors, sessions, waiting, attached: null, now: NOW, lang, setup: SETUP }),
+  );
+}
+
+/** Twenty terminals open on one machine, more than a card lists. */
+function terminals() {
+  const open = (from: number) =>
+    Array.from({ length: 10 }, (_, n) => {
+      const ref = `t-${String(from + n)}`;
+      return { ref, title: ref, cwd: "/srv/proj", updated_at: NOW - from - n, state: "live", input: "terminal" };
+    });
+  const machine = attaching(open(0));
+  const capabilities = { watch_live: true, terminal_input: true, resumable: open(10) };
+  return connector({
+    ...machine,
+    agents: [...machine.agents, agent({ agentId: "at-2", kind: "attach", name: "at-main", capabilities })],
+  });
+}
+
+/** A machine whose one agent only lists the conversations of its own. */
+function attaching(resumable: readonly Record<string, unknown>[]) {
+  const capabilities = { watch_live: true, terminal_input: true, resumable };
+  return connector({
+    connectorId: "c-at",
+    name: "devbox-6",
+    online: true,
+    agents: [agent({ agentId: "at", kind: "attach", name: "at-main", capabilities })],
+  });
 }
 
 function hiding() {
@@ -443,6 +553,8 @@ export function renders(lang: Lang): Record<string, unknown> {
   const words = remoteView.remoteText.in(lang);
   return {
     ...agentsCards(lang),
+    "agents card, more waiting than fit": waitingCard(lang),
+    ...earlierCards(lang),
     "agents text": remoteDomain.agentsText(cs, SETUP, lang),
     "sessions text": remoteDomain.sessionsText(ss, cs, ATTACHED, NOW, lang).text,
     "sessions text, none": remoteDomain.sessionsText([], cs, null, NOW, lang).text,
@@ -457,6 +569,16 @@ export function renders(lang: Lang): Record<string, unknown> {
         setup: SETUP,
       }),
     ),
+    "sessions card, no agent yet": sessionsCard(
+      remoteView.sessionsView({
+        connectors: [connector({ connectorId: "c-new", name: "box-9", online: true })],
+        sessions: [],
+        attached: null,
+        now: NOW,
+        lang,
+        setup: SETUP,
+      }),
+    ),
     "sessions card, no machine": sessionsCard(
       remoteView.sessionsView({ connectors: [], sessions: [], attached: null, now: NOW, lang, setup: SETUP }),
     ),
@@ -466,9 +588,13 @@ export function renders(lang: Lang): Record<string, unknown> {
     "disconnected, paired": remoteDomain.disconnectedText("devbox-7", "", lang, true),
     "live view": liveView(lang),
     lines: lines(lang),
-    "left a running turn": [words.leftRunning, words.leftRunningTerminal, words.leftQueued, words.leftWithdrawn].join(
-      "\n",
-    ),
+    "left a running turn": [
+      words.leftRunning,
+      words.leftRunningTerminal,
+      words.leftQueued,
+      words.leftWithdrawn,
+      words.noLongerShown,
+    ].join("\n"),
     "approval needed": words.approvalNeeded({ tool: "写文件" }),
     "no session yet": words.noSessionYet({ ref: "devbox-7/cx" }),
     "queued other": remoteView.remoteQueuedText.in(lang).other,

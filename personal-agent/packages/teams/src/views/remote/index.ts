@@ -7,6 +7,7 @@ import { agentsCard } from "./agents-card.js";
 import { decidedCard, permissionCard, remoteAskCard, terminalAskCard } from "./permission-cards.js";
 import { sessionsCard } from "./sessions-card.js";
 import { disconnectCard, machineChoiceCard, modeCard, takeoverCard } from "./small-cards.js";
+import { earlierCard } from "./earlier-card.js";
 import { hiddenCard } from "./hidden-card.js";
 import { statusCard } from "./status-card.js";
 import { terminalEndCard } from "./terminal-end-card.js";
@@ -16,6 +17,7 @@ export { agentsCard, conversationBlocks } from "./agents-card.js";
 export { decidedCard, permissionCard, remoteAskCard, terminalAskCard } from "./permission-cards.js";
 export { connectBlocks, sessionsCard } from "./sessions-card.js";
 export { disconnectButtons, disconnectCard, machineChoiceCard, modeCard, takeoverCard } from "./small-cards.js";
+export { earlierCard } from "./earlier-card.js";
 export { hiddenCard } from "./hidden-card.js";
 export { statusCard } from "./status-card.js";
 export { commandAction, terminalEndCard } from "./terminal-end-card.js";
@@ -37,6 +39,7 @@ type RemoteRenderers = Pick<
   | "remoteMode"
   | "remoteWindow"
   | "remoteHidden"
+  | "remoteEarlier"
 >;
 
 /** The remote-agent renderers. */
@@ -55,4 +58,5 @@ export const REMOTE_RENDERERS: RemoteRenderers = {
   remoteMode: modeCard,
   remoteWindow: windowCard,
   remoteHidden: hiddenCard,
+  remoteEarlier: earlierCard,
 };

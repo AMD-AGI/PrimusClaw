@@ -61,6 +61,8 @@ export interface FakeConnector {
   last_seen_at: string | null;
   paired: boolean | null;
   agents: FakeAgent[];
+  /** The refs of the conversations its owner hid. */
+  hidden: Set<string>;
 }
 
 export interface FakeSession {
@@ -71,6 +73,7 @@ export interface FakeSession {
   cwd: string;
   mode: string | null;
   status: string;
+  read_only?: boolean;
   created_at: string;
   updated_at: string;
 }

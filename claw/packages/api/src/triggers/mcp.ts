@@ -24,6 +24,7 @@ import { toolsOfClass } from "../assistant/tool-classes.js";
 import {
   CLAW_TRIGGER_TOOLS_ENABLED, CLAW_TRIGGER_TOOLS_TOKEN_KEY, INTERNAL_BACKEND_URL, TRIGGER_MIN_INTERVAL_MINUTES,
 } from "../config.js";
+import { isReadOnlyCredential } from "../auth/read-only-credential.js";
 import { withholdsSandboxKeys } from "../github-review/session-tools.js";
 import { db } from "../infra/db.js";
 import { mintTriggerToken, verifyTriggerToken, type TriggerTokenClaims } from "./token.js";
@@ -116,12 +117,12 @@ export const triggerToolSettings = { enabled: CLAW_TRIGGER_TOOLS_ENABLED, key: C
  *
  * Not offered to a run a trigger started, so a scheduled run cannot schedule more of itself, nor to a session
  * without an owner, nor to one that acts as a user (`withholdsSandboxKeys`): its model reads what strangers wrote, and
- * a trigger's run is an ordinary session with the owner's keys in its sandbox. A turn does not depend on them: on any failure the tools are simply not offered.
+ * a trigger's run is an ordinary session with the owner's keys in its sandbox. Nor to a turn on a read-only credential. A turn does not depend on them: on any failure the tools are simply not offered.
  */
 export async function applyTriggerToolsToTask(task: Record<string, unknown>, sessionId: string): Promise<void> {
   // A turn already marked keyless keeps the mark even when the session reads as ordinary now (the review feature
   // turned off after it was queued); its model is still one that reads what strangers wrote.
-  if (!triggerToolSettings.enabled || task.withhold_sandbox_keys === true) return;
+  if (!triggerToolSettings.enabled || task.withhold_sandbox_keys === true || isReadOnlyCredential(task.platform_key)) return;
   const taskId = typeof task.task_id === "string" ? task.task_id : "";
   const messageId = typeof task.message_id === "string" ? task.message_id : "";
   if (!taskId || !messageId) return;

@@ -8,12 +8,14 @@
  * with the list again when the tap was about the list (its first line says what it did), with the status card when it was about
  * the session the chat is attached to. A list card is posted anew and the tapped one deleted (a phone does not redraw an edit).
  */
+import { naturalCommand } from "../capabilities/natural.js";
 import { leftLine } from "../direct-chat/direct-chat.js";
 import { errorName } from "../errors.js";
 import type { Lang } from "../locales/lang.js";
 import { remoteAgentText } from "../locales/remote-agents.js";
 import type { RemoteState } from "../ports/store/remote.js";
-import { type Conversation, type OutMessage, richMessage } from "../ports/surface.js";
+import { type Conversation, type OutMessage, richMessage, textMessage } from "../ports/surface.js";
+import { isStopCommand, menuCommand } from "../commands/parse.js";
 import { isGroupKey } from "./chat-key.js";
 import { backLine } from "./lines.js";
 import { breakLinks } from "./inert.js";
@@ -60,6 +62,7 @@ export const CLICK_OPS = [
   "hide",
   "hidden",
   "unhide",
+  "earlier",
 ] as const;
 export type ClickOp = (typeof CLICK_OPS)[number];
 
@@ -84,7 +87,8 @@ export class SessionClicks {
   }
 
   /**
-   * End a tap with the card it came from again (the sessions card, or the agents card), `lead` on top. In a group the lists are
+   * End a tap with the card it came from again (the sessions card, the earlier sessions of a machine while there are any, or the
+   * agents card), `lead` on top. In a group the lists are
    * never shown (they are the presser's own sessions and machines): the tap ends with its line alone.
    */
   async home(click: Click, lead: string): Promise<void> {
@@ -95,12 +99,7 @@ export class SessionClicks {
     }
     let view: OutMessage | string;
     try {
-      if (click.data["view"] === "sessions")
-        view = await this.p.lists.sessionsView(click.chatKey, click.key, this.lang(click), lead);
-      else {
-        const answer = await this.p.lists.agentsView(click.chatKey, click.key, this.lang(click), lead);
-        view = answer.kind === "card" ? answer.message : answer.text;
-      }
+      view = await this.listOf(click, lead);
     } catch (error) {
       if (refusalOf(error, this.p.ctx, this.lang(click)) === null) throw error;
       await this.end(click, lead);
@@ -108,6 +107,18 @@ export class SessionClicks {
     }
     if (typeof view === "string") await this.end(click, view, lead);
     else await this.repost(click, view, lead);
+  }
+
+  private async listOf(click: Click, lead: string): Promise<OutMessage | string> {
+    const { chatKey, key, data } = click;
+    const lang = this.lang(click);
+    if (data["view"] === "sessions") return this.p.lists.sessionsView(chatKey, key, lang, lead);
+    if (data["view"] === "earlier") {
+      const earlier = await this.p.lists.earlierView(chatKey, key, textOf(data["connector_id"]), lang, lead);
+      if (earlier !== null) return earlier;
+    }
+    const answer = await this.p.lists.agentsView(chatKey, key, lang, lead);
+    return answer.kind === "card" ? answer.message : answer.text;
   }
 
   /**
@@ -213,11 +224,20 @@ export class SessionClicks {
     );
   }
 
+  /**
+   * Stop, on the session's card or on its row in a list (in a direct chat, the only card there is): the one way a person interrupts
+   * the session from here. A list ends as the list again, with what came of it on top; the session's card says it in a line.
+   */
   async stop(click: Click): Promise<void> {
     const state = await this.ownSession(click);
     if (state === null) return;
+    const stopped = (): Promise<string> => this.prompts.stop(click.chatKey, click.key, state.sessionId ?? "");
+    if (click.data["view"]) {
+      await this.home(click, await stopped());
+      return;
+    }
     await this.end(click, (await this.p.ops.rowCard(click.chatKey, click.key, state)).message, undefined, false);
-    await this.prompts.stop(click.chatKey, click.key, click.to); // (says what it did in one line, as `/stop` does)
+    await click.to.send(textMessage(await stopped()));
   }
 
   private closer(click: Click): Settle {
@@ -232,6 +252,11 @@ export class SessionClicks {
     const view = this.p.state.view(click.chatKey, state);
     if (!text) {
       await this.closer(click)(remoteAgentText.in(this.lang(click)).emptySend); // (the card again, at the bottom)
+      return;
+    }
+    const group = isGroupKey(click.chatKey);
+    if (isStopCommand(naturalCommand(menuCommand(text, group), group))) {
+      await this.closer(click)(remoteAgentText.in(this.lang(click)).stopNotSent); // (the assistant's own, as in the chat)
       return;
     }
     // (the words stay in the box until the session has them: a refusal leaves them there to send again)
@@ -323,8 +348,8 @@ export class SessionClicks {
     const before = this.p.state.attached(click.chatKey);
     const listing = this.p.ctx.remoteState.getRemote(click.chatKey)?.listing ?? [];
     const number = listing.indexOf(wanted) + 1; // (the number the card showed it under)
-    const { done, text } = await this.p.ops.close(click.chatKey, click.key, wanted, session.cwd, number);
-    if (done && before?.sessionId === wanted) {
+    const { done, text } = await this.p.ops.close(click.chatKey, click.key, wanted, { sessions, number });
+    if (done && before !== null && this.p.state.attached(click.chatKey) === null) {
       await this.p.board.editStatus(click.chatKey, click.to, this.p.board.statusOf(click.chatKey, before, "ended"));
     }
     const state = this.p.state.attached(click.chatKey);
@@ -337,6 +362,11 @@ export class SessionClicks {
 
   async list(click: Click): Promise<void> {
     await this.home(click, "");
+  }
+
+  /** Earlier sessions of one machine: what is not in the list because nobody uses it now. */
+  async earlier(click: Click): Promise<void> {
+    await this.home({ ...click, data: { ...click.data, view: "earlier" } }, "");
   }
 }
 

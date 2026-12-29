@@ -207,6 +207,14 @@ export const SETTINGS_ENTRIES: readonly Capability[] = [
     needs: "remote",
   }),
   capability({
+    key: "agent_stop",
+    category: "remote",
+    zh: "要打断接入的会话，在它的卡片或 agent 列表里点「停止会话当前任务」；说「停止」只停我自己",
+    en: "To interrupt the attached session, press “Stop the session's turn” on its card or in the agents list; saying stop stops only me",
+    covers: ["card:remote"],
+    needs: "remote",
+  }),
+  capability({
     key: "agent_window",
     category: "remote",
     zh: "会话卡片就是窗口：在卡片的输入框里写给会话，输出和审批都在卡片上，聊天框留给我",

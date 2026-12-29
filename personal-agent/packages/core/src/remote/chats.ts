@@ -8,6 +8,7 @@
  * is lost when the process restarts, as it was in the Python worker; what must survive is in the store.
  */
 import { groupConversationOf } from "./chat-key.js";
+import type { ToolUpdate } from "./events.js";
 import { TypedEchoes } from "./follow/echoes.js";
 import type { Follower } from "./follow/follower.js";
 import type { Task } from "./tasks.js";
@@ -19,14 +20,17 @@ export const TYPED_PATH_SECONDS = 3600;
 /** How long a takeover's confirmation card can be answered. */
 export const TAKEOVER_CONFIRM_SECONDS = 600;
 
-/** A turn this process is reading: its task, and whether the person asked to stop it. */
+/** A turn this process is reading: its task, and whether (and when, on the monotonic clock) the person asked to stop it. */
 export interface RemoteTurn {
   task: Task | null;
   stopRequested: boolean;
+  stopAskedAt: number;
+  /** Claw's number of its message (undefined: not known). */
+  readonly cmdSeq: () => number | undefined;
   /** Its message waits for the machine's terminal and has not been typed there yet. */
   waitsForTerminal: boolean;
-  /** Nothing runs it any more (or nothing ever did): a Stop card's press for it stops nothing. */
-  readonly ended: boolean;
+  /** The steps the session ran when the turn began, by id, until they are over. */
+  readonly before: Map<string, ToolUpdate>;
   /** What shows it in the chat, once it has begun: told when the chat goes on below it (`TurnDisplay.movedOn`). */
   display: TurnDisplay | null;
 }
@@ -50,16 +54,24 @@ export const QUEUED_PROMPTS_MAX = 5;
 /** Refusals of prompts no queued message could be matched to yet, kept per chat for the send that is still on its way. */
 export const REFUSALS_KEPT = 20;
 
+/** Of how many sessions it is kept which prompts are over: those a prompt was sent to, or ended in, last. */
+export const PROMPT_SESSIONS_KEPT = 500;
+
+/** A chat's message by its session and Claw's number of it, which is counted per machine: two sessions can have the same one. */
+export function messageKey(sessionId: string | null, cmdSeq: number): string {
+  return `${sessionId ?? ""} ${String(cmdSeq)}`;
+}
+
 /** A turn about to be watched (its task is set right after). */
-export function newTurn(): RemoteTurn {
+export function newTurn(cmdSeq: () => number | undefined = () => undefined): RemoteTurn {
   return {
     task: null,
     stopRequested: false,
+    stopAskedAt: 0,
+    cmdSeq,
     waitsForTerminal: false,
+    before: new Map(),
     display: null,
-    get ended() {
-      return this.task?.running !== true;
-    },
   };
 }
 
@@ -73,6 +85,12 @@ export interface TakeoverTicket {
   readonly until: number;
 }
 
+/** The prompts sent to a session that are not seen to be over (Claw's numbers), and the highest number that is. */
+interface SessionPrompts {
+  readonly open: Set<number>;
+  ended: number;
+}
+
 export class ChatRegistry {
   /** The reader of the attached session while no turn reads it. */
   readonly followers = new Map<string, Follower>();
@@ -81,14 +99,19 @@ export class ChatRegistry {
   readonly turns = new Map<string, RemoteTurn>();
   /** The messages sent while the chat's turn ran, oldest first: each one's turn is read after the one in front. */
   private readonly queuedPrompts = new Map<string, QueuedPrompt[]>();
-  /** Prompt refusals (Claw's number -> the reason) that came before any queued message had that number. */
-  private readonly refusals = new Map<string, Map<number, string>>();
+  /** Prompt refusals (`messageKey` -> the reason) that came before any queued message had that number. */
+  private readonly refusals = new Map<string, Map<string, string>>();
+  private readonly prompts = new Map<string, SessionPrompts>();
   /** A short watch (`/agent new` waiting for the agent, `/agent mode` for its answer). */
   readonly watchers = new Map<string, Task>();
+  /** The session each chat waits for: asked for, and its agent has not said its first word yet. */
+  readonly opening = new Map<string, string>();
   /** Whether the agent of the attached session starts in a mode that does not ask (its connector's report). */
   readonly agentUnattended = new Map<string, boolean>();
   /** Whether the agent of the attached session can take over a conversation a terminal has open. */
   readonly agentTakeover = new Map<string, boolean>();
+  /** Whether the conversation of the attached session is a run of a single prompt, which no terminal has. */
+  readonly oneShot = new Map<string, boolean>();
   private readonly typed = new Map<string, Map<string, { path: string; until: number }>>();
   /** The messages that show what was typed at the terminal the chat shares, to take one away when the terminal takes its prompt back. */
   private readonly echoes = new Map<string, TypedEchoes>();
@@ -97,6 +120,8 @@ export class ChatRegistry {
   private readonly terminalInput = new Map<string, string>();
   /** The session each chat was told its terminal's registry row cannot be read for (once per attach). */
   private readonly rowHinted = new Map<string, string>();
+  /** The session each chat was told the connection to was closed under what its terminal has. */
+  private readonly closedTold = new Map<string, string>();
   private readonly tickets = new Map<string, TakeoverTicket>();
 
   /** The chat went on below its running turn's display: that turn's answer must come below what was said since (`movedOn`). */
@@ -111,6 +136,12 @@ export class ChatRegistry {
       return turn ? [turn] : [];
     }
     return [...this.turns].filter(([chatKey]) => groupConversationOf(chatKey) === scope).map(([, turn]) => turn);
+  }
+
+  /** Claw's numbers of the message whose turn the chat reads and of those that wait behind it. */
+  messagesRead(chatKey: string): number[] {
+    const seqs = [this.turns.get(chatKey)?.cmdSeq(), ...(this.queuedPrompts.get(chatKey) ?? []).map((q) => q.cmdSeq)];
+    return seqs.filter((seq) => seq !== undefined);
   }
 
   /** How many messages wait behind the chat's running turn. */
@@ -138,9 +169,9 @@ export class ChatRegistry {
   }
 
   /** A prompt refusal no queued message has the number of yet (its send has not answered): kept for that send. */
-  noteRefusal(chatKey: string, cmdSeq: number, reason: string): void {
-    const kept = this.refusals.get(chatKey) ?? new Map<number, string>();
-    kept.set(cmdSeq, reason);
+  noteRefusal(chatKey: string, message: string, reason: string): void {
+    const kept = this.refusals.get(chatKey) ?? new Map<string, string>();
+    kept.set(message, reason);
     for (const oldest of kept.keys()) {
       if (kept.size <= REFUSALS_KEPT) break;
       kept.delete(oldest);
@@ -148,12 +179,42 @@ export class ChatRegistry {
     this.refusals.set(chatKey, kept);
   }
 
-  /** The reason the machine refused the prompt `cmdSeq` before its send answered, taken (undefined: not refused). */
-  takeRefusal(chatKey: string, cmdSeq: number): string | undefined {
+  /** The reason the machine refused the prompt `message` before its send answered, taken (undefined: not refused). */
+  takeRefusal(chatKey: string, message: string): string | undefined {
     const kept = this.refusals.get(chatKey);
-    const reason = kept?.get(cmdSeq);
-    if (reason !== undefined) kept?.delete(cmdSeq);
+    const reason = kept?.get(message);
+    if (reason !== undefined) kept?.delete(message);
     return reason;
+  }
+
+  /** Claw took the prompt `cmdSeq` for the session. (Its end may have been read before the send answered.) */
+  promptSent(sessionId: string, cmdSeq: number): void {
+    const known = this.promptsOf(sessionId);
+    if (cmdSeq > known.ended) known.open.add(cmdSeq);
+  }
+
+  /** The prompt `cmdSeq` of the session is over, whoever read it, whether or not the chat still read its turn. */
+  promptEnded(sessionId: string, cmdSeq: number): void {
+    const known = this.promptsOf(sessionId);
+    known.open.delete(cmdSeq);
+    known.ended = Math.max(known.ended, cmdSeq);
+  }
+
+  /** What is known of the session's prompts, as the one used last; the one used longest ago goes when there are too many. */
+  private promptsOf(sessionId: string): SessionPrompts {
+    const known = this.prompts.get(sessionId) ?? { open: new Set<number>(), ended: 0 };
+    this.prompts.delete(sessionId);
+    this.prompts.set(sessionId, known);
+    for (const oldest of this.prompts.keys()) {
+      if (this.prompts.size <= PROMPT_SESSIONS_KEPT) break;
+      this.prompts.delete(oldest);
+    }
+    return known;
+  }
+
+  /** Whether a prompt sent to the session is not over: what is typed into its terminal now comes behind it. */
+  promptsOpen(sessionId: string | null): boolean {
+    return (this.prompts.get(sessionId ?? "")?.open.size ?? 0) > 0;
   }
 
   /** Whether `prompt` still waits in the chat's queue. */
@@ -202,10 +263,6 @@ export class ChatRegistry {
     return this.readOnlyKnown.get(chatKey) === sessionId;
   }
 
-  learnedWatch(chatKey: string, sessionId: string): void {
-    this.readOnlyKnown.set(chatKey, sessionId);
-  }
-
   markReadOnly(chatKey: string, sessionId: string, readOnly: boolean): void {
     this.readOnlyKnown.set(chatKey, sessionId);
     if (readOnly) this.readOnly.set(chatKey, sessionId);
@@ -226,6 +283,13 @@ export class ChatRegistry {
   firstRowHint(chatKey: string, sessionId: string): boolean {
     if (!sessionId || this.rowHinted.get(chatKey) === sessionId) return false;
     this.rowHinted.set(chatKey, sessionId);
+    return true;
+  }
+
+  /** True the first time for a chat's session: the chat is to be told the connection was closed, and what its terminal has goes on. */
+  firstClosed(chatKey: string, sessionId: string): boolean {
+    if (this.closedTold.get(chatKey) === sessionId) return false;
+    this.closedTold.set(chatKey, sessionId);
     return true;
   }
 
@@ -283,6 +347,7 @@ export class ChatRegistry {
     this.readOnly.delete(chatKey);
     this.readOnlyKnown.delete(chatKey);
     this.rowHinted.delete(chatKey);
+    this.closedTold.delete(chatKey);
     this.queuedPrompts.delete(chatKey);
     this.refusals.delete(chatKey);
   }
