@@ -1810,12 +1810,15 @@ describe("attach end to end", () => {
       const recorded = () => h.claw.until("the chat to be recorded", () => h.audit().some((a) => a.kind === "session_spectating"));
       const attached = h.attach(REF);
       await h.claw.until("the look", () => looking);
+      const chat = () => [h.connector.manager.followsRef(REF), h.connector.manager.showsRef(REF)];
+      assert.deepEqual(chat(), [true, false], "an attach under way can still be refused: nothing is shown yet");
       const paused = path.join(h.dirs.state, "paused");
       fs.writeFileSync(paused, "");
       await h.claw.until("the pause", () => h.audit().some((a) => a.kind === "paused"));
       await new Promise((r) => setTimeout(r, 100));
       writes("one");
       if (!over) { release(); await recorded(); }
+      assert.equal(h.connector.manager.showsRef(REF), false, "nor is anything while paused");
       writes("two");
       await new Promise((r) => setTimeout(r, 200));
       fs.rmSync(paused);
@@ -1825,6 +1828,7 @@ describe("attach end to end", () => {
       await new Promise((r) => setTimeout(r, 200));
       writes("three");
       await h.claw.until("three", () => h.messages(sid).includes("three"));
+      assert.deepEqual(chat(), [true, true]);
       await new Promise((r) => setTimeout(r, 200));
       // One the connector only made something of after the resume is an attach like any other: the recent past is shown first.
       assert.deepEqual(h.messages(sid), step === "resolve" && over ? ["one", "two", "three"] : ["three"]);

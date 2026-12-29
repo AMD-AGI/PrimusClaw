@@ -407,6 +407,14 @@ export class Session {
       || this.agentTurn !== null;
   }
 
+  /**
+   * Whether its chat shows what the conversation does now: it is open (on record since `session_started`, so no attach that may
+   * still be refused), and one that watches a terminal does read what the terminal writes (not paused or stopped).
+   */
+  get showing(): boolean {
+    return !this.closed && !(this.readOnly && this.tail === null) && this.env.store.get(this.id)?.status === "active";
+  }
+
   /** Whether what is sent to this session is typed into the terminal that has it open. */
   get typesIntoTerminal(): boolean { return this.terminal !== null; }
 

@@ -298,6 +298,12 @@ export class SessionManager {
     return false;
   }
 
+  /** Whether a chat shows now what that conversation does. Not one whose attach is still under way: it can be refused, and then showed nothing. */
+  showsRef(ref: string): boolean {
+    const want = ref.toLowerCase();
+    return [...this.sessions.values()].some((s) => s.acpId?.toLowerCase() === want && s.showing);
+  }
+
   /** The ids of the existing sessions this connector holds open, by agent. */
   attachedRefs(agentId: string): Set<string> {
     const out = new Set<string>();

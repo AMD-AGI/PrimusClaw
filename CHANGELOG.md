@@ -1221,6 +1221,8 @@ release version, and its `appVersion` stays `latest`.
   start) is now sent once it is back, each line once. It was never sent, so a chat that follows the terminal missed an answer that came
   in those seconds. After a crash or a kill, more than 10 minutes, or more than 4 MiB of transcript, the connector goes on from the end
   of the conversation, as before. The first restart into this version is still such a gap: the version it replaces records nothing.
+- Connector 0.3.23: a turn whose end a chat has shown is no longer told again as "your terminal has finished" when that chat leaves the
+  conversation within a minute of it. Whether a chat follows the conversation was looked at only once that minute was over.
 - Connector 0.3.23: a connector started while paused (`claw-connector pause`) no longer follows the terminals a chat was following: it
   sent on what they wrote although the machine was paused. On `resume` those chats follow their terminals again, from then on; until now
   only a restart brought that back. What a terminal writes during a pause is not sent to the chats that follow it.
