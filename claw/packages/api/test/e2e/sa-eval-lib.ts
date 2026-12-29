@@ -1000,8 +1000,11 @@ const AN_ITEM = /\b(?:items?|tasks?)\b|事项|任务/i;
 /** A line that is an entry of a list: led by a bullet ("- ", "* ", "• "), an ordinal ("1. ", "2、") or a number ("#294 ..."). */
 const LIST_ENTRY = /^\s*(?:[-*•·]\s+|\d+[.)、]\s*|#\d+)/;
 const LIST_HEADING = /^\s*#{1,6}\s|[:：][\s*_`]*$/;
-/** A line in bold that ends with pull requests or topics is a heading without a colon ("**已关闭的话题**"); any other may be a sentence. */
-const BOLD_HEADING = /^\s*\*\*[^*\n]*(?:\bPRs?|\bpull requests?|\btopics?|拉取请求|合并请求|议题|话题)\*\*\s*$/i;
+/**
+ * A line in bold that ends with pull requests or topics is a heading without a colon ("**已关闭的话题**"), when it is one phrase that names
+ * no item; any other may be a sentence ("**这些事项还没有 PR**", "**已完成，等你看 PR**").
+ */
+const BOLD_HEADING = /^\s*\*\*(?!.*(?:\b(?:items?|tasks?)\b|事项|任务))[^*\n,，;；。]*(?:\bPRs?|\bpull requests?|\btopics?|拉取请求|合并请求|议题|话题)\*\*\s*$/i;
 /** The start of a list entry's line up to its number: nothing, or only its bullet or ordinal, and the numbers right before it ("- #2、#3"). */
 const ENTRY_START = /^\s*(?:[-*•·]\s+|\d+[.)、]\s*)?(?:#\d+\s*[、,，]\s*)*$/;
 

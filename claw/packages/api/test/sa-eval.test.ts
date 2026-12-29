@@ -1808,6 +1808,7 @@ test("S25h a list under a heading in bold that names pull requests or topics, an
   }
   // A bold line that is a sentence, or names items or a state, is no such heading; nor is an entry with other words before its numbers.
   for (const [text, bare] of [["**✅ 两个 PR 都合入了**\n- #7、#8 还在跑", "#7"], ["**PR 合入后的事项**\n- #7：等你批准", "#7"], ["**运行中**\n- #7：还在跑", "#7"],
+    ["**这些事项还没有 PR**\n- #7：等你", "#7"], ["**已完成，等你看 PR**\n- #18：等你批准", "#18"],
     ["**已关闭的话题**\n- 修复登录 #7、#8。", "#7"], ["待办事项：\n- #12、#13", "#12"]] as const) {
     assert.equal(bareItemNumber(text), bare, text);
   }
