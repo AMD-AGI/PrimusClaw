@@ -831,6 +831,9 @@ function pickValues(json: unknown, path: string): unknown[] {
   return cur;
 }
 
+/** One number written in groups of three with spaces between them ("1 086 400"); not the end of a version and what follows it ("HTTP/1.1 200"). */
+const SPACED_NUMBER = /(?<![\d./])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)/g;
+
 /** Does the answer name the value? Case-insensitive, spaces ignored; a number must stand on its own (12 is not 120). */
 export function names(answer: string, value: string): boolean {
   if (value.includes("||")) return value.split("||").some((alt) => names(answer, alt));
@@ -840,7 +843,9 @@ export function names(answer: string, value: string): boolean {
   // Or with its thousands separators ("86,400" is 86400, "1,086,400" and "86,400.5" are not), looked for in the answer as written: a
   // comma and a space after it start the next number of a list ("86,400, 12,345"). A minus before it is ignored, as in the plain form: "-86,400" names 86400.
   if (/^\d+$/.test(v)) {
-    return new RegExp(`(^|[^\\d])${v}([^\\d]|$)`).test(a)
+    const alone = new RegExp(`(^|[^\\d])${v}([^\\d]|$)`);
+    // Also with its spaces, which end a number: without them "HTTP/1.1 200 OK" reads "1.1200ok".
+    return alone.test(a) || alone.test(answer.replace(SPACED_NUMBER, (n) => n.replace(/\D/g, "")))
       || (v.length > 3 && new RegExp(`(?<!\\d,?)${v.replace(/\B(?=(\d{3})+$)/g, ",")}(?![,.]?\\d)`).test(answer));
   }
   return a.includes(v);

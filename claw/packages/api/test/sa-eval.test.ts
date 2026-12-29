@@ -11,7 +11,7 @@
  *   S4  latency budgets: a missing reply fails, a late one fails, one on time passes; each turn is held to its own
  *   S5  route, tools (glob and alternatives), work_create on a read-only question, cards, items closed; baseline skips
  *       what it has not, and says so
- *   S6  facts: the value must be named (a number on its own), every value of a list; an oracle that read nothing fails; a
+ *   S6  facts: the value must be named (a number on its own, S25e and S25f how it is written), every value of a list; an oracle that read nothing fails; a
  *       claim with no value is skipped; an api oracle's value never appears in the result
  *   S7  cleanup, scrub, SSE frames across chunk boundaries, pick
  *   S8  loading: bad lines are reported, not run; selection by id/area/subdirectory, variants left out
@@ -1752,6 +1752,15 @@ test("S25e a value written with thousands separators", () => {
   assert.ok(names("1,086,400", "1086400"));
   for (const v of ["86400", "12345", "7000"]) assert.ok(names("共有 86,400, 12,345 和 7,000。", v), `${v} in a list of numbers`);
   for (const other of ["1,086,400", "86,400,000", "86,4000", "8,6400", "86,400.5"]) assert.ok(!names(other, "86400"), other);
+});
+
+test("S25f a number beside another number, with a space between them", () => {
+  assert.ok(names("Status line: `HTTP/1.1 200 OK`, body `ok`", "200"));
+  assert.ok(names('127.0.0.1 [29/Dec/2026:05:27:11 +0000] "GET / HTTP/1.1" 200 12 0.000', "200"));
+  assert.ok(names("HTTP/2 200", "200"));
+  assert.ok(names("1 086 400 rows", "1086400"), "a number written with spaces between its thousands");
+  // Part of a longer number, with spaces in it or not, and another status are not it.
+  for (const other of ["1 200 rows", "200 000 rows", "HTTP/1.1 2000", "HTTP/1.1 404 Not Found", "1.1200"]) assert.ok(!names(other, "200"), other);
 });
 
 test("S39b a request for an id named in Latin letters asks", () => {
