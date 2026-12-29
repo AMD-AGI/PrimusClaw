@@ -1252,6 +1252,9 @@ release version, and its `appVersion` stays `latest`.
   taken in at the agent's next step or once the current turn ends, no longer to go in only when that turn ends.
 - Personal agent 0.16.5: an assistant's answer to a message sent from a phone or a tablet carries the worker's own rating card
   instead of Teams' thumbs, which there never reach the worker.
+- Connector 0.3.23: a message queued behind a turn in which the agent's process died is now answered by the agent started afresh. When
+  the agent's connection was seen to close before its process was gone, the message went to the dead agent and ended with an error; a
+  `resume` in that moment closed the session.
 - Connector 0.3.23: what a terminal's conversation wrote while the connector restarted (it upgraded itself, `service restart`, a stop and a
   start) is now sent once it is back, each line once. It was never sent, so a chat that follows the terminal missed an answer that came
   in those seconds. After a crash or a kill, more than 10 minutes, or more than 4 MiB of transcript, the connector goes on from the end

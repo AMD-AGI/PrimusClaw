@@ -1158,6 +1158,8 @@ export class Session {
 
   /** For an attach agent, nothing is started until no other process holds the session open. */
   private async guardedLaunch(how: "new" | "resume"): Promise<void> {
+    // What is left of an agent whose connection closed is stopped first: beside a new one it would be a second writer.
+    if (this.adapter) await this.dropAdapter();
     if (!this.agent.attach) return this.doLaunch(how);
     const support = this.env.attach.get(this.agent.id);
     if (!support) throw new SessionRefusal("attach_unavailable", "this agent has no takeover support");
@@ -1435,7 +1437,7 @@ export class Session {
   /** `set_mode` once no turn that may only answer holds the mode: set, read back, else back to the mode the session had. */
   private async setModeNow(modeId: string, cmdId: string | null): Promise<void> {
     if (this.closed) return this.rejectCommand("set_mode", cmdId, "session_closed");
-    if (!this.adapter) await this.ensureAdapter();
+    if (!this.adapter?.alive) await this.ensureAdapter();
     if (!this.modeAllowed(modeId)) return this.rejectCommand("set_mode", cmdId, "mode_not_allowed");
     if (this.modes.length && !this.modes.some((m) => m.id === modeId)) return this.rejectCommand("set_mode", cmdId, "mode_unavailable");
     const previous = this.targetMode;
@@ -1460,7 +1462,7 @@ export class Session {
       onExtension: (method, params) => this.onExtension(method, params),
       onNotification: (method, params) => this.onNotification(method, params),
       onStderr: (line) => { if (PERMISSION_WARNING_RE.test(line)) this.onUnsafeWarning(line); },
-      onExit: (info) => this.onExit(info),
+      onExit: (info, adapter) => this.onExit(info, adapter),
     };
   }
 
@@ -1482,7 +1484,12 @@ export class Session {
     if (this.announced && !this.closed) this.emit("mode_update", { currentMode: this.currentMode, unattended: true });
   }
 
-  private onExit(info: { code: number | null; signal: NodeJS.Signals | null }): void {
+  private onExit(info: { code: number | null; signal: NodeJS.Signals | null }, adapter: AdapterProcess): void {
+    // One already replaced (its connection closed first, and it was slow to go): the turn and the cards are its successor's.
+    if (this.adapter && this.adapter !== adapter) {
+      this.audit("adapter_exited", { code: info.code, signal: info.signal, during_turn: false, replaced: true });
+      return;
+    }
     this.adapter = null;
     const hadTurn = this.turnRunning;
     // A turn the agent took by itself ends with it (before the cards close, as a prompt's turn ends with its own error).
@@ -1884,7 +1891,8 @@ export class Session {
           });
           continue;
         }
-        if (restore === null || this.closed || !this.adapter) break;
+        // (an agent that is gone has no mode to put back: the next one starts in the session's own)
+        if (restore === null || this.closed || !this.adapter?.alive) break;
         const to = restore;
         restore = null;
         try {
@@ -2027,7 +2035,7 @@ export class Session {
     const support = this.env.attach.get(this.agent.id);
     const ref = this.acpId;
     if (!support || !ref) return { reason: "twin_check_failed", detail: "no takeover support" };
-    let live = this.adapter && !this.adapter.exited ? this.adapter : null;
+    let live = this.adapter?.alive ? this.adapter : null;
     if (live && this.twinSeen) {
       // A terminal opened the conversation while the turn ran and may be gone now: what it wrote is in the transcript
       // (the mark below took it for the agent's own) and not in this agent's memory.
@@ -2036,9 +2044,10 @@ export class Session {
       live = null;
     }
     // Without an adapter of its own the session is about to be started: that is the full check, transcript included.
-    const verdict = await support.check(ref, { ownPgid: live?.pid ?? null, transcript: live === null });
+    // (one whose connection closed while its process is still there is this connector's own too; the start stops it first)
+    const verdict = await support.check(ref, { ownPgid: this.adapter && !this.adapter.exited ? this.adapter.pid : null, transcript: live === null });
     if (!verdict.ok) {
-      if (live) await this.dropAdapter();
+      if (this.adapter) await this.dropAdapter();
       return { reason: verdict.reason, detail: verdict.detail, ...(verdict.reason === "recently_written" ? { waitS: waitSeconds(verdict.waitMs) } : {}) };
     }
     if (live && this.transcriptMark !== null) {
@@ -2100,8 +2109,7 @@ export class Session {
 
   /** A recycled (or crashed) adapter comes back on demand. */
   private async ensureAdapter(): Promise<void> {
-    if (this.adapter && !this.adapter.exited) return;
-    this.adapter = null;
+    if (this.adapter?.alive) return;
     await this.launch("resume");
     this.audit("session_resumed", { mode: this.currentMode });
   }
@@ -2119,7 +2127,7 @@ export class Session {
     try {
       // (in a turn that may only answer, its read-only mode is the one re-asserted: never the session's own in the middle of that turn)
       const span = this.answerOnlySpan?.mode;
-      if (this.adapter && !this.adapter.exited) await (span ? this.enforceMode(span, true) : this.enforceMode(this.targetMode));
+      if (this.adapter?.alive) await (span ? this.enforceMode(span, true) : this.enforceMode(this.targetMode));
       else await this.launch("resume");
     } catch (e) {
       // Not signed in (yet): the resume is refused with the fix and the session stays, as for a prompt.

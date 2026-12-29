@@ -176,6 +176,12 @@ async function prompt(id, params) {
   }
   // `crash`: the adapter process dies in the middle of the turn.
   if (text === "crash") process.exit(3);
+  // `hangup <ms>`: the adapter dies in the middle of the turn too, but its connection (stdout) is seen to close `ms` before the process is gone.
+  if ((n = /^hangup (\d+)$/.exec(text))) {
+    fs.closeSync(1);
+    setTimeout(() => process.exit(3), Number(n[1]));
+    return;
+  }
   if (text === "hang") {
     for (let i = 0; i < 600 && !s.cancelled; i++) await new Promise((r) => setTimeout(r, 25));
     return done(s.cancelled ? "cancelled" : "end_turn");
