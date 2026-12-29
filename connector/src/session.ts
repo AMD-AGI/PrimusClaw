@@ -361,6 +361,8 @@ export class Session {
   private terminalRestoring: Promise<void> | null = null;
   private tail: TranscriptTail | null = null;
   private tailHeld = false;
+  /** {@link stopTail} was called: this object follows nothing any more. */
+  private unfollowed = false;
   private tailTimer: NodeJS.Timeout | undefined;
   private lastTerminalCheck = 0;
   private checkingTerminal = false;
@@ -500,8 +502,10 @@ export class Session {
     let terminalMode: string | null = null;
     if (this.terminal) { try { const r = await this.terminal.readiness(); terminalMode = r.ready ? r.mode : null; } catch { /* unread */ } }
     if (this.closed) return;
-    this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
-    const backlog = this.tail.backlog();
+    const tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
+    const backlog = tail.backlog();
+    // Stopped or paused while this was looked up: recorded and said to be open, and followed by the next start or `resume`, not by this.
+    if (!this.unfollowed) this.tail = tail;
     this.env.store.put(this.id, {
       agent_id: this.agent.id, acp_session_id: this.acpId, cwd: this.cwd, status: "active", mode: null, read_only: true,
       ...(pane.ok ? { terminal_input: true } : {}), created_at: new Date().toISOString(),
@@ -526,7 +530,7 @@ export class Session {
     }
     this.announced = true;
     for (const u of backlog) this.emitTranscript(u, true);
-    this.followTail(support);
+    if (this.tail) this.followTail(support);
   }
 
   /**
@@ -1129,8 +1133,9 @@ export class Session {
     for (const item of q) { item.started(); this.rejectCommand("prompt", item.cmdId, reason, item.cmdSeq); }
   }
 
-  /** The process is stopping: the transcript is no longer followed (the session itself stays recorded, read-only). */
+  /** The process is stopping, or paused: the transcript is no longer followed (the session itself stays recorded, read-only). */
   stopTail(): void {
+    this.unfollowed = true;
     clearInterval(this.tailTimer);
     this.tailTimer = undefined;
     this.tail = null;
