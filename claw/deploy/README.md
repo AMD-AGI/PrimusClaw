@@ -188,6 +188,30 @@ exist before the first session runs, or workspace sync has nowhere to write.
 | `MAX_TURNS`                    | Agent loop max turns                     | `2000`                                               |
 | `MAX_CONCURRENT`               | Max concurrent Brain sessions            | `3`                                                  |
 | `API_PORT`                     | API listen port                          | `8200`                                               |
+| `MCP_TOOL_CATALOG_FILE`        | Optional path to a **full** MCP tool catalog JSON that *replaces* the built-in `TOOL_CATALOG` (one place to configure for that deployment). Unset, missing, unreadable, invalid, or a file that weakens a built-in write keeps the built-in table. Re-read when the file's mtime changes (api and brain; the router's allowlist uses the live catalog each turn). Set on **api and brain**. | unset |
+
+#### MCP tool catalog file (optional ConfigMap)
+
+To change catalogued MCP tools without rebuilding Claw, mount a ConfigMap that holds the **complete** catalog (every server Claw needs, not a partial overlay) and point both pods at the file. Example with built-in tools plus SaFE ops-read: [`examples/mcp-tool-catalog.ops-read.json`](examples/mcp-tool-catalog.ops-read.json).
+
+In `values.<ns>.env` (consumed by `upgrade.sh` / `deploy.sh`). The whole ConfigMap is mounted as a directory; point the env at the key file inside it:
+
+```bash
+EXTRA_CONFIGMAP_MOUNTS_API=claw-mcp-tool-catalog:/etc/claw/mcp-tool-catalog
+EXTRA_CONFIGMAP_MOUNTS_BRAIN=claw-mcp-tool-catalog:/etc/claw/mcp-tool-catalog
+EXTRA_ENV_API_MCP_TOOL_CATALOG_FILE=/etc/claw/mcp-tool-catalog/mcp-tool-catalog.json
+EXTRA_ENV_BRAIN_MCP_TOOL_CATALOG_FILE=/etc/claw/mcp-tool-catalog/mcp-tool-catalog.json
+```
+
+Create or replace the ConfigMap from the example:
+
+```bash
+kubectl -n <ns> create configmap claw-mcp-tool-catalog \
+  --from-file=mcp-tool-catalog.json=claw/deploy/examples/mcp-tool-catalog.ops-read.json \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+A file that demotes a built-in write, drops a built-in server, removes a built-in `notForRouter`/`askFirst` entry, newly marks a built-in write as `releasable`, or uses wildcard tool names is rejected. A bad reload keeps the last accepted catalog for that path when one exists (otherwise the built-in table). Logged on api/brain.
 
 ### Secret (`primus-claw-secrets`)
 

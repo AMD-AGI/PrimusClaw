@@ -54,7 +54,7 @@
  * those tools and turns nothing else on (`operatorActive`).
  */
 import pino from "pino";
-import { TOOL_CATALOG, catalogClassOf, isCataloguedServer, isPlatformMcpServer, isReleasableWrite, isSandboxMcpServer, SANDBOX_MCP_SERVER, type ToolCatalog } from "@claw/protocol";
+import { catalogClassOf, isCataloguedServer, isPlatformMcpServer, isReleasableWrite, isSandboxMcpServer, loadEffectiveToolCatalog, SANDBOX_MCP_SERVER, type ToolCatalog } from "@claw/protocol";
 
 const logger = pino({ name: "approval-policy" });
 
@@ -179,8 +179,12 @@ function heldByCatalog(server: string, bare: string, tools: ToolCatalog): boolea
 
 export function approvalPolicyFromMcp(
   servers: Record<string, Record<string, unknown>>,
-  { catalog: tools = TOOL_CATALOG }: { catalog?: ToolCatalog | null } = {},
+  // Undefined catalog = re-read MCP_TOOL_CATALOG_FILE on each hold/release check so a ConfigMap tighten applies mid-run.
+  // Explicit ToolCatalog or null is a fixed snapshot (tests / spec audit).
+  { catalog: fixedCatalog }: { catalog?: ToolCatalog | null } = {},
 ): ApprovalPolicy {
+  const toolsNow = (): ToolCatalog | null =>
+    (fixedCatalog !== undefined ? fixedCatalog : loadEffectiveToolCatalog());
   const rules: ServerRule[] = [];
   for (const [name, spec] of Object.entries(servers)) {
     const prefix = `mcp__${name}__`;
@@ -219,8 +223,15 @@ export function approvalPolicyFromMcp(
     // server is known by its path as well, under any name.
     // A server that takes a catalogued name and is served on the Agent Sandbox path is held by both catalogs.
     const named = isSandboxMcpServer(spec) && name !== SANDBOX_MCP_SERVER ? [name, SANDBOX_MCP_SERVER] : [name];
+    const tools = toolsNow();
     const catalogs = tools === null ? [] : named.filter((c) => isCataloguedServer(c, tools));
-    for (const catalog of catalogs) holds.push((bare) => heldByCatalog(catalog, bare, tools!));
+    // Catalog holds re-resolve the effective catalog on each call (toolsNow), so a mid-run file tighten can introduce a hold.
+    for (const catalog of catalogs) {
+      holds.push((bare) => {
+        const live = toolsNow();
+        return live !== null && heldByCatalog(catalog, bare, live);
+      });
+    }
     if (holds.length === 0) continue;
     rules.push({
       prefix, holds: (bare) => holds.some((h) => h(bare)), autos, catalogs,
@@ -236,11 +247,12 @@ export function approvalPolicyFromMcp(
     const holding = rules.filter((r) => held(r, toolName));
     if (holding.length === 0) return null;
     let first: string | null = null;
+    const live = toolsNow();
     for (const r of holding) {
       if (r.autos.length === 0) return null;
       // What the catalog holds is released only when it calls it a releasable write, whatever auto_approve lists.
       const bare = toolName.slice(r.prefix.length);
-      if (r.catalogs.some((c) => heldByCatalog(c, bare, tools!) && !isReleasableWrite(c, bare, tools!))) return null;
+      if (live !== null && r.catalogs.some((c) => heldByCatalog(c, bare, live) && !isReleasableWrite(c, bare, live))) return null;
       for (const a of r.autos) {
         const entry = a === null ? null : a(toolName.slice(r.prefix.length), input ?? {});
         if (entry === null) return null;

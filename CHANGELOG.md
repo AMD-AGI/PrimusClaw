@@ -115,6 +115,7 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: optional `MCP_TOOL_CATALOG_FILE` replaces the built-in MCP tool catalog with a full JSON file (ConfigMap), so a site can add tools such as SaFE `cluster_ops_read` / `node_ops_read` without rebuilding Claw. The file is re-read on mtime change; the API router allowlist follows the live catalog each turn. A file that weakens a built-in write is refused. Needs a SaFE build that exposes those tools.
 - Agent Sandbox: a `system-admin` reads, replaces and deletes the quota of one user
   (`GET`/`PUT`/`DELETE /v1/admin/owner-policy/owners/{userId}`) and reads or replaces the default quota
   (`GET`/`PUT /v1/admin/owner-policy/default`), at the top level or in the section of the `workspace` query. A quota is applied

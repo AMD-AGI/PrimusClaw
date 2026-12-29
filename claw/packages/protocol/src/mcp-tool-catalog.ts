@@ -15,7 +15,8 @@
  * Annotations decide where they say something (a tool that claims both is a write); a review only fills what they leave open.
  * A server that changes an annotation, adds a tool or drops one fails the nightly comparison with its live `tools/list`
  * (`api/test/e2e/tool-classes-live.ts`) until this file says the same; a tool in neither `tools` nor `reviewed` is unclassified,
- * and the tests fail on it.
+ * and the tests fail on it. A deployment may replace this table from `MCP_TOOL_CATALOG_FILE` (`mcp-tool-catalog-load.ts`)
+ * with a full catalog JSON (not a partial overlay); a file that weakens a built-in write is refused.
  */
 
 export type ToolClass = "read" | "write";

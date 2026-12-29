@@ -1,0 +1,794 @@
+{
+  "safe": {
+    "listedAt": "2026-12-24",
+    "tools": {
+      "addon_create": {},
+      "addon_delete": {},
+      "addon_get": {
+        "readOnlyHint": true
+      },
+      "addon_list": {
+        "readOnlyHint": true
+      },
+      "addon_update": {},
+      "apikey_create": {},
+      "apikey_current": {
+        "readOnlyHint": true
+      },
+      "apikey_delete": {},
+      "apikey_list": {
+        "readOnlyHint": true
+      },
+      "cluster_create": {},
+      "cluster_delete": {},
+      "cluster_get": {
+        "readOnlyHint": true
+      },
+      "cluster_gpu_stats": {
+        "readOnlyHint": true
+      },
+      "cluster_list": {
+        "readOnlyHint": true
+      },
+      "cluster_logs": {
+        "readOnlyHint": true
+      },
+      "cluster_manage_nodes": {},
+      "cluster_storage_nodes": {
+        "readOnlyHint": true
+      },
+      "cluster_update": {},
+      "fault_delete": {},
+      "fault_list": {
+        "readOnlyHint": true
+      },
+      "fault_stop": {},
+      "flavor_avail": {
+        "readOnlyHint": true
+      },
+      "flavor_get": {
+        "readOnlyHint": true
+      },
+      "flavor_list": {
+        "readOnlyHint": true
+      },
+      "node_batch_delete": {},
+      "node_create": {},
+      "node_delete": {},
+      "node_export": {
+        "readOnlyHint": true
+      },
+      "node_get": {
+        "readOnlyHint": true
+      },
+      "node_list": {
+        "readOnlyHint": true
+      },
+      "node_pod_logs": {
+        "readOnlyHint": true
+      },
+      "node_reboot": {},
+      "node_reboot_logs": {
+        "readOnlyHint": true
+      },
+      "node_retry": {},
+      "node_status": {
+        "readOnlyHint": true
+      },
+      "node_update": {},
+      "opsjob_create": {},
+      "opsjob_delete": {},
+      "opsjob_get": {
+        "readOnlyHint": true
+      },
+      "opsjob_list": {
+        "readOnlyHint": true
+      },
+      "opsjob_stop": {},
+      "secret_create": {},
+      "secret_delete": {},
+      "secret_get": {
+        "readOnlyHint": true
+      },
+      "secret_list": {
+        "readOnlyHint": true
+      },
+      "secret_update": {},
+      "service_logs": {
+        "readOnlyHint": true
+      },
+      "user_get": {
+        "readOnlyHint": true
+      },
+      "user_list": {
+        "readOnlyHint": true
+      },
+      "user_self": {
+        "readOnlyHint": true
+      },
+      "user_settings_get": {
+        "readOnlyHint": true
+      },
+      "user_settings_update": {},
+      "user_update": {},
+      "user_workspaces": {
+        "readOnlyHint": true
+      },
+      "workload_arc_logs": {
+        "readOnlyHint": true
+      },
+      "workload_batch_delete": {},
+      "workload_batch_stop": {},
+      "workload_create": {},
+      "workload_delete": {},
+      "workload_events": {
+        "readOnlyHint": true
+      },
+      "workload_get": {
+        "readOnlyHint": true
+      },
+      "workload_list": {
+        "readOnlyHint": true
+      },
+      "workload_log_context": {
+        "readOnlyHint": true
+      },
+      "workload_logs": {
+        "readOnlyHint": true
+      },
+      "workload_logs_download": {},
+      "workload_pending_reason": {
+        "readOnlyHint": true
+      },
+      "workload_pod_containers": {
+        "readOnlyHint": true
+      },
+      "workload_pod_logs": {
+        "readOnlyHint": true
+      },
+      "workload_resume": {},
+      "workload_service": {
+        "readOnlyHint": true
+      },
+      "workload_stop": {},
+      "workload_update": {},
+      "workspace_batch_member_policies": {},
+      "workspace_catalog": {
+        "readOnlyHint": true
+      },
+      "workspace_create": {},
+      "workspace_delete": {},
+      "workspace_effective_policy": {
+        "readOnlyHint": true
+      },
+      "workspace_get": {
+        "readOnlyHint": true
+      },
+      "workspace_list": {
+        "readOnlyHint": true
+      },
+      "workspace_manage_nodes": {},
+      "workspace_member_policies": {
+        "readOnlyHint": true
+      },
+      "workspace_members": {
+        "readOnlyHint": true
+      },
+      "workspace_scale": {},
+      "workspace_set_important_user": {},
+      "workspace_set_member_policy": {},
+      "workspace_set_tiers": {},
+      "workspace_update": {},
+      "workspace_update_teams": {},
+      "cluster_ops_read": {
+        "readOnlyHint": true
+      },
+      "node_ops_read": {
+        "readOnlyHint": true
+      }
+    },
+    "reviewed": {
+      "addon_create": "write",
+      "addon_delete": "write",
+      "addon_update": "write",
+      "apikey_create": "write",
+      "apikey_delete": "write",
+      "cluster_create": "write",
+      "cluster_delete": "write",
+      "cluster_manage_nodes": "write",
+      "cluster_update": "write",
+      "node_create": "write",
+      "node_delete": "write",
+      "node_reboot": "write",
+      "node_update": "write",
+      "opsjob_create": "write",
+      "opsjob_delete": "write",
+      "opsjob_stop": "write",
+      "fault_delete": "write",
+      "fault_stop": "write",
+      "node_batch_delete": "write",
+      "node_retry": "write",
+      "secret_create": "write",
+      "secret_delete": "write",
+      "secret_update": "write",
+      "user_settings_update": "write",
+      "user_update": "write",
+      "workload_batch_delete": "write",
+      "workload_batch_stop": "write",
+      "workload_create": "write",
+      "workload_delete": "write",
+      "workload_resume": "write",
+      "workload_stop": "write",
+      "workload_update": "write",
+      "workload_logs_download": "write",
+      "workspace_create": "write",
+      "workspace_delete": "write",
+      "workspace_manage_nodes": "write",
+      "workspace_scale": "write",
+      "workspace_update": "write",
+      "workspace_batch_member_policies": "write",
+      "workspace_set_important_user": "write",
+      "workspace_set_member_policy": "write",
+      "workspace_set_tiers": "write",
+      "workspace_update_teams": "write"
+    },
+    "askFirst": {
+      "addon_get": "a system administrator is answered the Helm values, which may hold credentials"
+    },
+    "notForRouter": {
+      "apikey_current": "the user's own API keys: a router has no use for them",
+      "apikey_list": "the user's own API keys: a router has no use for them",
+      "secret_list": "the user's secrets, by name: nothing a chat answer needs",
+      "node_export": "an export of the node list in bulk: node_list answers the questions a chat asks",
+      "addon_get": "a system administrator is answered the Helm values, which may hold credentials: addon_list gives phase and health",
+      "cluster_gpu_stats": "an hourly series of up to 10000 records a call: a worker reads and sums it up",
+      "secret_get": "one of the user's secrets, with the names of its entries: nothing a chat answer needs",
+      "service_logs": "the logs of the platform's own services, which carry other people's requests",
+      "user_get": "another person's record (email, roles, workspaces): user_self answers for the user",
+      "user_list": "a list of people with their email addresses and roles",
+      "workspace_member_policies": "a list of a workspace's members with their limits: workspace_effective_policy answers for the user",
+      "workspace_members": "a list of a workspace's members with their email addresses",
+      "cluster_ops_read": "ops-agent worker read: not for the assistant router",
+      "node_ops_read": "ops-agent worker read: not for the assistant router"
+    }
+  },
+  "autopilot": {
+    "listedAt": "2026-12-22",
+    "tools": {
+      "apply_allocation_resolve": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "apply_allocation_stop": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "apply_gpupool_create": {
+        "readOnlyHint": false
+      },
+      "apply_gpupool_delete": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "apply_gpupool_layout": {
+        "readOnlyHint": false
+      },
+      "apply_gpupool_spec": {
+        "readOnlyHint": false
+      },
+      "apply_host_exclusion_add": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "apply_host_exclusion_remove": {
+        "readOnlyHint": false
+      },
+      "apply_pool_limits": {
+        "readOnlyHint": false
+      },
+      "apply_submit_account_exclusion_add": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "apply_submit_account_exclusion_remove": {
+        "readOnlyHint": false
+      },
+      "get_allocation_marker": {
+        "readOnlyHint": true
+      },
+      "get_audit": {
+        "readOnlyHint": true
+      },
+      "get_events": {
+        "readOnlyHint": true
+      },
+      "get_gpupools": {
+        "readOnlyHint": true
+      },
+      "get_host_exclusions": {
+        "readOnlyHint": true
+      },
+      "get_metrics": {
+        "readOnlyHint": true
+      },
+      "get_nodeclasses": {
+        "readOnlyHint": true
+      },
+      "get_pods": {
+        "readOnlyHint": true
+      },
+      "get_status": {
+        "readOnlyHint": true
+      },
+      "get_submit_account_exclusions": {
+        "readOnlyHint": true
+      },
+      "get_whoami": {
+        "readOnlyHint": true
+      },
+      "preview_allocation_resolve": {
+        "readOnlyHint": false
+      },
+      "preview_allocation_stop": {
+        "readOnlyHint": false
+      },
+      "preview_gpupool_delete": {
+        "readOnlyHint": false
+      },
+      "preview_gpupool_layout": {
+        "readOnlyHint": false
+      },
+      "preview_gpupool_spec": {
+        "readOnlyHint": false
+      },
+      "preview_host_exclusion_add": {
+        "readOnlyHint": false
+      },
+      "preview_host_exclusion_remove": {
+        "readOnlyHint": false
+      },
+      "preview_pool_limits": {
+        "readOnlyHint": false
+      },
+      "preview_submit_account_exclusion_add": {
+        "readOnlyHint": false
+      },
+      "preview_submit_account_exclusion_remove": {
+        "readOnlyHint": false
+      }
+    },
+    "reviewed": {},
+    "releasable": {
+      "preview_allocation_resolve": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_allocation_stop": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_gpupool_delete": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_gpupool_layout": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_gpupool_spec": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_host_exclusion_add": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_host_exclusion_remove": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_pool_limits": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_submit_account_exclusion_add": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_submit_account_exclusion_remove": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends"
+    }
+  },
+  "dispatron": {
+    "listedAt": "2026-11-06",
+    "tools": {
+      "delete_plans_plan_id_items_config_id": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "delete_runs_task_id_not_defect": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "get_alerts": {
+        "readOnlyHint": true
+      },
+      "get_changes": {
+        "readOnlyHint": true
+      },
+      "get_configs": {
+        "readOnlyHint": true
+      },
+      "get_configs_config_id": {
+        "readOnlyHint": true
+      },
+      "get_events": {
+        "readOnlyHint": true
+      },
+      "get_facade_defaults": {
+        "readOnlyHint": true
+      },
+      "get_findings": {
+        "readOnlyHint": true
+      },
+      "get_follow_history": {
+        "readOnlyHint": true
+      },
+      "get_follow_policy_plan_id": {
+        "readOnlyHint": true
+      },
+      "get_follow_status": {
+        "readOnlyHint": true
+      },
+      "get_ka_runs_run_artifacts_name": {
+        "readOnlyHint": true
+      },
+      "get_me": {
+        "readOnlyHint": true
+      },
+      "get_people": {
+        "readOnlyHint": true
+      },
+      "get_plans": {
+        "readOnlyHint": true
+      },
+      "get_plans_plan_id": {
+        "readOnlyHint": true
+      },
+      "get_plans_plan_id_commits": {
+        "readOnlyHint": true
+      },
+      "get_plans_plan_id_day0": {
+        "readOnlyHint": true
+      },
+      "get_plans_plan_id_latest": {
+        "readOnlyHint": true
+      },
+      "get_plans_plan_id_stats": {
+        "readOnlyHint": true
+      },
+      "get_plans_plan_id_trend": {
+        "readOnlyHint": true
+      },
+      "get_problems_problem_id": {
+        "readOnlyHint": true
+      },
+      "get_releases": {
+        "readOnlyHint": true
+      },
+      "get_runs": {
+        "readOnlyHint": true
+      },
+      "get_runs_task_id": {
+        "readOnlyHint": true
+      },
+      "get_runs_task_id_health": {
+        "readOnlyHint": true
+      },
+      "get_runs_task_id_issue": {
+        "readOnlyHint": true
+      },
+      "get_source_commits_sha": {
+        "readOnlyHint": true
+      },
+      "get_source_versions": {
+        "readOnlyHint": true
+      },
+      "get_sources": {
+        "readOnlyHint": true
+      },
+      "patch_configs_config_id_params": {
+        "readOnlyHint": false
+      },
+      "patch_configs_params": {
+        "readOnlyHint": false
+      },
+      "patch_plans_plan_id_items_config_id": {
+        "readOnlyHint": false
+      },
+      "patch_plans_plan_id_labels": {
+        "readOnlyHint": false
+      },
+      "post_change_log_change_id_revert": {
+        "readOnlyHint": false
+      },
+      "post_configs_config_id_copy": {
+        "readOnlyHint": false
+      },
+      "post_plans": {
+        "readOnlyHint": false
+      },
+      "post_plans_plan_id_items": {
+        "readOnlyHint": false
+      },
+      "post_plans_plan_id_items_config_id_requeue": {
+        "readOnlyHint": false
+      },
+      "post_plans_plan_id_recycle": {
+        "readOnlyHint": false
+      },
+      "post_problems_problem_id_diagnosis_mark": {
+        "readOnlyHint": false
+      },
+      "post_problems_problem_id_reopen": {
+        "readOnlyHint": false
+      },
+      "post_problems_problem_id_resolve": {
+        "readOnlyHint": false
+      },
+      "post_runs_task_id_cancel": {
+        "readOnlyHint": false
+      },
+      "post_runs_task_id_issue": {
+        "readOnlyHint": false
+      },
+      "post_runs_task_id_issue_link": {
+        "readOnlyHint": false
+      },
+      "post_runs_task_id_issue_unlink": {
+        "readOnlyHint": false
+      },
+      "post_runs_task_id_not_defect": {
+        "readOnlyHint": false
+      },
+      "post_runs_task_id_owner": {
+        "readOnlyHint": false
+      },
+      "put_configs": {
+        "readOnlyHint": false
+      },
+      "put_plans_plan_id_automation": {
+        "readOnlyHint": false
+      },
+      "put_plans_plan_id_overrides": {
+        "readOnlyHint": false
+      },
+      "put_plans_plan_id_schedule": {
+        "readOnlyHint": false
+      },
+      "put_plans_plan_id_status": {
+        "readOnlyHint": false
+      }
+    },
+    "reviewed": {}
+  },
+  "pulse": {
+    "listedAt": "2026-12-22",
+    "tools": {
+      "cost_overview": {
+        "readOnlyHint": true
+      },
+      "leaderboard_history": {
+        "readOnlyHint": true
+      },
+      "leaderboard_list": {
+        "readOnlyHint": true
+      },
+      "leaderboard_show": {
+        "readOnlyHint": true
+      },
+      "leaderboard_summary": {
+        "readOnlyHint": true
+      },
+      "leaderboard_top": {
+        "readOnlyHint": true
+      },
+      "running_sessions": {
+        "readOnlyHint": true
+      },
+      "today_summary": {
+        "readOnlyHint": true
+      },
+      "token_usage": {
+        "readOnlyHint": true
+      },
+      "top_model_ci": {
+        "readOnlyHint": true
+      },
+      "upstream_issue": {
+        "readOnlyHint": true
+      },
+      "upstream_issues": {
+        "readOnlyHint": true
+      },
+      "upstream_pr": {
+        "readOnlyHint": true
+      },
+      "upstream_prs": {
+        "readOnlyHint": true
+      }
+    },
+    "reviewed": {}
+  },
+  "agent-board": {
+    "listedAt": "2026-11-06",
+    "tools": {
+      "attachment_read": {
+        "readOnlyHint": true
+      },
+      "create_repo": {
+        "readOnlyHint": false
+      },
+      "fork_repo": {
+        "readOnlyHint": false
+      },
+      "get_me": {
+        "readOnlyHint": true
+      },
+      "get_repository_tree": {
+        "readOnlyHint": true
+      },
+      "get_user_orgs": {
+        "readOnlyHint": true
+      },
+      "issue_read": {
+        "readOnlyHint": true
+      },
+      "issue_write": {
+        "readOnlyHint": false
+      },
+      "label_read": {
+        "readOnlyHint": true
+      },
+      "label_write": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "list_issues": {
+        "readOnlyHint": true
+      },
+      "list_my_repos": {
+        "readOnlyHint": true
+      },
+      "list_org_repos": {
+        "readOnlyHint": true
+      },
+      "milestone_read": {
+        "readOnlyHint": true
+      },
+      "milestone_write": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "notification_read": {
+        "readOnlyHint": true
+      },
+      "notification_write": {
+        "readOnlyHint": false
+      }
+    },
+    "reviewed": {},
+    "notForRouter": {
+      "attachment_read": "an attachment is a file: a worker reads it"
+    }
+  },
+  "schedules": {
+    "listedAt": "2026-11-06",
+    "tools": {
+      "trigger_cancel": {},
+      "trigger_create": {},
+      "trigger_list": {}
+    },
+    "reviewed": {
+      "trigger_cancel": "write",
+      "trigger_create": "write",
+      "trigger_list": "read"
+    },
+    "notForRouter": {
+      "trigger_list": "not a plugin server: a router turn is given it by the API itself, where it minted the bearer"
+    }
+  },
+  "agent-sandbox": {
+    "listedAt": "2026-12-26",
+    "tools": {
+      "sandbox_create": {
+        "readOnlyHint": false
+      },
+      "sandbox_list": {
+        "readOnlyHint": true
+      },
+      "sandbox_get": {
+        "readOnlyHint": true
+      },
+      "sandbox_set_timeout": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "sandbox_kill": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "sandbox_key_create": {
+        "readOnlyHint": false
+      },
+      "sandbox_key_list": {
+        "readOnlyHint": true
+      },
+      "sandbox_key_revoke": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "sandbox_key_list_sandboxes": {
+        "readOnlyHint": true
+      },
+      "sandbox_key_kill_sandbox": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "template_create": {
+        "readOnlyHint": false
+      },
+      "template_list": {
+        "readOnlyHint": true
+      },
+      "template_get": {
+        "readOnlyHint": true
+      },
+      "template_update": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "template_delete": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "sandbox_get_network": {
+        "readOnlyHint": true
+      },
+      "sandbox_set_network": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "admin_owner_policy_list": {
+        "readOnlyHint": true
+      },
+      "admin_owner_policy_get": {
+        "readOnlyHint": true
+      },
+      "admin_owner_policy_put": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "admin_owner_policy_delete": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "admin_user_quota_get": {
+        "readOnlyHint": true
+      },
+      "admin_user_quota_put": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "admin_user_quota_delete": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "admin_default_quota_get": {
+        "readOnlyHint": true
+      },
+      "admin_default_quota_put": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "sandbox_health": {
+        "readOnlyHint": true
+      },
+      "sandbox_gpu_status": {
+        "readOnlyHint": true
+      },
+      "sandbox_jobs_status": {
+        "readOnlyHint": true
+      }
+    },
+    "reviewed": {},
+    "notForRouter": {
+      "sandbox_list": "sandbox operations are handled by a worker",
+      "sandbox_get": "sandbox operations are handled by a worker",
+      "sandbox_key_list": "sandbox operations are handled by a worker",
+      "sandbox_key_list_sandboxes": "sandbox operations are handled by a worker",
+      "template_list": "sandbox operations are handled by a worker",
+      "template_get": "sandbox operations are handled by a worker",
+      "sandbox_get_network": "sandbox operations are handled by a worker",
+      "admin_owner_policy_list": "admin policy reads are handled by a worker",
+      "admin_owner_policy_get": "admin policy reads are handled by a worker",
+      "admin_user_quota_get": "admin quota reads are handled by a worker",
+      "admin_default_quota_get": "admin quota reads are handled by a worker",
+      "sandbox_health": "sandbox diagnostics are handled by a worker",
+      "sandbox_gpu_status": "sandbox diagnostics are handled by a worker",
+      "sandbox_jobs_status": "sandbox diagnostics are handled by a worker"
+    }
+  }
+}

@@ -35,10 +35,9 @@ import { knowledgeOn } from "./knowledge-setting.js";
 import { routerReadsByServer } from "./tool-classes.js";
 
 /**
- * Per server, the tools that only read and that a router turn is offered, by name: every read of the server's catalogued
- * `tools/list` that the catalog does not keep from the router (`mcp-tool-catalog.ts` of `@claw/protocol`, derived in `tool-classes.ts`). A tool the
- * catalog does not classify is offered nowhere, and the tests fail on it; there is no prefix, so a write a server adds under a
- * read's prefix is never offered.
+ * Snapshot of catalogued router reads at module load (built-in catalog unless `MCP_TOOL_CATALOG_FILE` was already set).
+ * Live allowlists use `readToolPatterns` → `routerReadsByServer()` each call so a ConfigMap mtime change is picked up
+ * without restarting the API. Tests compare this snapshot to the frozen built-in router contract.
  */
 export const ROUTER_READ_TOOLS: Readonly<Record<string, readonly string[]>> = routerReadsByServer();
 
@@ -89,7 +88,9 @@ export const ROUTER_TRIGGER_READ_TOOLS = ["trigger_list"] as const;
 /** The `tools_allowlist` entries of one server's read tools, as Brain names them. */
 export function readToolPatterns(server: string): string[] {
   // Own keys only: a server named `constructor` or `__proto__` is not in the list.
-  return Object.hasOwn(ROUTER_READ_TOOLS, server) ? ROUTER_READ_TOOLS[server].map((t) => `mcp__${server}__${t}`) : [];
+  // Live catalog each call (MCP_TOOL_CATALOG_FILE mtime), not the module-load ROUTER_READ_TOOLS snapshot.
+  const tools = routerReadsByServer();
+  return Object.hasOwn(tools, server) ? tools[server].map((t) => `mcp__${server}__${t}`) : [];
 }
 
 /**
