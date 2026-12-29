@@ -690,4 +690,31 @@ describe("assistant holds", { skip }, () => {
     assert.equal(card[0].payload.text, `#${item.seq} 改 PR #7 要做的操作：修改 o/r#7：标题改为「T2」，base 改为 release，正文改为下文。\n内容如下：\n---\nD2\n---\n在下面的卡片上批准或拒绝。`);
     assert.equal(card[1].payload.summary, "修改 o/r#7：标题改为「T2」，base 改为 release，正文改为下文");
   });
+
+  test("HD18 a workload held for a person: its start script is said decoded, masked and with what was cut, before the card and in the row", async () => {
+    await wrote("在 SaFE 上提交这个训练任务。");
+    await channel();
+    const item = await w.createItem(alice, "提交训练任务");
+    const turn = await w.workerTurn(item.itemId);
+    const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const script = `#!/bin/bash\nexport GH_TOKEN=${secret}\npython train.py # 😀\u0000\n${"echo step\n".repeat(400)}`;
+    const given = Buffer.from(script).toString("base64");
+    await deliver(item.workerSid, held({
+      tool: "mcp__safe__workload_create", input: { display_name: "train-1", kind: "PyTorchJob", entry_points: [given, given] }, summary: "", message_id: turn.mid,
+    }));
+    const rows = await outbox();
+    assert.deepEqual(rows.map((r) => r.payload.type), ["assistant.say", "approval.requested"], "the script is said before the card");
+    const said = rows[0].payload.text as string;
+    const action = "在 SaFE 上执行「workload create」（运行下文的脚本，下文没有显示全部），参数：display_name=train-1 kind=PyTorchJob";
+    assert.ok(said.startsWith(`#${item.seq} 提交训练任务 要做的操作：${action}。\n内容如下：\n---\n\`entry_points[0], entry_points[1]\`（已从 Base64 解码）：\n\`\`\`\n`
+      + "#!/bin/bash\nexport GH_TOKEN=<redacted>\npython train.py # 😀\\u{0}\necho step\n"), said);
+    assert.match(said, /\n```\n（以上是前 \d+ 个字符，还有 \d+ 个没有显示）\n---\n在下面的卡片上批准或拒绝。$/);
+    const approval = rows[1].payload.approval as { target: string };
+    assert.ok(approval.target.startsWith("mcp__safe__workload_create entry_points[0]=#!/bin/bash ⏎ export GH_TOKEN=<redacted> ⏎ python"), approval.target);
+    assert.equal(rows[1].payload.summary, action);
+    const row = await w.item(item.itemId);
+    assert.equal(row.pending_question, `需要你批准：${action}`);
+    const stored = JSON.stringify([rows.map((r) => r.payload), row, (await w.q("SELECT * FROM claw_work_item_events WHERE item_id = $1", [item.itemId]))]);
+    assert.ok(!stored.includes(secret) && !stored.includes(given.slice(0, 16)), "neither the credential nor the Base64 is in what is stored or sent");
+  });
 });

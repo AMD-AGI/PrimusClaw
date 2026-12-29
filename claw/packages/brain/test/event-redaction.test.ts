@@ -286,3 +286,24 @@ test("a tool named ..._secret_by_id still masks every argument", () => {
   });
   assert.ok(!JSON.stringify(event).includes("6a1c2f3e"), JSON.stringify(event));
 });
+
+test("a request for approval has the run's own credentials masked inside the Base64 scripts of its call", () => {
+  const key = "ak-Xk9mzPl2vQr7Tn4Zz81";
+  const b64 = (text: string) => Buffer.from(text).toString("base64");
+  const decoded = (given: unknown) => Buffer.from(given as string, "base64").toString();
+  const script = `curl -H 'X-Key: ${key}' https://x.example.invalid\necho 中文`;
+  const request = (tool: string, input: Record<string, unknown>) => redactPersistedEvent({ type: "permissionRequest", tool, input }, { certain: [key], nominated: [] }).input as any;
+  const masked = script.replace(key, "<redacted>");
+
+  const create = request("mcp__safe__workload_create", { display_name: "t", entry_points: [b64(script), b64("echo ok"), null] });
+  assert.equal(decoded(create.entry_points[0]), masked);
+  assert.deepEqual(create, { display_name: "t", entry_points: [b64(masked), b64("echo ok"), null] }, "the rest is as it was");
+  assert.equal(decoded(request("mcp__safe__opsjob_create", { entry_point: b64(script) }).entry_point), masked);
+  assert.equal(decoded(request("mcp__safe__opsjob_create", { inputs: [{ name: "script", value: b64(script) }] }).inputs[0].value), masked);
+  // One in a non-standard form stays one: the person is told of it.
+  const wrapped = request("mcp__safe__opsjob_create", { entry_point: b64(script).replace(/.{20}/g, "$&\n") }).entry_point as string;
+  assert.ok(decoded(wrapped) === masked && wrapped.includes("\n"), wrapped);
+  // The call in the run's history is as it was made, or a model that copies it would send the masked script.
+  const input = { entry_point: b64(script) };
+  assert.deepEqual(redactPersistedEvent({ type: "toolUsed", argumentsDetail: { mcp__safe__opsjob_create: input } }, [key]).argumentsDetail, { mcp__safe__opsjob_create: input });
+});

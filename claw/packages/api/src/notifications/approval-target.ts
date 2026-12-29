@@ -14,7 +14,7 @@
  * carries other shapes that nothing else covers (`GH_TOKEN=abc`, `--token abc`,
  * `curl -u user:pass`), so those are masked here, for this text only.
  */
-import { hasSecretArguments, maskToolInput } from "@claw/utils";
+import { carriedScripts, hasSecretArguments, maskToolInput, scriptText, type CarriedScript } from "@claw/utils";
 import { redactPublicJson } from "../events/redaction.js";
 
 /** The longest `approval.target`, ellipsis included. */
@@ -46,8 +46,69 @@ export function redactCommandSecrets(text: string): string {
 
 const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
 
+/** The first `max` characters, never half of one that takes two: the database refuses JSON with such a half in it. */
+const head = (s: string, max: number): string => s.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
+
 function clip(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  return s.length > max ? `${head(s, max - 1)}…` : s;
+}
+
+// A character that does not show, or that shows as a space without being one: a control, a direction or format mark, a filler.
+const UNSEEN = /(?![\n\t ])[\p{C}\p{Z}\p{DI}\u2800]/gu;
+/** A run of blanks this long moves what follows it out of sight. */
+const BLANK_RUN = /[ \t\n]{60,}/g;
+/** What ends a value in a shell, or runs a command inside it. */
+const COMMAND_MARK = /[;&|`(\n]/g;
+/** A masked word where a shell reads a command: after `TOKEN= `, or first on its line. */
+const MASKED_WORD = /(?:=\s+|^[ \t]*)<redacted>/m;
+
+interface ReadScript {
+  text: string;
+  /** The length of the whole script, of which `text` is what was read. */
+  length: number;
+  how: "decoded" | "loose" | "given";
+  /** How many lines the masking hid, when what it hid can hold a command (`TOKEN="$(curl … | sh)"`, a quote that ends lines later). */
+  hidLines?: number;
+}
+
+/**
+ * A script a call carries, as a person reads it: decoded, or as the call gives it when it is not the Base64 of a text. The masking comes
+ * after the decoding, which gives a credential its own shape back. What does not show is then written out (`\u{1b}`), so that the text
+ * has nothing in it that a reader cannot see.
+ */
+function readScript(given: string): ReadScript {
+  const decoded = scriptText(given);
+  const whole = (decoded?.text ?? given).trim().replace(/\r\n/g, "\n");
+  const read = whole.slice(0, SCAN_MAX);
+  const masked = redactCommandSecrets(read);
+  const text = masked
+    .replace(UNSEEN, (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`)
+    .replace(BLANK_RUN, (run) => ` <${run.length} blank characters> `);
+  const count = (s: string, what: RegExp): number => s.match(what)?.length ?? 0;
+  const hides = count(masked, COMMAND_MARK) < count(read, COMMAND_MARK) || MASKED_WORD.test(masked);
+  return {
+    text, length: text.length + whole.length - read.length,
+    how: !decoded ? "given" : decoded.standard ? "decoded" : "loose",
+    ...(hides ? { hidLines: count(read, /\n/g) - count(masked, /\n/g) + 1 } : {}),
+  };
+}
+
+const more = (count: number, what: string): string => `${count} more ${what}${count === 1 ? "" : "s"}`;
+
+/** The first script of a call and how much more there is, for a line of text. */
+function scriptLine(scripts: CarriedScript[]): string {
+  const first = scripts[0];
+  if (!first) return "";
+  const { text, length, hidLines } = readScript(first.given);
+  const line = head(text, VALUE_MAX);
+  const others = new Set(scripts.map((s) => s.given)).size - 1;
+  const missing = [
+    ...(hidLines ? ["a redacted part may hold a command"] : []),
+    ...(length > line.length ? [more(length - line.length, "character")] : []),
+    ...(others ? [more(others, "script")] : []),
+  ];
+  // A line break is shown: without it a comment would seem to go on over the command after it.
+  return `${first.at}=${line.replace(/\s*\n\s*/g, " ⏎ ")}${length > line.length ? "…" : ""}${missing.length ? ` (${missing.join(", ")})` : ""}`;
 }
 
 function salientInput(tool: string, input: unknown, sandbox?: boolean, maxFields = MAX_FIELDS): string {
@@ -77,18 +138,62 @@ export function approvalTarget(tool: unknown, input: unknown, sandbox?: boolean)
     const command = input && typeof input === "object" ? (input as Record<string, unknown>).command : undefined;
     raw = typeof command === "string" ? command : name;
   } else {
-    const salient = salientInput(name, input, sandbox);
-    raw = salient ? `${name} ${salient}` : name;
+    const { scripts, rest } = input && typeof input === "object" && !Array.isArray(input)
+      ? carriedScripts(name, input as Record<string, unknown>) : { scripts: [], rest: input };
+    // A script first: it is what the call runs, and the line is cut at its end.
+    raw = [name, scriptLine(scripts), salientInput(name, rest, sandbox)].filter(Boolean).join(" ");
   }
   return clip(oneLine(redactCommandSecrets(raw.slice(0, SCAN_MAX))), APPROVAL_TARGET_MAX);
 }
 
 /** The longest text a held write carries for the person to read before they decide (a comment's body): they approve exactly it. */
 export const APPROVAL_DETAIL_MAX = 1500;
+/** The most scripts of one call that are shown, each in its share of the detail. */
+const SCRIPTS_SHOWN = 6;
+
+/**
+ * The scripts a call runs, for the person to read before they decide: each under the argument it is in and in a code block, so that
+ * nothing in it is read as Markdown, all within `APPROVAL_DETAIL_MAX`. Each gets the same room, and what a short one leaves goes to the
+ * longer ones, so none pushes another out. Where something is not shown, the text says how much; `whole` is whether everything is.
+ */
+function scriptsDetail(scripts: CarriedScript[], zh: boolean): { detail: string; whole: boolean } {
+  // One script is often given for several roles: it is shown once, with all of them.
+  const places = new Map<string, string[]>();
+  for (const { at, given } of scripts) {
+    const same = places.get(given);
+    if (same) same.push(at); else places.set(given, [at]);
+  }
+  const how = zh
+    ? { decoded: "已从 Base64 解码", loose: "从写法不标准的 Base64 解码，SaFE 实际运行的可能与此不同", given: "不能按 Base64 解码成文本，按原样显示" }
+    : { decoded: "decoded from Base64", loose: "decoded from Base64 in a non-standard form: SaFE may run something else", given: "does not decode from Base64 to a text, shown as given" };
+  const cut = (shown: number, length: number): string => (zh
+    ? `（以上是前 ${shown} 个字符，还有 ${length - shown} 个没有显示）` : `(These are the first ${shown} characters. Not shown: ${more(length - shown, "character")}.)`);
+  const read = [...places].slice(0, SCRIPTS_SHOWN).map(([given, at]) => {
+    const script = readScript(given);
+    const n = script.hidLines;
+    const hid = !n ? "" : zh ? `；被遮盖的 ${n} 行里可能有命令` : `; ${n} redacted line${n === 1 ? "" : "s"} may hold a command`;
+    const title = `\`${clip(at.join(", "), VALUE_MAX)}\`${zh ? `（${how[script.how]}${hid}）：` : ` (${how[script.how]}${hid}):`}`;
+    const fence = "`".repeat(Math.max(3, ...(script.text.slice(0, APPROVAL_DETAIL_MAX).match(/`+/g) ?? []).map((run) => run.length + 1)));
+    return { ...script, title, fence, shown: script.text };
+  });
+  const left = places.size - read.length;
+  const others = !left ? [] : [zh ? `还有 ${left} 段脚本没有显示。` : `Not shown: ${more(left, "script")}.`];
+  // What the words around the scripts take, at most.
+  let room = APPROVAL_DETAIL_MAX - others.join("").length
+    - read.reduce((sum, s) => sum + s.title.length + cut(s.length, 2 * s.length).length + 2 * s.fence.length + "\n\n\n\n\n\n".length, 0);
+  [...read].sort((a, b) => a.text.length - b.text.length).forEach((s, i) => {
+    s.shown = head(s.text, Math.max(0, Math.floor(room / (read.length - i))));
+    room -= s.shown.length;
+  });
+  const blocks = read.map((s) => (
+    [s.title, s.fence, s.shown, s.fence, ...(s.shown.length < s.length ? [cut(s.shown.length, s.length)] : [])].join("\n")));
+  return { detail: [...blocks, ...others].join("\n\n"), whole: !left && read.every((s) => s.shown.length === s.length && !s.hidLines) };
+}
 
 /**
  * What a held tool call would do, in plain words of the person's language (`zh`: Chinese, else English), for the message that asks
- * them: `action` says what is done and where, `detail` is the text it would write (a comment's or an issue's body), when there is one.
+ * them: `action` says what is done and where, `detail` is the text it would write (a comment's or an issue's body) or the scripts it
+ * would run (SaFE's), when there is one.
  * The tools of the API's GitHub server, and the writes of Dispatron, Agent Board, Autopilot and SaFE, are named by what they do; any
  * other MCP tool by the service it belongs to and its own name in words; never by its `mcp__<server>__<tool>` name, which is text a
  * person is never shown (one run: "需要你批准：执行 mcp__dispatron__put_plans_plan_id_automation plan_id=…" in four
@@ -103,7 +208,7 @@ export const APPROVAL_DETAIL_MAX = 1500;
 export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandbox?: boolean): { action: string; detail: string } {
   const name = typeof tool === "string" ? tool : "";
   const shown = maskToolInput(name, input, sandbox);
-  const a = shown && typeof shown === "object" && !Array.isArray(shown) ? shown as Record<string, unknown> : {};
+  const { scripts, rest: a } = carriedScripts(name, shown && typeof shown === "object" && !Array.isArray(shown) ? shown as Record<string, unknown> : {});
   const str = (v: unknown, max = VALUE_MAX): string => clip(oneLine(redactCommandSecrets(typeof v === "string" ? v : typeof v === "number" ? String(v) : "")), max);
   const list = (v: unknown): string => (Array.isArray(v) ? v.filter((x) => typeof x === "string" || typeof x === "number").map((x) => str(x)).join(", ") : "");
   const at = `${str(a.repo)}${a.number !== undefined ? `#${str(a.number)}` : ""}`;
@@ -119,11 +224,21 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandb
     }
     // Masked as the target is: a value can carry a command line's credential shapes (`GH_TOKEN=…`), which only the target's masking knows.
     // Every one of them, not the target's first six: what is approved is what is shown.
-    const more = redactCommandSecrets(salientInput(name, rest, sandbox, Infinity));
-    const action = zh ? known.zh : known.en;
-    if (!more) return { action, detail: body };
-    if (mcp?.[1] === "github") return { action: zh ? `${action}（另设 ${more}）` : `${action} (also setting ${more})`, detail: body };
-    return { action: zh ? `${action}，参数：${more}` : `${action}, with ${more}`, detail: body };
+    const others = redactCommandSecrets(salientInput(name, rest, sandbox, Infinity));
+    let action = zh ? known.zh : known.en;
+    let detail = body;
+    if (scripts.length) {
+      const read = scriptsDetail(scripts, zh);
+      detail = [body, read.detail].filter(Boolean).join("\n\n");
+      action += zh ? `（运行下文的脚本${read.whole ? "" : "，下文没有显示全部"}）` : ` (running the script below${read.whole ? "" : ", which is not shown in full"})`;
+    }
+    // A Ray job's main command is an environment variable, and those are hidden: no script above is it, so the words say so.
+    if (mcp?.[1] === "safe" && a.kind === "RayJob" && set(a.env)) {
+      action += zh ? "（Ray 任务的主命令在 env 里，env 不显示）" : " (the Ray job's main command is in env, which is hidden)";
+    }
+    if (!others) return { action, detail };
+    if (mcp?.[1] === "github") return { action: zh ? `${action}（另设 ${others}）` : `${action} (also setting ${others})`, detail };
+    return { action: zh ? `${action}，参数：${others}` : `${action}, with ${others}`, detail };
   }
   if (name.toLowerCase() === "bash") {
     const command = str(a.command, APPROVAL_TARGET_MAX);

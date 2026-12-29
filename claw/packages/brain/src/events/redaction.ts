@@ -5,7 +5,9 @@
 // duplicated: both passes mask the same agent-loop events (here on the way into
 // NATS, there on the way out over SSE), and a sensitive name added to one copy
 // would have left the other leaking.
-import { isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets, serverOfTool } from "@claw/utils";
+import {
+  carriedScripts, isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets, scriptText, serverOfTool,
+} from "@claw/utils";
 import type { CheckpointState } from "../agent/index.js";
 
 /**
@@ -389,6 +391,31 @@ function maskLeaves(value: unknown, seen: WeakSet<object>): unknown {
 }
 
 /**
+ * A request for approval with the run's own credentials masked in the scripts its call carries (`carriedScripts`). They are Base64, which
+ * the masking of an event does not see into, and the person who approves is shown them decoded, by the API, which masks the shapes it
+ * knows but does not have these values. Each script stays Base64, of the masked text.
+ */
+function maskRequestScripts(evt: Record<string, unknown>, secrets: RuntimeSecrets): Record<string, unknown> {
+  if (evt.type !== "permissionRequest" || typeof evt.tool !== "string" || !isToolInputObject(evt.input)) return evt;
+  const masked = new Map<unknown, string>();
+  for (const { given } of carriedScripts(evt.tool, evt.input).scripts) {
+    const read = scriptText(given);
+    const text = read ? redactExactSecrets(read.text, secrets) : "";
+    if (!read || text === read.text) continue;
+    const encoded = Buffer.from(text).toString("base64");
+    // One in a non-standard form stays in one, since the person is told of it.
+    masked.set(given, read.standard ? encoded : `${encoded.slice(0, 4)}\n${encoded.slice(4)}`);
+  }
+  if (!masked.size) return evt;
+  const swap = (value: unknown): unknown => (
+    typeof value === "string" ? masked.get(value) ?? value
+      : Array.isArray(value) ? value.map(swap)
+      : isToolInputObject(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, swap(v)]))
+      : value);
+  return { ...evt, input: swap(evt.input) };
+}
+
+/**
  * Redact any persisted event before it reaches NATS, the event database, or
  * the transcript archive. Event shape is preserved so existing UI cards keep
  * rendering, while sensitive-key fields, known secret formats, and exact
@@ -433,9 +460,8 @@ export function redactPersistedEvent(
   evt: Record<string, unknown>,
   runtimeSecrets: RuntimeSecretsInput = [],
 ): Record<string, unknown> {
-  return redactValue(
-    evt, new WeakSet<object>(), asRuntimeSecrets(runtimeSecrets),
-  ) as Record<string, unknown>;
+  const secrets = asRuntimeSecrets(runtimeSecrets);
+  return redactValue(maskRequestScripts(evt, secrets), new WeakSet<object>(), secrets) as Record<string, unknown>;
 }
 
 /** Backwards-compatible name retained for existing callers and tests. */

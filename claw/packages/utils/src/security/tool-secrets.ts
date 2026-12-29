@@ -419,3 +419,54 @@ export function maskToolInput(tool: string, input: unknown, sandbox?: boolean): 
   }
   return out;
 }
+
+/** A script a call carries: the argument it is in, and what the call has there. */
+export interface CarriedScript { at: string; given: string }
+
+/**
+ * The scripts a SaFE call carries, apart from its other arguments. SaFE takes each Base64 encoded and runs what it decodes to: the
+ * start scripts (`entry_points`, `entry_point`) and the script of a node job (the input named `script`). Encoded, nobody can read one,
+ * and no mask sees a credential inside. An argument that does not have the shape SaFE takes stays in `rest`.
+ */
+export function carriedScripts(tool: string, input: Record<string, unknown>): { scripts: CarriedScript[]; rest: Record<string, unknown> } {
+  const scripts: CarriedScript[] = [];
+  if (!safeToolName(tool)) return { scripts, rest: input };
+  const rest = { ...input };
+  const isScript = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+  for (const field of ["entry_points", "entry_point"]) {
+    const value = input[field];
+    const list: unknown[] = Array.isArray(value) ? value : [value];
+    if (!list.some(isScript) || !list.every((v) => v === null || typeof v === "string")) continue;
+    list.forEach((v, i) => { if (isScript(v)) scripts.push({ at: Array.isArray(value) ? `${field}[${i}]` : field, given: v }); });
+    delete rest[field];
+  }
+  if (Array.isArray(input.inputs)) {
+    rest.inputs = input.inputs.map((entry: unknown, i) => {
+      if (!isObject(entry) || entry.name !== "script" || !isScript(entry.value)) return entry;
+      const { value, ...named } = entry;
+      scripts.push({ at: `inputs[${i}]`, given: value as string });
+      return named;
+    });
+  }
+  return { scripts, rest };
+}
+
+/** Base64 in a non-standard form is read as Base64 from this length on: a short plain command can be made of the same characters. */
+const LOOSE_BASE64_MIN = 24;
+
+/**
+ * The text a script's Base64 decodes to, once, since that is what runs. Undefined when it is not the Base64 of a text: the call has
+ * plain text there, or bytes nobody can read. `standard` is false for Base64 as no encoder writes it (broken over lines, URL-safe,
+ * unpadded, in several pieces), which a decoder may refuse or read in part.
+ */
+export function scriptText(given: string): { text: string; standard: boolean } | undefined {
+  const packed = given.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (!/^[A-Za-z0-9+/=]+$/.test(packed)) return undefined;
+  // Piece by piece: `base64 -d` reads on after a padding, and Buffer stops there.
+  const bytes = Buffer.concat((packed.match(/[^=]+=*/g) ?? []).map((piece) => Buffer.from(piece, "base64")));
+  const standard = bytes.toString("base64") === given.trim();
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+  const unreadable = text.match(/\uFFFD|(?![\n\t\r])\p{Cc}/gu)?.length ?? 0;
+  if (!text.trim() || unreadable * 10 > text.length || (!standard && packed.length < LOOSE_BASE64_MIN)) return undefined;
+  return { text, standard };
+}

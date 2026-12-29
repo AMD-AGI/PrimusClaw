@@ -21,7 +21,7 @@
  * budget, or fails a call: on a timeout, an error or a disabled setting the
  * fields are simply absent and the request goes out as it always did.
  */
-import { isSensitiveKey, redactSecrets, safePreview, hasSecretArguments } from "@claw/utils";
+import { carriedScripts, isSensitiveKey, redactSecrets, safePreview, hasSecretArguments } from "@claw/utils";
 import type { Message } from "@claw/protocol";
 import pino from "pino";
 import { HITL_SUMMARY_ENABLED, HITL_SUMMARY_TIMEOUT_MS } from "../config.js";
@@ -172,7 +172,11 @@ export const SUMMARY_SYSTEM = [
 
 export function summaryPrompt(tool: string, input: Record<string, unknown>, ctx: ApprovalExplainContext): string {
   const secrets = credentialValues(input);
-  const args = JSON.stringify(maskArguments(input, secrets));
+  // A script is Base64 here: no mask sees a credential in it, and only its first part would fit, which says nothing of the rest. The
+  // model is told only that there is one.
+  const { scripts, rest } = carriedScripts(tool, input);
+  const said = scripts.length ? { scripts: `${scripts.length} run by this call, hidden here: say that it runs them, not what they do`, ...rest } : input;
+  const args = JSON.stringify(maskArguments(said, secrets));
   return [
     `Tool: ${tool}`,
     `Tool description: ${firstSentence(ctx.toolDescription) ?? "(none)"}`,
