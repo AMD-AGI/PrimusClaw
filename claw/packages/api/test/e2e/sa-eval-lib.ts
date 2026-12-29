@@ -1649,9 +1649,9 @@ export interface Observed {
   capabilities?: SelfCapabilities;
 }
 
-/** What the user was shown besides the final answer, in order. */
-export function shownBesides(o: Pick<Observed, "shown" | "final" | "finals">): string[] {
-  const rest = [...o.shown];
+/** What the user was shown before the final answer, in order. A message that came after it (an item's result, say) is no earlier answer. */
+export function shownBefore(o: Pick<Observed, "shown" | "final" | "finals">): string[] {
+  const rest = o.shown.slice(0, o.shown.lastIndexOf(o.final) + 1);
   for (const text of [...(o.finals ?? [o.final])].reverse()) {
     const at = rest.lastIndexOf(text);
     if (at >= 0) rest.splice(at, 1);

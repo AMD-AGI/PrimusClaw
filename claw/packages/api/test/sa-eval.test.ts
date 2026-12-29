@@ -84,7 +84,7 @@ import { lookupAckSayId } from "../src/assistant/lookup-ack.js";
 import { silentTurnNotice, turnLostNotice } from "../src/assistant/router-turn-end.js";
 import {
   BUILTIN_TOOLS, CAPABILITY_DENIAL, SELF_INABILITY, fill, oracleMcpTarget, filledCase, judgeFacts, judgePrompt, missingVars, oracleMayRun, oracleQuery, placeholdersOf, reachable, staticFindings,
-  type Arms, EARLIER_NOTE, FINALS_NOTE, finalSays, passAt1, renderTable, shownBesides,
+  type Arms, EARLIER_NOTE, FINALS_NOTE, finalSays, passAt1, renderTable, shownBefore,
   apiQuery, caseSays, cardsOf, cardsShownBy, clearsSkillDrafts, foreignDraftAnswers, skillDraftCards, skillDraftIds, filesFrom, forRecording, heldCallRan, heldRequest, holdAnswers, identityRefusal, itemsStartedBy, needsJudge, parseRecordings, planOf, verdictOf, cleanupOf, finalSay, grade, loadCases, names, parseCases, passed, pick, routeOf, saysOf, scrub, select,
   sseFrames, toolPattern, totals, turnCalls, turnsOf, type CaseResult, type EvalCase, type ItemSeen, type LiveEvent, type Observed,
   assistantInUse, capRefusedSays, countedSays, judgeVerdict, countedSaysOf, deleteSessionConfirmed, endedTurns, mergeSays, messagesOf, pacedPerHour, parseSayLog, sayWaitMs, storedTurnEnds, streamMissed, turnEnded, turnAckSayId, turnsAnswered,
@@ -589,15 +589,17 @@ test("S15b the judge is shown the earlier answers, and every message of an item'
   const turns = [{ user: "why can I only watch my session?" }, { user: "how many machines have I connected?" }];
   const c = caseOf({ turns, rubric: "Says why, and gives the count." });
   const o = observed({ shown: ["It has to run in tmux.", "On it.", "None."], final: "None." });
-  assert.deepEqual(shownBesides(o), ["It has to run in tmux.", "On it."]);
-  const prompt = judgePrompt(c, turns, o.final, [], [], undefined, [], { earlier: shownBesides(o) });
+  assert.deepEqual(shownBefore(o), ["It has to run in tmux.", "On it."]);
+  const prompt = judgePrompt(c, turns, o.final, [], [], undefined, [], { earlier: shownBefore(o) });
   assert.ok(prompt.includes(`${EARLIER_NOTE}\n- It has to run in tmux.\n- On it.\n\nAssistant's final reply:\nNone.\n\nRubric:`), prompt);
   // What the last message asks for is never excused by an earlier answer.
   assert.match(EARLIER_NOTE, /The user's last message has to be answered by the final reply itself/);
   // The same words said twice: only the final message is taken out.
-  assert.deepEqual(shownBesides(observed({ shown: ["Yes.", "Yes."], final: "Yes." })), ["Yes."]);
+  assert.deepEqual(shownBefore(observed({ shown: ["Yes.", "Yes."], final: "Yes." })), ["Yes."]);
+  // The item's result came after the answer about its state: it was no earlier answer, and "still running" was right when it was said.
+  assert.deepEqual(shownBefore(observed({ shown: ["On it.", "Still running.", "Task A is complete."], final: "Still running." })), ["On it."]);
   const finals = ["HTTP/1.1 200 OK", "Done, see above."];
-  assert.deepEqual(shownBesides(observed({ shown: ["On it.", ...finals], final: finals[1]!, finals })), ["On it."]);
+  assert.deepEqual(shownBefore(observed({ shown: ["On it.", ...finals], final: finals[1]!, finals })), ["On it."]);
   assert.ok(judgePrompt(c, turns, finals[1]!, [], [], undefined, [], { finals })
     .includes(`${FINALS_NOTE}\nMessage 1:\nHTTP/1.1 200 OK\n\nMessage 2:\nDone, see above.\n\nRubric:`));
   assert.match(FINALS_NOTE, /where one contradicts another, the last one counts/);

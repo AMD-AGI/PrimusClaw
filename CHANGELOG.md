@@ -1139,7 +1139,7 @@ release version, and its `appVersion` stays `latest`.
 - The super-agent evaluation no longer takes the numbers of a list counted as topics or issues ("#2, #3, #4 三个话题") for work items
   named without their title, nor the number of an item from before the case that a message is sent with. A run now prints the work items
   that are open on the board when it starts, and leaves them as they are.
-- When the judge of the super-agent evaluation refuses to grade an answer, the model in `EVAL_JUDGE_FALLBACK_MODEL` is asked once. An
+- When the judge of the super-agent evaluation refuses to grade an answer, the model in `EVAL_JUDGE_FALLBACK_MODEL` grades it instead. An
   attempt no judge gave a verdict on is reported as not graded and left out of pass@1, unless another check failed it: that is a FAIL,
   and so is a FAIL whose second vote is refused.
 - A task the assistant hands to a session by the name the user gave it ("let docs run the tests") now tells the agent that the name is

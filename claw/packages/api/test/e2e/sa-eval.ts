@@ -180,7 +180,7 @@ import {
   BUILTIN_TOOLS, assistantInUse, capRefusedSays, pacedPerHour, caseHash, caseSays, cardsOf, cleanupOf, countedSays, countedSaysOf, deleteSessionConfirmed,
   mergeSays, parseSayLog, endedTurns, storedTurnEnds, streamMissed, filledCase, filesFrom, finalSays, grade, forRecording, identityRefusal, itemsStartedBy,
   judgePrompt, loadCases, messagesOf, clockValues, oracleMcpTarget, missingVars, oracleMayRun, oracleQuery, parseRecordings, planOf, renderTable, routeOf,
-  ownNumbers, ownSays, sayWaitMs, saysOf, shownBesides, staticFindings, turnsAnswered, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnCardsOf, turnEnded, heldCallRan, heldRequest,
+  ownNumbers, ownSays, sayWaitMs, saysOf, shownBefore, staticFindings, turnsAnswered, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnCardsOf, turnEnded, heldCallRan, heldRequest,
   holdAnswers, toolPattern, judgeVerdict, JUDGE_RETRY_NOTE, oracleValues, withToolFailures, flatVars, storedTurnCalls,
   freshSessionEvery, waitingCards, cardsLeftError, cardsShownBy, clearsSkillDrafts, foreignDraftAnswers, skillDraftCards, skillDraftIds, setupTriggerBody, tokenRequestRefusal, turnMessageBody,
   memoryRows, memoriesMatching, newMemoryIds, type MemoryEntrySeen,
@@ -686,7 +686,7 @@ async function judge(c: EvalCase, turns: Turn[], o: Observed, checksPass: boolea
   if (!url || !model || !keyFile) return null;
   const key = readFileSync(keyFile, "utf8").trim();
   const prompt = judgePrompt(c, turns, o.final, o.calls, o.factValues, o.capabilities, o.finalSources,
-    { finals: o.finals, earlier: turns.length > 1 ? shownBesides(o) : [] });
+    { finals: o.finals, earlier: turns.length > 1 ? shownBefore(o) : [] });
   let first = await judgeOnce(url, model, key, prompt);
   const fallback = first.refused ? process.env.EVAL_JUDGE_FALLBACK_MODEL : undefined;
   if (fallback) first = await judgeOnce(url, model = fallback, key, prompt);
