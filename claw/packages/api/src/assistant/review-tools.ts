@@ -10,7 +10,8 @@
  *  - the person is behind this turn: the turn answers a message the route recorded as carried by an identity-provider
  *    token (`inbound.ts`), received at most `CLAW_ASSISTANT_ATTENDED_TTL_SEC` ago. A turn a worker's report started has
  *    no such message, and neither has one sent with a key, which any sandbox of the user holds;
- *  - what it names was named by the person: a pull request's number is in their message, a reviewer is them or someone
+ *  - what it names was named by the person: a pull request's number is in their message (a follow-up that names none takes it from
+ *    the message of theirs before it, `requestFollowedUp`), a reviewer is them or someone
  *    the channel listed beside the message with a Claw user id, a repository or a model is in the message (or, for a
  *    repository, one the channel or their recent reviews use). Text from reports or recalled items is not their message.
  *
@@ -119,10 +120,10 @@ export const reviewToolPorts = {
 export const MAX_PRS = 30;
 /** At most this many people are offered when the message names no reviewer alone. */
 const MAX_REVIEWER_CANDIDATES = 5;
-/** How long after the person's request their answer naming the reviewer (`确认 <name>`) still answers it. */
-const REVIEWER_ANSWER_WINDOW = "10 minutes";
-/** How many replies (`确认 <name>`) in a row may stand between a request and the reply that answers it. */
-const REVIEWER_REPLIES_SKIPPED_MAX = 5;
+/** How long after the person's request their answer naming the reviewer (`确认 <name>`), or a follow-up, is still about it. */
+const REQUEST_WINDOW = "10 minutes";
+/** How many of their messages may stand between a request and the reply or the follow-up that is about it. */
+const MESSAGES_SKIPPED_MAX = 5;
 const ACTION_ARGS_MAX = 200;
 /** How far back a repository the user reviewed in counts as one they meant when they give only a number. */
 const RECENT_REPO_WINDOW = "7 days";
@@ -530,20 +531,48 @@ function refuseUngrounded(code: string, message: string): never {
   throw new ToolRefused(code, message);
 }
 
-/**
- * The request a reviewer's name answers (`确认 <name>`): the person's own last signed-in message before it in this session that is not
- * itself such a reply (`isReviewerReply`, so a second reply after one that picked nobody still answers the request), sent at most
- * `REVIEWER_ANSWER_WINDOW` earlier. Null when there is none.
- */
-async function requestAnswered(q: Querier, sessionId: string, message: TurnMessage): Promise<string | null> {
+type EarlierMessage = Pick<TurnMessage, "content" | "context" | "readUntrusted">;
+
+/** The person's own signed-in messages just before this one in this session, newest first, sent at most `REQUEST_WINDOW` earlier. */
+async function messagesBefore(q: Querier, sessionId: string, userId: string, message: TurnMessage): Promise<EarlierMessage[]> {
   const rows = (await q(
-    `SELECT content, channel_context FROM claw_assistant_messages
-      WHERE session_id = $1 AND message_id <> $2 AND attended_via IS NOT NULL
-        AND received_at <= $3 AND received_at > $3::timestamptz - $4::interval
-      ORDER BY received_at DESC LIMIT $5`,
-    [sessionId, message.messageId, message.receivedAt, REVIEWER_ANSWER_WINDOW, REVIEWER_REPLIES_SKIPPED_MAX + 1],
-  )).rows as Array<{ content: string; channel_context: unknown }>;
-  return rows.find((r) => !isReviewerReply(r.content, parseChannelContext(r.channel_context).people))?.content ?? null;
+    `SELECT content, channel_context, untrusted_read_at IS NOT NULL AS read_untrusted FROM claw_assistant_messages
+      WHERE session_id = $1 AND user_id = $2 AND message_id <> $3 AND attended_via IS NOT NULL
+        AND received_at <= $4 AND received_at > $4::timestamptz - $5::interval
+      ORDER BY received_at DESC LIMIT $6`,
+    [sessionId, userId, message.messageId, message.receivedAt, REQUEST_WINDOW, MESSAGES_SKIPPED_MAX + 1],
+  )).rows as Array<{ content: string; channel_context: unknown; read_untrusted: boolean }>;
+  return rows.map((r) => ({ content: r.content, context: parseChannelContext(r.channel_context), readUntrusted: r.read_untrusted }));
+}
+
+/**
+ * The request a reviewer's name answers (`确认 <name>`): the person's own last message before it (`messagesBefore`) that is not
+ * itself such a reply (`isReviewerReply`, so a second reply after one that picked nobody still answers the request). Null when there is none.
+ */
+async function requestAnswered(q: Querier, sessionId: string, userId: string, message: TurnMessage): Promise<string | null> {
+  return (await messagesBefore(q, sessionId, userId, message)).find((m) => !isReviewerReply(m.content, m.context.people))?.content ?? null;
+}
+
+/** A number in any script: without one, a message names no pull request. */
+const NUMBER = /\p{N}/u;
+/** A line of someone else's words in a message: a channel puts what the person quotes or forwards in it, each line after `>`. */
+const QUOTED_LINE = /^[ \t]*>/m;
+
+/**
+ * The request a message that names no pull request follows up ("just review it, don't merge"): the person's own last message before it
+ * (`messagesBefore`) that has a number, replies (`确认 <name>`) aside. Null when `text`, the message, has a number itself (that is then
+ * what it names), quotes someone, or is such a reply (`requestAnswered`). Null too when that message, or any of theirs since, is not the
+ * person's own words alone (it quotes someone, or was posted for them, `via`) or its turn read untrusted text, which the router still
+ * sees now: no older message is taken instead.
+ */
+async function requestFollowedUp(
+  q: Querier, sessionId: string, userId: string, message: TurnMessage, text: string,
+): Promise<EarlierMessage | null> {
+  if (NUMBER.test(text) || QUOTED_LINE.test(text) || isReviewerReply(text, message.context.people)) return null;
+  const earlier = await messagesBefore(q, sessionId, userId, message);
+  const at = earlier.findIndex((m) => NUMBER.test(m.content) && !isReviewerReply(m.content, m.context.people));
+  const ownWords = (m: EarlierMessage) => !QUOTED_LINE.test(m.content) && !m.context.via && !m.readUntrusted;
+  return at >= 0 && earlier.slice(0, at + 1).every(ownWords) ? earlier[at]! : null;
 }
 
 /**
@@ -580,8 +609,10 @@ async function askerNaming(claims: AssistantTokenClaims, prs: readonly PrRef[]):
   });
 }
 
-/** The refusals that ask the person which reviewer they meant: a merged pull request is said before any of them. */
-const ASKS_WHICH_REVIEWER: ReadonlySet<string> = new Set(["reviewer_not_named", "reviewer_not_in_message", "reviewer_not_linked"]);
+/** The refusals about who reviews: a merged pull request is said before any of them. */
+const ABOUT_THE_REVIEWER: ReadonlySet<string> = new Set([
+  "reviewer_not_named", "reviewer_not_in_message", "reviewer_not_linked", "acting_as_credentials_required",
+]);
 
 /**
  * Nothing is started, handed over or asked about for a pull request that is already merged, or closed without a merge: the person is
@@ -649,14 +680,18 @@ export async function reviewStart(
     const forOther = !!args.reviewer && args.reviewer !== userId;
     // Only a message that is such a reply, whole, and does not itself name every pull request.
     const answered = forOther && isReviewerReply(message.content, message.context.people)
-      && !prs.every((pr) => prGrounded(message.content, pr)) ? await requestAnswered(q, claims.sid, message) : null;
-    const asked = answered ?? message.content;
+      && !prs.every((pr) => prGrounded(message.content, pr)) ? await requestAnswered(q, claims.sid, userId, message) : null;
+    const said = answered ?? message.content;
+    // A follow-up that names no pull request: those of the request before it, whose repository or model it may name itself.
+    const before = await requestFollowedUp(q, claims.sid, userId, message, said);
+    const asked = before ? `${before.content}\n${said}` : said;
+    const channelRepos = (before ?? message).context.repos;
     const recent = await recentReviewRepos(q, userId);
     for (const pr of prs) {
       if (!prGrounded(asked, pr)) {
         refuseUngrounded("pr_not_in_message", `${pr.owner}/${pr.repo}#${pr.number} is not what the user's message names: start only the pull requests they named`);
       }
-      if (!repoGrounded(asked, pr, message.context.repos, recent)) {
+      if (!repoGrounded(asked, pr, channelRepos, recent)) {
         refuseUngrounded("repo_not_grounded", `the user did not name ${pr.owner}/${pr.repo}: ask them which repository`);
       }
     }
@@ -679,9 +714,11 @@ export async function reviewStart(
     }
     const named = !person && people.some((p) => !p.user_id && (lower(p.name) === reviewer || (p.email !== undefined && lower(p.email) === reviewer)));
     if (named) refuseUngrounded("reviewer_not_linked", "that person has not linked their account, so nobody can review as them: tell the user");
+    // Where the chat cannot be handed the review, no answer to that question could start it.
+    if (!handoffMessageId(message)) throw new ToolRefused("acting_as_credentials_required", askTheReviewAgent());
     return refuseWhichReviewer(person ? "reviewer_not_named" : "reviewer_not_in_message", message.content, people, userId);
   }).catch(async (err: unknown) => {
-    if (grounded && err instanceof ToolRefused && ASKS_WHICH_REVIEWER.has(err.code)) await refuseMerged(grounded, claims.sid, prs);
+    if (grounded && err instanceof ToolRefused && ABOUT_THE_REVIEWER.has(err.code)) await refuseMerged(grounded, claims.sid, prs);
     if (err instanceof ToolRefused && CANNOT_ACT.has(err.code)) {
       const asker = await askerNaming(claims, prs).catch(() => null);
       if (asker) await refuseMerged(asker, claims.sid, prs);
@@ -760,6 +797,11 @@ async function actionSubscriptions(
   return routeToSurface(q, userId, subs, { sessionId: claims.sid, messageId: claims.mid });
 }
 
+/** The channel's id of the message, when its channel said it can be handed a review of someone else (`channel_context.handoffs`). */
+function handoffMessageId(message: TurnMessage): string | undefined {
+  return message.context.handoffs.includes("review_for_other") ? message.context.channel_message_id : undefined;
+}
+
 /**
  * Hand a review asked of someone else to the channel that carried the person's message (`assistant.action` with `review`), when that
  * message declared it can be handed one (`channel_context.handoffs`) and one of the person's channels takes actions. The grounding is
@@ -780,8 +822,8 @@ async function handOffReview(
 ): Promise<Record<string, unknown> | null> {
   const queued = await inTransaction(async (q) => {
     const { userId, message } = await attendedTurn(q, claims);
-    const channelMessageId = message.context.channel_message_id;
-    if (!message.context.handoffs.includes("review_for_other") || !channelMessageId) return null;
+    const channelMessageId = handoffMessageId(message);
+    if (!channelMessageId) return null;
     const subs = await actionSubscriptions(q, userId, claims);
     if (!subs.length) return null;
     // One handoff per message, reviewer, pull requests and merge: a replayed call queues nothing more.

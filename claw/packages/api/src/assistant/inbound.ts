@@ -114,7 +114,8 @@ function parseAttached(raw: unknown): ChannelAttached | null | undefined {
  * How the message reached the chat it came from, when not typed there by the person (`channel_context.via`). `on_behalf`: the channel
  * posted it into the person's own chat for them (the client's on-behalf endpoint, their coordinator's review request) and
  * then handed it on as typed. Stored with the message so that what counts the person's own messages (a client's daily failure mining) can
- * count these apart. A label the channel gives, kept to this closed set: it is read for counting only and widens nothing a turn may do.
+ * count these apart. A label the channel gives, kept to this closed set: it widens nothing a turn may do, and a pull request such a message
+ * names is not taken for a later one that names none (`review-tools.ts`).
  */
 export const CHANNEL_VIAS = ["on_behalf"] as const;
 export type ChannelVia = (typeof CHANNEL_VIAS)[number];

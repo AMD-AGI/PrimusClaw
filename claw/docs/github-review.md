@@ -336,6 +336,10 @@ They act only for the person, never for a key or a report:
   apart in brackets when two share a name, `确认 Erin Stone (estone2)`). A message that is that reply and nothing else, sent within ten
   minutes of the request, starts that request with that reviewer; a sentence that only starts with 确认 is a request of its own.
   A message longer than 8 KiB is not read for a name at all: it names nobody, and gets the same offer.
+  A message with no number in it ("just review it, don't merge") follows up the user's own last signed-in message in that session, sent
+  within the same ten minutes, that has one: that message's pull requests are the ones it may start. Nothing is followed up when that
+  message, or any of the user's since, quotes or forwards someone, was posted for the user (`channel_context.via`), or was answered by a
+  turn that read what a worker wrote (`pr_not_in_message`).
 - **`merge=true` merges unasked only under `fully_auto`.** Whether the user asked for a merge is the router's reading of a
   sentence. For a user whose review mode is `high_risk_confirm` (the default) that sentence never approves a merge: every review
   the router starts or restarts (`review_start`, `review_restart`, whatever `merge` says) is made with
@@ -391,7 +395,8 @@ A review asked of someone else meets the assistant in three places:
   The reviewer must also be named in the person's own message by something no other listed person shares (their name, a part of it,
   their email or the part before its `@`, their user id), not only listed beside it (`reviewer_not_named`). `channel_action` never sends an action named `review_for_other`. Otherwise (a channel that did not declare it, or no channel takes actions) it is refused with
   `acting_as_credentials_required`, and the refusal tells the router to send the user to the deployment's review agent, by the name
-  its reviews are signed with (`CLAW_GITHUB_REVIEW_AGENT_NAME`).
+  its reviews are signed with (`CLAW_GITHUB_REVIEW_AGENT_NAME`). In a channel that did not declare it, that is said before anything is
+  asked about which person the message means.
 - The requester's assistant lists the reviews they asked of others, open or closed in the last day, read-only after their own items:
   the item_id and the four facts (`params.requester_view` once closed), nothing else. `work_recall` on one answers the same four facts
   whatever detail is asked, and does not count as reading what a worker wrote. `work_stop` on one stops it as the requester's

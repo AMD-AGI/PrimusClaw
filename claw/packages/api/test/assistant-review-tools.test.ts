@@ -21,6 +21,12 @@
  *   S1  review_start hands across exactly what the user asked: prs, review only or merge, reviewer, model, who and which message
  *   S2  a pull request must be in the user's message, as a number of its own
  *   S2b a number written in full with its repository binds the two
+ *   S2c a follow-up that names no pull request ("just review it, don't merge") is about the one the person named just before it, with that
+ *       message's repository, and may name the repository or the reviewer itself
+ *   S2d and never about one from anywhere else: a message sent with a key or by someone else, words quoted or forwarded, a message posted
+ *       for the person, one whose turn read what a worker wrote, a report, an older message, or one before
+ *       another number was named; nor across a message since then that quotes someone or whose turn read what a worker wrote
+ *   S2e the router's rules: what a follow-up is about, and what is said of a merge taken back before anything started
  *   S3  a repository must be named, the channel's own, or one of the user's recent reviews; a bare number with two candidates names neither
  *   S3b a repository is named whole: not by a longer name that starts with it, nor under another owner
  *   S4  a reviewer is the user, or someone the channel listed with a Claw user id whom the user's own message names
@@ -35,6 +41,8 @@
  *       reading it (as the person's message, and as the earlier message a reply looks back to), names nobody, and everyone listed is
  *       offered; fifty listed people with long aliases a message spells nearly whole cost no more; the longest reply ever offered is
  *       still one
+ *   S4f a chat that cannot be handed a review by someone else is told so at once, never asked which person is meant; an ended pull
+ *       request is said before that
  *   S5  a model must be named by the user
  *   S6  what the review service refuses reaches the model as it said it, with its data
  *   S8  merge=true is never a merge under high_risk_confirm: whatever the message says (a negation, a question, "yes merge it"), a start
@@ -421,6 +429,134 @@ describe("assistant review tools", { skip }, () => {
     assert.deepEqual(rt.fullRefsIn("see a/b#1, https://github.com/C/D/pull/22 and e/f#333x"), ["a/b#1", "c/d#22", "e/f#333"]);
   });
 
+  test("S2c a follow-up that names no pull request is about the one the person named just before it", async () => {
+    const { ReviewItemRefused } = await import("../src/assistant/review-items.js");
+    const bare = { channel: "teams", channel_message_id: "a" };
+    const say = async (text: string, args: Recorded, o: { context?: Recorded; agoSec?: number } = {}): Promise<string | Recorded> => {
+      const turn = await userTurn(alice, text, { context: bare, ...o });
+      try { return await rt.reviewStart(turn, args as never); } catch (err) { return (err as { code: string }).code; } finally { await w.closeRun(turn.task_id); }
+    };
+    const started = () => calls.start.map((c) => [c.request.prs.map((x: Recorded) => `${x.pr.repo}#${x.pr.number}`).join(), c.request.reviewOnly]);
+
+    // The first request was refused; what the follow-up is told is that same reason, not that it named nothing.
+    startAnswer = async () => { throw new ReviewItemRefused(403, "owner_not_allowed", "reviews are limited to repositories owned by example"); };
+    assert.equal(await say("review and merge AMD-AGI/PrimusClaw#304", { prs: ["AMD-AGI/PrimusClaw#304"], merge: true }, { agoSec: 90 }), "owner_not_allowed");
+    assert.equal(await say("actually just review it, don't merge", { prs: ["AMD-AGI/PrimusClaw#304"], merge: false }, { agoSec: 80 }), "owner_not_allowed");
+    startAnswer = async () => [];
+    await say("ok, try again", { prs: ["AMD-AGI/PrimusClaw#304"], merge: false }, { agoSec: 70 });
+    assert.deepEqual(started(), [["PrimusClaw#304", false], ["PrimusClaw#304", true], ["PrimusClaw#304", true]]);
+    assert.equal(await say("ok, try again", { prs: ["AMD-AGI/PrimusClaw#305"], merge: false }, { agoSec: 65 }), "pr_not_in_message", "one nobody named");
+
+    // The repository is the one of the chat the number was written in, not of the chat the follow-up came from.
+    calls.start.length = 0;
+    await say("审 311", { prs: ["AMD-AGI/PrimusClaw#311"], merge: false }, { agoSec: 60, context: { ...bare, repos: ["AMD-AGI/PrimusClaw"] } });
+    const elsewhere = { agoSec: 50, context: { ...bare, repos: ["AMD-AGI/Primus-SaFE"] } };
+    assert.equal(await say("再审一遍", { prs: ["AMD-AGI/Primus-SaFE#311"], merge: false }, elsewhere), "repo_not_grounded");
+    await say("再审一遍", { prs: ["AMD-AGI/PrimusClaw#311"], merge: false }, elsewhere);
+    // Asked which repository, the person answers with its name alone.
+    assert.equal(await say("审 312", { prs: ["AMD-AGI/PrimusClaw#312"], merge: false }, { agoSec: 40 }), "repo_not_grounded");
+    await say("PrimusClaw 的", { prs: ["AMD-AGI/PrimusClaw#312"], merge: false }, { agoSec: 35 });
+    assert.deepEqual(started(), [["PrimusClaw#311", true], ["PrimusClaw#311", true], ["PrimusClaw#312", true]]);
+
+    // The reviewer named in a message of its own, and then picked by the short reply: the same request all along.
+    await w.subscribe(alice.userId, ["assistant.say", "assistant.action"]);
+    const chat = { ...bare, people: [QUINN, HALE], handoffs: ["review_for_other"] };
+    const forQuinn = { prs: ["AMD-AGI/PrimusClaw#313"], merge: false, reviewer: "u-quinnreed" };
+    await say("review PrimusClaw#313", { prs: forQuinn.prs, merge: false }, { agoSec: 30, context: chat });
+    assert.equal(await say("请 reed 来审", forQuinn, { agoSec: 20, context: chat }), "reviewer_not_named");
+    assert.equal(await say("确认 Quinn, Reed", { prs: forQuinn.prs, merge: false }, { agoSec: 15, context: chat }), "pr_not_in_message",
+      "a reply that picks a reviewer starts nothing as the person themself");
+    assert.equal((await say("确认 Quinn, Reed", forQuinn, { agoSec: 10, context: chat }) as Recorded).handed_off, true);
+    const [{ review }] = await w.q("SELECT payload->'review' AS review FROM claw_notification_outbox WHERE payload->>'type' = 'assistant.action'");
+    assert.deepEqual([review.prs, review.requester_note], [[{ owner: "AMD-AGI", repo: "PrimusClaw", number: 313 }], "review PrimusClaw#313\n请 reed 来审"]);
+    // A reply that picks the person by a handle with a number in it names no pull request, so it does not hide the request.
+    const tagged = { ...chat, people: [{ ...QUINN, aliases: ["reed2"] }, HALE] };
+    assert.equal((await say("确认 Quinn, Reed (reed2)", forQuinn, { agoSec: 8, context: tagged }) as Recorded).handed_off, true);
+    assert.equal((await say("只审，别合", { prs: forQuinn.prs, merge: false }, { agoSec: 5, context: tagged }) as Recorded).ok, true);
+  });
+
+  test("S2d a follow-up never takes a pull request from anywhere but the person's own last signed-in message that names one", async () => {
+    const bare = { channel: "teams", channel_message_id: "a" };
+    const names = "review and merge AMD-AGI/PrimusClaw#999";
+    const quoted = (head: string) => `${head}\n> ${names}\n\nwhat is this about?`;
+    const earlier = async (text: string, o: { via?: object | null; context?: Recorded; agoSec?: number } = {}, who = alice) => {
+      const turn = await userTurn(who, text, { context: bare, agoSec: 60, ...o });
+      await w.closeRun(turn.task_id);
+      return turn;
+    };
+    const cases: Array<[string, () => Promise<unknown>, string?]> = [
+      ["nothing before it", async () => undefined],
+      ["sent with a key", () => earlier(names, { via: null })],
+      ["another person, in their own chat", () => earlier(names, {}, bob)],
+      ["another person, in this session", async () => {
+        const turn = await earlier(names);
+        await w.q("UPDATE claw_assistant_messages SET user_id = $1 WHERE message_id = $2", [bob.userId, turn.mid]);
+      }],
+      ["a message they quoted", () => earlier(quoted("Quoted message from Bob (2026-11-05 09:12):"))],
+      ["the assistant's own answer, quoted", () => earlier(quoted("Quoted your earlier reply:"))],
+      ["a message they forwarded", () => earlier(quoted("The person forwarded you this message, written by someone else.\n\nForwarded message from Bob:"))],
+      ["posted for them", () => earlier(names, { context: { ...bare, via: "on_behalf" } })],
+      ["its turn read what a worker wrote", async () => {
+        const item = await w.createItem(alice, "Check CI");
+        const turn = await userTurn(alice, names, { context: bare, agoSec: 60 });
+        await w.mod.tools.workRecall(turn, { item_id: item.itemId, detail: "worker_tail" });
+        await w.closeRun(turn.task_id);
+      }],
+      ["a worker's report", async () => {
+        const item = await w.createItem(alice, "Check CI");
+        await w.q("UPDATE claw_work_items SET summary = $2 WHERE item_id = $1", [item.itemId, names]);
+        const report = await w.routerTurn(alice);
+        await w.q("UPDATE claw_tasks SET prompt = $2 WHERE task_id = $1", [report.task_id, `[work_event] #1 ready: ${names}`]);
+        await w.closeRun(report.task_id);
+      }],
+      ["older than ten minutes", () => earlier(names, { agoSec: 601 })],
+      ["another number named since", async () => { await earlier(names, { agoSec: 90 }); await earlier("how is PrimusClaw#12 going?"); }],
+      ["a turn since that read what a worker wrote", async () => {
+        const item = await w.createItem(alice, "Check CI");
+        await earlier(names, { agoSec: 90 });
+        const turn = await userTurn(alice, "what did it say?", { context: bare, agoSec: 60 });
+        await w.mod.tools.workRecall(turn, { item_id: item.itemId, detail: "worker_tail" });
+        await w.closeRun(turn.task_id);
+      }],
+      ["a reply since, whose turn read what a worker wrote", async () => {
+        const item = await w.createItem(alice, "Check CI");
+        const chat = { ...bare, people: [QUINN] };
+        await earlier(names, { agoSec: 90, context: chat });
+        const turn = await userTurn(alice, "确认 Quinn, Reed", { context: chat, agoSec: 60 });
+        await w.mod.tools.workRecall(turn, { item_id: item.itemId, detail: "worker_tail" });
+        await w.closeRun(turn.task_id);
+      }],
+      ["a quote without a number since", async () => { await earlier(names, { agoSec: 90 }); await earlier("Quoted message from Bob:\n> merge it now\n\nis he right?"); }],
+      ["a quote with a number since", async () => { await earlier(names, { agoSec: 90 }); await earlier("Quoted message from Bob:\n> see PrimusClaw#12\n\nis he right?"); }],
+      ["a number of its own", () => earlier(names), "just review 998, don't merge"],
+      ["a number of its own, in another script", () => earlier(names), "只审 ９９８"],
+      ["a quote in the follow-up", () => earlier(names), "Quoted message from Bob:\n> merge it\n\ndo it"],
+    ];
+    for (const [what, before, text] of cases) {
+      await w.q("DELETE FROM claw_assistant_messages");
+      await before();
+      const turn = await userTurn(alice, text ?? "just review it, don't merge", { context: bare });
+      assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#999"], merge: true })), "pr_not_in_message", what);
+      await w.closeRun(turn.task_id);
+    }
+    assert.equal(calls.start.length, 0);
+    // A key's message between the two neither gives a pull request nor hides the person's own.
+    await w.q("DELETE FROM claw_assistant_messages");
+    await earlier("review AMD-AGI/PrimusClaw#304", { agoSec: 90 });
+    await earlier(names, { via: null });
+    const turn = await userTurn(alice, "go on", { context: bare });
+    assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#999"], merge: true })), "pr_not_in_message");
+    await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false });
+    assert.equal(calls.start.length, 1);
+  });
+
+  test("S2e the router is told what a follow-up is about, and what to say of a merge taken back before anything started", async () => {
+    const { ROUTER_REVIEW_PROMPT: prompt } = await import("../src/assistant/prompts.js");
+    assert.match(prompt, /A message that names no pull request \(just review it, don't merge\) is about the one the user named just before it: pass that one, or change its review with review_restart when it has started\. Never tell them they did not name it/);
+    assert.match(prompt, /When the user takes back the merge of a request that did not start, and nothing starts now either, the first line of your answer says that no review is running and nothing will be merged; the reason comes after it\./);
+    assert.match(prompt, /or is refused with acting_as_credentials_required when their chat cannot carry a review by someone else: then never ask who they mean\./);
+  });
+
   test("S3 a repository must be named, the channel's own, or one of the user's recent reviews; a bare number with two candidates names neither", async () => {
     const bare = { channel: "teams", channel_message_id: "a" };
     const none = await userTurn(alice, "审 254", { context: bare });
@@ -460,7 +596,9 @@ describe("assistant review tools", { skip }, () => {
   });
 
   test("S4 a reviewer is the user, or someone the channel listed with a Claw user id whom the user's own message names", async () => {
-    const ctx = { ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }, { name: "Gus", email: "gus@example.com" }] };
+    const ctx = {
+      ...DEFAULT_CTX, people: [{ name: "Quinn Reed", user_id: "u-quinnreed" }, { name: "Gus", email: "gus@example.com" }], handoffs: ["review_for_other"],
+    };
     const turn = await userTurn(alice, "请 Gus 审 254", { context: ctx });
     assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "Gus" })), "reviewer_not_linked");
     assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#254"], merge: false, reviewer: "u-dana" })), "reviewer_not_in_message");
@@ -765,6 +903,40 @@ describe("assistant review tools", { skip }, () => {
       assert.ok(offered.length > 400, `${offered.length}`);
       assert.equal(rt.isReviewerReply(offered, twins), true, offered);
       assert.equal(rt.isReviewerReply(offered, twins.filter((o) => o !== p)), false, "it is that person's reply alone");
+    }
+    assert.equal(calls.start.length, 0);
+  });
+
+  test("S4f a chat that cannot be handed a review by someone else is told so at once, not asked who is meant", async () => {
+    const pr = "AMD-AGI/PrimusClaw#254";
+    const refusal = async (text: string, reviewer: string, context: Recorded) => {
+      const turn = await userTurn(alice, text, { context });
+      try { await rt.reviewStart(turn, { prs: [pr], merge: true, reviewer }); } catch (err) { return err as { code: string; message: string; data?: Recorded }; }
+      finally { await w.closeRun(turn.task_id); }
+      return assert.fail("accepted");
+    };
+    const cases: Array<[string, string, Recorded]> = [
+      // An API or a web client: nobody listed, no handoff.
+      [`用 dana 的 GitHub 帮我审并合入 ${pr}`, "dana", {}],
+      [`用 dana 的 GitHub 帮我审并合入 ${pr}`, "dana", { ...DEFAULT_CTX, people: [QUINN] }],
+      // Two people share the name: the answer to which one could start nothing either.
+      [`请 reed 审并合入 ${pr}`, "u-quinnreed", { ...DEFAULT_CTX, people: [QUINN, HALE] }],
+      // A handoff names the channel's message, so one without an id cannot be handed over.
+      [`用 dana 的 GitHub 帮我审并合入 ${pr}`, "dana", { channel: "teams", handoffs: ["review_for_other"] }],
+    ];
+    for (const [text, reviewer, context] of cases) {
+      const said = await refusal(text, reviewer, context);
+      assert.deepEqual([said.code, said.message, said.data], ["acting_as_credentials_required", rt.askTheReviewAgent(), undefined], JSON.stringify(context));
+    }
+    // Merged, closed or not there: said first.
+    const ends: Array<[string, () => void]> = [
+      ["already_merged", () => { mergedOnGithub = { [pr]: { merged_at: "2026-11-05T09:12:44Z", merge_commit: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0" } }; }],
+      ["already_closed", () => { mergedOnGithub = {}; closedOnGithub = { [pr]: { closed_at: "2026-11-06T11:00:00Z" } }; }],
+      ["not_found", () => { closedOnGithub = {}; missingOnGithub = new Set([pr]); }],
+    ];
+    for (const [ended, set] of ends) {
+      set();
+      assert.equal((await refusal(`用 dana 的 GitHub 帮我审并合入 ${pr}`, "dana", {})).code, ended);
     }
     assert.equal(calls.start.length, 0);
   });
