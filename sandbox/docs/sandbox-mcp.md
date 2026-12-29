@@ -1,52 +1,38 @@
 # Agent Sandbox MCP Server
 
-The Agent Sandbox MCP server offers the operations of `PrimusClaw/sandbox` as MCP tools. The description of every tool states what it does and who may call it. The Router enforces the access rules.
+The Agent Sandbox MCP server offers the operations of the Sandbox Router as MCP tools. The description of every tool states what it does and who may call it. The Router enforces the access rules.
 
-The server is in `claw/packages/api/src/sandbox-mcp/`. `PHASE_ONE_TOOLS` in `tools.ts` lists the tools it registers.
+The server is served by the Router at `/sandbox/mcp`. Its code is in `sandbox/pkg/router/mcp.go`; the tools are listed in `sandbox/pkg/router/mcp_tools.json`.
 
-## Transports
+## Transport
 
-### Streamable HTTP
+The server speaks Streamable HTTP with stateless JSON-RPC 2.0: each client message is a `POST` to `/sandbox/mcp`, answered with one JSON response. Notifications are answered with `202` and no body. Batch requests are refused.
 
-`@claw/api` serves `/sandbox/mcp`. The caller authenticates to the API as on its other routes, and the Router is sent the SaFE API key of the verified caller.
+The server negotiates protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`. `initialize` answers with the version the client asks for when it is one of these, and with `2025-06-18` otherwise.
 
-| Variable | Description |
-| :--- | :--- |
-| `SANDBOX_ADMIN_URL` | Base URL of the in-cluster Agent Sandbox Router. Chart value `secret.sandboxAdminUrl`; the installers set it from `SANDBOX_NAMESPACE` |
-| `SANDBOX_ROUTER_AUTH_ENABLED` | `true` when the Router runs with `--enable-auth`. The endpoint answers `503` otherwise |
+A `tools/call` whose `params._meta.progressToken` is set and whose `Accept` header includes `text/event-stream` is answered as an event stream. The stream carries a `notifications/progress` message every 20 seconds while the call runs, and then the result.
 
-Before it serves, the endpoint asks the Router for `/v1/health` without a credential and answers `503 sandbox_mcp_unavailable` unless the Router refuses with `401`. The probe runs again for every request, so a Router that stops refusing callers is not served from an earlier answer. The probe and the tool request may reach different Router replicas: while the replicas are switched to `--enable-auth`, a request can reach a replica that does not authenticate callers, and the sandbox owner check is not applied there. The endpoint is served without this gap once every replica runs with `--enable-auth`.
+## Authentication
 
-A caller without a SaFE API key gets `503 router_credentials_unavailable`.
+The Router must run with `--enable-auth`. Without it the endpoint answers `503` with the code `sandbox_mcp_unavailable`.
 
-### Stdio
+The request carries a platform API key (`ak-...`) or a sandbox key (`e2b_...`), in `Authorization: Bearer` or in `X-API-KEY`, as the Router's other routes accept it. A request without a credential the identity provider accepts is answered `401`.
 
-| Variable | Required | Description |
-| :--- | :--- | :--- |
-| `SANDBOX_BASE_URL` | Yes | Base URL of the Agent Sandbox Router |
-| `SANDBOX_API_KEY` | No | Platform API key (`ak-...`) or sandbox key (`e2b_...`) |
+A tool call runs the route it names inside the Router with the credential of the request. The route applies its own access rules, so a tool allows exactly what its REST route allows. The Router does not take identity headers from the MCP client.
 
-```json
-{
-  "mcpServers": {
-    "agent-sandbox": {
-      "command": "npx",
-      "args": ["tsx", "packages/api/src/sandbox-mcp/stdio.ts"],
-      "cwd": "/path/to/PrimusClaw/claw",
-      "env": {
-        "SANDBOX_BASE_URL": "http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080",
-        "SANDBOX_API_KEY": "ak-xxxx"
-      }
-    }
-  }
-}
-```
+## Clients
 
-The policy, quota and diagnostics tools use `/v1` routes, which the public Ingress does not serve. They need the in-cluster Router Service.
+Connect an MCP client to the Router's URL with the path `/sandbox/mcp`. In-cluster that is the Router Service, for example `http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080/sandbox/mcp`; through an Ingress it is the same path under the Ingress host.
+
+Read tools carry `readOnlyHint: true`. Tools that remove or replace something carry `destructiveHint: true`. The MCP client asks the user for confirmation; the server does not.
+
+Clients that hold writes for approval may identify this server by the URL path `/sandbox/mcp`, under any prefix, or by the name `agent-sandbox`.
+
+The policy, quota and diagnostics tools use `/v1` and sandbox data-plane routes, which the public Ingress does not always serve. They need the in-cluster Router Service.
 
 ## Tools
 
-Read tools carry `readOnlyHint: true`. Tools that remove or replace something carry `destructiveHint: true`. The MCP client asks the user for confirmation; the server does not. Brain holds every write for approval, whatever name the server has in `mcpServers`, when the entry's `url` ends in `/sandbox/mcp`, under any ingress prefix. A stdio entry has no `url`: name it `agent-sandbox`, or set `requires_approval` on it, otherwise its writes are not held. Brain masks environment values, `run` step scripts, container commands and Dockerfile text in approval cards, logs and events, and in the logged and evented copies of template and owner-policy answers. It recognizes the server by the same `url` rule or by the name `agent-sandbox`. The answer returned to the model is not masked. A plaintext checkpoint (`CHECKPOINT_WRITE_VERSION=3`) stores the masked copies, so a run resumed from one reads those; a sealed checkpoint (version 4) stores the originals.
+The server lists 29 tools.
 
 ### Sandboxes
 
@@ -112,7 +98,7 @@ The policy is `llm-only` or `default`. The template of the sandbox needs `egress
 | `admin_default_quota_get` | `GET /v1/admin/owner-policy/default` | `system-admin` |
 | `admin_default_quota_put` | `PUT /v1/admin/owner-policy/default` | `system-admin` |
 
-Each tool takes an optional `workspace`. A quota applies to later creates and extensions; running sandboxes are kept. The fields and their inheritance are in `sandbox/docs/E2B.md`, "Quotas" and "Managing quotas".
+Each tool takes an optional `workspace`. A quota applies to later creates and extensions; running sandboxes are kept. A quota set names at least one field; a field left out is inherited. The fields and their inheritance are in `sandbox/docs/E2B.md`, "Quotas" and "Managing quotas".
 
 ### Diagnostics
 

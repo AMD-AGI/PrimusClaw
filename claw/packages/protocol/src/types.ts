@@ -881,7 +881,7 @@ export const ASSISTANT_MCP_PATH = "/v1/internal/assistant-mcp";
  */
 export const GITHUB_LIST_TOOLS: readonly string[] = ["issue_search", "pr_list", "issue_list", "repo_list", "code_search"];
 export const GITHUB_LIST_MAX_CHARS = 20_000;
-/** The Agent Sandbox MCP server (`api/src/sandbox-mcp/mcp.ts`): its name in the tool catalog and the API path it is served on. */
+/** The Agent Sandbox MCP server (`sandbox/pkg/router/mcp.go`): its name in the tool catalog and the path it is served on. */
 export const SANDBOX_MCP_SERVER = "agent-sandbox";
 export const SANDBOX_MCP_PATH = "/sandbox/mcp";
 const PLATFORM_MCP_PATHS: Readonly<Record<string, string>> = {

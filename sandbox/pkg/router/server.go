@@ -192,6 +192,9 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/health", s.handleHealthLive)
 	s.engine.GET("/metrics", metricsHandler(s.refreshMetrics))
 
+	// Agent Sandbox MCP server; its tools call the routes below with the caller's credential.
+	s.registerSandboxMCPRoute()
+
 	// API v1 routes with concurrency limiting
 	v1 := s.engine.Group("/v1")
 	v1.Use(s.concurrencyLimitMiddleware())
