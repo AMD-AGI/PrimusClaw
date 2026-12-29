@@ -1126,9 +1126,10 @@ release version, and its `appVersion` stays `latest`.
   them fit, and with a note that it may be one page of more. When it does not fit, the counts now include a `level` (a run's
   colour), and the names of all items are given where they are short and together fit 1,500 characters. A list that fitted was counted by the model, often
   wrongly, and of 24 boards the reply knew the few that were shown.
-- Assistant: "who mentioned me on the board", and whether one person did, is looked up in every repository of the board; for one
-  person the comments of the topics found are read too, and a search of some of them says no more than those. It was read from the notifications, which do not say who wrote. This is one lookup per repository, so with 24 of them the first reply takes about ten
-  seconds longer. A project the user names that is in none of their work items is looked for in the board's list of repositories; the
+- Assistant: "who mentioned me on the board", and whether one person did, is looked up in every repository of the board.
+  Who wrote is read in the comments of the topics found: of all of them for one person, else of the five newest. A search of some
+  repositories says no only of those. It was read from the notifications, which do not say who wrote. This is one lookup per
+  repository, so with 24 of them the first reply takes about ten seconds longer. A project the user names that is in none of their work items is looked for in the board's list of repositories; the
   assistant used to say that it did not know it.
 - Assistant: how often a plan of Dispatron was green or red over some days is read from its trend, by each run's level and not by its state:
   a run can succeed and be red.
