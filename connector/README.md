@@ -833,8 +833,8 @@ conversation* (`/approvals mute #<item>`) as your own message. A chat that shows
 text. Nothing is said:
 
 - when someone typed in that terminal, sent a new prompt or ended the conversation within that minute;
-- when a chat follows the conversation (taken over, typed into or watched from the phone) as the turn ends, or when the minute is
-  over: it shows the end itself;
+- when a chat shows the conversation (taken over, typed into or watched from the phone) as the turn ends, or follows it when the
+  minute is over: it shows the end itself;
 - for a `Stop` that leaves background tasks running (Claude Code wakes the conversation again when they finish), unless the turn
   ended asking you something: a question waits for you, not for those tasks, so that end is told;
 - when the hook cannot name the terminal (nobody can tell whether a person is at it), and for `claude -p`, `codex exec` and

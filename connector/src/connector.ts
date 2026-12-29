@@ -485,6 +485,7 @@ export class Connector {
       held: (sid, type) => this.outbox.holdsType(sid, type),
       remember: { add: (sid, id) => { this.store.addPending(sid, id); return this.store.written(); }, remove: (sid, id) => this.store.removePending(sid, id) },
       attached: (ref) => this.manager.followsRef(ref),
+      shown: (ref) => this.manager.showsRef(ref),
       awayMs: this.timing.turnEndAwayMs,
       // A turn or a conversation ended in a terminal: what the phone is shown of its conversation may have changed.
       terminalEnded: (e) => this.terminalEnded(e.agent, e.configDir),

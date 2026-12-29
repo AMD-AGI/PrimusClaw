@@ -58,7 +58,7 @@ const CODEX_STOP = {
 };
 const TTY = "/dev/pts/4";
 
-function rig(o: { refuse?: string; attached?: boolean | (() => boolean); input?: () => number | null; awayMs?: number; opening?: () => Promise<void> } = {}) {
+function rig(o: { refuse?: string; attached?: boolean | (() => boolean); shown?: () => boolean; input?: () => number | null; awayMs?: number; opening?: () => Promise<void> } = {}) {
   const emitted: Array<{ sid: string; type: string; data: Record<string, unknown> }> = [];
   const audited: Array<{ event: string; detail: Record<string, unknown> }> = [];
   const opened: Array<Record<string, unknown>> = [];
@@ -69,6 +69,7 @@ function rig(o: { refuse?: string; attached?: boolean | (() => boolean); input?:
     audit: (event, detail) => audited.push({ event, detail }),
     ttlMs: 60_000,
     attached: () => (typeof o.attached === "function" ? o.attached() : o.attached === true),
+    ...(o.shown ? { shown: o.shown } : {}),
     awayMs: o.awayMs ?? 60,
     lastInputMs: o.input ?? (() => t0),
   };
@@ -158,7 +159,7 @@ describe("a turn's end in a terminal nobody is at", () => {
 
   test("E4c a chat that followed the turn's end has shown it: not told when that chat leaves within the wait; the next end is", async () => {
     let chat = true;
-    const r = rig({ attached: () => chat, awayMs: 150 });
+    const r = rig({ attached: () => chat, shown: () => chat, awayMs: 150 });
     r.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "seen in the chat" }, claude);
     chat = false;
     await wait(300);
@@ -168,13 +169,21 @@ describe("a turn's end in a terminal nobody is at", () => {
     assert.equal(r.ends()[0]!.data.message, "ended after it left");
 
     // An end not told yet goes with the one the chat shows: the newer end stands for it.
-    const both = rig({ attached: () => chat, awayMs: 150 });
+    const both = rig({ attached: () => chat, shown: () => chat, awayMs: 150 });
     both.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "before the chat" }, claude);
     chat = true;
     both.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "in the chat" }, claude);
     chat = false;
     await wait(300);
     assert.deepEqual([both.ends().length, both.skipped()], [0, ["superseded", "attached"]]);
+
+    // A chat still attaching has shown nothing: refused within the wait, the end is told.
+    let attaching = true;
+    const refused = rig({ attached: () => attaching, shown: () => false, awayMs: 150 });
+    refused.broker.settled({ ...CLAUDE_STOP, last_assistant_message: "the attach was refused" }, claude);
+    attaching = false;
+    await until(() => refused.ends().length === 1);
+    assert.equal(refused.ends()[0]!.data.message, "the attach was refused");
   });
 
   test("E4b a Stop that asks the person is told with background work still running; one that does not ask is held", async () => {
@@ -414,6 +423,7 @@ describe("a turn's end in a terminal nobody is at", () => {
     const handled = manager.handle({ type: "session.new", session_id: SID, agent_id: "claude", resume_ref: REF.toUpperCase(), cwd: "/home/u/work/claw" } as never);
     await until(() => manager.followsRef(REF));
     assert.equal(manager.followsRef("01a207e4-9e92-76f3-a734-09b243374f33"), false, "another conversation is not followed");
+    assert.equal(manager.showsRef(REF), false, "nothing of it is shown yet");
     found({ ok: false, reason: "not_found" });
     await handled;
     assert.equal(manager.followsRef(REF), false, "a refused attach follows nothing");
