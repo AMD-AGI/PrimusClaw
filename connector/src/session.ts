@@ -551,7 +551,7 @@ export class Session {
     // Used once: nothing is read from the mark on before the disk has it that the mark was taken, so a connector killed meanwhile never
     // leaves both it and what was read, and the next run does not tell that again. If the disk refuses it, the watch starts from the end.
     this.env.store.patch(this.id, { tail: undefined });
-    void this.env.store.written().then((taken) => {
+    void this.env.store.recordsWritten().then((taken) => {
       if (!this.tail) return;   // stopped or closed meanwhile (a stop recorded the same place again)
       if (!taken) this.tail.fromEnd();
       this.followTail(support);

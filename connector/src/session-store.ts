@@ -132,6 +132,11 @@ export class SessionStore {
     return this.flushed(Infinity);
   }
 
+  /** As {@link written}, of the session records alone: true when they are on disk, whatever became of the other two files. */
+  recordsWritten(): Promise<boolean> {
+    return this.recsOut.settled(Infinity);
+  }
+
   /** Whether everything saved so far is on disk (false when a write failed, or after `ms`). */
   async flushed(ms: number = STATE_WRITE_WAIT_MS): Promise<boolean> {
     const all = await Promise.all([this.recsOut.settled(ms), this.pendingOut.settled(ms), this.turnsOut.settled(ms)]);
