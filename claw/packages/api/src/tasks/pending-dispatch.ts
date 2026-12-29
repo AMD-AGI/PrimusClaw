@@ -654,13 +654,6 @@ export async function dispatchPendingMessage(
     }
   }
 
-  // The fat branch publishes this task itself; a doorbell turn gets the application's
-  // servers at claim time (tasks/run-claim.ts) and seals none of them.
-  await applyAppMcpToTask(task, sessionId);
-  if (!task.user_env || typeof task.user_env !== "object" || !Object.keys(task.user_env).length) {
-    await injectLiveUserEnv(task as unknown as ExecuteRequest);
-  }
-
   // Admitted here for the reason the immediate path is: this branch is the
   // fallback `beginDoorbellDispatch` declines into, which includes a revoked
   // capability floor and a KV watch that merely died, and it used to open and
@@ -753,12 +746,20 @@ export async function dispatchPendingMessage(
   if (task.code_change && run.deadlineAt) task.deadline_at = run.deadlineAt;
   task.files_workspace_id = filesWorkspaceId;
   task.files_workspace_required = true;
-  // Here and not beside `applyAppMcpToTask` above: the turn's token names the run, which is opened only now.
-  await applyTriggerToolsToTask(task, sessionId);
-  await applySessionRoleToTask(task, sessionId);
 
   let publishAttempted = false;
   try {
+    // The fat branch publishes this task itself; a doorbell turn gets the application's
+    // servers (and reserves review turns) at claim time (tasks/run-claim.ts). Applied after
+    // `openChatRun` so `task.task_id` names the open row to reserve against, and inside this
+    // `try` so a `ReviewTurnBudgetUsedError` fails and closes the opened row cleanly.
+    await applyAppMcpToTask(task, sessionId);
+    if (!task.user_env || typeof task.user_env !== "object" || !Object.keys(task.user_env).length) {
+      await injectLiveUserEnv(task as unknown as ExecuteRequest);
+    }
+    // Here and not before `openChatRun`: the turn's token names the run, which is opened only now.
+    await applyTriggerToolsToTask(task, sessionId);
+    await applySessionRoleToTask(task, sessionId);
     // Serialised first, and the flag set only once there is something to send.
     // A payload that will not serialise never reaches the connection, so
     // counting it as a publish that may have landed leaves the row open for a

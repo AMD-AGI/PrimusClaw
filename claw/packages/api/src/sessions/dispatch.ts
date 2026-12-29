@@ -38,6 +38,7 @@ import { sessionEffortFromRow, sessionModelFromRow } from "./session-model.js";
 import { sessionRepoFromRow } from "./session-repo.js";
 import { sessionPlacementFromRow } from "./session-placement.js";
 import { applyAppMcpToTask } from "./app-mcp.js";
+import { ReviewTurnBudgetUsedError } from "../github-review/review-profile.js";
 import { applySessionRoleToTask } from "../assistant/role-profile.js";
 import { promptImagesOf, workerFilesNote } from "../assistant/files.js";
 import type { ChannelFile } from "../assistant/inbound.js";
@@ -531,9 +532,6 @@ export async function dispatchTaskToBrain(
     if (task.code_change && run.deadlineAt) task.deadline_at = run.deadlineAt;
 
     subject = taskSubject();
-    // A gate, not a note: an unrecorded `attempted` leaves a row denying a
-    // message already on the stream, so a throw here must stop the publish.
-    await sessionDispatchPorts.recordPublishState(run.taskId, "attempted");
     // The session's hosted application MCP, at the lowest priority (a server of the
     // same name in the request wins). Only here, on the branch that publishes the
     // task itself: a doorbell turn seals its credentials onto the row, and the
@@ -544,6 +542,11 @@ export async function dispatchTaskToBrain(
     await applyTriggerToolsToTask(task, sessionId);
     await applySessionRoleToTask(task, sessionId);
     const payload = JSON.stringify(task);
+    // A gate, not a note: an unrecorded `attempted` leaves a row denying a
+    // message already on the stream, so a throw here must stop the publish.
+    // Recorded after task assembly (and review turn reservation) so a budget
+    // refusal never looks like an ambiguous publish.
+    await sessionDispatchPorts.recordPublishState(run.taskId, "attempted");
     const seq = await publishRunMessage(
       () => sessionDispatchPorts.publishTask(subject, payload),
     );
@@ -636,6 +639,10 @@ export async function dispatchTaskToBrain(
       await onPublishFailure();
     } catch (rollbackErr) {
       logger.error({ err: rollbackErr, sessionId }, "message.dispatch_rollback_failed");
+    }
+    if (err instanceof ReviewTurnBudgetUsedError) {
+      await (await import("../assistant/review-items.js")).refuseReviewTurnOverBudget(sessionId).catch(() => null);
+      return { kind: "rejected", messageId, reason: err.code };
     }
     logger.error({ err, sessionId, messageId, subject }, "message.dispatch_failed");
     return { kind: "publish_failed", messageId, error: err };

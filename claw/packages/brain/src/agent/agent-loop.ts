@@ -1248,7 +1248,10 @@ class AgentLoopRunner {
 
     // --- Resume: pre-populate state from checkpoint ---
     const resumeFrom = opts.resumeFrom;
-    this.workingMessages = resumeFrom
+    // A pool-only checkpoint (written when a review run spent turns before completing turn 0)
+    // carries `messages: []`; keep the fresh initial conversation in that case.
+    const hasConversation = !!resumeFrom && resumeFrom.messages.length > 0;
+    this.workingMessages = hasConversation
       ? [...resumeFrom.messages]
       : [...messages];
 
@@ -1332,16 +1335,23 @@ class AgentLoopRunner {
    * the run's own session, as it always was, with the run's own id.
    */
   private summaryCompleter(): Completer {
-    this.summaryComplete ??= summaryCompleter({
-      model: this.opts.hitlSummaryModel ?? HITL_SUMMARY_MODEL,
-      runSession: this.session,
-      open: (model) => getProvider().createSession({
-        model, apiUrl: this.apiUrl, apiKey: this.apiKey, userId: this.userId,
-        // Not the run's own id: this is a different model, and the gateway's session affinity keys on it.
-        sessionId: summarySessionId(this.sessionId),
-      }),
-      onRefused: (_model, status) => metrics.onApprovalSummaryModelRefused(status),
-    });
+    if (!this.summaryComplete) {
+      const pool = this.opts.turnPool;
+      const base = summaryCompleter({
+        // Under a requested review's pool, force the run's own model (never HITL_SUMMARY_MODEL).
+        model: pool ? "" : (this.opts.hitlSummaryModel ?? HITL_SUMMARY_MODEL),
+        runSession: this.session,
+        open: (model) => getProvider().createSession({
+          model, apiUrl: this.apiUrl, apiKey: this.apiKey, userId: this.userId,
+          // Not the run's own id: this is a different model, and the gateway's session affinity keys on it.
+          sessionId: summarySessionId(this.sessionId),
+        }),
+        onRefused: (_model, status) => metrics.onApprovalSummaryModelRefused(status),
+      });
+      this.summaryComplete = pool
+        ? (system, user, maxTokens, signal) => (takePooledTurn(pool) ? base(system, user, maxTokens, signal) : Promise.resolve(""))
+        : base;
+    }
     return this.summaryComplete;
   }
 
@@ -1356,7 +1366,10 @@ class AgentLoopRunner {
     let ended = false;
     let turn = this.initialTurn;
     for (; this.maxTurns <= 0 || turn < this.maxTurns + this.initialTurn; turn++) {
-      if (this.opts.turnPool && !this.signal?.aborted && !takePooledTurn(this.opts.turnPool)) break;
+      // A replayed turn (`pending_turn`) was already paid for by the attempt that journaled it
+      // and makes no LLM call; do not charge the pool a second time.
+      const replaying = this.replayTurn?.turn === turn;
+      if (!replaying && this.opts.turnPool && !this.signal?.aborted && !takePooledTurn(this.opts.turnPool)) break;
       this.turnsExecuted = turn + 1 - this.initialTurn;
       if (this.signal?.aborted) break;
       ended = await this.runTurn(turn);
@@ -1765,6 +1778,7 @@ class AgentLoopRunner {
       recoveries_used: this.recoveriesUsed,
       ...(this.sandboxServers.length ? { sandbox_servers: this.sandboxServers } : {}),
       ...(this.mcpServers.length ? { mcp_servers: this.mcpServers } : {}),
+      ...(this.opts.turnPool ? { turn_pool_used: this.opts.turnPool.used } : {}),
     };
   }
 

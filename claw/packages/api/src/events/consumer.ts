@@ -1901,17 +1901,27 @@ async function dispatchQueuedRow(
   // workspace binding the immediate path gives one. Without them a replayed
   // turn is invisible to lease-based recovery: its worker can die and no
   // sweep reclaims it, because there is no row saying it was ever owned.
-  if (credentialsReadable) await dispatchPendingMessage({
-    sessionId,
-    pendingId: pending.id,
-    userId: pendingUserId,
-    messageId: pendingMessageId,
-    prompt,
-    workspaceId,
-    pluginId: pluginId !== undefined && Number.isFinite(pluginId) ? pluginId : undefined,
-    sandboxImage: finalSandboxImage,
-    task,
-  });
+  if (credentialsReadable) {
+    try {
+      await dispatchPendingMessage({
+        sessionId,
+        pendingId: pending.id,
+        userId: pendingUserId,
+        messageId: pendingMessageId,
+        prompt,
+        workspaceId,
+        pluginId: pluginId !== undefined && Number.isFinite(pluginId) ? pluginId : undefined,
+        sandboxImage: finalSandboxImage,
+        task,
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code === "review_turn_budget_used") {
+        const refused = await (await import("../assistant/review-items.js")).refuseReviewTurnOverBudget(sessionId);
+        if (refused !== null) return;
+      }
+      throw err;
+    }
+  }
 }
 }
 

@@ -1051,6 +1051,67 @@ function sigtermCheckpointState(
   return overlaid === resume ? null : overlaid;
 }
 
+/**
+ * Overlay a requested review's pool turn count onto a checkpoint without moving it backwards.
+ * Identity-preserving when nothing advanced, like `freshenCacheUse`.
+ */
+function overlayTurnPoolUsed(
+  state: CheckpointState, poolUsed: number | undefined,
+): CheckpointState {
+  if (poolUsed === undefined || poolUsed <= 0) return state;
+  const known = state.turn_pool_used ?? 0;
+  if (known >= poolUsed) return state;
+  return { ...state, turn_pool_used: poolUsed };
+}
+
+/** Minimal checkpoint carrying only a requested review's spent pool turns when no turn completed yet. */
+function poolOnlyCheckpoint(used: number, elapsedMs: number): CheckpointState {
+  return {
+    messages: [],
+    turns_completed: 0,
+    usage: { input_tokens: 0, output_tokens: 0, cache_read: 0, cache_create: 0, turns: 0 },
+    text_parts: [],
+    error_count: 0,
+    tool_calls_by_name: {},
+    total_tool_calls: 0,
+    elapsed_ms_before: elapsedMs,
+    setup_commands: [],
+    turn_pool_used: used,
+  };
+}
+
+/**
+ * Ensure a SIGTERM checkpoint carries any turns drawn from a review's pool so far,
+ * even when no turn boundary was reached yet (or only a resumed checkpoint exists).
+ */
+function withTurnPoolUsed(
+  base: CheckpointState | null,
+  resume: CheckpointState | null,
+  poolUsed: number | undefined,
+  elapsedMs: number,
+): CheckpointState | null {
+  if (!poolUsed || poolUsed <= 0) return base;
+  if (base) return overlayTurnPoolUsed(base, poolUsed);
+  if (resume) {
+    const overlaid = overlayTurnPoolUsed(resume, poolUsed);
+    return overlaid === resume ? null : overlaid;
+  }
+  return poolOnlyCheckpoint(poolUsed, elapsedMs);
+}
+
+/** Checkpoint to persist before NAKing a retryable failure so the next attempt cannot reuse spent pool turns. */
+function retryTurnPoolCheckpoint(
+  attempt: CheckpointState | null,
+  resume: CheckpointState | null,
+  poolUsed: number | undefined,
+  lastPersistedPoolUsed: number,
+  elapsedMs: number,
+): CheckpointState | null {
+  if (!poolUsed || poolUsed <= 0 || poolUsed <= lastPersistedPoolUsed) return null;
+  const base = attempt ?? resume;
+  return base ? overlayTurnPoolUsed(base, poolUsed) : poolOnlyCheckpoint(poolUsed, elapsedMs);
+}
+
 export const __test__ = {
   classifyTaskFailure,
   classifyRetryableReason,
@@ -1061,6 +1122,9 @@ export const __test__ = {
   clearCacheUse,
   overlayCacheUse,
   sigtermCheckpointState,
+  overlayTurnPoolUsed,
+  withTurnPoolUsed,
+  retryTurnPoolCheckpoint,
 };
 
 // ===== Post-task keepalive teardown =====
@@ -1489,6 +1553,8 @@ class TaskRunner {
 
   // Mutable checkpoint state (updated by onCheckpoint callback).
   private latestCheckpointState: CheckpointState | null = null;
+  /** Highest `turn_pool_used` known to have landed in KV for this run (from resume or a successful write). */
+  private lastPersistedPoolUsed = 0;
   /** A requested review's turn pool, handed over by the engine (`ExecuteExtras.onTurnPool`). */
   private turnPool: TurnPool | null = null;
   /**
@@ -1496,7 +1562,8 @@ class TaskRunner {
    * checkpoint counts the parent's finished turns only, so a run stopped inside a `task` would otherwise not be charged its sub-agents'.
    */
   private reportedTurns(ckptTurns: number): number {
-    return this.turnPool ? Math.max(ckptTurns, this.turnPool.used) : ckptTurns;
+    const fromCkpt = Math.max(ckptTurns, this.reportedCkpt?.turn_pool_used ?? 0);
+    return this.turnPool ? Math.max(fromCkpt, this.turnPool.used) : fromCkpt;
   }
   /**
    * What the run had done as of the last thing that recorded it, which is what
@@ -2711,8 +2778,11 @@ class TaskRunner {
         // overlay, so the two agree by construction.
         if (!isRepair && this.latestCheckpointState) {
           return await this.writeKvCheckpoint(
-            overlayCacheUse(
-              this.latestCheckpointState, this.latestCacheUseAt, this.cacheUseCleared,
+            overlayTurnPoolUsed(
+              overlayCacheUse(
+                this.latestCheckpointState, this.latestCacheUseAt, this.cacheUseCleared,
+              ),
+              this.turnPool?.used,
             ),
             this.currentWorkspaceInfo(), kind, true,
           );
@@ -2726,6 +2796,7 @@ class TaskRunner {
         return false;
       }
       this.lastWrittenSeq = seq;
+      this.lastPersistedPoolUsed = Math.max(this.lastPersistedPoolUsed, state.turn_pool_used ?? 0);
       metrics.onCheckpointWrite(
         kind, "success", (Date.now() - t0) / 1000, payloadBytes, serializeSec,
       );
@@ -3456,7 +3527,7 @@ class TaskRunner {
       "task.bg_starts_unfinished",
     );
     const hint = buildOutstandingStartHint(settled);
-    if (!hint || !this.resumeCheckpoint) return;
+    if (!hint || !this.resumeCheckpoint?.messages.length) return;
     const already = this.resumeCheckpoint.messages.some(
       (m) => m.role === "user" && m.content === hint.content,
     );
@@ -3676,8 +3747,8 @@ class TaskRunner {
     const resumeOutcome = classifyResumeOutcome(
       this.resumeMode, ckpt, isPartialAssistantTail, this.msg.info.deliveryCount,
     );
-    // Not on a conversation already handed to the engine: it is the loop's now.
-    if (resumeOutcome.hint && this.resumeCheckpoint && !this.resumeHandedOver) {
+    // Not on a conversation already handed to the engine, nor on a pool-only checkpoint with no messages.
+    if (resumeOutcome.hint && this.resumeCheckpoint?.messages.length && !this.resumeHandedOver) {
       // By content, not by the prefix: other notices share it -- an unfinished
       // background start says so through the same channel -- and matching the
       // prefix would let one of those suppress this one on the next resume.
@@ -4367,11 +4438,16 @@ class TaskRunner {
     // Overlay the freshest cache-use timestamp: the last turn boundary wrote
     // whatever was true before this turn's tool batch, and this SIGTERM is
     // landing inside that batch. See `latestCacheUseAt`.
-    const ckptState = sigtermCheckpointState(
+    const baseCkpt = sigtermCheckpointState(
       this.latestCheckpointState, this.pendingResumeCkpt, this.latestCacheUseAt,
       this.cacheUseCleared,
     );
-    if (ckptState && ckptState.turns_completed > 0) {
+    const ckptState = withTurnPoolUsed(
+      baseCkpt, this.pendingResumeCkpt, this.turnPool?.used, this.elapsedMsForRun(),
+    );
+    const hasCompletedTurns = !!ckptState && ckptState.turns_completed > 0;
+    const hasPoolProgress = !!ckptState && (ckptState.turn_pool_used ?? 0) > this.lastPersistedPoolUsed;
+    if (ckptState && (hasCompletedTurns || hasPoolProgress)) {
       // ① Priority workspace_sync (§5.5.1) — independent semaphore so
       // rolling-restart SIGTERMs are never starved by routine syncs.
       // Falls back to a KV-only checkpoint if the sync fails or is
@@ -4385,7 +4461,7 @@ class TaskRunner {
       // and its timestamp were lost for want of a workspace that did not
       // exist. Without hands there is simply nothing to sync, and
       // `sigtermSyncResult` stays "skipped", which is what it means.
-      const workHands = this.workHands();
+      const workHands = hasCompletedTurns ? this.workHands() : null;
       if (workHands && WORKSPACE_PERSIST_BASE && this.userIdHex) {
         try {
           await workspaceSigtermSyncSemaphore.run(async () => {
@@ -4695,6 +4771,15 @@ class TaskRunner {
   private async handleRetryableError(err: any): Promise<void> {
     const retryReasonClass = classifyRetryableReason(err);
     logger.warn({ err, sessionId: this.sessionId, messageId: this.messageId, lockKey: this.lockKey, reasonClass: retryReasonClass }, "task.retryable");
+    const retryCkpt = retryTurnPoolCheckpoint(
+      this.latestCheckpointState, this.pendingResumeCkpt, this.turnPool?.used,
+      this.lastPersistedPoolUsed, this.elapsedMsForRun(),
+    );
+    if (retryCkpt) {
+      await this.writeKvCheckpoint(retryCkpt, this.currentWorkspaceInfo(), "turn").catch((e) =>
+        logger.warn({ err: e, sessionId: this.sessionId }, "task.retryable.turn_pool_checkpoint_failed"),
+      );
+    }
     const retryReason = String(err?.message || err).slice(0, 300);
     const retryPendingCreatedAtMs = Date.now();
     const retryPendingDeadlineMs = retryPendingCreatedAtMs + RETRY_PENDING_KEEPALIVE_GRACE_SEC * 1000;
@@ -5449,7 +5534,10 @@ class TaskRunner {
     await this.resolvePlatformKey();
 
     this.pendingResumeCkpt = await this.readKvCheckpoint();
-    if (this.pendingResumeCkpt) this.sandboxValues.addState(this.pendingResumeCkpt);
+    if (this.pendingResumeCkpt) {
+      this.sandboxValues.addState(this.pendingResumeCkpt);
+      this.lastPersistedPoolUsed = this.pendingResumeCkpt.turn_pool_used ?? 0;
+    }
     // Armed only here, after the checkpoint read directly above, and not when
     // the run was set up. A deadline that is already past on arrival -- a
     // redelivery of a run whose budget expired while it was queued, which is

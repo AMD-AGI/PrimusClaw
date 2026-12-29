@@ -104,6 +104,12 @@ export interface CheckpointState {
   sandbox_servers?: string[];
   /** All configured MCP server names for this run, used to disambiguate prefix-overlapping server names. */
   mcp_servers?: string[];
+  /**
+   * Model turns drawn from a requested review's shared pool (`TurnPool.used`) across this run, its sub-agents,
+   * compaction summaries, approval summaries, and any earlier attempt this checkpoint came from.
+   * Absent on ordinary runs and on checkpoints written before this field existed.
+   */
+  turn_pool_used?: number;
 }
 
 /**

@@ -1250,6 +1250,59 @@ describe("assistant review items", { skip }, () => {
     assert.equal(await ri.refuseReviewTurnOverBudget(own.session_id), null);
   }));
 
+  test("Q8c concurrent requested reviews reserve max_turns at dispatch so they cannot exceed the daily cap, and release unused turns on completion", () => withEnv({
+    ...ROOMY, CLAW_REVIEW_FOR_OTHERS_TURNS_PER_ITEM: "6", CLAW_REVIEW_FOR_OTHERS_TURNS_PER_DAY: "10",
+  }, async () => {
+    const { ReviewTurnBudgetUsedError, reviewTurnsLeft } = await import("../src/github-review/review-profile.js");
+    const { applySandboxKeyPolicyToTask } = await import("../src/github-review/session-tools.js");
+    const a = await askedOfBob({ prs: [PR(21)] });
+    const b = await askedOfBob({ prs: [PR(22)] }, "carol");
+    const c = await askedOfBob({ prs: [PR(23)] }, "dave");
+    const runA = await w.openRun(a.session_id);
+    const runB = await w.openRun(b.session_id);
+    const runC = await w.openRun(c.session_id);
+
+    // A and B dispatch concurrently against Bob's 10/day budget (6/item): together they must be handed at most 10 turns (6 + 4), never 12.
+    const taskA: Record<string, unknown> = { session_id: a.session_id, task_id: runA.taskId };
+    const taskB: Record<string, unknown> = { session_id: b.session_id, task_id: runB.taskId };
+    await Promise.all([
+      applySandboxKeyPolicyToTask(taskA, a.session_id),
+      applySandboxKeyPolicyToTask(taskB, b.session_id),
+    ]);
+    const granted = [Number(taskA.max_turns), Number(taskB.max_turns)].sort((x, y) => x - y);
+    assert.deepEqual(granted, [4, 6], `concurrent reviews must share the 10-turn daily cap, got ${JSON.stringify(granted)}`);
+
+    // A third concurrent review sees 0 turns left in Bob's daily budget and is refused.
+    assert.deepEqual(await reviewTurnsLeft(c.session_id, "bob"), { left: 0, scope: "day" });
+    const taskC: Record<string, unknown> = { session_id: c.session_id, task_id: runC.taskId };
+    await assert.rejects(applySandboxKeyPolicyToTask(taskC, c.session_id), (e: unknown) => e instanceof ReviewTurnBudgetUsedError);
+
+    // Re-claiming/re-reserving an already-reserved open task does not double-count itself.
+    const reclaimedA: Record<string, unknown> = { session_id: a.session_id, task_id: runA.taskId };
+    await applySandboxKeyPolicyToTask(reclaimedA, a.session_id);
+    assert.equal(reclaimedA.max_turns, taskA.max_turns);
+
+    // When the first review completes using only 2 of its reserved turns, the unused turns are released back into Bob's daily budget.
+    const aReserved = Number(taskA.max_turns);
+    const bReserved = Number(taskB.max_turns);
+    await w.q(
+      `INSERT INTO claw_session_events (event_id, session_id, event, data) VALUES (gen_random_uuid()::text, $1, 'exec_complete', $2::jsonb)`,
+      [a.session_id, JSON.stringify({ type: "exec_complete", turns: 2 })],
+    );
+    await w.closeRun(runA.taskId, "completed");
+    assert.deepEqual(
+      await reviewTurnsLeft(c.session_id, "bob"),
+      { left: Math.min(6, 10 - 2 - bReserved), scope: 10 - 2 - bReserved < 6 ? "day" : "item" },
+      `releasing A's ${aReserved - 2} unused turns restores daily headroom`,
+    );
+
+    // When B fails with 0 finished turns, all of B's reserved turns are released as well.
+    await w.closeRun(runB.taskId, "failed");
+    assert.deepEqual(await reviewTurnsLeft(c.session_id, "bob"), { left: 6, scope: "item" });
+    await applySandboxKeyPolicyToTask(taskC, c.session_id);
+    assert.equal(taskC.max_turns, 6);
+  }));
+
   test("M1 the state of a review, from every confirmation status and every way its turn ends", () => {
     const base = { ownerUserId: "alice", actingAs: "alice", actingAsName: null, reviewOnly: false, pr: PR(7), confirmations: [], writes: [], turn: "finished" as const };
     const c = (status: string, at = 10, kind = "merge") => ({ status, kind, at });

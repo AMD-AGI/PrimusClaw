@@ -12,7 +12,7 @@
 
 import { isReadOnlyCredential } from "../auth/read-only-credential.js";
 import { sessionWithholdsSandboxKeys } from "../github-review/session-tools.js";
-import { ReviewTurnBudgetUsedError } from "../github-review/review-profile.js";
+import { clearReviewTurnReservation, ReviewTurnBudgetUsedError } from "../github-review/review-profile.js";
 import { applyAppMcpToTask } from "../sessions/app-mcp.js";
 import { applySessionRoleToTask } from "../assistant/role-profile.js";
 import { applyTriggerToolsToTask } from "../triggers/mcp.js";
@@ -193,6 +193,7 @@ async function finishClaim(
       await markUnclaimable(taskId);
       return "unclaimable";
     }
+    await clearReviewTurnReservation(taskId).catch(() => {});
     await releaseClaim(taskId, brainId, claimCountOf(taken)).catch(() => {});
     throw err;
   }

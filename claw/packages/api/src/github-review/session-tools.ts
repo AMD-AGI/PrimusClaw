@@ -19,7 +19,7 @@ import { storedActingAs } from "./acting-turns.js";
 import { reviewTargetOf } from "./review-target.js";
 import { readGithubReviewSettings } from "./settings.js";
 import { mintSessionToolToken } from "./token.js";
-import { applyReviewProfile, GITHUB_REVIEW_SERVER_NAME, reviewTurnsLeft } from "./review-profile.js";
+import { applyReviewProfile, GITHUB_REVIEW_SERVER_NAME, reserveReviewTurns } from "./review-profile.js";
 import { requesterOf, usesReviewProfile } from "./requested-by.js";
 
 const logger = pino({ name: "github-review-session" });
@@ -111,8 +111,12 @@ export async function applySandboxKeyPolicyToTask(task: Record<string, unknown>,
   task.user_skills_enabled = false;
   Object.assign(task, actingSessionTurnFields());
   // A review someone asked of the owner runs with the fixed review profile, last, so that nothing applied before it widens it.
+  // Reserving `max_turns` on the open run row (`task.task_id`) serializes concurrent reviews against the reviewer's daily cap.
   const profiled = await reviewProfileSession(sessionId);
-  if (profiled) applyReviewProfile(task, (await reviewTurnsLeft(sessionId, profiled.userId)).left);
+  if (profiled) {
+    const taskId = typeof task.task_id === "string" && task.task_id.trim() !== "" ? task.task_id : undefined;
+    applyReviewProfile(task, (await reserveReviewTurns(sessionId, profiled.userId, taskId)).left);
+  }
 }
 
 /**

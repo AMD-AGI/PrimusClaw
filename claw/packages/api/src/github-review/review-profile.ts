@@ -16,7 +16,7 @@
  * deliberately large (a guard against a loop or a flood, not a quota a person is meant to meet).
  */
 import { E2B_REVIEW_TEMPLATE, envInt, SANDBOX_CPU_NAMESPACE } from "../config.js";
-import { db, type StatementRunner } from "../infra/db.js";
+import { db, inTransaction, type StatementRunner } from "../infra/db.js";
 
 /** The review tools' server; `session-tools.ts` names it for the turn under the same name. */
 export const GITHUB_REVIEW_SERVER_NAME = "github_review";
@@ -99,25 +99,78 @@ export function reviewAgentSettings(_userId: string): ReviewAgentSettings {
 }
 
 /**
- * The model turns this requested review may still take: the item's own budget less what its session's runs took, and the owner's daily
- * budget (UTC) less what every review others asked of them took today, the lower of the two. Counted from the runs' completion records
- * (`exec_complete.turns`), so a run still going counts when it ends; each run is capped at what was left when it started. A run's turns
- * there are its sub-agents' too: under the profile Brain takes every turn of the run and of its sub-agents from one pool of `max_turns`
- * and reports what the pool gave (`agent-loop.ts` `TurnPool`).
+ * The model turns this requested review may still take: the item's own budget less what its session's runs took or currently hold reserved,
+ * and the owner's daily budget (UTC) less what every review others asked of them took today or currently holds reserved, the lower of the
+ * two. Finished runs are counted from their completion records (`exec_complete.turns`), and open runs hold their dispatched `max_turns` on
+ * `claw_tasks.metadata.review_turns_reserved` until they reach a terminal status (`completed`, `failed`, `cancelled`), which releases the
+ * unused part automatically once `exec_complete` has recorded the turns actually spent. A run's turns there are its sub-agents' too: under
+ * the profile Brain takes every turn of the run and of its sub-agents from one pool of `max_turns` and reports what the pool gave
+ * (`agent-loop.ts` `TurnPool`).
  */
-export async function reviewTurnsLeft(sessionId: string, ownerUserId: string, q: StatementRunner = db): Promise<{ left: number; scope: "item" | "day" }> {
+export async function reviewTurnsLeft(
+  sessionId: string,
+  ownerUserId: string,
+  q: StatementRunner = db,
+  excludeTaskId?: string,
+): Promise<{ left: number; scope: "item" | "day" }> {
   const s = reviewAgentSettings(ownerUserId);
   const row = (await q.query(
     `SELECT
-       (SELECT COALESCE(SUM(COALESCE((e.data->>'turns')::int, 0)), 0)::int FROM claw_session_events e
-         WHERE e.session_id = $1 AND e.event = 'exec_complete') AS item,
-       (SELECT COALESCE(SUM(COALESCE((e.data->>'turns')::int, 0)), 0)::int FROM claw_session_events e
-          JOIN claw_sessions s ON s.session_id = e.session_id
-         WHERE s.user_id = $2 AND s.config ? 'requested_by' AND e.event = 'exec_complete'
-           AND e.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS day`,
-    [sessionId, ownerUserId],
+       ((SELECT COALESCE(SUM(COALESCE((e.data->>'turns')::int, 0)), 0)::int FROM claw_session_events e
+          WHERE e.session_id = $1 AND e.event = 'exec_complete')
+        + (SELECT COALESCE(SUM(COALESCE((t.metadata->>'review_turns_reserved')::int, 0)), 0)::int FROM claw_tasks t
+            WHERE t.session_id = $1 AND t.status NOT IN ('completed', 'failed', 'cancelled')
+              AND t.metadata ? 'review_turns_reserved'
+              AND ($3::text IS NULL OR t.task_id <> $3)))::int AS item,
+       ((SELECT COALESCE(SUM(COALESCE((e.data->>'turns')::int, 0)), 0)::int FROM claw_session_events e
+           JOIN claw_sessions s ON s.session_id = e.session_id
+          WHERE s.user_id = $2 AND s.config ? 'requested_by' AND e.event = 'exec_complete'
+            AND e.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+        + (SELECT COALESCE(SUM(COALESCE((t.metadata->>'review_turns_reserved')::int, 0)), 0)::int FROM claw_tasks t
+           JOIN claw_sessions s ON s.session_id = t.session_id
+          WHERE s.user_id = $2 AND s.config ? 'requested_by'
+            AND t.status NOT IN ('completed', 'failed', 'cancelled')
+            AND t.metadata ? 'review_turns_reserved'
+            AND ($3::text IS NULL OR t.task_id <> $3)))::int AS day`,
+    [sessionId, ownerUserId, excludeTaskId ?? null],
   )).rows[0] as { item: number; day: number };
   const item = s.turnsPerItem - Number(row.item);
   const day = s.turnsPerDay - Number(row.day);
   return item <= day ? { left: Math.max(0, item), scope: "item" } : { left: Math.max(0, day), scope: "day" };
+}
+
+/**
+ * Atomically compute and reserve `max_turns` for a requested review run on its open `claw_tasks` row, serialized per reviewer
+ * (`ownerUserId`) so concurrent reviews cannot together hand out more than `turnsPerDay` (or `turnsPerItem`). When `taskId` is absent
+ * (a unit caller with no persisted run row), falls back to a read-only `reviewTurnsLeft`.
+ */
+export async function reserveReviewTurns(
+  sessionId: string,
+  ownerUserId: string,
+  taskId?: string,
+): Promise<{ left: number; scope: "item" | "day" }> {
+  if (!taskId) return reviewTurnsLeft(sessionId, ownerUserId);
+  return inTransaction(async (query) => {
+    await query("SELECT pg_advisory_xact_lock(hashtext('claw_review_turn_budget'), hashtext($1))", [ownerUserId]);
+    const budget = await reviewTurnsLeft(sessionId, ownerUserId, { query }, taskId);
+    if (budget.left < 1) return budget;
+    await query(
+      `UPDATE claw_tasks
+          SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('review_turns_reserved', $2::int)
+        WHERE task_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled')`,
+      [taskId, budget.left],
+    );
+    return budget;
+  });
+}
+
+/** Release a reservation on an open task whose claim hydration failed before Brain ever received it. */
+export async function clearReviewTurnReservation(taskId: string): Promise<void> {
+  await db.query(
+    `UPDATE claw_tasks
+        SET metadata = metadata - 'review_turns_reserved'
+      WHERE task_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled')
+        AND metadata ? 'review_turns_reserved'`,
+    [taskId],
+  );
 }

@@ -57,7 +57,20 @@ import {
 import { a2aApprovalHold } from "../clients/a2a.js";
 import { WebSearchService, WebFetchService, SimpleSessionCostTracker } from "../tools/web/index.js";
 import { isAgentSandboxServer, isReasoningEffort, namedUserSkills, parseCodeChangeTurn, type ExecuteRequest, type ExecuteResult, type EventCallback } from "@claw/protocol";
-import type { ExecuteExtras } from "./index.js";
+import type { CheckpointState, ExecuteExtras } from "./index.js";
+
+/**
+ * Turns already drawn from a requested review's pool in earlier attempts of this run: the checkpoint's
+ * persisted `turn_pool_used`, or `turns_completed` as a floor for checkpoints written before that field existed.
+ */
+export function priorPoolTurnsUsed(ckpt: CheckpointState | undefined): number {
+  if (!ckpt) return 0;
+  const poolUsed = typeof ckpt.turn_pool_used === "number" && Number.isSafeInteger(ckpt.turn_pool_used) && ckpt.turn_pool_used >= 0
+    ? ckpt.turn_pool_used : 0;
+  const completed = typeof ckpt.turns_completed === "number" && Number.isSafeInteger(ckpt.turns_completed) && ckpt.turns_completed >= 0
+    ? ckpt.turns_completed : 0;
+  return Math.max(poolUsed, completed);
+}
 import { untheadedRunIdentity, type RunIdentity } from "../tasks/run-identity.js";
 import { HookRunner, registryHasAny } from "./hooks.js";
 import pino from "pino";
@@ -794,7 +807,10 @@ export class AgentEngine {
       //    Turn budget: request.max_turns (per-task override) → MAX_TURNS env → default.
       //    0 or negative disables the cap in agent-loop.
       const maxTurns = request.max_turns ?? MAX_TURNS;
-      const turnPool: TurnPool | undefined = isReviewProfile(request) ? { left: maxTurns, used: 0 } : undefined;
+      const priorUsed = isReviewProfile(request) ? priorPoolTurnsUsed(extras?.resumeCheckpoint) : 0;
+      const turnPool: TurnPool | undefined = isReviewProfile(request)
+        ? { left: Math.max(0, maxTurns - priorUsed), used: priorUsed }
+        : undefined;
       if (turnPool) extras?.onTurnPool?.(turnPool);
       logger.info({
         sessionId,

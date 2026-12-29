@@ -28,7 +28,7 @@ import { sessionEffortFromRow } from "../sessions/session-model.js";
 import { sessionPlacementFromRow } from "../sessions/session-placement.js";
 import { actingSessionTurnFields, withholdsSandboxKeys } from "../github-review/session-tools.js";
 import { usesReviewProfile } from "../github-review/requested-by.js";
-import { applyReviewProfile, ReviewTurnBudgetUsedError, reviewTurnsLeft } from "../github-review/review-profile.js";
+import { applyReviewProfile, reserveReviewTurns, ReviewTurnBudgetUsedError } from "../github-review/review-profile.js";
 import { sandboxWorkspaceRefusal } from "./sandbox-workspaces.js";
 import { defaultTaskWorkspaceId } from "./default-workspace.js";
 import { resolveTaskPlugin } from "../marketplace/plugins.js";
@@ -146,7 +146,7 @@ async function publishExecuteRequest(payload: string): Promise<void> {
   }
 }
 
-async function loadSessionCredentials(sessionId: string): Promise<{
+async function loadSessionCredentials(sessionId: string, taskId: string): Promise<{
   user_id: string;
   platform_key: string;
   workspace_id: string;
@@ -197,7 +197,7 @@ async function loadSessionCredentials(sessionId: string): Promise<{
     workspace_id: sessionWorkspaceId || defaultTaskWorkspaceId(process.env),
     llm_api_key: credentials.llmApiKey,
     withhold_sandbox_keys: withholdsSandboxKeys(cfg),
-    review_turns_left: usesReviewProfile(cfg) ? (await reviewTurnsLeft(sessionId, row.user_id ?? "")).left : null,
+    review_turns_left: usesReviewProfile(cfg) ? (await reserveReviewTurns(sessionId, row.user_id ?? "", taskId)).left : null,
     effort,
     placement: sessionPlacementFromRow(cfg, sessionId),
   };
@@ -673,7 +673,7 @@ export async function dispatchPreparedRow(locked: ClawTaskRow): Promise<Dispatch
 
     // 4. Build the ExecuteRequest, over the files this run is bound to.
     const session = await withTimeout(
-      "loadSessionCredentials", loadSessionCredentials(updated.session_id),
+      "loadSessionCredentials", loadSessionCredentials(updated.session_id, updated.task_id),
     );
     logger.info(
       {

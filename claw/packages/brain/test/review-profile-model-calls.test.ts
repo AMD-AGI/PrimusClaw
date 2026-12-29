@@ -20,6 +20,7 @@ const { uniqueSession } = await import("./support/plugin-world.js");
 const world = await startWorld();
 const { AgentEngine } = await import("../src/agent/engine.js");
 const { agentLoop } = await import("../src/agent/agent-loop.js");
+const { HitlController } = await import("../src/agent/hitl.js");
 test.after(() => world.close());
 
 async function models(taskInput: Record<string, unknown>, over: Record<string, unknown>): Promise<string[]> {
@@ -92,4 +93,95 @@ test("under a review's pool the compaction summary takes a turn, and with none l
 
 test("an ordinary run compacts as before and reports its own loop's turns", async () => {
   assert.deepEqual(await compactingRun(), { streamCalls: 2, completeCalls: 1, turns: 2 });
+});
+
+/** One turn emitting a held bash call (e.g. `gh api -X POST`), then a closing turn, with HITL_SUMMARY_MODEL set. */
+async function approvalSummaryRun(opts: { pool?: { left: number; used: number }; hitlSummaryModel?: string }) {
+  let streamCalls = 0;
+  let runModelCompleteCalls = 0;
+  const events: Array<Record<string, unknown>> = [];
+  const onEvent = async (e: unknown) => { events.push(e as Record<string, unknown>); };
+  const dispatcher = {
+    register: async (req: { actionId: string }) =>
+      ({ type: "decision", session_id: "s", action_id: req.actionId, decision: "allow" }),
+  };
+  const hitl = new HitlController(dispatcher as never, onEvent as never, {
+    requireApprovalFor: (t: string, input: Record<string, unknown>) =>
+      t === "bash" && typeof input.command === "string" && input.command.includes("gh api -X POST") ? "github-write" : null,
+    onlyHeld: true,
+  });
+  const session = {
+    async streamTurn() {
+      streamCalls++;
+      return {
+        content: streamCalls === 1
+          ? [{ type: "tool_use", id: "t1", name: "bash", input: { command: "gh api -X POST /repos/o/r/issues/1/comments" } }]
+          : [{ type: "text", text: "done" }],
+        stopReason: streamCalls === 1 ? "tool_use" : "end_turn",
+        usage: { input_tokens: 1, output_tokens: 1, cache_read: 0, cache_create: 0 },
+      };
+    },
+    async complete() { runModelCompleteCalls++; return "Post a GitHub comment on o/r#1"; },
+  };
+  world.llmBodies.length = 0;
+  const result = await agentLoop(
+    [{ role: "user", content: "review this PR" }] as never,
+    [{ name: "bash", description: "Run shell commands.", input_schema: { type: "object", properties: { command: { type: "string" } } } }] as never,
+    {
+      model: "review-default",
+      apiUrl: world.llmUrl,
+      apiKey: "k",
+      maxTurns: 10,
+      ...(opts.pool ? { turnPool: opts.pool } : {}),
+      hitlSummaryModel: opts.hitlSummaryModel ?? "other-summary-model",
+      hitl,
+      llmSession: session as never,
+      router: { route: async () => "ok", setHands() {} } as never,
+      sessionId: uniqueSession(),
+      userId: "u",
+      depth: 0,
+      onEvent,
+    } as never,
+  );
+  const asks = events.filter((e) => e.type === "permissionRequest");
+  const summaryWireModels = world.llmBodies.map((b) => String(JSON.parse(b).model));
+  return { streamCalls, runModelCompleteCalls, summaryWireModels, turns: result.turns, asks };
+}
+
+test("under a review's pool the approval summary charges the pool and forces the run's model (ignoring HITL_SUMMARY_MODEL)", async () => {
+  // 3 turns: tool turn (1) + approval summary on run's model (1) + closing turn (1) = 3.
+  const roomy = { left: 3, used: 0 };
+  const r3 = await approvalSummaryRun({ pool: roomy, hitlSummaryModel: "other-summary-model" });
+  assert.deepEqual(r3.summaryWireModels, [], "HITL_SUMMARY_MODEL must not be called under the review profile");
+  assert.equal(r3.runModelCompleteCalls, 1, "approval summary must run on the run's own session/model");
+  assert.equal(r3.streamCalls, 2);
+  assert.equal(r3.turns, 3, "approval summary must be charged to the pool and reported");
+  assert.deepEqual(roomy, { left: 0, used: 3 });
+  assert.equal(r3.asks[0]?.summary, "Post a GitHub comment on o/r#1");
+
+  // 2 turns: tool turn (1) + approval summary (1) uses up the pool; no closing turn runs.
+  const two = { left: 2, used: 0 };
+  const r2 = await approvalSummaryRun({ pool: two, hitlSummaryModel: "other-summary-model" });
+  assert.deepEqual(r2.summaryWireModels, []);
+  assert.equal(r2.runModelCompleteCalls, 1);
+  assert.equal(r2.streamCalls, 1);
+  assert.equal(r2.turns, 2);
+
+  // 1 turn: tool turn took it; approval summary is skipped (no model call), approval card still goes out without summary.
+  const one = { left: 1, used: 0 };
+  const r1 = await approvalSummaryRun({ pool: one, hitlSummaryModel: "other-summary-model" });
+  assert.deepEqual(r1.summaryWireModels, []);
+  assert.equal(r1.runModelCompleteCalls, 0, "no approval summary model call when pool has 0 turns left");
+  assert.equal(r1.streamCalls, 1);
+  assert.equal(r1.turns, 1);
+  assert.equal(r1.asks.length, 1);
+  assert.equal("summary" in r1.asks[0]!, false);
+});
+
+test("an ordinary run still uses HITL_SUMMARY_MODEL for approval summaries without a pool", async () => {
+  world.script([{ text: "Post a comment" }]);
+  const r = await approvalSummaryRun({ hitlSummaryModel: "other-summary-model" });
+  assert.deepEqual(r.summaryWireModels, ["other-summary-model"]);
+  assert.equal(r.runModelCompleteCalls, 0);
+  assert.equal(r.turns, 2);
 });
