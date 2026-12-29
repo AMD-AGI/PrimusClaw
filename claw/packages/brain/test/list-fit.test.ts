@@ -84,12 +84,15 @@ test("L3 a result that fits compactly is whole; one that is not JSON or has no l
   const one = JSON.parse(truncateToolResult(page, "mcp__safe__workload_list"));
   assert.deepEqual([one.in_result, one.result.totalCount, one.complete], [{ items: 20 }, 183, undefined]);
   assert.match(one.note, /it may be one page of more/);
-  // A few long rows are read as they are, and so is a result with no room left for the count.
+  // A few long rows are read as they are.
   const few = JSON.stringify({ items: Array.from({ length: 4 }, (_, i) => ({ id: i, about: "a".repeat(2000) })) });
   assert.equal(truncateToolResult(few, "mcp__safe__node_list"), few);
   const full = JSON.stringify(Array.from({ length: 20 }, (_, i) => ({ id: i % 10, about: "a".repeat(577) })));
   assert.ok(full.length <= LIST_FIT_MAX_CHARS && full.length > LIST_FIT_MAX_CHARS - 100, `${full.length}`);
-  assert.equal(truncateToolResult(full, "mcp__safe__node_list"), full);
+  // A result that just fits is counted too: the count comes on top of the size.
+  const last = truncateToolResult(full, "mcp__safe__node_list");
+  assert.deepEqual([JSON.parse(last).in_result, JSON.parse(last).result], [{ items: 20 }, JSON.parse(full)]);
+  assert.ok(last.length < full.length + 200, `${last.length}`);
   const prose = "word ".repeat(4000);
   assert.match(truncateToolResult(prose, "mcp__safe__node_list"), /chars truncated for context efficiency/);
   const noList = JSON.stringify({ blob: "b".repeat(20_000) });

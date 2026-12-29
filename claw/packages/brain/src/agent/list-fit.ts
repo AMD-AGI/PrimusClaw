@@ -13,11 +13,11 @@
  * numbers are whole and how to read the rest. A list cut short also gives the names of all its items (`names`), when they are short: a
  * board the user named was said not to exist, since only the first 4 of 24 long repository records were shown.
  * A result that fits is given whole, with the count of a list of ten or more beside it (a page of 30 was told as 27), and never as
- * complete: whether a page is all there is, this file cannot know.
+ * complete: whether a page is all there is, this file cannot know. That count comes on top of the size the result is fitted to.
  * A result that is not JSON, or holds no list, is left to the generic cap.
  */
 
-/** The size a fitted result is cut to, counts and note included. */
+/** The size a fitted result is cut to, counts and note included; one that fits whole has its count on top. */
 export const LIST_FIT_MAX_CHARS = 12_000;
 
 /** At most this many fields are counted per list, each with at most this many values. */
@@ -132,8 +132,8 @@ function ownTotal(value: unknown): { key: string; value: number } | null {
 
 /**
  * The result fitted to `max`, or null when it is not JSON with a list in it (the generic cap applies), or when even its counts do
- * not fit. A result that fits once its JSON is written compactly is returned whole, compact, with the count of its long lists while
- * there is room for it. `savedAt` is where the whole result was kept, when it was.
+ * not fit. A result that fits once its JSON is written compactly is returned whole, compact, with the count of its long lists on top.
+ * `savedAt` is where the whole result was kept, when it was.
  */
 export function fitJsonResult(text: string, max: number = LIST_FIT_MAX_CHARS, savedAt?: string): string | null {
   const start = text.trimStart()[0];
@@ -151,12 +151,11 @@ export function fitJsonResult(text: string, max: number = LIST_FIT_MAX_CHARS, sa
   if (compact.length <= max) {
     const long = lists.filter((l) => l.items.length >= COUNTED_FROM);
     if (!long.length) return compact;
-    const counted = JSON.stringify({
+    return JSON.stringify({
       in_result: Object.fromEntries(long.map((l) => [label(l), l.items.length])),
       note: "in_result is how many items each long list of result holds, counted: it may be one page of more.",
       result: value,
     });
-    return counted.length <= max ? counted : compact;
   }
 
   const total: Record<string, number> = {};
