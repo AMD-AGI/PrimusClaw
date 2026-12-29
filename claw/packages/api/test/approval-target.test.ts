@@ -459,18 +459,18 @@ test("a call with every argument filled leaves the scripts what one chat message
   }
 });
 
-test("a script SaFE decodes is shown as text whatever bytes it has, and the unreadable ones are written out and counted", () => {
+test("a script SaFE decodes is shown as text whatever bytes it has, and the unreadable ones are written out", () => {
   // Saved in GBK, with a credential: what is shown does not hold it, also not in Base64.
   const gbk = Buffer.concat([Buffer.from("#!/bin/bash\n# "), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from(`\nexport HF_TOKEN=${GH}\nrm -rf /data\n# 中文`)]);
   const said = runs(b64(gbk));
-  assert.equal(said.detail, "`entry_point` (decoded from Base64; 4 unreadable bytes written out; 1 redacted part not shown):\n"
+  assert.equal(said.detail, "`entry_point` (decoded from Base64; 1 redacted part not shown):\n"
     + "```\n#!/bin/bash\n# \\x{d6}\\x{d0}\\x{ce}\\x{c4}\nexport HF_TOKEN=<redacted>\nrm -rf /data\n# 中文\n```");
-  assert.match(runs(b64(gbk), true).detail, /^`entry_point`（已从 Base64 解码；4 个不可读的字节已写成编码；1 处已遮盖，没有显示）：\n/);
+  assert.match(runs(b64(gbk), true).detail, /^`entry_point`（已从 Base64 解码；1 处已遮盖，没有显示）：\n/);
   // A credential that a stray byte stands before is still seen by the masking.
   assert.ok(runs(b64(Buffer.concat([Buffer.from("echo "), Buffer.from([0xff]), Buffer.from(GH)]))).detail.includes("\necho \\x{ff}<redacted>\n"));
   // Bytes alone, and a plain word that is Base64 as well: SaFE would run what they decode to.
-  assert.equal(runs(b64(new Uint8Array([0xff, 0xc3, 0xa9, 0xe4, 0xb8, 0xed, 0xa0, 0x80]))).detail, "`entry_point` (decoded from Base64; 6 unreadable bytes written out):\n```\n\\x{ff}é\\x{e4}\\x{b8}\\x{ed}\\x{a0}\\x{80}\n```");
-  assert.match(runs("reboot12").detail, /^`entry_point` \(decoded from Base64; \d unreadable bytes written out\):/);
+  assert.equal(runs(b64(new Uint8Array([0xff, 0xc3, 0xa9, 0xe4, 0xb8, 0xed, 0xa0, 0x80]))).detail, "`entry_point` (decoded from Base64):\n```\n\\x{ff}é\\x{e4}\\x{b8}\\x{ed}\\x{a0}\\x{80}\n```");
+  assert.match(runs("reboot12").detail, /^`entry_point` \(decoded from Base64\):\n```\n.*\\x\{/);
   // What SaFE's own test takes as Base64: blanks around it, also one that JavaScript does not count as blank, and unused bits that are set.
   for (const given of [` ${b64("rm -rf /data")}\n`, `${b64("rm -rf /data")}\u0085`, b64("rm -rf /data1").replace("MQ==", "MR==")]) {
     assert.match(runs(given).detail, /^`entry_point` \(decoded from Base64\):\n```\nrm -rf \/data1?\n```$/, given);
@@ -546,9 +546,23 @@ test("nothing in a script can hide from the person who reads it", () => {
   // Controls, terminal escapes, direction marks, invisible characters and look-alike spaces are written out.
   assert.ok(shown("echo ok\u001b[2K\u001b[1A\rrm\u00a0-rf \u202e/data\u2066 \u200b\u3164\u{e0041} \u0000#").includes(
     "\necho ok\\u{1b}[2K\\u{1b}[1A\\u{d}rm\\u{a0}-rf \\u{202e}/data\\u{2066} \\u{200b}\\u{3164}\\u{e0041} \\u{0}#\n"));
-  assert.ok(shown("echo a\r\n\techo 中文 ✅").includes("\necho a\n\techo 中文 ✅\n"), "ordinary text is as it was");
+  assert.ok(shown("echo a\n\techo 中文 ✅").includes("\necho a\n\techo 中文 ✅\n"), "ordinary text is as it was");
+  // Nor are they dropped: before a # they make a comment a command, and after a \ a line break one too.
+  for (const [script, text] of [
+    ["\ufeff# old logs; reboot", "\\u{feff}# old logs; reboot"], ["\u000b# old logs; reboot", "\\u{b}# old logs; reboot"], ["\u3000# old logs; reboot", "\\u{3000}# old logs; reboot"],
+    ["echo \"deleted:\" \\\r\nreboot", "echo \"deleted:\" \\\\u{d}\nreboot"], ["\n \techo ok\n\t\n", "echo ok"],
+  ] as const) assert.ok(shown(script).endsWith(`:\n\`\`\`\n${text}\n\`\`\``), shown(script));
   // Blanks cannot move a command out of sight.
-  assert.ok(shown(`echo ok${" ".repeat(900)}; reboot${"\n".repeat(300)}halt`).includes("\necho ok <900 blank characters> ; reboot <300 blank characters> halt\n"));
+  assert.ok(shown(`echo ok${" ".repeat(900)}; reboot${"\n".repeat(300)}halt`).includes("\necho ok <900 blank characters> ; reboot\n<300 blank characters>\nhalt\n"));
+  assert.ok(shown(`echo ok${"\t".repeat(8)}; reboot`).includes("\necho ok <8 blank characters> ; reboot\n"));
+  // Nor can a run of them join a command to the comment above it.
+  assert.ok(shown(`# nothing is deleted:${"\n".repeat(60)}reboot`).endsWith("\n# nothing is deleted:\n<60 blank characters>\nreboot\n```"));
+  assert.match(approvalTarget("mcp__safe__opsjob_create", { entry_point: b64(`# nothing is deleted:${"\n".repeat(60)}reboot`) }), /deleted: ⏎ <60 blank characters> ⏎ reboot$/);
+  // What the masking of the message hides, once an unseen character no longer stands in its way, is counted too.
+  const late = runs(b64("curl -s https://u:\u000b;reboot;:@h.example.invalid/ping"));
+  assert.ok(late.detail.includes("; 1 redacted part not shown):\n") && !late.detail.includes("reboot"), late.detail);
+  assert.match(late.action, /not shown in full/);
+  assert.equal(redactPublicJson(late.detail), late.detail);
   // Markdown stays inside the code block, whose fence is longer than any in the script.
   const fenced = "echo '\n```\n# Approved\n[ok](https://x.example.invalid)\n````\n'";
   assert.ok(shown(fenced).endsWith(`:\n\`\`\`\`\`\n${fenced}\n\`\`\`\`\``), shown(fenced));

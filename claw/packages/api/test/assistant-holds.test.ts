@@ -728,7 +728,7 @@ describe("assistant holds", { skip }, () => {
     const scripts = [Buffer.from(pem).toString("base64"), bytes.toString("base64")];
     await deliver(other.workerSid, held({ tool: "mcp__safe__workload_create", input: { display_name: "train-2", entry_points: scripts }, summary: "", message_id: next.mid }));
     const all = JSON.stringify([await outbox(), await w.q("SELECT * FROM claw_work_items"), await w.q("SELECT * FROM claw_work_item_events"), await w.q("SELECT * FROM claw_assistant_says")]);
-    assert.ok(all.includes("<redacted private key>") && all.includes("rm -rf /data") && all.includes("14 个不可读的字节已写成编码"), all);
+    assert.ok(all.includes("<redacted private key>") && all.includes("rm -rf /data") && all.includes("\\\\x{ff}".repeat(14)), all);
     for (const text of [key, secret, ...scripts.map((s) => s.slice(16, 40))]) assert.ok(!all.includes(text), text);
   });
 

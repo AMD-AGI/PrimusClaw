@@ -173,13 +173,13 @@ export const SUMMARY_SYSTEM = [
 export function summaryPrompt(tool: string, input: Record<string, unknown>, ctx: ApprovalExplainContext): string {
   const secrets = credentialValues(input);
   // A script is Base64 here: no mask sees a credential in it, and only its first part would fit, which says nothing of the rest. The
-  // model is told only that there is one.
+  // model is told only that there is one, apart from the arguments: the call writes those.
   const { scripts, rest } = carriedScripts(tool, input);
-  const said = scripts.length ? { scripts: `${scripts.length} run by this call, hidden here: say that it runs them, not what they do`, ...rest } : input;
-  const args = JSON.stringify(maskArguments(said, secrets));
+  const args = JSON.stringify(maskArguments(rest, secrets));
   return [
     `Tool: ${tool}`,
     `Tool description: ${firstSentence(ctx.toolDescription) ?? "(none)"}`,
+    ...(scripts.length ? [`Scripts: ${scripts.length} run by this call, hidden here: say that it runs them, not what they do`] : []),
     `Arguments (JSON, secrets hidden): ${clip(args, ARGS_MAX_CHARS)}`,
     `The agent said just before the call: ${clipIntent(ctx.intent, secrets) ?? "(nothing)"}`,
     `The user's request, for language only: ${ctx.userText ? clip(redactSecrets(scrub(flat(ctx.userText), secrets)).text, USER_TEXT_MAX_CHARS) : "(unknown)"}`,

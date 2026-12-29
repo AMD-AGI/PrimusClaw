@@ -216,8 +216,6 @@ function holdsPlaceholder(value: unknown): boolean {
  */
 export function writesMaskedValue(tool: string, input: unknown, sandbox?: boolean): boolean {
   if (!isObject(input)) return false;
-  // The one mark that is ever put into a script: the others are words that a script may have.
-  if (carriedScripts(tool, input).scripts.some(({ given }) => (scriptBytes(given) ?? given).includes("<redacted"))) return true;
   const name = safeToolName(tool);
   if (Object.hasOwn(SECRET_ARGUMENTS, name)) {
     return holdsPlaceholder(input[SECRET_ARGUMENTS[name]!]);
@@ -453,6 +451,15 @@ export function carriedScripts(tool: string, input: unknown): { scripts: Carried
     });
   }
   return { scripts, rest };
+}
+
+/**
+ * Whether an approver's edit sends a script back with the mark that a hidden value is shown as (`<redacted`): it would run so. A script
+ * the call had is no edit of theirs, whatever it says.
+ */
+export function editKeepsMask(tool: string, original: unknown, edited: unknown): boolean {
+  const had = new Set(carriedScripts(tool, original).scripts.map(({ given }) => given));
+  return carriedScripts(tool, edited).scripts.some(({ given }) => !had.has(given) && (scriptBytes(given) ?? given).includes("<redacted"));
 }
 
 /**

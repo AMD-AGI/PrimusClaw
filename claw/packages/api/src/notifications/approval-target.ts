@@ -56,8 +56,8 @@ function clip(s: string, max: number): string {
 // A character that does not show, or that shows as a space without being one: a control, a direction or format mark, a filler; and a lone
 // surrogate, which is what `utf8` makes of a byte that is no text.
 const UNSEEN = /(?![\n\t ])[\p{C}\p{Z}\p{DI}\u2800]/gu;
-/** Blanks this long move what follows them out of sight, and backticks this long make a longer code fence than there is room for. */
-const LONG_RUN = /[ \t\n]{60,}|`{10,}/g;
+/** Blanks this long, or tabs this wide, move what follows them out of sight; backticks this long make a longer code fence than there is room for. */
+const LONG_RUN = /[ \t\n]{60,}|\t{8,}|`{10,}/g;
 /** In UTF-8 read byte by byte: a character of several bytes, or a byte that is in none. */
 const BEYOND_ASCII = /[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}|[\x80-\xff]/g;
 
@@ -77,20 +77,24 @@ const many = (count: number, what: string): string => `${count} ${what}${count =
  */
 function readScript(given: string, zh = false): { text: string; length: number; redacted: number; how: string } {
   const bytes = scriptBytes(given);
-  const whole = (bytes ? utf8(bytes) : given).trim().replace(/\r\n/g, "\n");
-  const read = whole.slice(0, SCAN_MAX);
-  const masked = redactCommandSecrets(redactLogSecrets(read).text);
-  const text = masked.replace(UNSEEN, (ch) => {
+  const read = bytes ? utf8(bytes.subarray(0, SCAN_MAX)) : given.slice(0, SCAN_MAX);
+  const unread = bytes ? bytes.subarray(SCAN_MAX).toString().length : given.length - read.length;
+  // Only plain blanks go from its ends: any other character there can decide whether a line is a comment.
+  const written = redactCommandSecrets(redactLogSecrets(read.replace(/^[ \t\n]+|[ \t\n]+$/g, "")).text).replace(UNSEEN, (ch) => {
     const code = ch.codePointAt(0)!;
     return code >> 8 === 0xdc ? `\\x{${(code & 0xff).toString(16)}}` : `\\u{${code.toString(16)}}`;
-  }).replace(LONG_RUN, (run) => ` <${run.length} ${run[0] === "`" ? "backticks" : "blank characters"}> `);
-  const redacted = masked.split("<redacted").length - 1;
-  const raw = whole.match(/[\uDC80-\uDCFF]/gu)?.length ?? 0;
+  }).replace(LONG_RUN, (run) => {
+    // A line break stays one: what follows a comment is not part of it.
+    const edge = run.includes("\n") ? "\n" : " ";
+    return `${edge}<${run.length} ${run[0] === "`" ? "backticks" : "blank characters"}>${edge}`;
+  });
+  // Masked once more as the message is when it is sent, so that what is hidden then is counted here.
+  const text = String(redactPublicJson(written));
+  const redacted = text.split("<redacted").length - 1;
   const how = zh
-    ? [bytes ? "已从 Base64 解码" : "不是标准 Base64，按原样显示：SaFE 仍可能解码其中一部分", raw && `${raw} 个不可读的字节已写成编码`, redacted && `${redacted} 处已遮盖，没有显示`]
-    : [bytes ? "decoded from Base64" : "not standard Base64, shown as given: SaFE may still decode a part of it",
-      raw && `${many(raw, "unreadable byte")} written out`, redacted && `${many(redacted, "redacted part")} not shown`];
-  return { text: bytes ? text : head(text, VALUE_MAX), length: text.length + whole.length - read.length, redacted, how: how.filter(Boolean).join(zh ? "；" : "; ") };
+    ? [bytes ? "已从 Base64 解码" : "不是标准 Base64，按原样显示：SaFE 仍可能解码其中一部分", redacted && `${redacted} 处已遮盖，没有显示`]
+    : [bytes ? "decoded from Base64" : "not standard Base64, shown as given: SaFE may still decode a part of it", redacted && `${many(redacted, "redacted part")} not shown`];
+  return { text: bytes ? text : head(text, VALUE_MAX), length: text.length + unread, redacted, how: how.filter(Boolean).join(zh ? "；" : "; ") };
 }
 
 /**
@@ -186,7 +190,7 @@ function scriptsDetail(scripts: CarriedScript[], zh: boolean, max: number): { de
   ].join("\n\n");
   // The same room for each, so none pushes another out, and what a short one leaves goes to the longer ones.
   let room = max;
-  while (room > 0 && upTo(room).length > max) room--;
+  for (let over = upTo(room).length - max; room > 0 && over > 0; over = upTo(room).length - max) room -= Math.max(1, Math.floor(over / read.length));
   return { detail: upTo(room), whole: !left && read.every((s) => !s.redacted && start(s.text, room).length === s.length) };
 }
 
