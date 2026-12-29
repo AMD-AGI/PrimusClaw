@@ -1085,8 +1085,8 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
-- Assistant reviews: a message that names no pull request ("actually just review it, don't merge", "PrimusClaw's") is about the
-  one the user named in their own signed-in message before it, up to ten minutes earlier. It was refused, and the user was told
+- Assistant reviews: a message with no number in it ("actually just review it, don't merge", "PrimusClaw's") is about the pull
+  request the user named in their own signed-in message before it, up to ten minutes earlier. It was refused, and the user was told
   that they had not named one. A pull request that is only in words they quoted or forwarded, or in a message posted for them, is
   still never started this way. The same holds for changing a review that has started (`review_restart`) when the user has others:
   it was refused with `item_not_in_message`. When the user takes back the merge of a request that did not start, the answer says
