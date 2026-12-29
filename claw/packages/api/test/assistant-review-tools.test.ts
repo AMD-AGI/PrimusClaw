@@ -21,6 +21,7 @@
  *   S1  review_start hands across exactly what the user asked: prs, review only or merge, reviewer, model, who and which message
  *   S2  a pull request must be in the user's message, as a number of its own
  *   S2b a number written in full with its repository binds the two
+ *   S2f what counts as asking of a pull request in the message a follow-up is about: not any number
  *   S2c a follow-up that names no pull request ("just review it, don't merge") is about the one the person named just before it, with that
  *       message's repository, and may name the repository or the reviewer itself
  *   S2d and never about one from anywhere else: a message sent with a key or by someone else, words quoted or forwarded, a message posted
@@ -540,6 +541,14 @@ describe("assistant review tools", { skip }, () => {
       assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#999"], merge: true })), "pr_not_in_message", what);
       await w.closeRun(turn.task_id);
     }
+    // A number that is not a pull request's is none, whatever repository the follow-up names.
+    for (const [text, number] of [["the migration is due on 2026-12-29", 29], ["we have 29 nodes", 29], ["review it before 12:30, please", 30]] as const) {
+      await w.q("DELETE FROM claw_assistant_messages");
+      await earlier(text);
+      const turn = await userTurn(alice, "in PrimusClaw, just review it", { context: bare });
+      assert.equal(await code(rt.reviewStart(turn, { prs: [`AMD-AGI/PrimusClaw#${number}`], merge: false })), "pr_not_in_message", text);
+      await w.closeRun(turn.task_id);
+    }
     assert.equal(calls.start.length, 0);
     // A key's message between the two neither gives a pull request nor hides the person's own.
     await w.q("DELETE FROM claw_assistant_messages");
@@ -549,6 +558,20 @@ describe("assistant review tools", { skip }, () => {
     assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#999"], merge: true })), "pr_not_in_message");
     await rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#304"], merge: false });
     assert.equal(calls.start.length, 1);
+  });
+
+  test("S2f what a message asks of: a pull request, not any number in it", () => {
+    const pr = { owner: "AMD-AGI", repo: "PrimusClaw", number: 304 };
+    for (const text of ["AMD-AGI/PrimusClaw#304", "https://github.com/AMD-AGI/PrimusClaw/pull/304 审一下", "PrimusClaw#304 怎么样了", "PrimusClaw 304", "primusclaw的304",
+      "审 304", "审一下 304", "审查 #304", "审 303、304 和 305", "审 PrimusClaw 303, 304", "看看 304", "合并 304", "review 304", "review and merge #304", "review PRs 303 and 304", "PR 304", "my PR: 304",
+      "304 可以合入", "把304合了", "#304 review"]) assert.equal(rt.asksOfPull(text, pr), true, text);
+    for (const text of ["due on 2026-12-29 at 3:04", "304 nodes", "we have 304", "审 1304", "审 3040", "审 304-12", "review 3.304", "v0.304 review", "review it in 304 days", "PrimusClaw-fork 304", "other/PrimusClaw 304",
+      "看 304 号的", "看看 304 个节点", "review 304 files", "PrimusClaw 304 次运行",
+      "how is #304 going?"]) assert.equal(rt.asksOfPull(text, pr), false, text);
+    const long = `${"review ".repeat(1200)}${"304".repeat(30)}${" ".repeat(4000)}${"1 ".repeat(2000)}x`;
+    const t0 = performance.now();
+    assert.equal(rt.asksOfPull(long, pr), false);
+    assert.ok(performance.now() - t0 < 200, "a long message is read in bounded time");
   });
 
   test("S2e the router is told what a follow-up is about, and what to say of a merge taken back before anything started", async () => {

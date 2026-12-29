@@ -503,6 +503,24 @@ export function prGrounded(text: string, pr: PrRef): boolean {
   return full.length === 0 || full.includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase());
 }
 
+/**
+ * Whether a message asks of this pull request, and not only has its number somewhere (in a date, a count): it writes it in full, or the
+ * number comes after its repository's name or a word for a review, a merge or a pull request (`审 304 和 305`, `PR 304`), or before one
+ * (`304 可以合`); a number with a unit after it is a count or a date (`看 29 号的`). What a follow-up that names no pull request takes from the
+ * message before it is held to this. Every gap is bounded, so a long message is read once.
+ */
+export function asksOfPull(text: string, pr: PrRef): boolean {
+  if (fullRefsIn(text).includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase())) return true;
+  const gap = "(?:[\\s#:：]|一下|下|的){0,8}";
+  const others = "(?:[0-9]{1,9}(?:[\\s,，、&#]|和|and){1,4}){0,30}";
+  const repo = `(?<![a-z0-9_./-])(?:${escapeRe(pr.owner)}/)?${escapeRe(pr.repo)}`;
+  const ask = "(?:\\bprs?|\\bpull requests?|\\breview|\\bmerge|拉取请求|合并请求|审查?|合[并入]?|看{1,2})";
+  const counted = "\\s{0,3}(?:[年月日号点个天台次条行%]|(?:days?|hours?|minutes?|nodes?|lines?|files?|times)\\b)";
+  const after = `(?:${repo}|${ask}${gap}(?:${repo})?)${gap}${others}${pr.number}(?![0-9]|[-./:][0-9]|${counted})`;
+  const before = `(?<![0-9]|[0-9][-./:])${pr.number}\\s{0,3}(?:可以|能|请|直接)?\\s{0,3}(?:审|合|review|merge)`;
+  return new RegExp(`${after}|${before}`, "i").test(text);
+}
+
 /** The pull requests a call names, parsed, or the refusal for the first that is not one. */
 export function parsePrs(prs: unknown): PrRef[] {
   if (!Array.isArray(prs) || prs.length === 0) throw new ToolRefused("invalid_arguments", "prs needs at least one pull request, as owner/repo#number or its URL");
@@ -688,7 +706,7 @@ export async function reviewStart(
     const channelRepos = (before ?? message).context.repos;
     const recent = await recentReviewRepos(q, userId);
     for (const pr of prs) {
-      if (!prGrounded(asked, pr)) {
+      if (!prGrounded(asked, pr) || (before && !asksOfPull(before.content, pr))) {
         refuseUngrounded("pr_not_in_message", `${pr.owner}/${pr.repo}#${pr.number} is not what the user's message names: start only the pull requests they named`);
       }
       if (!repoGrounded(asked, pr, channelRepos, recent)) {
