@@ -48,13 +48,13 @@ const U: ToolHints = {};
 export const TOOL_CATALOG: ToolCatalog = {
   // SaFE: annotates its reads only, so every write is decided below.
   safe: {
-    listedAt: "2026-12-24",
+    listedAt: "2026-12-29",
     tools: {
       addon_create: U, addon_delete: U, addon_get: R, addon_list: R, addon_update: U, apikey_create: U, apikey_current: R,
       apikey_delete: U, apikey_list: R, cluster_create: U, cluster_delete: U, cluster_get: R, cluster_gpu_stats: R, cluster_list: R,
-      cluster_logs: R, cluster_manage_nodes: U, cluster_storage_nodes: R, cluster_update: U, fault_delete: U, fault_list: R,
+      cluster_logs: R, cluster_manage_nodes: U, cluster_ops_read: R, cluster_storage_nodes: R, cluster_update: U, fault_delete: U, fault_list: R,
       fault_stop: U, flavor_avail: R, flavor_get: R, flavor_list: R, node_batch_delete: U, node_create: U, node_delete: U,
-      node_export: R, node_get: R, node_list: R, node_pod_logs: R, node_reboot: U, node_reboot_logs: R, node_retry: U,
+      node_export: R, node_get: R, node_list: R, node_ops_read: R, node_pod_logs: R, node_reboot: U, node_reboot_logs: R, node_retry: U,
       node_status: R, node_update: U, opsjob_create: U, opsjob_delete: U, opsjob_get: R, opsjob_list: R, opsjob_stop: U,
       secret_create: U, secret_delete: U, secret_get: R, secret_list: R, secret_update: U, service_logs: R, user_get: R,
       user_list: R, user_self: R, user_settings_get: R, user_settings_update: U, user_update: U, user_workspaces: R,
