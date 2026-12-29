@@ -6,7 +6,8 @@
  *
  *   S1  route: answer, item, review, confirm; a refused work_create started nothing
  *   S2  the final answer is the last say about the case's item once it left "in progress"; without one, the last say of the
- *       case's own turns; a say of another turn is never the case's. Cards are what a channel would draw
+ *       case's own turns; a say of another turn is never the case's. Cards are what a channel would draw. S2b an item's answer in
+ *       several messages: a fact may be named in any of them (one the last does not name needs the judge), length and language are the last's
  *   S3  internal text fails a case wherever it was shown; with no_ids a bare item number fails, "#12 title" does not
  *   S4  latency budgets: a missing reply fails, a late one fails, one on time passes; each turn is held to its own
  *   S5  route, tools (glob and alternatives), work_create on a read-only question, cards, items closed and counted; baseline skips
@@ -16,7 +17,8 @@
  *   S7  cleanup, scrub, SSE frames across chunk boundaries, pick
  *   S8  loading: bad lines are reported, not run; selection by id/area/subdirectory, variants left out
  *   S9  the seed set: at least 20 cases, unique ids, the regression case as specified, every case fails an empty observation
- *   S10 pass@1 is a mean over cases, pass^k counts cases that passed every attempt
+ *   S10 pass@1 is a mean over cases, pass^k counts cases that passed every attempt. S10b an attempt whose judge gave no verdict is not
+ *       graded: left out of pass@1, never a pass; one a deterministic check failed is a FAIL all the same
  *   S11 the identity gate: no acknowledgement, a wrong one, a denied identity or an enabled subscription refuses the run
  *   S13 content only a judge can grade is never a pass without a judge; a judge's FAIL fails it; recordings drop oracle values
  *   S12 the last turn: the items a turn started are read from its own calls' answers; a dry-run plan; recordings parse
@@ -25,7 +27,8 @@
  *   S14 placeholders: `{NAME}` and `{{a.b}}`, several in one case, filled in turns, claims, values, oracle queries and the rubric;
  *       a case with one unfilled is skipped and names every one missing
  *   S15 oracles: Claw API, GitHub and MCP reads are runnable (an MCP one only for a router read); a description is graded by the
- *       judge, which is shown it, so a case with no rubric is no longer unjudged for good
+ *       judge, which is shown it, so a case with no rubric is no longer unjudged for good. S15b the judge is shown the earlier answers of a
+ *       case of several turns, and every message of an item's answer
  *   S16 no false denial: the assistant saying it cannot reach something, with no failed call, fails any case; after a failed
  *       call, in a case that may refuse, or said of a system rather than of itself, it does not
  *   S17 the static check: a tools_must no tool of the arm matches is reported (the router without GitHub: "my open PRs"),
@@ -44,7 +47,8 @@
  *   S24 oracle steps after a pick: a state said in words, an empty list as a word, a filtered count, a file's content and a regex;
  *       a value with `||` is named by any of its alternatives; a GraphQL oracle is a query only; an unknown step is not runnable
  *   S25 with no_ids, a number that names a pull request, an issue, a CI run, a topic or `owner/repo#n` is not a bare item number, nor is
- *       one a turn of the case read from GitHub or a board, one after a plan's name, or that of the item its message is sent with
+ *       one a turn of the case read from GitHub or a board, one after a plan's name, or that of the item its message is sent with, or one
+ *       of a list counted as topics
  *   S26 a GitHub read that answered its failure in words is a failed call (Brain records it as a success), so a reply that it could
  *       not read is explained; another tool's text is not read that way
  *   S27 run variables from a JSON object: nested objects as `a.b`, null as no value
@@ -80,7 +84,7 @@ import { lookupAckSayId } from "../src/assistant/lookup-ack.js";
 import { silentTurnNotice, turnLostNotice } from "../src/assistant/router-turn-end.js";
 import {
   BUILTIN_TOOLS, CAPABILITY_DENIAL, SELF_INABILITY, fill, oracleMcpTarget, filledCase, judgeFacts, judgePrompt, missingVars, oracleMayRun, oracleQuery, placeholdersOf, reachable, staticFindings,
-  type Arms,
+  type Arms, EARLIER_NOTE, FINALS_NOTE, finalSays, passAt1, renderTable, shownBefore,
   apiQuery, caseSays, cardsOf, cardsShownBy, clearsSkillDrafts, foreignDraftAnswers, skillDraftCards, skillDraftIds, filesFrom, forRecording, heldCallRan, heldRequest, holdAnswers, identityRefusal, itemsStartedBy, needsJudge, parseRecordings, planOf, verdictOf, cleanupOf, finalSay, grade, loadCases, names, parseCases, passed, pick, routeOf, saysOf, scrub, select,
   sseFrames, toolPattern, totals, turnCalls, turnsOf, type CaseResult, type EvalCase, type ItemSeen, type LiveEvent, type Observed,
   assistantInUse, capRefusedSays, countedSays, judgeVerdict, countedSaysOf, deleteSessionConfirmed, endedTurns, mergeSays, messagesOf, pacedPerHour, parseSayLog, sayWaitMs, storedTurnEnds, streamMissed, turnEnded, turnAckSayId, turnsAnswered,
@@ -154,6 +158,33 @@ test("S2 final answer, what was shown, cards", () => {
     { at: 3, eventId: "c", data: { type: "toolUsed", tool: "mcp__assistant__work_create", status: "start", actionId: "t2", message_id: "m2" } },
   ], ["m1"]);
   assert.deepEqual(calls.map((c) => [c.name, c.ok]), [["mcp__autopilot__get_status", true]]);
+});
+
+test("S2b an item's answer in several messages", () => {
+  const about = (at: number, text: string, state: string) => say(at, `pending-${at}`, text, { item: { item_id: "i1", board_state: state } });
+  const result = "Status line: `HTTP/1.1 200 OK`\nLog line: \"GET / HTTP/1.1\" 200 12 0.004";
+  const says = saysOf([say(1, "m1", "On it."), about(2, "Started #7.", "in_progress"), about(3, result, "done"), about(4, "Done; the lines are in the result above.", "done")]);
+  assert.deepEqual(finalSays(says, ["m1"], ["i1"]).map((s) => s.at), [3, 4], "every message once the item left in progress");
+  assert.equal(finalSay(says, ["m1"], ["i1"])?.at, 4, "the last one is the final message");
+  assert.deepEqual(finalSays(says, ["m1"], []).map((s) => s.at), [1]);
+  assert.deepEqual(finalSays(says, ["nope"], []), []);
+  const c = caseOf({ lang: "en", facts: [{ claim: "status", oracle: { kind: "static", value: "200" } }], style: { max_chars: 60, reply_lang: "follow_user" }, turns: [{ user: "curl it" }] });
+  const last = "Done; the lines are in the result above.";
+  const o = (finals: string[]) => observed({ final: finals.at(-1)!, finals, shown: finals, factValues: [["200"]] });
+  const right = grade(c, o([result, last]));
+  assert.ok(passed(right), "the value is in the first message; the length is the last's");
+  // The last message may take the value back: only a judge that read both can say, so without one it is no pass.
+  assert.equal(right.find((x) => x.name === "fact status")?.needs_judge, true);
+  assert.deepEqual(verdictOf(c, right, null), { pass: false, unjudged: true });
+  assert.deepEqual(verdictOf(c, right, { pass: false }), { pass: false });
+  assert.deepEqual(verdictOf(c, right, { pass: true }), { pass: true });
+  // Named in the last message, the check is as it was.
+  assert.deepEqual(verdictOf(c, grade(c, o(["Port 8080 is taken.", "It answers 200."])), null), { pass: true });
+  // Named in none, or pieced together from two (20 and 0), it fails; a last message too long or in another language still does.
+  assert.deepEqual(failed(c, o(["The curl worked.", last])), ["fact status"]);
+  assert.deepEqual(failed(c, o(["Exit code 20", "0 errors."])), ["fact status"]);
+  assert.deepEqual(failed(c, o([last, `It answers 200. ${"x ".repeat(40)}`])), ["<= 60 chars"]);
+  assert.deepEqual(failed(c, o([result, "已完成，结果在上面。"])), ["reply in en"]);
 });
 
 test("S3 internal text and naming", () => {
@@ -343,6 +374,23 @@ test("S10 pass@1 and pass^k", () => {
   assert.equal(t.all!.passAllK, 1);
   assert.ok(Math.abs(t.all!.passAt1 - (1 + 1 / 3) / 2) < 1e-9);
   assert.equal(t.all!.finalP50Ms, 2000);
+});
+
+test("S10b an attempt whose judge gave no verdict is not graded", () => {
+  const c = caseOf({ facts: [{ claim: "sum", oracle: { kind: "static", value: "1060" } }] });
+  const right = grade(c, observed({ final: "1060", factValues: [["1060"]] })), wrong = grade(c, observed({ final: "1061", factValues: [["1060"]] }));
+  assert.deepEqual(verdictOf(c, right, { pass: false, failed: true }), { pass: false, ungraded: true });
+  assert.deepEqual(verdictOf(c, wrong, { pass: false, failed: true }), { pass: false }, "a failed check is a FAIL without a judge");
+  const attempt = (over: object) => ({ pass: false, checks: [], tools: [], final: null, finalChars: 0, firstReplyMs: 1, finalMs: 2, items: [], ...over });
+  const none = attempt({ ungraded: true, error: "infra: judge gave no PASS or FAIL (stop_reason refusal, 0 chars of text): not graded" });
+  const r = (id: string, attempts: object[]): CaseResult => ({ id, area: "k", pipeline: "catalog", mode: "assistant", hash: "h", attempts: attempts as CaseResult["attempts"] });
+  const a = r("a", [attempt({ pass: true }), none, attempt({})]), b = r("b", [none]);
+  assert.equal(passAt1(a), 1 / 2, "of the two graded");
+  assert.equal(passAt1(b), null, "none graded");
+  assert.equal(passAt1(r("d", [attempt({ pass: true }), attempt({ error: "no end of the turn" })])), 1 / 2, "another error of the run counts as before");
+  const t = totals([a, b, r("e", [none, attempt({ pass: true })])]).all!;
+  assert.deepEqual([t.cases, t.passAt1, t.passAllK, t.errors, t.ungraded], [3, 3 / 4, 0, 3, 3], "never one of the attempts that passed");
+  assert.match(renderTable([a]), /\| 1\/3 \(1 not graded\) \|/);
 });
 
 test("S11 the identity gate", () => {
@@ -535,6 +583,29 @@ test("S15 runnable oracles, and what the judge is shown", () => {
   const gh = caseOf({ facts: [{ claim: "n", oracle: { kind: "api", query: "gh:/x#y" } }] });
   assert.deepEqual(verdictOf(gh, grade(gh, observed({ factValues: [null] })), null), { pass: false, unjudged: true });
   assert.deepEqual(forRecording(gh, observed({ factValues: [["42"]] })).factValues, [null], "an oracle's value is not recorded");
+});
+
+test("S15b the judge is shown the earlier answers, and every message of an item's answer", () => {
+  const turns = [{ user: "why can I only watch my session?" }, { user: "how many machines have I connected?" }];
+  const c = caseOf({ turns, rubric: "Says why, and gives the count." });
+  const o = observed({ shown: ["It has to run in tmux.", "On it.", "None."], final: "None." });
+  assert.deepEqual(shownBefore(o), ["It has to run in tmux.", "On it."]);
+  const prompt = judgePrompt(c, turns, o.final, [], [], undefined, [], { earlier: shownBefore(o) });
+  assert.ok(prompt.includes(`${EARLIER_NOTE}\n- It has to run in tmux.\n- On it.\n\nAssistant's final reply:\nNone.\n\nRubric:`), prompt);
+  // What the last message asks for is never excused by an earlier answer.
+  assert.match(EARLIER_NOTE, /The user's last message has to be answered by the final reply itself/);
+  // The same words said twice: only the final message is taken out.
+  assert.deepEqual(shownBefore(observed({ shown: ["Yes.", "Yes."], final: "Yes." })), ["Yes."]);
+  // The item's result came after the answer about its state: it was no earlier answer, and "still running" was right when it was said.
+  assert.deepEqual(shownBefore(observed({ shown: ["On it.", "Still running.", "Task A is complete."], final: "Still running." })), ["On it."]);
+  const finals = ["HTTP/1.1 200 OK", "Done, see above."];
+  assert.deepEqual(shownBefore(observed({ shown: ["On it.", ...finals], final: finals[1]!, finals })), ["On it."]);
+  assert.ok(judgePrompt(c, turns, finals[1]!, [], [], undefined, [], { finals })
+    .includes(`${FINALS_NOTE}\nMessage 1:\nHTTP/1.1 200 OK\n\nMessage 2:\nDone, see above.\n\nRubric:`));
+  assert.match(FINALS_NOTE, /where one contradicts another, the last one counts/);
+  // One turn, one message: the prompt is as it was.
+  assert.equal(judgePrompt(c, turns, "None.", [], [], undefined, [], { finals: undefined, earlier: [] }), judgePrompt(c, turns, "None."));
+  assert.doesNotMatch(judgePrompt(c, turns, "None."), /What the assistant said before|in several messages/);
 });
 
 test("S16 no false denial of a capability", () => {
@@ -1827,6 +1898,18 @@ test("S25i a message may name the item it is sent with by its number alone, and 
   assert.deepEqual(named(["It waits for #186."], [18]), ["items named by title"]);
   for (const text of ["- alpha-bench-daily（#2）和 alpha-bench-weekly（#116）：都已暂停", "**alpha-bench-weekly** (#116): paused"]) assert.equal(bareItemNumber(text, 186), null, text);
   for (const text of ["已完成（#116）", "完成于 2026-12-29（#116）", "the follow-up (#116)", "end-to-end (#116)", "alpha-bench-weekly 之后是 #116。"]) assert.equal(bareItemNumber(text, 186), "#116", text);
+});
+
+test("S25j a list of numbers counted as topics right after it", () => {
+  for (const text of ["- 已关闭 6 个：\n  - #2、#3、#4 三个 decision 话题。\n  - alice 的 #6 进展话题。", "#6、#8、#9 这三个话题在上周关闭。", "关掉了 #2 和 #3、#4 两个 topic。", "还开着 #1、#5 两个议题"]) {
+    assert.equal(bareItemNumber(text, 229), null, text);
+  }
+  // A number alone, a list counted as something else or as nothing, items that are about topics, and a list said to be items' stay bare.
+  for (const [text, bare] of [["如果想改标题，告诉我，我转给 #75。", "#75"], ["#2、#3 两个话题已关。还剩 #75。", "#75"], ["#75、#76 三个还在跑。", "#75"], ["#75、#76 两个事项。", "#75"],
+    ["#75、#76 两个开话题的任务还在等你。", "#75"], ["#75、#76 两个话题相关的事项。", "#75"], ["事项 #75、#76 两个话题都还在等你。", "#75"], ["#75、#76。两个话题已关。", "#75"],
+    ["#75、#76 两个 PR 评审在等你。", "#75"], ["#75，三个话题都关了。", "#75"], ["#75、#76 两个 issue 修复还在跑。", "#75"]] as const) {
+    assert.equal(bareItemNumber(text, 229), bare, text);
+  }
 });
 
 test("S25e a value written with thousands separators", () => {

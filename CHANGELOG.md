@@ -1144,6 +1144,15 @@ release version, and its `appVersion` stays `latest`.
   brackets after a plan's name; and the item a message is sent with, which the person sees beside it.
 - The super-agent evaluation's case that asks which SaFE workspaces the user has accepts an answer read from the user's own record,
   and checks that every workspace in it is named. It took only a read of the workspace list, and no name was checked.
+- The super-agent evaluation grades all of the answer the user saw. In a case of several turns the judge is also given the earlier
+  answers, and an item's answer that came in several messages is judged as a whole; it read only the last message. A fact named only
+  before the last message counts when the judge passes the answer. Length, language and time are still those of the last message.
+- The super-agent evaluation no longer takes the numbers of a list counted as topics or issues ("#2, #3, #4 三个话题") for work items
+  named without their title, nor the number of an item from before the case that a message is sent with. A run now prints the work items
+  that are open on the board when it starts, and leaves them as they are.
+- When the judge of the super-agent evaluation refuses to grade an answer, the model in `EVAL_JUDGE_FALLBACK_MODEL` grades it instead. An
+  attempt no judge gave a verdict on is reported as not graded and left out of pass@1, unless another check failed it: that is a FAIL,
+  and so is a FAIL whose second vote is refused. The run exits 1 for each of them, as before.
 - A task the assistant hands to a session by the name the user gave it ("let docs run the tests") now tells the agent that the name is
   the session it is in. The agent did not know the name, could take it for another machine, and answered that it could not find it.
 - The assistant asks "I think <session> handles ..." only about a conversation in use: one its machine says is open, except a run of a

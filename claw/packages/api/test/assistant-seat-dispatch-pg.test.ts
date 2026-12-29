@@ -627,11 +627,13 @@ describe("seat dispatch", { skip }, () => {
     const full = await refusal(create(await userTurn(alice, "第 4 件"), `seat:${seatId}`, "任务 4", "做第 4 件"));
     assert.equal(full.code, "seat_queue_full");
     const texts: string[] = [];
+    // A pass that looked while the task before it ran says that the seat is busy, one that looked at the terminal says that: it waits either way.
+    const waits = async (later: Recorded, why: string) => assert.match(String((await item(later.item_id)).params.queued), /^(in_terminal|seat_busy)$/, `${why} #${later.seq}`);
     for (const [i, m] of made.entries()) {
       // The terminal's turn ends: the one at the head goes, the others stay where they are.
       await beatRoute(cid, [claude(), terminal(1, "idle")]);
       const sent = await until(`task ${i + 1} goes`, () => item(m.item_id), (r) => r.params.queued === undefined);
-      for (const later of made.slice(i + 1)) assert.equal((await item(later.item_id)).params.queued, "in_terminal", `behind #${later.seq}`);
+      for (const later of made.slice(i + 1)) await waits(later, "behind");
       const went = await prompted(cid);
       assert.equal(went.length, 1, "one went, not two");
       texts.push(String(went[0]!.payload.text));
@@ -640,7 +642,7 @@ describe("seat dispatch", { skip }, () => {
       await collect(cid);
       await events("alice", cid, String(sent.params.session_id), [chunk(`第 ${i + 1} 件好了`), ["turn_end", { stopReason: "end_turn", cmd_seq: Number(sent.params.open_cmd_seqs[0]) }]]);
       assert.equal((await item(m.item_id)).board_state, "done");
-      for (const later of made.slice(i + 1)) assert.equal((await item(later.item_id)).params.queued, "in_terminal", `still behind #${later.seq}`);
+      for (const later of made.slice(i + 1)) await waits(later, "still behind");
     }
     assert.equal(texts.length, 3);
     texts.forEach((t, i) => assert.ok(t.endsWith(`做第 ${i + 1} 件`), `in order: ${t}`));
