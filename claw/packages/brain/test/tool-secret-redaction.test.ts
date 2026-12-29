@@ -109,6 +109,24 @@ test("an approver's edit keeps the secret's argument name, and a card sent back 
 
   assert.deepEqual(await edited("mcp__safe__secret_delete", { secret_id: "demo" }, (shown) => shown), { secret_id: "demo" });
 
+  // A script comes to the approver with the run's own key masked inside its Base64: sent back so, it would run with the mask for a key.
+  const b64 = (text: string) => Buffer.from(text).toString("base64");
+  const key = "ak-Xk9mzPl2vQr7Tn4Zz81";
+  const start = { workload_id: "w-1", priority: 1, entry_points: [b64(`curl -H 'X-Key: ${key}' https://x.example.invalid`)] };
+  const asShown = (input: unknown) => redactPersistedEvent({ type: "permissionRequest", tool: "mcp__safe__workload_update", input }, [key]).input as Record<string, unknown>;
+  const outcome = { isError: false };
+  assert.match(await router.route("mcp__safe__workload_update", await edited("mcp__safe__workload_update", start, (shown) => ({ ...asShown(shown), priority: 2 })), undefined, outcome), REFUSED);
+  assert.equal(outcome.isError, true);
+  for (const [tool, input] of [
+    ["workload_create", { entry_points: ["export HF_TOKEN=<redacted>"] }], ["opsjob_create", { entry_point: b64("cat <<E\n<redacted private key>\nE") }],
+    ["opsjob_create", { inputs: [{ name: "script", value: b64("login <redacted>") }] }],
+  ] as const) assert.match(await router.route(`mcp__safe__${tool}`, input), REFUSED, tool);
+  assert.equal(made.length, 1, "none of them is made");
+  // The approver's own change is, and so is a script that has another masking's word in it.
+  const changed = { workload_id: "w-1", entry_points: [b64("sed -i 's/token=.*/token=[REDACTED]/' run.log")] };
+  assert.equal(await router.route("mcp__safe__workload_update", await edited("mcp__safe__workload_update", start, () => changed)), "done");
+  assert.deepEqual(made.pop(), changed);
+
   // An `id` the call carries of its own does not take the place of the secret, on the card or in the call.
   const both = await edited("mcp__safe__secret_delete", { secret_id: "real-one", id: "decoy" }, (shown) => {
     assert.deepEqual(shown, { id: "real-one", other_id: "decoy" });

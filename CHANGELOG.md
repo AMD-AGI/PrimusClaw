@@ -1098,11 +1098,15 @@ release version, and its `appVersion` stays `latest`.
 ### Fixed
 
 - Assistant: a SaFE call that waits for a person's approval shows the scripts it runs as text, not as cut Base64: the start scripts
-  (`entry_points`, `entry_point`) and the `script` input of a node job. Credentials in them are masked after the decoding; the masking
-  did not see them in the Base64. A script that is cut says how many characters are missing. The approval also says when a script does
-  not decode to text, when its Base64 is not in the standard form, and when a masked part may hold a command. Characters that do not
-  show are written out. The model that writes the summary on the card is told that the call runs a script, and is not given the script.
-  The main command of a Ray job is in `env`, which stays hidden, and the approval now says so.
+  (`entry_points`, `entry_point`) and the `script` input of a node job. The run's own credentials and those of the known shapes are
+  masked in the decoded script; no masking saw them in the Base64. A credential in any other form is shown as it is. The approval says
+  how many parts are masked and how many characters are left out, and then that the script is not shown in full. Bytes that are not text
+  and characters that do not show are written out. A value that is not standard Base64 is labelled so, and only its first 80 characters
+  are shown. The scripts take the room that one chat message leaves them. An approver's edit that sends a masked script back is refused.
+  The model that writes the summary on the card is told that the call runs a script, and is not given the script. The main command of a
+  Ray job is in `env`, which stays hidden: the approval says so when a Ray job is created, and says it with an "if" when `env` of an
+  existing workload is changed. In English, the content of every held write, not only of these calls, now stands under "The content:"
+  instead of "It would write:".
 - Claw: a turn that runs on a read-only token (`CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`) no longer waits for a person to approve a
   write. The write is refused at once and the model is told so. It was held for `HITL_DECISION_TIMEOUT_MS`, although the server refuses
   every write made with that token, approved or not. In the request Brain gets this is `decision_wait_ms: 0`.

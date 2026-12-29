@@ -6,7 +6,7 @@
 // NATS, there on the way out over SSE), and a sensitive name added to one copy
 // would have left the other leaking.
 import {
-  carriedScripts, isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets, scriptText, serverOfTool,
+  carriedScripts, isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets, scriptBytes, serverOfTool,
 } from "@claw/utils";
 import type { CheckpointState } from "../agent/index.js";
 
@@ -217,6 +217,8 @@ export interface RuntimeSecrets {
   readonly certain: readonly string[];
   /** Picked out of an environment by name or by shape. Guesses. */
   readonly nominated: readonly string[];
+  /** What takes the place of a whole string: a request's scripts (`requestScripts`), since a shape can match inside their Base64. */
+  readonly scripts?: ReadonlyMap<string, string>;
 }
 
 /** Either form: a bare list is all-nominated, which is what callers passed before. */
@@ -312,7 +314,7 @@ function redactValue(
   if (key && isSensitiveKey(key, value) && value !== null && value !== undefined && value !== "") {
     return "<redacted>";
   }
-  if (typeof value === "string") return redactString(value, runtimeSecrets);
+  if (typeof value === "string") return runtimeSecrets.scripts?.get(value) ?? redactString(value, runtimeSecrets);
   if (Array.isArray(value)) {
     return value.map((item) => redactValue(item, seen, runtimeSecrets));
   }
@@ -391,28 +393,20 @@ function maskLeaves(value: unknown, seen: WeakSet<object>): unknown {
 }
 
 /**
- * A request for approval with the run's own credentials masked in the scripts its call carries (`carriedScripts`). They are Base64, which
- * the masking of an event does not see into, and the person who approves is shown them decoded, by the API, which masks the shapes it
- * knows but does not have these values. Each script stays Base64, of the masked text.
+ * The scripts the call of a request for approval carries, each with the Base64 of its masked text: the run's own credentials are masked
+ * in it. The masking of an event does not see into Base64, and the person who approves is shown the script decoded, by the API, which
+ * masks the shapes it knows but does not have these values. Read byte by byte (latin1), so that one that is not UTF-8 stays what it is.
  */
-function maskRequestScripts(evt: Record<string, unknown>, secrets: RuntimeSecrets): Record<string, unknown> {
-  if (evt.type !== "permissionRequest" || typeof evt.tool !== "string" || !isToolInputObject(evt.input)) return evt;
-  const masked = new Map<unknown, string>();
-  for (const { given } of carriedScripts(evt.tool, evt.input).scripts) {
-    const read = scriptText(given);
-    const text = read ? redactExactSecrets(read.text, secrets) : "";
-    if (!read || text === read.text) continue;
-    const encoded = Buffer.from(text).toString("base64");
-    // One in a non-standard form stays in one, since the person is told of it.
-    masked.set(given, read.standard ? encoded : `${encoded.slice(0, 4)}\n${encoded.slice(4)}`);
-  }
-  if (!masked.size) return evt;
-  const swap = (value: unknown): unknown => (
-    typeof value === "string" ? masked.get(value) ?? value
-      : Array.isArray(value) ? value.map(swap)
-      : isToolInputObject(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, swap(v)]))
-      : value);
-  return { ...evt, input: swap(evt.input) };
+function requestScripts(evt: Record<string, unknown>, secrets: RuntimeSecrets): Map<string, string> {
+  if (evt.type !== "permissionRequest" || typeof evt.tool !== "string") return new Map();
+  const latin1 = (text: string): string => Buffer.from(text).toString("latin1");
+  const exact = { certain: secrets.certain.map(latin1), nominated: secrets.nominated.map(latin1) };
+  return new Map(carriedScripts(evt.tool, evt.input).scripts.flatMap(({ given }) => {
+    const bytes = scriptBytes(given);
+    if (!bytes) return [];
+    const masked = redactExactSecrets(bytes.toString("latin1"), exact);
+    return [[given, redactExactSecrets(Buffer.from(masked, "latin1").toString("base64"), secrets)]];
+  }));
 }
 
 /**
@@ -461,7 +455,7 @@ export function redactPersistedEvent(
   runtimeSecrets: RuntimeSecretsInput = [],
 ): Record<string, unknown> {
   const secrets = asRuntimeSecrets(runtimeSecrets);
-  return redactValue(maskRequestScripts(evt, secrets), new WeakSet<object>(), secrets) as Record<string, unknown>;
+  return redactValue(evt, new WeakSet<object>(), { ...secrets, scripts: requestScripts(evt, secrets) }) as Record<string, unknown>;
 }
 
 /** Backwards-compatible name retained for existing callers and tests. */

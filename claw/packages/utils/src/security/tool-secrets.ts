@@ -216,6 +216,8 @@ function holdsPlaceholder(value: unknown): boolean {
  */
 export function writesMaskedValue(tool: string, input: unknown, sandbox?: boolean): boolean {
   if (!isObject(input)) return false;
+  // The one mark that is ever put into a script: the others are words that a script may have.
+  if (carriedScripts(tool, input).scripts.some(({ given }) => (scriptBytes(given) ?? given).includes("<redacted"))) return true;
   const name = safeToolName(tool);
   if (Object.hasOwn(SECRET_ARGUMENTS, name)) {
     return holdsPlaceholder(input[SECRET_ARGUMENTS[name]!]);
@@ -428,9 +430,9 @@ export interface CarriedScript { at: string; given: string }
  * start scripts (`entry_points`, `entry_point`) and the script of a node job (the input named `script`). Encoded, nobody can read one,
  * and no mask sees a credential inside. An argument that does not have the shape SaFE takes stays in `rest`.
  */
-export function carriedScripts(tool: string, input: Record<string, unknown>): { scripts: CarriedScript[]; rest: Record<string, unknown> } {
+export function carriedScripts(tool: string, input: unknown): { scripts: CarriedScript[]; rest: Record<string, unknown> } {
   const scripts: CarriedScript[] = [];
-  if (!safeToolName(tool)) return { scripts, rest: input };
+  if (!safeToolName(tool) || !isObject(input)) return { scripts, rest: input as Record<string, unknown> };
   const rest = { ...input };
   const isScript = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
   for (const field of ["entry_points", "entry_point"]) {
@@ -442,31 +444,22 @@ export function carriedScripts(tool: string, input: Record<string, unknown>): { 
   }
   if (Array.isArray(input.inputs)) {
     rest.inputs = input.inputs.map((entry: unknown, i) => {
-      if (!isObject(entry) || entry.name !== "script" || !isScript(entry.value)) return entry;
-      const { value, ...named } = entry;
-      scripts.push({ at: `inputs[${i}]`, given: value as string });
-      return named;
+      if (!isObject(entry) || !fieldValues(entry, "name").includes("script")) return entry;
+      return Object.fromEntries(Object.entries(entry).filter(([key, value]) => {
+        const script = foldKey(key) === "value" && isScript(value);
+        if (script) scripts.push({ at: `inputs[${i}]`, given: value });
+        return !script;
+      }));
     });
   }
   return { scripts, rest };
 }
 
-/** Base64 in a non-standard form is read as Base64 from this length on: a short plain command can be made of the same characters. */
-const LOOSE_BASE64_MIN = 24;
-
 /**
- * The text a script's Base64 decodes to, once, since that is what runs. Undefined when it is not the Base64 of a text: the call has
- * plain text there, or bytes nobody can read. `standard` is false for Base64 as no encoder writes it (broken over lines, URL-safe,
- * unpadded, in several pieces), which a decoder may refuse or read in part.
+ * The bytes a script decodes to, which are what runs. Undefined for what is not Base64 by SaFE's own test, which it makes on the text
+ * without the blanks around it: that runs as it is, or a decoder reads what it can of it.
  */
-export function scriptText(given: string): { text: string; standard: boolean } | undefined {
-  const packed = given.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-  if (!/^[A-Za-z0-9+/=]+$/.test(packed)) return undefined;
-  // Piece by piece: `base64 -d` reads on after a padding, and Buffer stops there.
-  const bytes = Buffer.concat((packed.match(/[^=]+=*/g) ?? []).map((piece) => Buffer.from(piece, "base64")));
-  const standard = bytes.toString("base64") === given.trim();
-  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-  const unreadable = text.match(/\uFFFD|(?![\n\t\r])\p{Cc}/gu)?.length ?? 0;
-  if (!text.trim() || unreadable * 10 > text.length || (!standard && packed.length < LOOSE_BASE64_MIN)) return undefined;
-  return { text, standard };
+export function scriptBytes(given: string): Buffer | undefined {
+  const base64 = /^[\s\x85]*([A-Za-z0-9+/]+={0,2})[\s\x85]*$/.exec(given)?.[1];
+  return base64 && base64.length % 4 === 0 ? Buffer.from(base64, "base64") : undefined;
 }
