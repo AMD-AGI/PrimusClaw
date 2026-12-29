@@ -8,6 +8,7 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import test, { describe } from "node:test";
 import { inputBox } from "../src/terminal-input.js";
@@ -196,6 +197,32 @@ describe("a turn the agent takes by itself in a terminal, through a real tmux", 
     assert.deepEqual(s.told().slice(4).map(String).sort(), [String(two), "echo: two"].sort());
     assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.error), [undefined, undefined, "connector_restarted"]);
     assert.deepEqual(s.h.claw.eventsOf(s.sid).filter((e) => e.data.read_only).map((e) => e.type), [], "it is typed into, also while the pane is proven again");
+  });
+
+  test("a stop pressed right after a restart sends nothing of what the terminal wrote meanwhile, before the disk has it that the record was used", async () => {
+    const s = await setUp();
+    s.h.prompt(s.sid, "one");
+    await s.h.turnEnd(s.sid, 1);
+    await s.h.stop();
+    s.person("two");
+    await s.finished(2);
+    const before = s.told();
+    const records = path.join(s.h.dirs.state, "sessions.json");
+    const real = fsp.rename;
+    let release = (): void => undefined;
+    const held = new Promise<void>((r) => { release = r; });
+    (fsp as { rename: unknown }).rename = async (from: string, to: string) => { if (to === records) await held; return real(from, to); };
+    try {
+      s.h.connect({ timing: s.timing });
+      s.h.start();
+      await until("the connector to be up", () => s.h.audit().filter((a) => a.kind === "connector_online").length === 2);
+      // (the pane is proven again a moment after the start: only then is it the terminal that is stopped)
+      await wait(700);
+      s.h.claw.issue("cancel", s.sid, {});
+      await wait(500);
+      assert.deepEqual(s.told().filter((x) => !before.includes(x) && x !== null), [], "a connector killed now would send it from the record again");
+    } finally { release(); (fsp as { rename: unknown }).rename = real; }
+    await s.says("echo: two");
   });
 });
 

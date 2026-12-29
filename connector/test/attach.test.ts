@@ -1745,14 +1745,48 @@ describe("attach end to end", () => {
     fs.writeFileSync(paused, "");
     await w.h.claw.until("the pause", () => w.h.audit().some((a) => a.kind === "session_killed" && a.reason === "paused"));
     w.writes("two");
-    fs.rmSync(paused);
     await w.h.stop();
     assert.equal(w.mark(), undefined);
+    fs.rmSync(paused);
     w.start();
     await w.h.claw.until("the connector to be up", () => w.h.audit().filter((a) => a.kind === "connector_online").length === 2);
     w.writes("three");
     await w.told("three");
     assert.deepEqual(w.h.messages(w.sid), ["one", "three"]);
+  });
+
+  test("a connector started while paused watches nothing; after resume a watch goes on from there", async (t) => {
+    const w = await watchedTerminal(t);
+    w.writes("one");
+    await w.told("one");
+    await w.h.stop();
+    w.writes("two");
+    const paused = path.join(w.h.dirs.state, "paused");
+    fs.writeFileSync(paused, "");
+    w.start();
+    await w.h.claw.until("the connector to be up", () => w.h.audit().filter((a) => a.kind === "connector_online").length === 2);
+    w.writes("three");
+    await new Promise((r) => setTimeout(r, 300));
+    fs.rmSync(paused);
+    await w.h.claw.until("the resume", () => w.h.audit().some((a) => a.kind === "resumed"));
+    await new Promise((r) => setTimeout(r, 200));
+    w.writes("four");
+    await w.told("four");
+    assert.deepEqual(w.h.messages(w.sid), ["one", "four"]);
+  });
+
+  test("after a pause and a resume of a running connector a watch goes on, without what was written meanwhile", async (t) => {
+    const w = await watchedTerminal(t);
+    const paused = path.join(w.h.dirs.state, "paused");
+    fs.writeFileSync(paused, "");
+    await w.h.claw.until("the pause", () => w.h.audit().some((a) => a.kind === "session_killed" && a.reason === "paused"));
+    w.writes("one");
+    fs.rmSync(paused);
+    await w.h.claw.until("the resume", () => w.h.audit().some((a) => a.kind === "resumed"));
+    await new Promise((r) => setTimeout(r, 200));
+    w.writes("two");
+    await w.told("two");
+    assert.deepEqual(w.h.messages(w.sid), ["two"]);
   });
 
   test("nothing read from the record on is sent before the disk has it that the record was used", async (t) => {

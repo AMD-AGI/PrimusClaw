@@ -360,6 +360,7 @@ export class Session {
   /** Whether this session recorded once that its terminal's Claude Code version is not one measured for `busy` (it waits as before). */
   private terminalRestoring: Promise<void> | null = null;
   private tail: TranscriptTail | null = null;
+  private tailHeld = false;
   private tailTimer: NodeJS.Timeout | undefined;
   private lastTerminalCheck = 0;
   private checkingTerminal = false;
@@ -550,10 +551,12 @@ export class Session {
     if (!mark) { this.followTail(support); return; }
     // Used once: nothing is read from the mark on before the disk has it that the mark was taken, so a connector killed meanwhile never
     // leaves both it and what was read, and the next run does not tell that again. If the disk refuses it, the watch starts from the end.
+    this.tailHeld = true;
     this.env.store.patch(this.id, { tail: undefined });
     void this.env.store.recordsWritten().then((taken) => {
       if (!this.tail) return;   // stopped or closed meanwhile (a stop recorded the same place again)
       if (!taken) this.tail.fromEnd();
+      this.tailHeld = false;
       this.followTail(support);
     });
   }
@@ -2170,8 +2173,9 @@ export class Session {
     if (!wasRunning) this.emit("turn_end", { stopReason: "cancelled", cmd_id: null, cmd_seq: null });
   }
 
-  /** What the terminal recorded since the last look, read now. */
+  /** What the terminal recorded since the last look, read now (not while {@link restoreSpectate} still waits for the disk). */
   private readTail(): void {
+    if (this.tailHeld) return;
     for (const u of this.tail?.poll() ?? []) this.emitTranscript(u, false);
   }
 

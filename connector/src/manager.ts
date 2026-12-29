@@ -329,12 +329,17 @@ export class SessionManager {
     return s;
   }
 
-  /** At start: every session that was watching a terminal's conversation goes on watching it (and notices when it ends). */
+  /** At start, and on `resume`: every session that was watching a terminal's conversation goes on watching it (and notices when it ends). */
   async restoreReadOnly(): Promise<void> {
     for (const sid of this.env.store.ids()) {
       const rec = this.env.store.get(sid);
       if (rec?.read_only && rec.status === "active" && !this.sessions.has(sid)) await this.lookup(sid);
     }
+  }
+
+  /** Started while paused: nothing is watched, and what the terminals wrote since the last run is not told after `resume` either. */
+  forgetTailMarks(): void {
+    for (const sid of this.env.store.ids()) if (this.env.store.get(sid)?.tail) this.env.store.patch(sid, { tail: undefined });
   }
 
   /** After the command stream reconnects: cards still waiting are shown again. */
