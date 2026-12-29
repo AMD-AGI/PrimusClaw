@@ -1122,6 +1122,26 @@ release version, and its `appVersion` stays `latest`.
   `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` names a skill that lists them).
 - Assistant: what is new on the agent board is read from the user's notifications, read and unread, which cover every board they follow.
   It was read board by board, so the answer could cover a few boards only.
+- Assistant: a long list a tool returned (over 6,000 characters, 10 items or more) comes with the number of its items also when all of
+  them fit, and with a note that it may be one page of more. When it does not fit, the counts now include a `level` (a run's
+  colour), and the names of all items are given where each has a short one. A list that fitted was counted by the model, often
+  wrongly, and of 24 boards the reply knew the few that were shown.
+- Assistant: "who mentioned me on the board", and whether one person did, is looked up in every repository of the board. It was read from
+  the notifications, which do not say who wrote. This is one lookup per repository, so with 24 of them the first reply takes about ten
+  seconds longer. A project the user names that is in none of their work items is looked for in the board's list of repositories; the
+  assistant used to say that it did not know it.
+- Assistant: how often a plan of Dispatron was green or red over some days is read from its trend, by each run's level and not by its state:
+  a run can succeed and be red.
+- Assistant: the assistant is told that a worker has the shell and the files, in a sandbox of its own, and no longer that it has none
+  itself, which it repeated to the user as a refusal. Asked for a sandbox with nothing named to run in it, it asks what should run: it
+  used to start a work item, and the sandbox was gone when that ended.
+- Assistant: "how do I see the pools" (or nodes, or jobs) is answered with the list and not with the name of a tool the user cannot call. The
+  latest version of a project whose GitHub repository is a legacy one is read from the project's own release notes.
+- Assistant: how many pull requests were merged or closed in all is read as the search's total. `pr_list` and the refusal of a
+  search now say how to get it (`since` and `per_page` 1): the assistant gave the newest 50 of them as the answer.
+- Assistant reviews: a request whose pull request the service will not review (`pr_check_failed`) is told that nothing was started, no review
+  runs and nothing will be merged. For a pull request already merged, the answer says that no review was started; it said "no review
+  was asked for" to users who had asked for one.
 - `POST /v1/sessions` (API): `config.primus_anthropic_compat` is refused with `400 config.primus_anthropic_compat is server-managed`. Only
   the Anthropic-compatible routes write it. The MCP servers a session already holds there are checked at each of its turns as those of a
   message are.
@@ -1834,6 +1854,9 @@ release version, and its `appVersion` stays `latest`.
   when and the item that unmutes it) and each session's `muted` (and `muted_since`), and `sessions_listed` beside `session_count` and `sessions_not_shown`;
   `seat_roster` gives each seat's `muted`. The router answers mutes and counts from these and never says it cannot tell.
   Router prompt router-devenv-v17.
+- Assistant: a question about a machine of the user's reads `devenv_list` before it is answered when the user calls the machine a pod.
+  Asked to reconnect a pod's connector, the assistant said that it was not one of their machines without looking.
+  Router prompt router-devenv-v18.
 - Claw: a task handed to a seat within about 30 seconds of the end of the seat's previous task was queued as "the seat
   is busy" with nothing ahead of it, and a task already waiting did not go on that end: the prompt of a task whose turn
   had ended still counted as work in progress until the connector's next heartbeat acknowledged it, and that heartbeat

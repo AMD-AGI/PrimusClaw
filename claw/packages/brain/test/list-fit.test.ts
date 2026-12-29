@@ -8,11 +8,14 @@
  *       allocations per pool and per phase over all of them, both lists keep their first items, and the answer fits the bound
  *   L2  SaFE's page ({items, totalCount}) keeps the server's own totalCount, and the note says by is of this page and how to count
  *       one kind across every page
- *   L3  a result that fits once written compactly is returned whole; one that is not JSON, or holds no list, is cut head and tail
+ *   L3  a result that fits once written compactly is returned whole, a list of ten or more with its count beside it and never called
+ *       complete; one that is not JSON, or holds no list, is cut head and tail
  *   L4  the API's GitHub lists and non-MCP tools are not fitted
  *   L5  a field each item has its own value of is not counted, and neither are times, links or titles
  *   L6  Pulse's page ({matched, shown, items}) keeps its matched as the count of every match, and the note says by is of this page;
  *       a page whose matched is all of it (state submitted: 42 of 42) is not called one page
+ *   L7  a run's level (its colour) is counted, beside its state, which is another thing
+ *   L8  a cut list whose items all have a short name gives every name, and fits; a list without them, or with too many, does not
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -73,7 +76,20 @@ test("L3 a result that fits compactly is whole; one that is not JSON or has no l
   const items = Array.from({ length: 60 }, (_, i) => ({ id: i, state: "open" }));
   const pretty = JSON.stringify({ items }, null, 8);
   assert.ok(pretty.length > 6000 && JSON.stringify({ items }).length < LIST_FIT_MAX_CHARS);
-  assert.equal(truncateToolResult(pretty, "mcp__safe__node_list"), JSON.stringify({ items }));
+  const seen = JSON.parse(truncateToolResult(pretty, "mcp__safe__node_list"));
+  assert.deepEqual([seen.in_result, seen.result], [{ items: 60 }, { items }]);
+  // A page that fits says how many rows it holds, not that they are all there is.
+  const page = JSON.stringify({ totalCount: 183, items: Array.from({ length: 20 }, (_, i) => ({ id: `w-${i}`, about: "a".repeat(350) })) });
+  assert.ok(page.length > 6000 && page.length < LIST_FIT_MAX_CHARS);
+  const one = JSON.parse(truncateToolResult(page, "mcp__safe__workload_list"));
+  assert.deepEqual([one.in_result, one.result.totalCount, one.complete], [{ items: 20 }, 183, undefined]);
+  assert.match(one.note, /it may be one page of more/);
+  // A few long rows are read as they are, and so is a result with no room left for the count.
+  const few = JSON.stringify({ items: Array.from({ length: 4 }, (_, i) => ({ id: i, about: "a".repeat(2000) })) });
+  assert.equal(truncateToolResult(few, "mcp__safe__node_list"), few);
+  const full = JSON.stringify(Array.from({ length: 20 }, (_, i) => ({ id: i % 10, about: "a".repeat(577) })));
+  assert.ok(full.length <= LIST_FIT_MAX_CHARS && full.length > LIST_FIT_MAX_CHARS - 100, `${full.length}`);
+  assert.equal(truncateToolResult(full, "mcp__safe__node_list"), full);
   const prose = "word ".repeat(4000);
   assert.match(truncateToolResult(prose, "mcp__safe__node_list"), /chars truncated for context efficiency/);
   const noList = JSON.stringify({ blob: "b".repeat(20_000) });
@@ -124,4 +140,30 @@ test("L6 Pulse's upstream_prs page keeps its matched as the count of every match
   const whole = JSON.parse(truncateToolResult(JSON.stringify({ matched: 23, shown: 23, items: open }), "mcp__pulse__upstream_prs"));
   assert.deepEqual(whole.in_result, { items: 23 });
   assert.doesNotMatch(whole.note, /one page/);
+});
+
+test("L7 how often a plan was red, yellow or green is counted from its runs' level, not from their state", () => {
+  // The shape of a plan's trend: more fields group its points than are counted, and a run that succeeded may be yellow.
+  const points = Array.from({ length: 26 }, (_, i) => ({
+    task_id: `nightly:7-${i}-${"t".repeat(30)}`, config_id: 40, level: i < 12 ? "red" : i < 17 ? "yellow" : "green", infrastructure: i % 5 === 0, incomplete: i % 4 === 0,
+    baseline: 1000 + i, code_revision: `rev${i}`, created_at: `2026-12-${10 + (i % 15)}T16:00:00Z`, state: i < 12 ? "failed" : "succeeded",
+    model_key: "example/model", framework: "vllm", gain: null, gain_status: ["yellow", "green", "unreadable"][i % 3], flagged: ["verdict"], about: "a".repeat(200),
+  }));
+  const fit = JSON.parse(fitJsonResult(JSON.stringify({ plan_id: 7, days: 10, points }))!);
+  assert.deepEqual(fit.by.points.level, { red: 12, green: 9, yellow: 5 });
+  assert.deepEqual(fit.by.points.state, { succeeded: 14, failed: 12 });
+});
+
+test("L8 a cut list names every item when its items have a short name", () => {
+  const repos = Array.from({ length: 24 }, (_, i) => ({ id: i, name: `project-${i}`, full_name: `boards/project-${i}`, about: { text: "a".repeat(2000) } }));
+  const seen = fitJsonResult(JSON.stringify(repos))!;
+  const fit = JSON.parse(seen);
+  assert.ok(seen.length <= LIST_FIT_MAX_CHARS && fit.shown.items < 6, `${seen.length}, ${fit.shown.items} shown`);
+  assert.deepEqual(fit.names, { items: repos.map((r) => r.full_name) });
+  assert.match(fit.note, /names holds the name of every item, shown or not\.$/);
+  const without = (rows: unknown[]) => { const f = JSON.parse(fitJsonResult(JSON.stringify(rows))!); return [f.names, /names holds/.test(f.note)]; };
+  assert.deepEqual(without(repos.map((r, i) => (i === 20 ? { ...r, name: "", full_name: "" } : r))), [undefined, false], "one item has no name");
+  assert.deepEqual(without(repos.map((r) => ({ ...r, name: "n".repeat(90), full_name: "f".repeat(90) }))), [undefined, false], "long names");
+  assert.deepEqual(without(Array.from({ length: 200 }, (_, i) => ({ name: `item-number-${i}`, about: "a".repeat(100) }))), [undefined, false], "more names than there is room for");
+  assert.deepEqual(without(repos.map((r, i) => ({ about: r.about, name: `kind-${i % 3}` }))), [undefined, false], "a name that groups is counted in by");
 });

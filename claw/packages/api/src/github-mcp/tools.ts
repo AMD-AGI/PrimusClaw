@@ -402,6 +402,8 @@ async function scanPulls(
     note: [
       ...(known ? [] : [
         `read the ${read} most recently ${ordered ? "updated" : "created"} ${what}pull requests, not all of them: how many there are in all is not known`
+          // Reading stopped once the page asked for was settled; with a window that covers them all, it reads on and counts them.
+          + (settled ? `; to count them all, call pr_list again with the same filters, since "${COUNT_ALL_SINCE}" and per_page 1: total_count is then the whole` : "")
           + (ordered && !settled ? `, and older ones may have ${state === "merged" ? "merged" : "closed"} later than some shown` : "")
           + (all.length <= want
             ? `; pr_list reads no further`
@@ -578,6 +580,9 @@ const NO_PULL_IN_ANSWER = "no such pull request";
 /** A search's qualifiers that name where to search: GitHub refuses some tokens a search that carries one. */
 const SCOPED_SEARCH_RE = /(^|\s)-?(repo|org|user):/i;
 
+/** A since before any pull request on GitHub: a merged or closed list with it is read whole, and so counted. */
+const COUNT_ALL_SINCE = "2008-01-01";
+
 /**
  * A search narrowed with repo:, org: or user: that GitHub refused (422): fine-grained tokens of another owner are refused such a
  * search even where they read the repository itself. The same pull requests and issues are read by listing the repository. Fixed
@@ -585,7 +590,7 @@ const SCOPED_SEARCH_RE = /(^|\s)-?(repo|org|user):/i;
  */
 const SCOPED_SEARCH_REFUSED = "GitHub answered 422: a search narrowed with repo:, org: or user: is refused for some tokens (a fine-grained "
   + "token of another owner) even where the repository itself can be read. List the repository instead: pr_list with repo, state "
-  + "and author for pull requests, issue_list with repo and state for issues; both say how many there are";
+  + `and author for pull requests (for how many are merged or closed in all, add since "${COUNT_ALL_SINCE}" and per_page 1: total_count), issue_list with repo and state for issues`;
 
 /** The most pages of 100 a list reads to filter or order it: past them it says it did not read to the end. */
 const MAX_SCAN_PAGES = 5;

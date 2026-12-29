@@ -533,13 +533,13 @@ describe("router quality, the prompt", () => {
     // request pr_state says is not_found said not to exist; v26: v25 on router-v20); router-read-v9 adds
     // "how many" answered with the list, and a pull request that does not exist said so; router-read-v10 adds current facts read
     // now from the source that states them.
-    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v24");
+    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v25");
     // router-read-v19: a read the catalog keeps from the router is handed to a work item, no API key is created for the user, and no
     // value of an environment variable or a secret is quoted (`assistant-knowledge-text.test.ts`, KT4); router-read-v20: "my ..." is the
     // asking user's own, a remainder is not a per-unit figure, a change the user may not make is not started (KT6); router-read-v21: how a
     // scheduled run is going is read from its scheduler (KT8).
-    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v23");
-    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v31");
+    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v24");
+    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v32");
     const system = p.renderRouterPrompt({ servers: ["agent-board"], github: ["issue_search", "repo_get_file", "pr_list"] });
     const rules: Array<[string, RegExp]> = [
       ["the system confirms work_create", /the system tells the user at once that it has, with its number and title \(the result says announced: true\): a say after it in the turn is added to that same message, so never repeat the start/],
@@ -617,11 +617,17 @@ describe("router quality, the prompt", () => {
       ["a fixed form is all there is", /When the user fixes the form of the answer \(only the number, yes or no, one line\), text is that and nothing else/],
       ["only the number is allowed for how many", /When the user fixes the form of the answer \(only the number, [^\n]*whatever is said below about listing/],
       ["a resolve or release is asked about", /which allocation to resolve or release and whether they checked that nothing on it still runs/],
-      ["who mentioned me, in every repository", /"Who mentioned me" \(谁 @ 我\) there is list_issues with mentioned_by set to their login \(get_me\) in every repository of the board \(list_org_repos\), side by side; when you did not search them all, the first line says which you searched\./],
+      // On router-read-v23 "did anyone mention me lately" was read from the notifications, which name no author, and from one to three boards.
+      ["who mentioned me, in every repository", /"Who mentioned me" \(谁 @ 我\), or whether one person did, is not in the notifications: it is list_issues with mentioned_by set to their login \(get_me\) in every repository of the board \(list_org_repos\), side by side; look for a person they name among the authors returned, never pass one as created_by\. With nothing found, say that no topic mentions that login; when you did not search them all, the first line says which you searched\./],
       // 3 of 24 boards read one by one, and one of them told as where the week's activity is.
       // Without a status the tool gives the unread alone: nothing, to a user who has read them.
       ["what is new on the board is the user's notifications, read and unread", /What is new on the agent board \(最近动态\) is notification_read first, one call with status unread and one with status read, side by side \(without a status it gives the unread alone\): together they cover every board the user follows\. Say them newest first, a full page as the newest of more \(最新 30 条\), never as a total \(共 30 条\) or as which board is busiest\. list_issues is for a board they name, or when both are empty\./],
-      ["an unknown name is looked for", /A project or a piece of work the user names that you do not know is looked for, on the board and in their work items, before you say it is not found; then say where you looked\./],
+      ["an unknown name is looked for", /A project or a piece of work the user names that no work item has \(any news on the storage move\?\) is looked up in your first step, before you say anything of it: list_org_repos \(a board is named after its project, with hyphens\), then list_issues of the one that matches; when you do not find it, say where you looked\./],
+      // router-v25 and router-read-v24: replies that told the user no for what a worker does, or an older release as the latest.
+      ["who has the shell and the files", /You do not do work yourself: a worker does it, in a sandbox of its own with a shell and files\./],
+      ["a sandbox with nothing to run in it is asked about", /Give me a clean Linux box \(nothing named to run in it\) → Each task gets its own sandbox, so none is started first\. What should run in it\?/],
+      ["a legacy repository's release is not the latest version", /when it lands on a legacy or archived repository, the release notes of the project's own documentation instead\)/],
+      ["how to see a list is answered with the list", /A question about which, how many or how to see them \(pull requests, issues, nodes, pools, jobs, workloads\): answer with the list itself \(they see it by asking you, so name no lookup\), item by item from what the lookup returned/],
       ["my pull requests are by author", /"My pull requests" are only those the user wrote: search with author:@me, or pass their own login as author to pr_list[^\n]*A repository's whole list is never theirs\./],
     ];
     for (const [what, re] of rules) assert.match(system, re, what);
@@ -633,6 +639,9 @@ describe("router quality, the prompt", () => {
     assert.match(p.renderRouterPrompt({ servers: [], github: ["pr_list"], githubBinding: true }),
       /To disconnect GitHub, the user sends \/github unbind to the assistant in Teams themselves \(it also turns auto-merge off\)/);
     assert.ok(!system.includes("/github unbind"));
+    // Words the router repeated to the user: it has no shell (a worker has), and no review was asked for (the user had asked).
+    assert.ok(!/you have no shell/.test(system), "no ready-made refusal");
+    assert.match(p.ROUTER_REVIEW_PROMPT, /its short merge commit \(merge_commit, 7 characters\), and that no review was started\./);
     // Nothing in the read section tells the router to announce a start the system has already announced.
     assert.ok(!/say in one line that it has started/.test(system), "no second start line");
     assert.ok(!/call work_create in the same turn with the question/.test(system), "a failed lookup no longer starts an item");
