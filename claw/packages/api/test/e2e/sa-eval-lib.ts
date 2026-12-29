@@ -1588,6 +1588,8 @@ export interface Observed {
   delivered?: SaidFile[];
   /** The highest item number on the person's board when the case was graded (assistant mode; absent when none was read). */
   itemSeqMax?: number;
+  /** The titles of the person's items that the final answer names, from their board (assistant mode; absent in older recordings). */
+  titlesNamed?: string[];
   /**
    * The last turn's own answers (assistant mode): its says that are not the system's own lines (`ownSays`). Null when they cannot be
    * told apart (the identity's user id was not read, so its "on it" line is not known); absent in baseline.
@@ -1699,11 +1701,12 @@ const isIdentifier = (w: string): boolean => /[0-9][A-Za-z]|[A-Za-z][0-9]|[A-Za-
 const FUNCTION_WORD = /^(?:a|an|the|to|of|in|on|at|by|for|and|or|with|from|up|out|over|off|per|as|is)$/i;
 
 /**
- * The titles the turn read (an item's, a pull request's, a plan's: every `"title"` its tools answered, and the case's own items):
- * names, in whatever language they were written, which a reply repeats ("**#78 写脚本统计 assistant 目录文件行数**" in English).
+ * The titles the turn read (an item's, a pull request's, a plan's: every `"title"` its tools answered, the case's own items, and
+ * `onBoard`, those of the person's items, which are sent to the assistant with every message and not read by a call): names, in
+ * whatever language they were written, which a reply repeats ("**#78 写脚本统计 assistant 目录文件行数**" in English).
  */
-export function readTitles(calls: readonly ToolCall[], items: readonly ItemSeen[] = []): string[] {
-  const out = new Set(items.map((i) => i.title.trim()));
+export function readTitles(calls: readonly ToolCall[], items: readonly ItemSeen[] = [], onBoard: readonly string[] = []): string[] {
+  const out = new Set([...items.map((i) => i.title), ...onBoard].map((t) => t.trim()));
   const walk = (v: unknown, depth: number): void => {
     if (depth > 8 || v === null || typeof v !== "object") return;
     if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
@@ -1903,7 +1906,7 @@ export function grade(c: EvalCase, o: Observed): Check[] {
   if (c.style?.reply_lang === "follow_user" && c.lang !== "mixed") {
     // The person's messages must have words of their own to follow: "/hlep", "/brief off" or "？" are in no language.
     const lang = c.turns.some((t) => !SLASH_COMMAND.test(t.user) && hasWords(t.user))
-      ? replyLanguage(c.lang, o.final, readTitles(o.calls, o.items)) : { applies: false, pass: true, detail: "the person wrote no words of a language" };
+      ? replyLanguage(c.lang, o.final, readTitles(o.calls, o.items, o.titlesNamed)) : { applies: false, pass: true, detail: "the person wrote no words of a language" };
     if (lang.applies) out.push({ name: `reply in ${c.lang}`, pass: lang.pass, detail: lang.detail });
     else out.push({ name: `reply in ${c.lang}`, pass: true, skipped: true, detail: lang.detail });
   }

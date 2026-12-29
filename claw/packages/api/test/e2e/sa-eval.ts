@@ -838,8 +838,10 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   const started = turnCalls(stream.events, messageIds);
   const mine = (all: ItemSeen[]): ItemSeen[] => itemsStartedBy(started, all.filter((i) => i.seq > floor), RUN_ITEMS);
   // The highest item number on the board: a "#n" above it in a reply is no item of the person's (items-named-by-title).
+  // And every title on it, which the assistant has with each message: a reply may name any of the person's items (reply-language).
   let seqMax = 0;
-  const onBoard = (all: ItemSeen[]): ItemSeen[] => { for (const i of all) seqMax = Math.max(seqMax, i.seq); return all; };
+  const titles = new Set<string>();
+  const onBoard = (all: ItemSeen[]): ItemSeen[] => { for (const i of all) { seqMax = Math.max(seqMax, i.seq); titles.add(i.title.trim()); } return all; };
   let items = mine(onBoard(await board()));
   for (const i of items) RUN_ITEMS.add(i.item_id);
   // A request the case's item holds for its person: answered the way that person's channel answers it.
@@ -889,6 +891,7 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
     firstReplyMs: firstOwn === null ? null : firstOwn - lastSent, finalMs: final ? final.at - lastSent : null,
     replyMs: messageIds.map((id, k) => { const s = says.find((x) => x.turn === id); return s ? s.at - sentAt[k]! : null; }),
     items, factValues: values, delivered: filesFrom(says, lastIds, lastSent), ownSays: ownSays(says, lastId, ME_USER_ID), ...(hold ? { hold } : {}), ...(seqMax ? { itemSeqMax: seqMax } : {}),
+    titlesNamed: [...titles].filter((t) => t && final?.text.includes(t)),
     turnCards: turnCardsOf(stream.events, messageIds),
     ...(capabilities ? { capabilities } : {}),
   };

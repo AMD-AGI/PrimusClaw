@@ -58,6 +58,7 @@
  *   R18 a person who writes to the run's assistant session while the run is on: the item their turn started is not the run's and
  *      is neither closed nor stripped of its worker's session (it is said as left alone), while the run's own item is closed
  *   R20 "items named by title" knows the board's highest item number: a "#n" above it is not one of the person's items
+ *   R28 "reply in" knows the titles on the person's board: a title in another language is a name in the reply
  *   R19 a multi-turn case: each item in the results says whether the graded last turn started it (`last`), so an item an earlier
  *      turn started is not counted as the last turn's
  *   R21 the judge: its FAIL on a case every deterministic check passed is asked again (a third time on a split) and the majority
@@ -1020,6 +1021,23 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
       const titled = (id: string) => (report.results as any[]).find((x) => x.id === id).attempts[0].checks.find((c: any) => c.name === "items named by title")?.pass;
       assert.equal(titled("t-seq-001"), true, run.out);
       assert.equal(titled("t-seq-002"), false, "#2 is on the board: a bare item number");
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R28 the reply's language: the title of an item on the person's board is a name", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.items.push({ ...item(1), title: "修复登录超时的重试逻辑", board_state: "done" });
+    claw.router = (content, id) => claw.turn(id, { say: content === "report" ? "Done: #1 修复登录超时的重试逻辑." : "Done: #1 修复登录超时的重试逻辑，没有其他改动." });
+    const ask = (id: string, user: string) => ({ id, pipeline: "catalog", area: "items", lang: "en", modes: ["assistant"], route: "answer", turns: [{ user }], style: { reply_lang: "follow_user" } });
+    const r = runner(base, [ask("t-lang-001", "report"), ask("t-lang-002", "again")]);
+    const run = await r.done;
+    await claw.stop();
+    try {
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      const inEnglish = (id: string) => (report.results as any[]).find((x) => x.id === id).attempts[0].checks.find((c: any) => c.name === "reply in en")?.pass;
+      assert.equal(inEnglish("t-lang-001"), true, run.out);
+      assert.equal(inEnglish("t-lang-002"), false, "Chinese beside the title is the reply's own");
     } finally { rmSync(r.dir, { recursive: true, force: true }); }
   });
 

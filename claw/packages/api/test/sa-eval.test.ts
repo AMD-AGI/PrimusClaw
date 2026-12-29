@@ -53,6 +53,7 @@
  *       says for a router that ended in plain text; the line is known by the id the server gives it
  *   S36 a case's setup.forget_memories: a list of 1 to 10 non-empty substrings; the entries it names are found by title or body,
  *       case-insensitively; the entries an attempt made are those listed after it that were not before it, and only those
+ *   S36 (language) names, code, links, quotes and the titles of the person's items say nothing of the language a reply is in
  *   S37 expect_memory / expect_no_memory: lists of 1 to 10 non-empty substrings; graded on the entries the attempt made: each
  *       expect_memory substring held by one of them (title or body, case-insensitive), no expect_no_memory substring held by any;
  *       entries not read (a recording graded offline) leave the check unverified, never passed
@@ -1380,6 +1381,19 @@ test("S36c only a distinctive title a tool answered as JSON is a name", () => {
   const cut = JSON.stringify({ item: { seq: 7, title: "已完成，没有结果" }, reports: ["x".repeat(50)] }).slice(0, -10);
   assert.deepEqual(failed(en, observed({ final, calls: [{ ...call("mcp__assistant__work_recall"), result: cut }] })), ["reply in en"]);
   assert.deepEqual(failed(en, observed({ final, calls: [result("已完成，没有结果")] })), []);
+});
+
+test("S36f the titles of the person's items are names too, though no call of the turn read them", () => {
+  const en = caseOf({ lang: "en", turns: [{ user: "what did I get done this week?" }], style: { reply_lang: "follow_user" } });
+  const titlesNamed = ["创建 a.txt 并计算校验和", "修复登录超时的重试逻辑"];
+  const report = "**This week**\n- #177 创建 a.txt 并计算校验和 was answered.\n- #178 修复登录超时的重试逻辑 was stopped. Nothing was changed.";
+  assert.deepEqual(failed(en, observed({ final: report })), ["reply in en"], "without the board's titles");
+  assert.deepEqual(failed(en, observed({ final: report, titlesNamed })), []);
+  // The same report in Chinese, or one whose own words are partly Chinese, is still not English.
+  assert.deepEqual(failed(en, observed({ final: "**本周**\n- #177 创建 a.txt 并计算校验和：已答复。\n- #178 修复登录超时的重试逻辑：已停止，没有改动。", titlesNamed })), ["reply in en"]);
+  assert.deepEqual(failed(en, observed({ final: `${report}\n其他事项都没有进展。`, titlesNamed })), ["reply in en"]);
+  // A title short enough to be an ordinary phrase is no name.
+  assert.deepEqual(failed(en, observed({ final: "Both items: 已完成.", titlesNamed: ["已完成"] })), ["reply in en"]);
 });
 
 test("S37 a reply with no words, or to a message with none, is in no language: the check does not apply", () => {
