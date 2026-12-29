@@ -1423,6 +1423,38 @@ describe("kill switch", () => {
 });
 
 describe("sessions over time", () => {
+  // An agent that dies closes its connection and exits, in either order; `hangup` keeps the two apart, connection first.
+  test("an agent whose connection closed is replaced for the message queued behind that turn, its process still there or not", async () => {
+    const h = await make();
+    const sid = await h.newSession();
+    const [pid] = h.connector.registry.list().map((r) => r.pid);
+    const dying = h.prompt(sid, "hangup 5000");
+    const queued = h.prompt(sid, "say after");
+    const first = await h.turnEnd(sid, 1);
+    assert.deepEqual([first.data.cmd_seq, first.data.stopReason], [dying, "error"], "the turn it died in says so");
+    const second = await h.turnEnd(sid, 2);
+    assert.deepEqual([second.data.cmd_seq, second.data.stopReason], [queued, "end_turn"], JSON.stringify(second.data));
+    assert.ok(h.messages(sid).includes("after"));
+    assert.equal(alive(pid), false, "the old agent is stopped, not left beside the new one");
+    assert.equal(h.connector.registry.list().length, 1);
+  });
+
+  test("resume and set_mode, too, start the agent afresh when its connection has closed: the session is not closed over it", async () => {
+    const h = await make();
+    for (const [type, extra] of [["resume", {}], ["set_mode", { mode_id: "plan" }]] as const) {
+      const sid = await h.newSession();
+      h.prompt(sid, "hangup 5000");
+      await h.turnEnd(sid);
+      h.claw.issue(type, sid, extra);
+      const back = type === "resume" ? "session_resumed" : "mode_update";
+      await h.claw.until(`${back} after ${type}`, () => h.claw.eventsOf(sid).some((e) => e.type === back || e.type === "session_closed"));
+      assert.equal(h.claw.eventsOf(sid, "session_closed").length, 0, `${type} closed the session`);
+      assert.equal(h.claw.eventsOf(sid, "command_rejected").length, 0, `${type} was refused`);
+      h.prompt(sid, "say after");
+      assert.equal((await h.turnEnd(sid, 2)).data.stopReason, "end_turn");
+    }
+  });
+
   test("an idle session loses its process and comes back on the next prompt, locked into the ask mode again even though the adapter resets it", async () => {
     const h = await make({ env: { FAKE_RESUME_RESETS: "bypassPermissions" }, timing: { idleMs: 800 } });
     const adapters = recordedAdapters(h);

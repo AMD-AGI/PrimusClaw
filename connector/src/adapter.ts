@@ -23,7 +23,7 @@ export interface AdapterHooks {
   onExtension(method: string, params: AcpParams): Promise<AcpParams>;
   onNotification(method: string, params: AcpParams): void;
   onStderr(line: string): void;
-  onExit(info: { code: number | null; signal: NodeJS.Signals | null }): void;
+  onExit(info: { code: number | null; signal: NodeJS.Signals | null }, adapter: AdapterProcess): void;
 }
 
 export interface AdapterStart {
@@ -50,6 +50,8 @@ export class AdapterProcess {
   /** The last sign-in it reported, if it reports one; see {@link waitAuthStatus}. */
   authStatus: AuthStatus | null = null;
   exited = false;
+  /** Once it has exited: settled when what it left running in its process group is gone too. */
+  reaped: Promise<void> = Promise.resolve();
   private conn!: acp.ClientConnection;
   private authWaiters: Array<() => void> = [];
 
@@ -102,8 +104,8 @@ export class AdapterProcess {
     child.stdin!.on("error", () => { /* the adapter went away; the exit handler reports it */ });
     child.once("exit", (code, signal) => {
       a.exited = true;
-      void o.registry.reap(pid).catch(() => undefined);
-      o.hooks.onExit({ code, signal });
+      a.reaped = o.registry.reap(pid).catch(() => undefined);
+      o.hooks.onExit({ code, signal }, a);
     });
 
     const app = acp.client({ name: "claw-connector" })
@@ -144,6 +146,12 @@ export class AdapterProcess {
     }
     return a;
   }
+
+  /**
+   * Whether it can still be asked anything: its process runs and its connection is open. A process that dies closes its
+   * connection and exits, and either may be seen first; one whose connection is gone answers nothing more, exited or not.
+   */
+  get alive(): boolean { return !this.exited && !this.conn.signal.aborted; }
 
   /** Whether the adapter says it reports its sign-in (`agentCapabilities._meta.authStatus`). */
   get reportsAuth(): boolean {

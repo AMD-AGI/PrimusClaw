@@ -2251,10 +2251,12 @@ describe("seat dispatch", { skip }, () => {
     await dispatch.runErrandSweep("alice", Date.now() + MIN, 1);
     assert.equal((await stuck()).length, 0);
     assert.equal((await item(out.item_id)).params.queue_suspect_told_at, undefined);
-    // Read as online, the same task is said to look stuck, once. (A drain that met a held seat looks again a second later, here one an
-    // earlier test left: a sweep that finds it at work on the seat leaves the line to the next sweep.)
+    // Read as online, the same task is said to look stuck, once. (A drain that met a held seat looks again a second later, and a sweep that
+    // finds it at work on the seat leaves the line to the next sweep: so it is swept until the line is there, and once more.)
+    for (const until = Date.now() + 10_000; !(await stuck()).length && Date.now() < until; await new Promise((r) => setTimeout(r, 50))) {
+      await dispatch.runErrandSweep("alice", Date.now() + MIN);
+    }
     await dispatch.runErrandSweep("alice", Date.now() + MIN);
-    await dispatch.runErrandSweep("alice", Date.now() + 2 * MIN);
     assert.equal((await stuck()).length, 1);
   });
 
