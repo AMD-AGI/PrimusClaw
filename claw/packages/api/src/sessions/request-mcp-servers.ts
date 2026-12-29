@@ -24,7 +24,8 @@ type McpServers = Record<string, Record<string, unknown>>;
 
 /**
  * The entries of MCP_SERVER_ALLOWED_HOSTS: a host name allows that host on every port and over http, an origin
- * (`https://mcp.example.com:8443`) allows that scheme, host and port only. Any other entry is left out and reported at startup:
+ * (`https://mcp.example.com:8443`) allows that scheme, host and port only (and, for `http://mcp.example.com`, the redirect to https the
+ * module comment names). Any other entry is left out and reported at startup:
  * cut down to the host or origin inside it, it would allow more than the operator wrote. The report names its place in the list and
  * not its text: it may hold a password or a token, and a comma in one splits it, so no part of it is known to be safe to log.
  */

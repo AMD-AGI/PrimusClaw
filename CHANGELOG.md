@@ -141,7 +141,8 @@ release version, and its `appVersion` stays `latest`.
   closed to it. Its turns use only the MCP servers in `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` (default none). It works with either `CLAW_AUTH_PROVIDER`. The rules and what the provider has to grant are in
   [identity-client.md](claw/docs/identity-client.md).
 - `MCP_SERVER_ALLOWED_HOSTS` (API): an entry may be an origin, `https://mcp.example.com` or `https://mcp.example.com:8443`. A request's
-  own MCP server at a private address is then accepted at that scheme, host and port only, with any path. A host name still opens every
+  own MCP server at a private address is then accepted at that scheme, host and port only, with any path (a server allowed as
+  `http://mcp.example.com` may still redirect to `https` on port 443 of the same host, never elsewhere). A host name still opens every
   port of the host, over https and http, so replace it with an origin for a server that listens on one port. An API replica of an
   earlier version ignores an origin: make the change once every replica is upgraded. An entry that is neither (one with a path, a query
   or credentials, or `host:port` without a scheme) opens nothing, as before; its place in the list is now logged at startup
