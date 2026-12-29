@@ -567,6 +567,7 @@ describe("assistant review tools", { skip }, () => {
       "304 可以合入", "把304合了", "#304 review"]) assert.equal(rt.asksOfPull(text, pr), true, text);
     for (const text of ["due on 2026-12-29 at 3:04", "304 nodes", "we have 304", "审 1304", "审 3040", "审 304-12", "review 3.304", "v0.304 review", "review it in 304 days", "PrimusClaw-fork 304", "other/PrimusClaw 304",
       "看 304 号的", "看看 304 个节点", "review 304 files", "PrimusClaw 304 次运行",
+      "review 304 PRs in PrimusClaw", "merge 304 pull requests", "PrimusClaw 304 commits", "it has 304 review comments", "304 merge requests", "304 reviews",
       "how is #304 going?"]) assert.equal(rt.asksOfPull(text, pr), false, text);
     const long = `${"review ".repeat(1200)}${"304".repeat(30)}${" ".repeat(4000)}${"1 ".repeat(2000)}x`;
     const t0 = performance.now();

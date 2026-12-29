@@ -340,7 +340,8 @@ They act only for the person, never for a key or a report:
   within the same ten minutes, that has one: the pull requests that message asks of (`PrimusClaw#304`, `审 304`, `PR 304`; not a number in
   a date) are the ones it may start. Nothing is followed up when the
   follow-up itself, that message, or any of the user's between them quotes or forwards someone or was posted for the user
-  (`channel_context.via`), or when a turn that answered one of them read what a worker wrote (`pr_not_in_message`).
+  (`channel_context.via`), or when a turn that answered one of them read what a worker wrote (`pr_not_in_message`). A message
+  sent with a key, not signed in, is passed over: it gives no pull request and hides none.
 - **`merge=true` merges unasked only under `fully_auto`.** Whether the user asked for a merge is the router's reading of a
   sentence. For a user whose review mode is `high_risk_confirm` (the default) that sentence never approves a merge: every review
   the router starts or restarts (`review_start`, `review_restart`, whatever `merge` says) is made with

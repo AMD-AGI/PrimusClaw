@@ -515,9 +515,9 @@ export function asksOfPull(text: string, pr: PrRef): boolean {
   const others = "(?:[0-9]{1,9}(?:[\\s,，、&#]|和|and){1,4}){0,30}";
   const repo = `(?<![a-z0-9_./-])(?:${escapeRe(pr.owner)}/)?${escapeRe(pr.repo)}`;
   const ask = "(?:\\bprs?|\\bpull requests?|\\breview|\\bmerge|拉取请求|合并请求|审查?|合[并入]?|看{1,2})";
-  const counted = "\\s{0,3}(?:[年月日号点个天台次条行%]|(?:days?|hours?|minutes?|nodes?|lines?|files?|times)\\b)";
+  const counted = "\\s{0,3}(?:[年月日号点个天台次条行%]|(?:prs|pull requests|commits?|comments?|reviews|issues?|days?|hours?|minutes?|nodes?|lines?|files?|times)\\b)";
   const after = `(?:${repo}|${ask}${gap}(?:${repo})?)${gap}${others}${pr.number}(?![0-9]|[-./:][0-9]|${counted})`;
-  const before = `(?<![0-9]|[0-9][-./:])${pr.number}\\s{0,3}(?:可以|能|请|直接)?\\s{0,3}(?:审|合|review|merge)`;
+  const before = `(?<![0-9]|[0-9][-./:])${pr.number}\\s{0,3}(?:可以|能|请|直接)?\\s{0,3}(?:审|合|(?:review|merge)\\b(?!\\s{1,3}(?:prs|comments?|requests?|threads?)\\b))`;
   return new RegExp(`${after}|${before}`, "i").test(text);
 }
 
