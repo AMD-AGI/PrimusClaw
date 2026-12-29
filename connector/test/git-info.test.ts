@@ -96,6 +96,10 @@ describe("G1 what a folder's repository is reported as", () => {
 });
 
 describe("G2 the heartbeat never waits", () => {
+  // A read's timeout does not keep a process alive, and here nothing else does: without this the runner can end the file while a test waits.
+  const held = setInterval(() => {}, 1_000);
+  after(() => clearInterval(held));
+
   test("first report is empty and starts the reads; the next has them; a stalled disk is given up and holds the rest back", async () => {
     const root = tmpdir("cc-git2-");
     const a = path.join(root, "a");
