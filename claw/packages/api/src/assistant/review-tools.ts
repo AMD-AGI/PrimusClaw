@@ -503,6 +503,8 @@ export function prGrounded(text: string, pr: PrRef): boolean {
   return full.length === 0 || full.includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase());
 }
 
+/** Words in quotation marks: the person tells what someone wrote, or a title. */
+const QUOTED_WORDS = /"[^"\n]*"|“[^“”\n]*”|「[^「」\n]*」|『[^『』\n]*』|‘[^‘’\n]*’/g;
 /** What may follow a pull request's number in a sentence that asks of it. A word that is not here may be what the number counts. */
 const AFTER_NUMBER = "(?:and|then|in|as|by|for|with|without|please|pls|now|again|first|only|but|if|when|before|after|today|tomorrow|asap|thanks)\\b"
   + "|[和与及并或再先后就只不没通可能请帮麻谢如然给用让由在的了吧呢吗啊这两看审合是有]";
@@ -511,10 +513,12 @@ const AFTER_NUMBER = "(?:and|then|in|as|by|for|with|without|please|pls|now|again
  * Whether a message asks of this pull request, and not only has its number somewhere (in a date, a count): it writes it in full, or the
  * number comes after its repository's name or a word for a review, a merge or a pull request (`审 304 和 305`, `PR 304`), or before one
  * (`304 可以合`). A number with neither `#` nor `PR` before it may only be followed by the end, a sign or a word of `AFTER_NUMBER`: any other
- * word may be what it counts (`review 304 merge commits`), so it asks of nothing. What a follow-up that names no pull request takes from
- * the message before it is held to this. Every gap is bounded, so a long message is read once.
+ * word may be what it counts (`review 304 merge commits`), so it asks of nothing. Neither does what stands in quotation marks. What a
+ * follow-up that names no pull request takes from the message before it is held to this. Every gap is bounded, so a long message is read
+ * once.
  */
-export function asksOfPull(text: string, pr: PrRef): boolean {
+export function asksOfPull(message: string, pr: PrRef): boolean {
+  const text = message.replace(QUOTED_WORDS, " ");
   if (fullRefsIn(text).includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase())) return true;
   const gap = "(?:[\\s:：]|一下|下|的){0,8}";
   const joint = "(?:[\\s,，、&]|和|and){1,4}";

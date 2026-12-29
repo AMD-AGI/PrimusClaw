@@ -338,7 +338,8 @@ They act only for the person, never for a key or a report:
   A message longer than 8 KiB is not read for a name at all: it names nobody, and gets the same offer.
   A message with no number in it ("just review it, don't merge") follows up the user's own last signed-in message in that session, sent
   within the same ten minutes, that has one: the pull requests that message asks of (`PrimusClaw#304`, `审 304`, `PR 304`; not a number in
-  a date, nor one that may count the word after it, as in `review 304 merge commits`) are the ones it may start.
+  a date, nor one that may count the word after it, as in `review 304 merge commits`, nor one in
+  quotation marks) are the ones it may start.
   Nothing is followed up when the follow-up itself, that message, or any of the user's between them quotes or forwards someone or was posted for the user
   (`channel_context.via`), or when a turn that answered one of them read what a worker wrote (`pr_not_in_message`). A message
   sent with a key, not signed in, is passed over: it gives no pull request and hides none.
