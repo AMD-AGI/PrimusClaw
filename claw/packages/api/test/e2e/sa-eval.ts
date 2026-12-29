@@ -175,7 +175,7 @@ import {
   BUILTIN_TOOLS, assistantInUse, capRefusedSays, pacedPerHour, caseHash, caseSays, cardsOf, cleanupOf, countedSays, countedSaysOf, deleteSessionConfirmed,
   mergeSays, parseSayLog, endedTurns, storedTurnEnds, streamMissed, filledCase, filesFrom, finalSay, grade, forRecording, identityRefusal, itemsStartedBy,
   judgePrompt, loadCases, messagesOf, clockValues, oracleMcpTarget, missingVars, oracleMayRun, oracleQuery, parseRecordings, planOf, renderTable, routeOf,
-  ownSays, sayWaitMs, saysOf, staticFindings, turnsAnswered, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnCardsOf, turnEnded, heldCallRan, heldRequest,
+  ownNumbers, ownSays, sayWaitMs, saysOf, staticFindings, turnsAnswered, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnCardsOf, turnEnded, heldCallRan, heldRequest,
   holdAnswers, toolPattern, judgeVerdict, JUDGE_RETRY_NOTE, oracleValues, withToolFailures, flatVars, storedTurnCalls,
   freshSessionEvery, waitingCards, cardsLeftError, cardsShownBy, clearsSkillDrafts, foreignDraftAnswers, skillDraftCards, skillDraftIds, setupTriggerBody, tokenRequestRefusal, turnMessageBody,
   memoryRows, memoriesMatching, newMemoryIds, type MemoryEntrySeen,
@@ -838,8 +838,10 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   const started = turnCalls(stream.events, messageIds);
   const mine = (all: ItemSeen[]): ItemSeen[] => itemsStartedBy(started, all.filter((i) => i.seq > floor), RUN_ITEMS);
   // The highest item number on the board: a "#n" above it in a reply is no item of the person's (items-named-by-title).
+  // And every title on it, which the assistant has with each message: a reply may name any of the person's items (reply-language).
   let seqMax = 0;
-  const onBoard = (all: ItemSeen[]): ItemSeen[] => { for (const i of all) seqMax = Math.max(seqMax, i.seq); return all; };
+  const titles = new Set<string>();
+  const onBoard = (all: ItemSeen[]): ItemSeen[] => { for (const i of all) { seqMax = Math.max(seqMax, i.seq); titles.add(i.title.trim()); } return all; };
   let items = mine(onBoard(await board()));
   for (const i of items) RUN_ITEMS.add(i.item_id);
   // A request the case's item holds for its person: answered the way that person's channel answers it.
@@ -885,10 +887,13 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   const firstOwn = lastSays.length ? Math.min(...lastSays.map((s) => s.at)) : null;
   const observed: Observed = {
     mode: MODE, route: routeOf(lastItems, lastRouter, lastSays), cards: cardsOf(lastSays), calls: lastCalls, shown: shown.map((s) => s.text),
+    shownItems: shown.map((s) => items.find((i) => i.item_id === s.itemId)?.seq ?? null),
     final: final?.text ?? "", finalChoices: final?.choices.length ?? 0, finalSources: final?.sources ?? [],
     firstReplyMs: firstOwn === null ? null : firstOwn - lastSent, finalMs: final ? final.at - lastSent : null,
     replyMs: messageIds.map((id, k) => { const s = says.find((x) => x.turn === id); return s ? s.at - sentAt[k]! : null; }),
     items, factValues: values, delivered: filesFrom(says, lastIds, lastSent), ownSays: ownSays(says, lastId, ME_USER_ID), ...(hold ? { hold } : {}), ...(seqMax ? { itemSeqMax: seqMax } : {}),
+    titlesNamed: [...titles].filter((t) => t && final?.text.includes(t)),
+    ...(messageIds.length > 1 ? { earlierNumbers: [...ownNumbers(turnCalls(stream.events, messageIds.slice(0, -1)))] } : {}),
     turnCards: turnCardsOf(stream.events, messageIds),
     ...(capabilities ? { capabilities } : {}),
   };

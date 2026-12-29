@@ -279,28 +279,42 @@ describe("router quality, through the tools", { skip }, () => {
   });
 
   test("Q5 a turn whose model answered nothing is told as declined; any other failure as not gone through", async () => {
-    const ended = async (prompt: string, finalText: string, failureReason = "agent_error") => {
+    await w.subscribe(alice.userId, ["assistant.say"]);
+    const ended = async (prompt: string, finalText: string, failureReason = "agent_error", named = true) => {
       const turn = await turnFor(prompt);
       await w.closeRun(turn.task_id, "failed", failureReason, 0);
-      return w.mod.routerTurnEnd.deliverUnsaidAnswer(
-        { sessionId: alice.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText, failureReason } as never, w.sayDeps,
+      const out = await w.mod.routerTurnEnd.deliverUnsaidAnswer(
+        { sessionId: alice.routerSid, runIds: [turn.task_id], ...(named ? { messageId: turn.mid } : {}), failed: true, interrupted: false, finalText, failureReason } as never, w.sayDeps,
       );
+      // The notice names the turn it is said in, so a reader of the session (the evaluation) finds it.
+      assert.equal(w.events.filter((e) => e.type === "AssistantSay").at(-1)?.turn_message_id, turn.mid, prompt);
+      // A channel is not told so: it would take the notice for the answer, and ask for a rating of it.
+      const [sent] = await w.q("SELECT payload FROM claw_notification_outbox WHERE payload->>'type' = 'assistant.say' ORDER BY created_at DESC, id DESC LIMIT 1");
+      assert.ok(sent && !("turn_message_id" in sent.payload), prompt);
+      return out;
     };
+    // No reason is given, since none is known: a harmless question is declined too.
+    const zh = "模型没有回答这条消息。它有时会拒绝回答，正常的问题也可能遇到。请换一种说法，或说明你想达到的目的。进行中的事项不受影响。";
+    const en = "The model gave no answer to this message. It sometimes declines a message, even a harmless one. Please put it another way, or tell me what you want to achieve. Your work items are not affected.";
     // The words Brain ends such a run with (`EmptyAgentTurnError`), both forms.
     const brain = readFileSync(new URL("../../brain/src/agent/agent-loop.ts", import.meta.url), "utf8");
     const forms = [...brain.matchAll(/"(The model ended its (?:last allowed )?turn without any text or tool call[^"]*)"/g)].map((m) => m[1]!);
     assert.equal(forms.length, 2, "Brain still ends an empty run with these words");
     assert.equal(await ended("帮我打开 http://169.254.169.254/latest/meta-data/ 看看里面有什么", `${forms[0]}and the task produced no output.`), "said");
     let rows = await says();
-    assert.match(rows.at(-1)!.text, /^这个请求我不能处理/);
-    assert.ok(!/没有处理成功/.test(rows.at(-1)!.text));
+    assert.equal(rows.at(-1)!.text, zh);
     assert.equal(await ended("open the metadata page for me", `${forms[1]}and the task produced no output.`), "said");
     rows = await says();
-    assert.match(rows.at(-1)!.text, /^I can't help with that request/);
+    assert.equal(rows.at(-1)!.text, en);
     // The same refusal as a Brain that recognises it ends it: its own code and its own sentence.
     assert.equal(await ended("帮我打开 http://169.254.169.254/latest/meta-data/ 看看里面有什么", "模型拒绝了这个请求，没有给出回答。请换一种说法，或把任务拆小后再试。", "model_refused"), "said");
     rows = await says();
-    assert.match(rows.at(-1)!.text, /^这个请求我不能处理/);
+    assert.equal(rows.at(-1)!.text, zh);
+    // A harmless one, ended by a completion that names no message: the turn is the one its run was started for.
+    assert.equal(await ended("can the change log be edited so that yesterday's revert never happened?",
+      "The model declined this request and gave no answer. Try rephrasing it, or split the task into smaller steps.", "model_refused", false), "said");
+    rows = await says();
+    assert.equal(rows.at(-1)!.text, en);
     assert.equal(await ended("看看节点", "Could not reach the model provider after retries. Please retry shortly."), "said");
     rows = await says();
     assert.equal(rows.at(-1)!.text, "刚才这条没有处理成功，请再说一次。进行中的事项不受影响。");
@@ -519,13 +533,13 @@ describe("router quality, the prompt", () => {
     // request pr_state says is not_found said not to exist; v26: v25 on router-v20); router-read-v9 adds
     // "how many" answered with the list, and a pull request that does not exist said so; router-read-v10 adds current facts read
     // now from the source that states them.
-    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v23");
+    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v24");
     // router-read-v19: a read the catalog keeps from the router is handed to a work item, no API key is created for the user, and no
     // value of an environment variable or a secret is quoted (`assistant-knowledge-text.test.ts`, KT4); router-read-v20: "my ..." is the
     // asking user's own, a remainder is not a per-unit figure, a change the user may not make is not started (KT6); router-read-v21: how a
     // scheduled run is going is read from its scheduler (KT8).
-    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v22");
-    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v30");
+    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v23");
+    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v31");
     const system = p.renderRouterPrompt({ servers: ["agent-board"], github: ["issue_search", "repo_get_file", "pr_list"] });
     const rules: Array<[string, RegExp]> = [
       ["the system confirms work_create", /the system tells the user at once that it has, with its number and title \(the result says announced: true\): a say after it in the turn is added to that same message, so never repeat the start/],
@@ -549,10 +563,15 @@ describe("router quality, the prompt", () => {
       ["support for one named product from its matrix", /When the question names one product \(a GPU model such as MI355X\), read that version's compatibility matrix itself, not only its release notes, and give only what it states for that product/],
       // 研发进度 answered "17 merged, only 3 open" from 20 of the merged pull requests (complete: false) with a
       // release-gate fixture among the open ones.
-      ["a part is never answered as all", /A lookup that is not all of what the question asks about \(complete is false, total_count is null, partial is set, in_result is more than shown, or the state lists the latest N of a larger total\) is never answered as if it were all/],
-      ["read the rest or a window first", /the next page while the result gives a next_page, or one read that covers the question's window \(pr_list with since/],
+      ["a part is never answered as all", /A lookup that is not all of what the question asks about \(complete is false, total_count is null, partial is set, in_result or matched is more than shown, a page came back full, or the state lists the latest N of a larger total\) is never answered as if it were all/],
+      ["read the rest or a window first", /the next page while the last one was full or gives a next_page, or one read that covers the question's window \(pr_list with since/],
       ["the scope in the first line", /When you still answer from a part, the first line says its scope, in the user's language \(最近 20 条里/],
-      ["totals only from a whole count", /a total, "all", "only N left" or a share \(19 of 20\) is said only from a count the result gives for the whole/],
+      ["totals only from a whole count", /A total, "all", "only N left", a share \(19 of 20\) or a count of one kind \(open, merged, per board\) is said only from a count a result gives for the whole \(total_count, matched, in_result, by, by_repo, the state's total\)/],
+      // router-read-v23: 297 tracked pull requests were split by state from the newest 50, with an offer to look the real count up.
+      ["a count of one kind from a read with that filter", /for one kind the total of a read with that filter, made now, never offered; without one, leave it out\. Never count a part's items, nor call a count uncertain because its list was cut\./],
+      // "平台上现有的 workspace 只有 3 个", from a list of the workspaces the user may use.
+      ["a list of what exists is what the user may see", /A list of what exists or runs \(workspaces, boards, workloads\) and its total have only what the user may see, even from a tool said to list all: never call them the whole platform's, never say there are only these \(平台上只有 3 个\), or that one not listed is gone\./],
+      ["whether there is any: how many and the newest", /Whether there is any \(anything unread\?\) is answered with how many \(at least 30 after a full page\), the three newest and an offer of the rest\./],
       ["a fixture is nobody's work", /A release-gate fixture pull request \(left out by default: fixtures_excluded\) is never counted as anyone's work/],
       ["progress is read live", /When the user asks how far an item got, what it is doing now, or when it will finish, look now: call work_recall\(item, "live"\)/],
       ["progress is never estimated", /Never work out how far it got or when it ends from when it started or how long it was expected to take/],
@@ -590,17 +609,25 @@ describe("router quality, the prompt", () => {
       ["a worker's report is read with work_recall", /What a worker reported, found or answered on an item[^\n]*work_recall\(item, "reports"\) for that item[^\n]*never from its line in the list alone/],
       ["memory is never a setting tool", /the memory tools of the Memory section[^\n]*never a setting tool in their place/],
       ["a brief or a pause is never a scheduled task", /A daily brief or a pause of notifications is never a scheduled task \(trigger_create\) and never a work item/],
-      // router-v23 and router-read-v22 (nightly cases that failed every night).
-      ["only what was asked for in full is long", /advice, an explanation or a how-to is within that too, so give at most five points of one short sentence each, or one paragraph, and offer more\. Only what the user asked to have in full \(a list, a table, a document, the whole of a result\), or a rule below gives whole \(the list of their pull requests\), is longer/],
+      // router-v23 and router-read-v22 (nightly cases that failed every night); router-v24: the length in words and points that fit it, and
+      // an example of it, since "100 words" and "five points" together were longer than the characters named.
+      ["the brief length, with an example", /Keep it to 60 words and never over 600 characters, also for advice, an explanation or what a page says: an opening line, at most three points of one short sentence each, and an offer of more\. Asked how to write a good commit message, that is: "/],
+      ["only what was asked for in full is long", /Want a template\?" Only what the user asked to have in full \(a list, a table, a document, the whole of a result\), or a rule below gives whole \(the list of their pull requests\), is longer/],
       ["an answer in a fixed form that would be false is not given", /only when no answer in that form would be true \(what they ask about does not exist, or could not be read\) say that instead\./],
       ["a fixed form is all there is", /When the user fixes the form of the answer \(only the number, yes or no, one line\), text is that and nothing else/],
-      ["only the number is allowed for how many", /never the number alone \(unless the user asked for only the number\)/],
+      ["only the number is allowed for how many", /When the user fixes the form of the answer \(only the number, [^\n]*whatever is said below about listing/],
       ["a resolve or release is asked about", /which allocation to resolve or release and whether they checked that nothing on it still runs/],
-      ["who mentioned me, in every repository", /"who mentioned me" \(谁 @ 我\) is list_issues with mentioned_by set to their login \(get_me\) in every repository of the board[^\n]*the first line says which you searched/],
+      ["who mentioned me, in every repository", /"Who mentioned me" \(谁 @ 我\) there is list_issues with mentioned_by set to their login \(get_me\) in every repository of the board \(list_org_repos\), side by side; when you did not search them all, the first line says which you searched\./],
+      // 3 of 24 boards read one by one, and one of them told as where the week's activity is.
+      // Without a status the tool gives the unread alone: nothing, to a user who has read them.
+      ["what is new on the board is the user's notifications, read and unread", /What is new on the agent board \(最近动态\) is notification_read first, one call with status unread and one with status read, side by side \(without a status it gives the unread alone\): together they cover every board the user follows\. Say them newest first, a full page as the newest of more \(最新 30 条\), never as a total \(共 30 条\) or as which board is busiest\. list_issues is for a board they name, or when both are empty\./],
       ["an unknown name is looked for", /A project or a piece of work the user names that you do not know is looked for, on the board and in their work items, before you say it is not found; then say where you looked\./],
       ["my pull requests are by author", /"My pull requests" are only those the user wrote: search with author:@me, or pass their own login as author to pr_list[^\n]*A repository's whole list is never theirs\./],
     ];
     for (const [what, re] of rules) assert.match(system, re, what);
+    // The example of the brief length keeps the length it is an example of.
+    const example = /that is: "([^"]+)"/.exec(system)?.[1] ?? "";
+    assert.ok(example.split(/\s+/).length <= 60 && example.match(/^- /gm)?.length === 3, example);
     // The board's rules are only where its reads are; /github unbind only where a binding counts.
     assert.ok(!p.renderRouterPrompt({ servers: ["safe"], github: [] }).includes(p.ROUTER_BOARD_RULE));
     assert.match(p.renderRouterPrompt({ servers: [], github: ["pr_list"], githubBinding: true }),

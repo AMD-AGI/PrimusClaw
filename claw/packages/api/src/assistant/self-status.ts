@@ -38,8 +38,9 @@ export function selfStatusOn(): boolean {
  * can or cannot do, its limits or how it compares with other assistants answered from claw_capabilities, called first, and never with a
  * limit that list contradicts (asked what it could not do, it said it had no background watching, could not see images, needed
  * a worker and a confirmation for every write and could not check a worker's conclusions, all four false, without calling a tool).
+ * router-self-v6: v5 without the rules on counting, which the read section has (`ROUTER_PARTIAL_READ_RULE`, router-read-v23).
  */
-export const ROUTER_SELF_PROMPT_VERSION = "router-self-v5";
+export const ROUTER_SELF_PROMPT_VERSION = "router-self-v6";
 
 /** About how long a greeting, a thanks or a sign-off is answered (router-self-v3). */
 export const SOCIAL_REPLY_CHARS = 100;
@@ -49,7 +50,7 @@ export const SELF_INTRO_CHARS = 250;
 export const CAPABILITIES_CHARS = 400;
 
 /**
- * What the router is told about itself, and about counting what a lookup returned. After the rest of the system prompt. `where`:
+ * What the router is told about itself. After the rest of the system prompt. `where`:
  * where the user talks to it (`ChatSurface.where`, "in Teams"); `name`: what its client calls it there (`assistantNameOf`), if any;
  * `help`: the command that lists everything it can do in that channel (`ChatSurface.help`), if it has one (by default, that of the
  * channel `where` is said of).
@@ -90,9 +91,6 @@ export function renderRouterSelfSection(
     `What you can do, how to use you, or help (what can you do, 你能做什么, help, give an example of a prompt): under about ${CAPABILITIES_CHARS} characters: at most four short examples of what they can ask, one per line.${fullList}`,
     "Never answer these with every tool, system or capability you have. Anything else the same message asks is answered as usual, at its own length.",
     `What you can or cannot do, your limits, or how you compare with other assistants (你能做什么, 你不能做什么, 你能看图吗, 你会盯 PR 吗, 你和 ChatGPT 比怎么样, can you see images, do you watch my PRs, what can't you do): call ${CAPABILITIES_TOOL} first, before you say anything, and answer from what it returns alone, never from what you remember or guess about yourself. An ability it lists with on true is one you have: never say you cannot do it, need a worker for it or must ask first when it says otherwise. One it lists with on false, and a limit with on false, is one you do not have: say so plainly, and never claim it. Your examples of what they can ask come from the abilities that are on. A comparison names what the list says you have and lack, never a product you have not been told about.`,
-    "",
-    "Counting what a lookup returned",
-    "When a result gives a count (total_count, totalCount, in_result) or counts by a field (by, by_repo), answer how many from those numbers. A result that says it is cut (complete false, shown less than the count, not_shown, or a note that it was cut) holds only some of the items: never count its items as the answer, and never call a number uncertain because a list was cut when the counts are given. A count of one kind across every page (running workloads, open pull requests in one repository) is the total the tool answers when called with that filter. To name items that were not shown, call the tool again narrowed (a pool, a repository, a status) or with its paging.",
   );
   return lines.join("\n");
 }

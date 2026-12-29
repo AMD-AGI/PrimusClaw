@@ -670,9 +670,13 @@ release version, and its `appVersion` stays `latest`.
   Workload. The `direct` backend refuses the create with `safe_backend_required`, a template with `egressControl`
   returns `422 sandbox_refused`, and a replay of an idempotency key must repeat the value. It needs a SaFE release
   that serves these annotations; an older SaFE ignores them. See `sandbox/docs/E2B.md`.
+- Claw: a case of the super-agent evaluation can say how many work items it must have started, over all its turns (`items_min`).
+  Two tasks sent in two messages are then known to have started two items; `items_closed` alone passed when one never started.
 
 ### Changed
 
+- Assistant: advice, an explanation or what a page says is answered shorter: an opening line, at most three points and an offer of
+  more. A list, a table or a document the user asks for is still given whole.
 - Claw: a code change's artifacts are read and released by the task id of the attempt's run, through routes every task
   that keeps artifacts shares: `GET /v1/tasks/{id}/artifacts` (the manifest, its digest and the retention),
   `GET /v1/tasks/{id}/artifacts/{name}` (with `x-claw-artifact-sha256`) and `POST /v1/tasks/{id}/artifacts/release`
@@ -1081,6 +1085,28 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Assistant reviews: a message with no number in it ("actually just review it, don't merge", "PrimusClaw's") is about the pull
+  request the user named in their own signed-in message before it, up to ten minutes earlier. It was refused, and the user was told
+  that they had not named one. A pull request that is only in words they quoted or forwarded, or in a message posted for them, is
+  still never started this way. The same holds for changing a review that has started (`review_restart`) when the user has others:
+  it was refused with `item_not_in_message`. When the user takes back the merge of a request that did not start, the answer says
+  that no review is running and nothing will be merged.
+- Assistant reviews: a review asked for in another person's name, in a chat that cannot hand it over (an API or web client), is
+  answered at once with that and with where to ask for it. The assistant asked which person was meant, and the reply it offered
+  could not start the review.
+- Assistant: a message the model gave no answer to is no longer said to be about "internal addresses, credentials or something else
+  unsafe". The model declines harmless questions too, and why is not known. The notice now says that there was no answer and asks for
+  the message to be put another way. This notice, and the ones for a turn that failed, was stopped or had its answer held back, now
+  name the message they answer (`turn_message_id`) in the session's events. The delivery to a channel is unchanged.
+- Assistant: a number in a reply is the lookup's own total. Asked how many upstream pull requests there are, it gave the right total and
+  then split it by state from the newest 50, and a full first page of notifications was told as all of them. A count of one kind is now
+  read with that filter or left out, and an answer from a full page says there may be more ("at least 30 unread").
+- Assistant: a workspace the user has no access to is no longer said to be gone, nor the ones they can use said to be all the platform
+  has: the reply says that it sees only what they may see.
+- Assistant: "which projects do we have" is answered with the platform's systems, not with the user's own work items (where
+  `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` names a skill that lists them).
+- Assistant: what is new on the agent board is read from the user's notifications, read and unread, which cover every board they follow.
+  It was read board by board, so the answer could cover a few boards only.
 - `POST /v1/sessions` (API): `config.primus_anthropic_compat` is refused with `400 config.primus_anthropic_compat is server-managed`. Only
   the Anthropic-compatible routes write it. The MCP servers a session already holds there are checked at each of its turns as those of a
   message are.
@@ -1094,6 +1120,15 @@ release version, and its `appVersion` stays `latest`.
 - A task that waited for a session and can no longer be sent (its text too long, the session gone) could stay marked as waiting after
   it was reported as failed, when two looks at that session's queue ran at the same moment. A task that has left the queue is no
   longer put back into it.
+- The super-agent evaluation finds a number that stands beside another one: `200` in "HTTP/1.1 200 OK" or in a log line. It took the
+  spaces out first, read "1.1200", and failed a right reply. A number in groups of three ("1 200") is still one number.
+- The super-agent evaluation reads every title on the person's board as a name when it judges the language of a reply. An English
+  report that listed items with Chinese titles failed as not English when no call of the turn had read those titles.
+- The super-agent evaluation no longer takes these numbers for work items named without their title: a pull request, an issue or a board
+  topic the case read, in an earlier turn too; the entries of a list under a bold heading that names pull requests or topics; a number in
+  brackets after a plan's name; and the item a message is sent with, which the person sees beside it.
+- The super-agent evaluation's case that asks which SaFE workspaces the user has accepts an answer read from the user's own record,
+  and checks that every workspace in it is named. It took only a read of the workspace list, and no name was checked.
 - A task the assistant hands to a session by the name the user gave it ("let docs run the tests") now tells the agent that the name is
   the session it is in. The agent did not know the name, could take it for another machine, and answered that it could not find it.
 - The assistant asks "I think <session> handles ..." only about a conversation in use: one its machine says is open, except a run of a

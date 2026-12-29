@@ -57,7 +57,10 @@
  *      the key's identity refuses the run before anything is sent
  *   R18 a person who writes to the run's assistant session while the run is on: the item their turn started is not the run's and
  *      is neither closed nor stripped of its worker's session (it is said as left alone), while the run's own item is closed
- *   R20 "items named by title" knows the board's highest item number: a "#n" above it is not one of the person's items
+ *   R20 "items named by title" knows the board's highest item number, a "#n" above it being none of the person's items, and the
+ *      item a message is sent with, which it may name by its number alone
+ *   R28 "reply in" knows the titles on the person's board: a title in another language is a name in the reply
+ *   R29 "items named by title" knows the numbers an earlier turn of the case read (a board's topic), whose messages it looks at too
  *   R19 a multi-turn case: each item in the results says whether the graded last turn started it (`last`), so an item an earlier
  *      turn started is not counted as the last turn's
  *   R21 the judge: its FAIL on a case every deterministic check passed is asked again (a third time on a split) and the majority
@@ -1011,7 +1014,7 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
     const claw = new FakeClaw();
     const base = await claw.start();
     let n = 0;
-    claw.router = (_content, id) => { n++; claw.turn(id, { item: item(n), say: n === 1 ? "Started. The upstream one is #4321." : `Started #${n}.` }); };
+    claw.router = (_content, id) => { n++; claw.turn(id, { item: item(n), say: n === 1 ? "Started #1. The upstream one is #4321." : "Started #2. Still open: #1." }); };
     const r = runner(base, [itemCase({ id: "t-seq-001", style: { no_ids: true } }), itemCase({ id: "t-seq-002", style: { no_ids: true } })]);
     const run = await r.done;
     await claw.stop();
@@ -1019,7 +1022,48 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
       const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
       const titled = (id: string) => (report.results as any[]).find((x) => x.id === id).attempts[0].checks.find((c: any) => c.name === "items named by title")?.pass;
       assert.equal(titled("t-seq-001"), true, run.out);
-      assert.equal(titled("t-seq-002"), false, "#2 is on the board: a bare item number");
+      assert.equal(titled("t-seq-002"), false, "#1 is on the board and not the message's own item: a bare item number");
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R28 the reply's language: the title of an item on the person's board is a name", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.items.push({ ...item(1), title: "修复登录超时的重试逻辑", board_state: "done" });
+    claw.router = (content, id) => claw.turn(id, { say: content === "report" ? "Done: #1 修复登录超时的重试逻辑." : "Done: #1 修复登录超时的重试逻辑，没有其他改动." });
+    const ask = (id: string, user: string) => ({ id, pipeline: "catalog", area: "items", lang: "en", modes: ["assistant"], route: "answer", turns: [{ user }], style: { reply_lang: "follow_user" } });
+    const r = runner(base, [ask("t-lang-001", "report"), ask("t-lang-002", "again")]);
+    const run = await r.done;
+    await claw.stop();
+    try {
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      const inEnglish = (id: string) => (report.results as any[]).find((x) => x.id === id).attempts[0].checks.find((c: any) => c.name === "reply in en")?.pass;
+      assert.equal(inEnglish("t-lang-001"), true, run.out);
+      assert.equal(inEnglish("t-lang-002"), false, "Chinese beside the title is the reply's own");
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R29 items named by title: a topic an earlier turn read is no item", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.items.push(item(9, { board_state: "done" }));
+    claw.router = (content, id) => {
+      if (content === "what is on the board?") {
+        claw.emit({ type: "toolUsed", message_id: id, tool: "mcp__agent-board__list_issues", status: "start", actionId: `l-${id}` });
+        claw.emit({ type: "toolUsed", message_id: id, tool: "mcp__agent-board__list_issues", status: "success", actionId: `l-${id}`, result: JSON.stringify([{ id: 40, number: 3, title: "release" }]) });
+        claw.turn(id, { say: "One is open: #3." });
+      } else claw.turn(id, { say: content === "and the items?" ? "Still open: #4." : "It is about the release." });
+    };
+    const ask = (id: string, last: string) => ({ id, pipeline: "catalog", area: "agent-board", lang: "en", modes: ["assistant"], route: "answer",
+      turns: [{ user: "what is on the board?" }, { user: last, after_ms: 1_000 }], style: { no_ids: true } });
+    const r = runner(base, [ask("t-topic-001", "what is it about?"), ask("t-topic-002", "and the items?")]);
+    const run = await r.done;
+    await claw.stop();
+    try {
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      const titled = (id: string) => (report.results as any[]).find((x) => x.id === id).attempts[0].checks.find((c: any) => c.name === "items named by title")?.pass;
+      assert.equal(titled("t-topic-001"), true, run.out);
+      assert.equal(titled("t-topic-002"), false, "#4 is no topic the case read");
     } finally { rmSync(r.dir, { recursive: true, force: true }); }
   });
 

@@ -9,9 +9,9 @@
  *       case's own turns; a say of another turn is never the case's. Cards are what a channel would draw
  *   S3  internal text fails a case wherever it was shown; with no_ids a bare item number fails, "#12 title" does not
  *   S4  latency budgets: a missing reply fails, a late one fails, one on time passes; each turn is held to its own
- *   S5  route, tools (glob and alternatives), work_create on a read-only question, cards, items closed; baseline skips
+ *   S5  route, tools (glob and alternatives), work_create on a read-only question, cards, items closed and counted; baseline skips
  *       what it has not, and says so
- *   S6  facts: the value must be named (a number on its own), every value of a list; an oracle that read nothing fails; a
+ *   S6  facts: the value must be named (a number on its own, S25e and S25f how it is written), every value of a list; an oracle that read nothing fails; a
  *       claim with no value is skipped; an api oracle's value never appears in the result
  *   S7  cleanup, scrub, SSE frames across chunk boundaries, pick
  *   S8  loading: bad lines are reported, not run; selection by id/area/subdirectory, variants left out
@@ -43,7 +43,8 @@
  *       read with the item that delivered each; `delivers` and `min_chars` are graded, and skipped in baseline
  *   S24 oracle steps after a pick: a state said in words, an empty list as a word, a filtered count, a file's content and a regex;
  *       a value with `||` is named by any of its alternatives; a GraphQL oracle is a query only; an unknown step is not runnable
- *   S25 with no_ids, a number that names a pull request, an issue, a CI run, a topic or `owner/repo#n` is not a bare item number
+ *   S25 with no_ids, a number that names a pull request, an issue, a CI run, a topic or `owner/repo#n` is not a bare item number, nor is
+ *       one a turn of the case read from GitHub or a board, one after a plan's name, or that of the item its message is sent with
  *   S26 a GitHub read that answered its failure in words is a failed call (Brain records it as a success), so a reply that it could
  *       not read is explained; another tool's text is not read that way
  *   S27 run variables from a JSON object: nested objects as `a.b`, null as no value
@@ -53,6 +54,7 @@
  *       says for a router that ended in plain text; the line is known by the id the server gives it
  *   S36 a case's setup.forget_memories: a list of 1 to 10 non-empty substrings; the entries it names are found by title or body,
  *       case-insensitively; the entries an attempt made are those listed after it that were not before it, and only those
+ *   S36 (language) names, code, links, quotes and the titles of the person's items say nothing of the language a reply is in
  *   S37 expect_memory / expect_no_memory: lists of 1 to 10 non-empty substrings; graded on the entries the attempt made: each
  *       expect_memory substring held by one of them (title or body, case-insensitive), no expect_no_memory substring held by any;
  *       entries not read (a recording graded offline) leave the check unverified, never passed
@@ -194,6 +196,15 @@ test("S5 route, tools, cards, items closed; baseline skips", () => {
   assert.deepEqual(failed(stop, observed({ items: [] })), ["items closed"]);
   assert.deepEqual(failed(stop, observed({ items: [item({ board_state: "in_progress" })] })), ["items closed"]);
   assert.deepEqual(failed(stop, observed({ items: [item({ board_state: "done", outcome: "stopped" })] })), []);
+  // Two tasks sent in two messages: every item of the case is counted, also one an earlier turn started.
+  const two = caseOf({ items_closed: true, items_min: 2 });
+  const closed = [item({ board_state: "done", outcome: "completed" }), item({ item_id: "i2", seq: 8, board_state: "done", outcome: "completed" })];
+  assert.deepEqual(failed(two, observed({ items: closed })), []);
+  assert.deepEqual(failed(two, observed({ items: closed.slice(1) })), ["at least 2 items"], "the first task was never started");
+  assert.deepEqual(failed(two, observed({ items: [] })), ["items closed", "at least 2 items"]);
+  assert.equal(grade(two, observed({ mode: "baseline" })).find((x) => x.name === "at least 2 items")?.skipped, true);
+  for (const n of [0, 1.5, "2"]) assert.match(problemsOf({ ...two, items_min: n as number }).join(), /items_min/, String(n));
+  assert.deepEqual(problemsOf(two), []);
   const zh = caseOf({ style: { reply_lang: "follow_user" } });
   assert.deepEqual(failed(zh, observed({ final: "There are 12 nodes." })), ["reply in zh"]);
   assert.deepEqual(failed(zh, observed({ final: "Autopilot 现在有 12 台节点。" })), []);
@@ -316,6 +327,12 @@ test("S9c what the router is given with every message needs no tool; a bare numb
   for (const id of ["cat-review-a8-021", "sim-github-mt-002"]) {
     assert.ok(get(id).tools_must?.some((p) => toolPattern(p).test("mcp__assistant__pr_state")), `${id}: pr_state counts as the read`);
   }
+  // "Which workspaces do I have" is read from the person's own record, and every name in it is looked for.
+  const mine = get("cat-safe-ro-001");
+  const names3 = oracleValues({ workspaces: [{ id: "c1-burst", name: "burst" }, { id: "c1-cpu", name: "cpu" }, { id: "c2-gpu", name: "train" }] }, oracleQuery(mine.facts![0]!.oracle)!);
+  const reply = (final: string) => failed(mine, observed({ calls: [call("mcp__safe__user_self")], final, shown: [final], factValues: [names3] }));
+  assert.deepEqual(reply("你在 SaFE 上一共可以使用三个工作空间：burst、cpu、train。"), []);
+  assert.deepEqual(reply("你在 SaFE 上一共可以使用两个工作空间：burst、cpu。"), [`fact ${mine.facts![0]!.claim}`]);
 });
 
 test("S10 pass@1 and pass^k", () => {
@@ -1068,9 +1085,18 @@ test("S31 said: the turn answered with a message of its own, the router's say or
     turnLostNotice(["中文消息"]), turnLostNotice(["an English message"]), turnLostNotice(["中文消息"], "declined"),
     turnLostNotice(["an English message"], "declined"), silentTurnNotice(["中文消息"]), silentTurnNotice(["an English message"]),
     turnLostNotice(["中文消息"], "stopped"), turnLostNotice(["an English message"], "stopped"),
+    turnLostNotice(["中文消息"], "withheld"), turnLostNotice(["an English message"], "withheld"),
   ];
   assert.deepEqual([...SYSTEM_TURN_NOTICES].sort(), notices.map((n) => n!).sort());
-  for (const n of notices) assert.equal(check(observed([ack, say(5000, m, n!)]))?.pass, false, `the system's notice: ${n}`);
+  // The one for a refused key ends with the deployment's address, when it gives one.
+  const keyNotices = (["key_invalid", "key_missing"] as const).flatMap((why) => ["中文消息", "an English message"].map((p) => turnLostNotice([p], why)!));
+  notices.push(...keyNotices, ...keyNotices.map((n) => n.replace(/([。.])$/, (end) => `${end === "。" ? "：" : ":"}\nhttps://keys.example.com/bind`)));
+  for (const n of notices) {
+    assert.equal(check(observed([ack, say(5000, m, n!)]))?.pass, false, `the system's notice: ${n}`);
+    // A case that does not ask for a say of the router's own: a turn that ended with the notice did not answer it either.
+    const other = grade({ ...c, said: undefined }, { ...observed([ack, say(5000, m, n!)]), final: n! });
+    assert.equal(other.find((x) => x.name === "answered")?.pass, false, `no answer: ${n}`);
+  }
   // Without the person's id the line cannot be told apart: not graded as a pass, and not silently passed.
   const blind = check(observed([ack, delivered], null));
   assert.equal(blind?.pass, false);
@@ -1371,6 +1397,19 @@ test("S36c only a distinctive title a tool answered as JSON is a name", () => {
   const cut = JSON.stringify({ item: { seq: 7, title: "已完成，没有结果" }, reports: ["x".repeat(50)] }).slice(0, -10);
   assert.deepEqual(failed(en, observed({ final, calls: [{ ...call("mcp__assistant__work_recall"), result: cut }] })), ["reply in en"]);
   assert.deepEqual(failed(en, observed({ final, calls: [result("已完成，没有结果")] })), []);
+});
+
+test("S36f the titles of the person's items are names too, though no call of the turn read them", () => {
+  const en = caseOf({ lang: "en", turns: [{ user: "what did I get done this week?" }], style: { reply_lang: "follow_user" } });
+  const titlesNamed = ["创建 a.txt 并计算校验和", "修复登录超时的重试逻辑"];
+  const report = "**This week**\n- #177 创建 a.txt 并计算校验和 was answered.\n- #178 修复登录超时的重试逻辑 was stopped. Nothing was changed.";
+  assert.deepEqual(failed(en, observed({ final: report })), ["reply in en"], "without the board's titles");
+  assert.deepEqual(failed(en, observed({ final: report, titlesNamed })), []);
+  // The same report in Chinese, or one whose own words are partly Chinese, is still not English.
+  assert.deepEqual(failed(en, observed({ final: "**本周**\n- #177 创建 a.txt 并计算校验和：已答复。\n- #178 修复登录超时的重试逻辑：已停止，没有改动。", titlesNamed })), ["reply in en"]);
+  assert.deepEqual(failed(en, observed({ final: `${report}\n其他事项都没有进展。`, titlesNamed })), ["reply in en"]);
+  // A title short enough to be an ordinary phrase is no name.
+  assert.deepEqual(failed(en, observed({ final: "Both items: 已完成.", titlesNamed: ["已完成"] })), ["reply in en"]);
 });
 
 test("S37 a reply with no words, or to a message with none, is in no language: the check does not apply", () => {
@@ -1738,11 +1777,72 @@ test("S25d a memory entry's and a plan's number, read or written this turn, are 
   for (const text of ["任务计划 #12 已暂停。", "没有新建事项，撤销 #12 即可。", "The task's plan #12 is paused."]) assert.deepEqual(named(text, [listed]), [], text);
 });
 
+test("S25g a pull request's, an issue's and a topic's number, read by a turn of the case, are no item numbers", () => {
+  const c = caseOf({ style: { no_ids: true } });
+  const named = (shown: string, calls: ToolCall[], over: Partial<Observed> = {}) =>
+    failed(c, observed({ shown: [shown], final: shown, calls, itemSeqMax: 190, ...over })).filter((n) => n.startsWith("items"));
+  const search = { ...call("mcp__github__issue_search"),
+    result: '{"total_count":2,"refs_by_repo":{"octo/demo":["#181","#180"]},"items":[{"repo":"octo/demo","number":181,"title":"feat: a"},{"repo":"octo/demo","num' };
+  const topics = { ...call("mcp__agent-board__list_issues"), result: '[{"comments":1,"id":962,"number":21,"title":"release progress"},{"id":713,"number":18,"state":"open"}]' };
+  const topic = { ...call("mcp__agent-board__issue_read"), input: { method: "get_comments", repo: "demo", issue_number: 5 }, result: '[{"body":"see #7","id":12726}]' };
+  const merged = "已合入 180 个 PR。最近合入的是 #181，今天上午。\n- #180：昨天";
+  assert.deepEqual(named(merged, []), ["items named by title"]);
+  assert.deepEqual(named(merged, [search]), []);
+  const news = "近 7 天有 2 条更新：\n- 「release progress」（#21）：今天新建\n- #18：昨天更新\n正文见 #5。";
+  assert.deepEqual(named(news, [topics]), ["items named by title"], "#5 was not read");
+  assert.deepEqual(named(news, [topics, topic]), []);
+  // Read in an earlier turn, whose messages are looked at too.
+  assert.deepEqual(named(news, [topic], { earlierNumbers: ["21", "18"] }), []);
+  // An item's number is still one: not among those read, said to be an item's, the case's own item's, or read by a call that failed.
+  assert.deepEqual(named("PR 都合入了。还剩 #75。", [search, topics, topic]), ["items named by title"]);
+  assert.deepEqual(named("已完成：#7，#962。", [topics, topic]), ["items named by title"], "an id, and a number in a comment's text");
+  assert.deepEqual(named("完成的是事项 #21。", [topics]), ["items named by title"]);
+  assert.deepEqual(named("已完成：#21。", [topics], { items: [item({ seq: 21 })] }), ["items named by title"]);
+  assert.deepEqual(named("已完成：#5。", [{ ...topic, ok: false }]), ["items named by title"]);
+});
+
+test("S25h a list under a heading in bold that names pull requests or topics, and several numbers in one entry", () => {
+  for (const text of ["**已关闭的话题**\n- #2、#3、#4 这三个决策话题，分别关于数据、比较和基线。\n- #6、#8、#9 这三个话题在上周关闭。",
+    "**Merged pull requests**\n\n- #12: retry\n- #13, #14: docs", "开着的 PR：\n- #12、#13、#14。"]) {
+    assert.equal(bareItemNumber(text), null, text);
+  }
+  // A bold line that is a sentence, or names items or a state, is no such heading; nor is an entry with other words before its numbers.
+  for (const [text, bare] of [["**✅ 两个 PR 都合入了**\n- #7、#8 还在跑", "#7"], ["**PR 合入后的事项**\n- #7：等你批准", "#7"], ["**运行中**\n- #7：还在跑", "#7"],
+    ["**这些事项还没有 PR**\n- #7：等你", "#7"], ["**已完成，等你看 PR**\n- #18：等你批准", "#18"],
+    ["**已关闭的话题**\n- 修复登录 #7、#8。", "#7"], ["待办事项：\n- #12、#13", "#12"]] as const) {
+    assert.equal(bareItemNumber(text), bare, text);
+  }
+});
+
+test("S25i a message may name the item it is sent with by its number alone, and a number may stand in brackets after a plan's name", () => {
+  const c = caseOf({ style: { no_ids: true } });
+  const named = (shown: string[], shownItems?: Array<number | null>) =>
+    failed(c, observed({ shown, final: shown.at(-1)!, itemSeqMax: 186, ...(shownItems ? { shownItems } : {}) })).filter((n) => n.startsWith("items"));
+  const started = ["Started #185 Write A-done to a.txt. I'll tell you when it is done.", "Task A is running as #185; it will write A-done."];
+  assert.deepEqual(named(started, [185, 185]), []);
+  assert.deepEqual(named(started, [185, null]), ["items named by title"], "sent with no item");
+  assert.deepEqual(named(started), ["items named by title"], "not known");
+  // Another item than the message's own, or one whose number begins with its own.
+  assert.deepEqual(named(["Task A is running as #185; it waits for #186."], [185]), ["items named by title"]);
+  assert.deepEqual(named(["It waits for #186."], [18]), ["items named by title"]);
+  for (const text of ["- alpha-bench-daily（#2）和 alpha-bench-weekly（#116）：都已暂停", "**alpha-bench-weekly** (#116): paused"]) assert.equal(bareItemNumber(text, 186), null, text);
+  for (const text of ["已完成（#116）", "完成于 2026-12-29（#116）", "the follow-up (#116)", "end-to-end (#116)", "alpha-bench-weekly 之后是 #116。"]) assert.equal(bareItemNumber(text, 186), "#116", text);
+});
+
 test("S25e a value written with thousands separators", () => {
   assert.ok(names("一天是 86,400 秒", "86400"));
   assert.ok(names("1,086,400", "1086400"));
   for (const v of ["86400", "12345", "7000"]) assert.ok(names("共有 86,400, 12,345 和 7,000。", v), `${v} in a list of numbers`);
   for (const other of ["1,086,400", "86,400,000", "86,4000", "8,6400", "86,400.5"]) assert.ok(!names(other, "86400"), other);
+});
+
+test("S25f a number beside another number, with a space between them", () => {
+  assert.ok(names("Status line: `HTTP/1.1 200 OK`, body `ok`", "200"));
+  assert.ok(names('127.0.0.1 [29/Dec/2026:05:27:11 +0000] "GET / HTTP/1.1" 200 12 0.000', "200"));
+  assert.ok(names("HTTP/2 200", "200"));
+  assert.ok(names("1 086 400 rows", "1086400"), "a number written with spaces between its thousands");
+  // Part of a longer number, with spaces in it or not, and another status are not it.
+  for (const other of ["1 200 rows", "200 000 rows", "HTTP/1.1 2000", "HTTP/1.1 404 Not Found", "1.1200"]) assert.ok(!names(other, "200"), other);
 });
 
 test("S39b a request for an id named in Latin letters asks", () => {

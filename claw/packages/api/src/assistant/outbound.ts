@@ -1130,6 +1130,12 @@ export async function recordSystemNotice(
      * `turnAnnouncedStart`): it only routes the notice back to that message's surface (`routeToSurface`).
      */
     sourceTurn?: string;
+    /**
+     * The person's message whose turn ended with this in place of an answer: named on the session's event, so whoever follows the
+     * session (an evaluation) finds what was said. Not on the delivery: a channel takes a say that names its turn for the answer,
+     * and asks for a rating of it.
+     */
+    inPlaceOfAnswerTo?: string;
     /** Files the user gets with it (a worker's deliveries, `deliveries.ts`). */
     files?: AssistantFile[];
     /** A development environment session's own message: which session, and which kind (`remote-items.ts`). */
@@ -1167,9 +1173,9 @@ export async function recordSystemNotice(
       ...(input.remote ? { remote: input.remote } : {}),
       ...replaced,
     });
-  }, (late) => announce(late, deps, input.turnMessageId));
+  }, (late) => announce(late, deps, input.turnMessageId ?? input.inPlaceOfAnswerTo));
   if (!stored) return null;
-  await announce(stored, deps, input.turnMessageId);
+  await announce(stored, deps, input.turnMessageId ?? input.inPlaceOfAnswerTo);
   return { say_id: stored.sayId, subscribers: stored.subscribers };
 }
 

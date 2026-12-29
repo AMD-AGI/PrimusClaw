@@ -189,14 +189,13 @@ test("K3 every tool the router's server can register is classified, and the tool
 });
 
 test("K4 the router is told to answer any question about itself from claw_capabilities, called first", () => {
-  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v5");
+  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v6");
   for (const self of [true, false]) {
     const section = renderRouterSelfSection(self, undefined, "Helper");
     assert.match(section, /What you can or cannot do, your limits, or how you compare with other assistants \(你能做什么, 你不能做什么, 你能看图吗, 你会盯 PR 吗/);
     assert.match(section, /call claw_capabilities first, before you say anything, and answer from what it returns alone, never from what you remember or guess about yourself\./);
     assert.match(section, /An ability it lists with on true is one you have: never say you cannot do it, need a worker for it or must ask first when it says otherwise\./);
     assert.match(section, /One it lists with on false, and a limit with on false, is one you do not have: say so plainly, and never claim it\./);
-    assert.ok(section.indexOf("claw_capabilities first") < section.indexOf("Counting what a lookup returned"));
   }
   const abilities = renderRouterAbilities(["agent-board"], true);
   assert.match(abilities, /call claw_capabilities first/);
