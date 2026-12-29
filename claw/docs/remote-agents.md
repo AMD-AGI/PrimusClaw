@@ -776,7 +776,8 @@ Seats are off unless `CLAW_DEVENV_SEATS=on` (every user of the assistant) or the
 For the users who have seats (and while `CLAW_DEVENV_SEAT_DISPATCH` is not `off`), `work_create` takes `target: "seat:<seat_id>"`
 (only a seat id from `seat_roster`; an alias or a machine name is refused as `seat_not_found`), or a list of 2 to 5 places
 (`"sandbox"` may be one) for a choice card. The task is a remote item of its own (`params.errand`, `worker_session_id`
-`errand:<item id>`), sent to the seat's agent as a prompt behind a fixed opening line, and its end is a report the router passes on.
+`errand:<item id>`), sent to the seat's agent as a prompt behind a fixed opening line (the item's number, that the work is to be done in that very session,
+and the seat's alias, which the agent does not know otherwise), and its end is a report the router passes on.
 
 What goes without a card is decided by Claw, not by the prompt: only a turn answering the user's own signed-in message that has read
 nothing a machine or an agent wrote, naming one seat whose role the user confirmed, after the user pressed a card for that seat once

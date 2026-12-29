@@ -315,7 +315,7 @@ describe("seat dispatch", { skip }, () => {
     const p1 = await prompted(cid);
     assert.equal(p1.length, 1);
     assert.equal(p1[0].session_id, rel.sid, "into the seat's own idle session");
-    assert.match(String(p1[0].payload.text), /^（你的助手 代你交代的任务，事项 #\d+。完成时用一段话总结：结果、改了什么、还剩什么。）\n\n按发布流程发 1.2.1$/);
+    assert.match(String(p1[0].payload.text), /^（你的助手 代你交代的任务，事项 #\d+，就在当前这个会话里做：“发布台”是它的别名。完成时用一段话总结：结果、改了什么、还剩什么。）\n\n按发布流程发 1.2.1$/);
     const s1 = (await w.q("SELECT dispatch_mode, auto_since FROM claw_devenv_seats WHERE seat_id = $1", [rel.seatId]))[0];
     assert.equal(s1.dispatch_mode, "auto");
     assert.ok(s1.auto_since);
@@ -502,6 +502,26 @@ describe("seat dispatch", { skip }, () => {
     }
     assert.equal((await typedInto(cid)).length, 0, "no task went into a turn that was running");
     assert.deepEqual(await prompted(cid), []);
+  });
+
+  test("D35b a queued task too long to send fails and is said, and the one behind it goes", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    const long = await create(await userTurn(alice, "第 1 件"), `seat:${seatId}`, "任务 1", "做第 1 件");
+    const next = await create(await userTurn(alice, "第 2 件"), `seat:${seatId}`, "任务 2", "做第 2 件");
+    // As one queued by an earlier version, whose opening line was shorter.
+    await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('brief', $2::text) WHERE item_id = $1",
+      [long.item_id, "x".repeat(protocol.REMOTE_AGENT_LIMITS.maxPromptBytes - 150)]);
+    await beatRoute(cid, [claude(), terminal(1, "idle")]);
+    await dispatch.runErrandSweep("alice");
+    const failed = await until("the long one fails", () => item(long.item_id), (r) => r.last_report_kind === "failed");
+    assert.deepEqual([failed.board_state, failed.params.queued], ["needs_you", undefined]);
+    await dispatch.runErrandSweep("alice");
+    await until("the next one goes", () => item(next.item_id), (r) => r.params.queued === undefined);
+    const went = await prompted(cid);
+    assert.equal(went.length, 1);
+    assert.match(String(went[0]!.payload.text), /做第 2 件$/);
   });
 
   test("D36 a terminal's queue goes one task at a time, in order, each on the report that frees the seat, and holds at three", async () => {
@@ -934,6 +954,15 @@ describe("seat dispatch", { skip }, () => {
     assert.ok((await wakes(alice.routerSid)).some((m) => m.includes("第二段回答")), "and the second");
   });
 
+  test("D16b a task tells its agent that the alias is the session it runs in, and says nothing of one the seat does not have", async () => {
+    const { errandText } = await import("../src/assistant/remote-items.js");
+    assert.match(errandText(7, "run it on docs", "en", "docs"), /^\(A task .*, item #7, to do in this very session: "docs" is its alias\. When you finish, .*\)\n\nrun it on docs$/);
+    assert.match(errandText(7, "run it", "en", null), /^\(A task .*, item #7\. When you finish, /);
+    assert.match(errandText(7, "跑一下", "zh", null), /^（你的助手 代你交代的任务，事项 #7。完成时/);
+    const room = protocol.REMOTE_AGENT_LIMITS.maxPromptBytes - Buffer.byteLength(errandText(2_147_483_647, "", "zh", "\u{20000}".repeat(16)));
+    assert.deepEqual([dispatch.errandFits("x".repeat(room), "zh"), dispatch.errandFits("x".repeat(room + 1), "zh")], [true, false], "the longest alias and the highest number still fit");
+  });
+
   test("D17 one more instruction to a running task passes the same gate: a card once the seat asks for one, sent when pressed", async () => {
     const alice = await w.user("alice");
     const cid = await machine("alice", "devbox");
@@ -942,6 +971,7 @@ describe("seat dispatch", { skip }, () => {
     await collect(cid);
     const direct = await tools.workSend(await userTurn(alice, "顺便更新 changelog"), { item_id: String(out.item_id), text: "顺便更新 changelog" }) as Recorded;
     assert.equal(direct.dispatch, "sent", JSON.stringify(direct));
+    assert.match(String((await prompted(cid)).at(-1)!.payload.text), /会话里做：“发布台”是它的别名。.*\n\n顺便更新 changelog$/, "an instruction sent later names the session too");
     assert.equal((await item(out.item_id)).params.open_cmd_seqs.length, 2, "queued behind the turn under way, the task's own");
     await collect(cid);
     await seats.seatSet(await userTurn(alice, "发布台每次都确认"), { seat: s.seatId, confirm_each: true });
@@ -1913,7 +1943,7 @@ describe("seat dispatch", { skip }, () => {
     assert.equal(typed.length, 1, "typed into the terminal's conversation");
     const prompts_ = await prompted(cid);
     assert.equal(prompts_.length, 1);
-    assert.match(String(prompts_[0]!.payload.text), /^（你的助手 代你交代的任务，事项 #\d+。完成时用一段话总结：结果、改了什么、还剩什么。）\n\n按发布流程发 1.2.1$/);
+    assert.match(String(prompts_[0]!.payload.text), /^（你的助手 代你交代的任务，事项 #\d+，就在当前这个会话里做：“发布台”是它的别名。完成时用一段话总结：结果、改了什么、还剩什么。）\n\n按发布流程发 1.2.1$/);
     const it = await item(out.item_id);
     assert.equal(it.params.queued, undefined, "no longer waiting");
     assert.equal(it.params.open_cmd_seqs.length, 1, "its end will be read as the task's");
