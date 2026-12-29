@@ -115,9 +115,11 @@ const DECISION_WAIT_MIN_MS = 1_000;
 
 /**
  * The run's own wait for a person (`ExecuteRequest.decision_wait_ms`), or `undefined` for Brain's settings: a value that
- * is not a whole number of milliseconds from a second to a day is not believed, whatever sent it.
+ * is not a whole number of milliseconds from a second to a day is not believed, whatever sent it. 0 is a value of its own:
+ * nobody is asked in this run, so it has no channel for decisions and a held call is refused at once.
  */
 export function decisionWaitMs(raw: unknown): number | undefined {
+  if (raw === 0) return 0;
   return typeof raw === "number" && Number.isInteger(raw) && raw >= DECISION_WAIT_MIN_MS && raw <= DECISION_WAIT_MAX_MS
     ? raw : undefined;
 }

@@ -573,11 +573,12 @@ export class AgentEngine {
     // deployment that turns questions on without any approval policy gets the
     // channel for the question alone (`hitl` below is still built only for an
     // approval policy).
-    const decisions = (anyApproval || ASK_USER_QUESTION_ENABLED) && extras?.natsConnection
+    // How long a person is waited for in this run: the API's word for an assistant's work item, else Brain's settings. With 0 the
+    // API says that nobody's answer could help (a read-only turn): no channel, as in a deployment that has none.
+    const waitMs = decisionWaitMs(request.decision_wait_ms);
+    const decisions = waitMs !== 0 && (anyApproval || ASK_USER_QUESTION_ENABLED) && extras?.natsConnection
       ? new DecisionDispatcher(extras.natsConnection, sessionId)
       : null;
-    // How long a person is waited for in this run: the API's word for an assistant's work item, else Brain's settings.
-    const waitMs = decisionWaitMs(request.decision_wait_ms);
     const hitl = anyApproval
       ? new HitlController(decisions, onEvent, {
           ...(waitMs !== undefined ? { timeoutMs: waitMs } : {}),
