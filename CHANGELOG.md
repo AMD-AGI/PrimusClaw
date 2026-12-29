@@ -115,6 +115,17 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: a run whose model refuses a turn can go on with another model. With the new Brain setting `MODEL_REFUSAL_FALLBACK_MODEL` (empty by
+  default: nothing changes), a turn that ends with `stop_reason: "refusal"` in the category `cyber` or `frontier_llm`, with no text and no
+  tool call, is asked once more on the model it names, and the run stays on that model to its end, also when it is resumed from a
+  checkpoint. The second call takes a turn of a requested review's budget, so with none left it is not made. The session's next run starts on its own model again. If the second model refuses too, writes nothing or cannot be called,
+  the run ends as it does without the setting: as `model_refused`, or, when it had already reported something, with that. A cut stream or
+  an overload of the second model is waited out as on any turn, a rate limit is not. The tokens of both calls count for the run, and the
+  answer's `routed_model` names the model that gave it. Other categories, and a refusal after output, are not asked again. The call uses
+  the run's own key, so that key must be allowed to use the model; it needs `LLM_API_STYLE=anthropic`. Set it with
+  `EXTRA_ENV_BRAIN_MODEL_REFUSAL_FALLBACK_MODEL` in `values.<ns>.env` (`brain.extraEnv` of the chart).
+  `claw_brain_model_refusal_fallback_total{category,outcome}` counts the second calls (`answered`, `refused`, `empty`, `failed`), and the
+  log lines of a refusal now carry its category where the model endpoint gives one (`LLM_API_STYLE=anthropic`).
 - Claw: optional `MCP_TOOL_CATALOG_FILE` replaces the built-in MCP tool catalog with a full JSON file (ConfigMap), so a site can add tools such as SaFE `cluster_ops_read` / `node_ops_read` without rebuilding Claw. The file is re-read on mtime change; the API router allowlist follows the live catalog each turn. A file that weakens a built-in write is refused. Needs a SaFE build that exposes those tools.
 - Agent Sandbox: a `system-admin` reads, replaces and deletes the quota of one user
   (`GET`/`PUT`/`DELETE /v1/admin/owner-policy/owners/{userId}`) and reads or replaces the default quota

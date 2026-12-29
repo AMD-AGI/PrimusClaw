@@ -13,7 +13,7 @@ import {
   TODO_WRITE_ENABLED, EXIT_PLAN_MODE_ENABLED,
   COMPACTION_TRIGGER_INPUT_TOKENS,
   CHECKPOINT_TURN_INTERVAL, CHECKPOINT_MAX_WALL_GAP_MS,
-  LLM_CACHE_TTL, HITL_SUMMARY_MODEL,
+  LLM_CACHE_TTL, HITL_SUMMARY_MODEL, MODEL_REFUSAL_FALLBACK_MODEL,
   SIGTERM_TOOL_GRACE_MS,
 } from "../config.js";
 import { shieldFromDrain } from "./drain-shield.js";
@@ -57,7 +57,7 @@ import { isTrackedRun, whileRecovering, whileWaiting, type WaitMode } from "../t
 import pino from "pino";
 import { randomUUID } from "node:crypto";
 import { getProvider } from "../llm/index.js";
-import type { LlmSession, StreamTurnOptions } from "../llm/provider.js";
+import type { LlmSession, LlmTurnResult, StreamTurnOptions } from "../llm/provider.js";
 import { looksLikeToolArgumentsRejection, sanitizeToolUseInputs } from "../llm/tool-input.js";
 import { offeredToolName } from "../tools/offered-name.js";
 
@@ -325,10 +325,11 @@ export function loggedToolInput(
  * top-level run that had said nothing, or was calling a tool (`LlmTurnResult.refusedToolCalls`), whatever had been said before:
  * the work that call was for is not done, so the run is not a success. A sub-agent's run fails on the second only.
  *
- * That is the model's answer, not silence. The same conversation sent again gets the same refusal (measured: the nudge after an
- * empty refusal was refused again, in under 0.6 s), so it is not nudged and not redelivered, and the task is told to the user as
- * the model declining rather than as an empty turn (the failure code is `MODEL_REFUSED`, `@claw/protocol`). Like `EmptyAgentTurnError`,
- * the message avoids every phrase `isRetryable` reads.
+ * That is the model's answer, not silence. The same conversation sent to the same model again gets the same refusal (measured: the
+ * nudge after an empty refusal was refused again, in under 0.6 s), so it is not nudged and not redelivered, and the task is told to the
+ * user as the model declining rather than as an empty turn (the failure code is `MODEL_REFUSED`, `@claw/protocol`). Another model may
+ * answer it: where the deployment names one, some refusals (`refusedBeforeOutput`) are asked of it first (`askModel`), and for those this
+ * is thrown when it gave no answer either. Like `EmptyAgentTurnError`, the message avoids every phrase `isRetryable` reads.
  */
 export class ModelRefusedError extends Error {
   constructor(readonly duringToolCall = false) {
@@ -337,6 +338,26 @@ export class ModelRefusedError extends Error {
     this.name = "ModelRefusedError";
   }
 }
+
+/**
+ * The refusal categories in which another model is asked. The vendor's own server-side fallback retries a refusal of Claude
+ * Sonnet 5.5 in these two and in no other: a `bio`, `reasoning_extraction` or `general_harms` refusal is final.
+ */
+const FALLBACK_REFUSAL_CATEGORIES: ReadonlySet<string> = new Set(["cyber", "frontier_llm"]);
+
+/** Whether a turn wrote text or called a tool. Thinking and white space are not output. */
+function hasOutput({ content, refusedToolCalls }: LlmTurnResult): boolean {
+  return refusedToolCalls === true
+    || content.some((b) => b.type === "tool_use" || (b.type === "text" && b.text.trim() !== ""));
+}
+
+/** Whether a turn was refused in one of those categories before any output. */
+function refusedBeforeOutput(result: LlmTurnResult): boolean {
+  return result.stopReason === "refusal"
+    && FALLBACK_REFUSAL_CATEGORIES.has(result.refusalCategory ?? "")
+    && !hasOutput(result);
+}
+
 const RESUME_NOTICE_KEEP_RECENT = 3;
 
 export function filterResumeNotices(messages: Message[]): Message[] {
@@ -374,6 +395,12 @@ function isOverloaded(err: unknown): boolean {
   if (/"type"\s*:\s*"rate_limit_error"/i.test(msg)) return true;
   if (/\b(overloaded|rate.?limit|too many requests)\b/i.test(msg)) return true;
   return false;
+}
+
+/** Whether a failure is a limit on this caller. `isOverloaded` takes it too, but a limit lasts for as long as the gateway says. */
+function isRateLimited(err: unknown): boolean {
+  const e = err as { status?: number; message?: string } | undefined;
+  return e?.status === 429 || /rate.?limit|too many requests/i.test(String(e?.message || ""));
 }
 
 /**
@@ -1037,7 +1064,8 @@ const PLAN_MODE_ALLOWLIST = new Set([
 class AgentLoopRunner {
   private readonly opts: LoopOptions;
   private readonly tools: ToolSchema[];
-  private readonly model: string;
+  /** The model of `session`: the run's own, or the one it moved to when its own refused a turn (`askModel`). */
+  private model: string;
   private readonly apiUrl: string;
   private readonly apiKey: string;
   private readonly maxTurns: number;
@@ -1059,7 +1087,7 @@ class AgentLoopRunner {
    *  park: that would hand back a slot this loop never acquired. */
   private readonly waitMode: WaitMode;
   private readonly rawMessageCount: number;
-  private readonly session: LlmSession;
+  private session: LlmSession;
   /** Wire protocol this run's usage numbers were reported in — see the
    *  assignment in the constructor for why the metric needs it. */
   private readonly wireProtocol: "anthropic" | "openai";
@@ -1224,6 +1252,8 @@ class AgentLoopRunner {
   private effectiveTools: ToolSchema[];
 
   // maxTurns <= 0 disables the cap (unlimited). Caller must accept runaway risk.
+  /** The run's model refused and the run went on with MODEL_REFUSAL_FALLBACK_MODEL, here or before the checkpoint it resumed from. */
+  private movedToFallback: boolean;
   // We track loop turns independently of usage.turns: some LLM gateways omit
   // `usage` (especially for streamed errors), in which case usage.turns stays
   // 0 and any reporting / quota driven by it would be wrong.
@@ -1233,7 +1263,8 @@ class AgentLoopRunner {
     this.opts = opts;
     this.tools = tools;
     const { model, apiUrl, apiKey, maxTurns, router, onEvent, signal, userId, sessionId } = opts;
-    this.model = model;
+    this.model = opts.resumeFrom?.refusal_fallback_model ?? model;
+    this.movedToFallback = opts.resumeFrom?.refusal_fallback_model !== undefined;
     this.apiUrl = apiUrl;
     this.apiKey = apiKey;
     this.maxTurns = maxTurns;
@@ -1311,8 +1342,7 @@ class AgentLoopRunner {
     // opts.llmSession is a test seam. Everything else the loop touches arrives
     // through LoopOptions, so this one call to a module-level singleton was the
     // only thing standing between this file and being testable at all.
-    this.session = opts.llmSession
-      ?? getProvider().createSession({ model, apiUrl, apiKey, userId, sessionId, effort: opts.effort, rollingCacheTtl: opts.rollingCacheTtl });
+    this.session = opts.llmSession ?? this.openSession(this.model);
     // Captured alongside the session because the cache metrics have to say
     // which wire produced each number: the two protocols differ in what they
     // report at all -- cache writes, and the TTL split -- so the same counter
@@ -1322,6 +1352,14 @@ class AgentLoopRunner {
     // seam is opts.llmSession (tests only), which does not change the
     // configured protocol and therefore cannot mislabel a real deployment.
     this.wireProtocol = getProvider().name;
+  }
+
+  /** A session on `model`, on the run's gateway with the run's key and settings; the provider makes its requests what that model takes. */
+  private openSession(model: string): LlmSession {
+    return getProvider().createSession({
+      model, apiUrl: this.apiUrl, apiKey: this.apiKey, userId: this.userId, sessionId: this.sessionId,
+      effort: this.opts.effort, rollingCacheTtl: this.opts.rollingCacheTtl,
+    });
   }
 
   /**
@@ -1334,7 +1372,8 @@ class AgentLoopRunner {
   private summaryCompleter(): Completer {
     this.summaryComplete ??= summaryCompleter({
       model: this.opts.hitlSummaryModel ?? HITL_SUMMARY_MODEL,
-      runSession: this.session,
+      // Read at each call: the run may have moved to another model since the first approval (`askModel`).
+      runSession: { complete: (...args) => this.session.complete(...args) },
       open: (model) => getProvider().createSession({
         model, apiUrl: this.apiUrl, apiKey: this.apiKey, userId: this.userId,
         // Not the run's own id: this is a different model, and the gateway's session affinity keys on it.
@@ -1398,7 +1437,7 @@ class AgentLoopRunner {
    */
   private async reportAtTurnCap(turn: number): Promise<void> {
     this.workingMessages.push({ role: "user", content: TURN_CAP_NOTICE });
-    const { content, usage, refusedToolCalls } = await this.streamTurnWithRetry(turn, Date.now());
+    const { content, usage, refusedToolCalls, refusalCategory } = await this.askModel(turn, Date.now());
     this.usage.input_tokens += usage.input_tokens;
     this.usage.output_tokens += usage.output_tokens;
     this.usage.cache_read += usage.cache_read;
@@ -1410,7 +1449,7 @@ class AgentLoopRunner {
       .join("\n")
       .trim();
     const ignoredToolCalls = content.filter((b: any) => b.type === "tool_use").length;
-    logger.info({ turn, sessionId: this.sessionId, depth: this.depth, textLen: text.length, ignoredToolCalls }, "agent-loop.turn_cap_report");
+    logger.info({ turn, sessionId: this.sessionId, depth: this.depth, textLen: text.length, ignoredToolCalls, refusalCategory }, "agent-loop.turn_cap_report");
     if (text) {
       this.textParts.push(text);
       this.workingMessages.push({ role: "assistant", content: [{ type: "text", text }] });
@@ -1763,6 +1802,7 @@ class AgentLoopRunner {
       todo_state: [...this.todoState],
       rebuilds_used: this.rebuildsUsed,
       recoveries_used: this.recoveriesUsed,
+      ...(this.movedToFallback ? { refusal_fallback_model: this.model } : {}),
       ...(this.sandboxServers.length ? { sandbox_servers: this.sandboxServers } : {}),
       ...(this.mcpServers.length ? { mcp_servers: this.mcpServers } : {}),
     };
@@ -1905,7 +1945,7 @@ class AgentLoopRunner {
         // Journaled by a brain that still ran the calls of a refused turn: the ones not made yet are not made here.
         ...(replay.stop_reason === "refusal" || replay.stop_reason === "content_filter" ? { refusedToolCalls: true } : {}),
       } as Awaited<ReturnType<LlmSession["streamTurn"]>>
-      : await this.streamTurnWithRetry(turn, turnStart);
+      : await this.askModel(turn, turnStart);
     if (replay) {
       this.replayTools = { results: new Map(Object.entries(replay.results ?? {})), started: new Set(replay.started ?? []) };
       logger.info(
@@ -1913,22 +1953,18 @@ class AgentLoopRunner {
         "agent-loop.turn_replayed",
       );
     }
-    const { content, stopReason, usage: turnUsage, firstByteMs, routedModel } = streamResult;
+    const { content, stopReason, usage: turnUsage, firstByteMs, routedModel, refusalCategory } = streamResult;
     logger.info(
       {
         turn, sessionId: this.sessionId, firstByteMs, elapsedMs: Date.now() - turnStart,
-        blocks: content.length, stopReason,
+        blocks: content.length, stopReason, refusalCategory,
         routedModel,
       },
       "agent-loop.stream.done",
     );
 
-    // Accumulate token usage across turns.
-    this.usage.input_tokens += turnUsage.input_tokens;
-    this.usage.output_tokens += turnUsage.output_tokens;
-    this.usage.cache_read += turnUsage.cache_read;
-    this.usage.cache_create += turnUsage.cache_create;
-    if (!replay) this.usage.turns++;
+    // Accumulate token usage across turns. A replayed turn's was counted by the attempt that made the call.
+    if (!replay) this.countCall(streamResult);
 
     // Cache accounting, per turn. Before this, the only place cache_read and
     // cache_create reached anybody was the terminal ResultMessage -- and the
@@ -2076,19 +2112,6 @@ class AgentLoopRunner {
       this.opts.onCacheUse?.(turnStart);
     }
 
-    if (!replay) metrics.onLlmTurnCache({
-      provider: this.wireProtocol,
-      inputTokens: turnUsage.input_tokens,
-      outputTokens: turnUsage.output_tokens,
-      cacheRead: turnUsage.cache_read,
-      cacheCreate: turnUsage.cache_create,
-      breakpointsSent: cacheReport?.breakpointsSent ?? 0,
-      enabled: cacheReport?.enabled ?? false,
-      reported: cacheReport?.reported ?? [],
-      createdEphemeral5m: cacheReport?.createdEphemeral5m,
-      createdEphemeral1h: cacheReport?.createdEphemeral1h,
-    });
-
     // Per-turn token stats + output throughput
     const turnElapsedMs = Date.now() - turnStart;
     const generationMs = turnElapsedMs - (firstByteMs || 0);
@@ -2161,7 +2184,7 @@ class AgentLoopRunner {
     // The refusal took a tool call with it. Thrown here, after the turn's text was published, and ahead of the endings below,
     // which would read what is left as a finished answer.
     if (streamResult.refusedToolCalls) {
-      logger.warn({ turn, sessionId: this.sessionId, stopReason, routedModel, depth: this.depth }, "agent-loop.model_refused");
+      logger.warn({ turn, sessionId: this.sessionId, stopReason, refusalCategory, routedModel, depth: this.depth }, "agent-loop.model_refused");
       throw new ModelRefusedError(true);
     }
 
@@ -2176,11 +2199,11 @@ class AgentLoopRunner {
       // back to the agent that asked, which can judge it; a run that reported
       // something before keeps ending the way it always did.
       const failsWhenSilent = this.depth === 0 && !this.textParts.some((t) => t.trim() !== "");
-      // A refusal is the model's answer, and asking again gets the same one: it is neither nudged nor an empty turn. Where silence fails
+      // A refusal is the model's answer, and asking it again gets the same one: it is neither nudged nor an empty turn. Where silence fails
       // the run, this does too, under its own code; a sub-agent, or a run that already reported something, ends as a second silence did.
       const refused = stopReason === "refusal";
       if (refused && failsWhenSilent) {
-        logger.warn({ turn, sessionId: this.sessionId, stopReason, routedModel }, "agent-loop.model_refused");
+        logger.warn({ turn, sessionId: this.sessionId, stopReason, refusalCategory, routedModel }, "agent-loop.model_refused");
         throw new ModelRefusedError();
       }
       // The nudge is only an answer if the model is asked again. On the last
@@ -2495,14 +2518,15 @@ class AgentLoopRunner {
   /**
    * Take back every text of the run's own on screen (`toolTextVoid` under each id; a model call can write two text blocks, split by its
    * thinking), if any: true when there was one. `reason` is why: a tool call followed it (`tool_call`), or the model call that wrote it
-   * failed and is tried again (`retry`). A delta of it already on its way may land after the void: a reader drops a preview's deltas
-   * after its void (`StreamVoided` in the API's `routes/events.ts`), and a channel that took text back shows no more of it.
+   * gave no answer, because it failed or was refused (`retry`). A delta of it already on its way may land after the void: a reader drops
+   * a preview's deltas after its void (`StreamVoided` in the API's `routes/events.ts`), and a channel that took text back shows no more
+   * of it. `throttle` is the call's, while it may still hold text back; a call that has ended holds none.
    */
-  private retractTextPreview(throttle: ToolTextThrottle, reason: "tool_call" | "retry"): boolean {
+  private retractTextPreview(throttle: ToolTextThrottle | undefined, reason: "tool_call" | "retry"): boolean {
     const tool = this.opts.streamTextAs;
     if (!this.textPreviewShown.size || !tool) return false;
     for (const id of this.textPreviewShown) {
-      throttle.drop(id);
+      throttle?.drop(id);
       Promise.resolve(this.onEvent({ type: "toolTextVoid", tool, actionId: id, reason, source: "text" })).catch((err: unknown) =>
         logger.warn({ err: (err as Error)?.message, sessionId: this.sessionId, tool }, "agent-loop.text_void_failed"));
     }
@@ -2510,11 +2534,91 @@ class AgentLoopRunner {
     return true;
   }
 
-  /** One LLM streamTurn call with retry-with-backoff on transient errors. */
+  /** Add one answered model call to the run's usage and to the token and cache metrics. */
+  private countCall({ usage, cacheReport }: LlmTurnResult): void {
+    this.usage.input_tokens += usage.input_tokens;
+    this.usage.output_tokens += usage.output_tokens;
+    this.usage.cache_read += usage.cache_read;
+    this.usage.cache_create += usage.cache_create;
+    this.usage.turns++;
+    metrics.onLlmTurnCache({
+      provider: this.wireProtocol,
+      inputTokens: usage.input_tokens,
+      outputTokens: usage.output_tokens,
+      cacheRead: usage.cache_read,
+      cacheCreate: usage.cache_create,
+      breakpointsSent: cacheReport?.breakpointsSent ?? 0,
+      enabled: cacheReport?.enabled ?? false,
+      reported: cacheReport?.reported ?? [],
+      createdEphemeral5m: cacheReport?.createdEphemeral5m,
+      createdEphemeral1h: cacheReport?.createdEphemeral1h,
+    });
+  }
+
+  /**
+   * The model's answer to one turn.
+   *
+   * A turn refused before any output (`refusedBeforeOutput`) is asked once more, on MODEL_REFUSAL_FALLBACK_MODEL. An answer moves the
+   * rest of the run to that model, a resumed attempt included (`refusal_fallback_model`): what was refused is still in the
+   * conversation, so the run's own model would refuse every later turn too. When that model refuses as well, writes nothing or cannot be
+   * called, the first refusal is returned and ends the run as if there were no such setting; the second call's error is only logged.
+   *
+   * The history goes as it is, thinking blocks of the first model included: the API drops those the other model cannot read. The second
+   * call is a model call of its own, so under a pool it takes a turn, as the compaction summary does.
+   */
+  private async askModel(turn: number, turnStart: number): Promise<LlmTurnResult> {
+    const first = await this.streamTurnWithRetry(turn, turnStart);
+    const fallbackModel = MODEL_REFUSAL_FALLBACK_MODEL;
+    // One move a run: a run that moved, under this setting or an earlier one, ends when its model refuses.
+    if (!fallbackModel || fallbackModel === this.model || this.movedToFallback || !refusedBeforeOutput(first)
+      || (this.opts.turnPool && !takePooledTurn(this.opts.turnPool))) return first;
+
+    // White space the refused turn wrote is no output, and does not stay on the screen beside the answer.
+    this.retractTextPreview(undefined, "retry");
+    const session = this.openSession(fallbackModel);
+    let answer: LlmTurnResult | undefined;
+    try {
+      answer = await this.streamTurnWithRetry(turn, Date.now(), session);
+    } catch (err) {
+      // A stop or a drain cut the call: that is how the run ends, not a refusal. The refused call was made all the same.
+      if (this.signal?.aborted) {
+        this.countCall(first);
+        throw err;
+      }
+    }
+    const outcome = !answer ? "failed" : answer.stopReason === "refusal" ? "refused" : hasOutput(answer) ? "answered" : "empty";
+    metrics.onModelRefusalFallback(first.refusalCategory!, outcome);
+    logger.warn({
+      turn, sessionId: this.sessionId, depth: this.depth, refusalCategory: first.refusalCategory,
+      model: this.model, fallbackModel, outcome, fallbackRefusalCategory: answer?.refusalCategory,
+    }, "agent-loop.refusal_fallback");
+    if (!answer) return first;
+    if (outcome !== "answered") {
+      this.countCall(answer);
+      // Nothing it wrote is the run's answer.
+      this.retractTextPreview(undefined, "retry");
+      return first;
+    }
+    this.countCall(first);
+    this.model = fallbackModel;
+    this.movedToFallback = true;
+    this.session = session;
+    // A prompt cache belongs to the model that wrote it, so the first call on this one had no entry to lose.
+    this.lastCacheUseAt = undefined;
+    this.opts.onCacheUse?.(undefined);
+    return answer;
+  }
+
+  /**
+   * One LLM streamTurn call with retry-with-backoff on transient errors. With `fallback`, the call `askModel` makes on that session: a
+   * rate limit of it is not waited out, here or in the provider's client, since the run already has the refusal to end with.
+   */
   private async streamTurnWithRetry(
     turn: number,
     turnStart: number,
-  ): Promise<Awaited<ReturnType<LlmSession["streamTurn"]>>> {
+    fallback?: LlmSession,
+  ): Promise<LlmTurnResult> {
+    const session = fallback ?? this.session;
     const STREAM_MAX_RETRIES = 3;
     // Backoff (ms) per attempt index. Jittered ±50% to spread reconnect storms
     // across concurrent agent loops in the same brain pod / cluster.
@@ -2538,8 +2642,10 @@ class AgentLoopRunner {
         // does NOT mutate workingMessages — KV stays a full audit trail.
         const llmMessages = filterResumeNotices(this.workingMessages);
         toolText = this.toolTextOptions();
-        const streamOptions: StreamTurnOptions | undefined = maxTokens === undefined ? toolText?.options : { ...toolText?.options, maxTokens };
-        const result = await this.session.streamTurn(llmMessages, this.effectiveTools, this.signal, streamOptions);
+        const streamOptions: StreamTurnOptions | undefined = maxTokens === undefined && !fallback
+          ? toolText?.options
+          : { ...toolText?.options, maxTokens, ...(fallback ? { maxRetries: 0 } : {}) };
+        const result = await session.streamTurn(llmMessages, this.effectiveTools, this.signal, streamOptions);
         const textAs = this.opts.streamTextAs;
         if (toolText && textAs && this.textPreviewOpen && this.depth === 0) {
           const calls = result.content.filter((b) => b.type === "tool_use");
@@ -2625,6 +2731,7 @@ class AgentLoopRunner {
         if (isDrop && !code) code = "MID_STREAM_DROP";
         if (isOverload && !code) code = "UPSTREAM_OVERLOADED";
         const canRetry = !keyRefused
+          && !(fallback && isRateLimited(err))
           && (isTimeout || isUpstreamFlaky || isDrop || isOverload)
           && attempt < STREAM_MAX_RETRIES
           && !this.signal?.aborted;
