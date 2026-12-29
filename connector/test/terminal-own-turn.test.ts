@@ -165,7 +165,6 @@ describe("a turn the agent takes by itself in a terminal, through a real tmux", 
     await s.h.stop();
     s.h.connect({ timing: s.timing });
     s.h.start();
-    // Answered: the connector is back and follows the terminal again (what is written there before that is history to it).
     const next = s.h.prompt(s.sid, "say");
     await s.h.turnEnd(s.sid, 4);
     assert.equal(s.own().length, 1);
@@ -173,6 +172,30 @@ describe("a turn the agent takes by itself in a terminal, through a real tmux", 
     await s.h.turnEnd(s.sid, 5);
     await wait(300);
     assert.deepEqual(s.told().slice(-6), ["finished a", "own", "echo: say", next, "finished b", "own"]);
+  });
+
+  test("what ends in the terminal while the connector restarts: the late answer of background work and its end, and a message's answer beside its end by name", async () => {
+    const s = await setUp({ workMs: 1_000 });
+    const one = s.h.prompt(s.sid, `background ${s.file("done")}`);
+    await s.h.turnEnd(s.sid, 1);
+    const restart = async (meanwhile: () => Promise<unknown>) => {
+      await s.h.stop();
+      await meanwhile();
+      s.h.connect({ timing: s.timing });
+      s.h.start();
+    };
+    await restart(() => { fs.writeFileSync(s.file("done"), ""); return s.finished(2); });
+    await s.h.turnEnd(s.sid, 2);
+    const two = s.h.prompt(s.sid, "two");
+    await until("its turn running", () => typed(s.t.transcript).includes("two"));
+    await restart(() => s.finished(3));
+    await s.says("echo: two");
+    await wait(300);
+    assert.deepEqual(s.told().slice(0, 4), [`echo: background ${s.file("done")}`, one, "finished done", "own"]);
+    // (its end is said by the start itself, its answer by the first look: which comes first is not promised)
+    assert.deepEqual(s.told().slice(4).map(String).sort(), [String(two), "echo: two"].sort());
+    assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.error), [undefined, undefined, "connector_restarted"]);
+    assert.deepEqual(s.h.claw.eventsOf(s.sid).filter((e) => e.data.read_only).map((e) => e.type), [], "it is typed into, also while the pane is proven again");
   });
 });
 

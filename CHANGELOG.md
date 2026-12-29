@@ -1191,6 +1191,10 @@ release version, and its `appVersion` stays `latest`.
   taken in at the agent's next step or once the current turn ends, no longer to go in only when that turn ends.
 - Personal agent 0.16.5: an assistant's answer to a message sent from a phone or a tablet carries the worker's own rating card
   instead of Teams' thumbs, which there never reach the worker.
+- Connector 0.3.23: what a terminal's conversation wrote while the connector restarted (it upgraded itself, `service restart`, a stop and a
+  start) is now sent once it is back, each line once. It was never sent, so a chat that follows the terminal missed an answer that came
+  in those seconds. After a crash or a kill, more than 10 minutes, or more than 4 MiB of transcript, the connector goes on from the end
+  of the conversation, as before. The first restart into this version is still such a gap: the version it replaces records nothing.
 - Connector 0.3.22: a conversation open in a terminal: when Claude Code answers background work that a message sent from the chat or a
   task started there, the connector now ends that turn with a `turn_end` that names no prompt (`agent_initiated`), so the late answer
   is told. It was sent without an end, and nobody was told of it. Work the person at the terminal started is left alone. A personal

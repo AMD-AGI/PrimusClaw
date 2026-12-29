@@ -8,9 +8,10 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test, { after, describe } from "node:test";
+import test, { after, describe, type TestContext } from "node:test";
 import {
   AttachSupport, MAX_REPORTED, SESSION_REF_RE, blindHolders, classifyAppended, isClaudeArgv, cleanTitle, ownTurnOf, fitResumable, liveActivity, localPidDomain, parseAgentsJson, processGroup, readRegistry,
   TranscriptTail, TwinCheckError, transcriptUpdates, unwrapPasted, type Resumable,
@@ -889,6 +890,120 @@ describe("reading a transcript another process writes", () => {
   });
 });
 
+describe("a watch that starts again after a restart reads on from where the last one stopped (`mark`)", () => {
+  type Updates = ReturnType<TranscriptTail["poll"]>;
+  const line = (o: Record<string, unknown>) => `${JSON.stringify({ sessionId: REF, isSidechain: false, ...o })}\n`;
+  const say = (text: string) => line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+  const texts = (us: Updates) => us.map((u) => (u.update.content as { text: string }).text);
+  const transcript = (content: string | Buffer) => {
+    const file = path.join(tmpdir("cc-mark-"), "t.jsonl");
+    fs.writeFileSync(file, content);
+    return file;
+  };
+  /** A watch of `file` that has read all that is in it, and stops. */
+  const stopped = (file: string) => {
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    tail.poll();
+    return tail.mark()!;
+  };
+  /** What the watch after it tells at its first look, `mark` handed on as the session record does (JSON). */
+  const next = (file: string, mark: ReturnType<TranscriptTail["mark"]> | undefined) => {
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd(mark ? JSON.parse(JSON.stringify(mark)) : undefined);
+    return { first: tail.poll(), tail };
+  };
+
+  test("what was written in between comes once, whatever the last look ended in: a whole line, half a line, half a character", () => {
+    const half = Buffer.from(say("下一步"));
+    for (const [what, cut] of [["a whole line", half.length], ["half a line", 40], ["half a character", half.indexOf(Buffer.from("下")) + 1]] as const) {
+      const file = transcript(say("old"));
+      const tail = new TranscriptTail(() => file);
+      tail.fromEnd();
+      fs.appendFileSync(file, Buffer.concat([Buffer.from(say("told")), half.subarray(0, cut)]));
+      const before = texts(tail.poll());
+      const mark = tail.mark();
+      fs.appendFileSync(file, Buffer.concat([half.subarray(cut), Buffer.from(say("last"))]));
+      const after = next(file, mark);
+      assert.deepEqual([...before, ...texts(after.first)], ["told", "下一步", "last"], what);
+      fs.appendFileSync(file, say("new"));
+      assert.deepEqual(texts(after.tail.poll()), ["new"], `${what}: and goes on`);
+    }
+    // The history a watch begins with is told as well: the mark lies after it, before the half line under it.
+    const file = transcript(Buffer.concat([Buffer.from(say("old")), half.subarray(0, 40)]));
+    const first = new TranscriptTail(() => file);
+    assert.deepEqual(texts(first.backlog()), ["old"]);
+    const mark = first.mark();
+    fs.appendFileSync(file, half.subarray(40));
+    assert.deepEqual(texts(next(file, mark).first), ["下一步"]);
+  });
+
+  test("a line too long to hold that was being skipped is skipped whole again, and what follows it comes", () => {
+    const file = transcript(say("old"));
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    const long = say("x".repeat(1_500_000));
+    fs.appendFileSync(file, say("told") + long.slice(0, 1_300_000));
+    assert.deepEqual(texts(tail.poll()), ["told"]);
+    const inside = tail.mark();
+    fs.appendFileSync(file, long.slice(1_300_000) + say("after"));
+    assert.deepEqual(texts(next(file, inside).first), ["after"], "stopped inside it");
+    assert.deepEqual(texts(tail.poll()), ["after"]);
+    const past = tail.mark();
+    fs.appendFileSync(file, say("new"));
+    assert.deepEqual(texts(next(file, past).first), ["new"], "stopped after it");
+  });
+
+  test("a call told before the stop is not told again by its other line, and a prompt is taken back once, also across the stop", () => {
+    const started = line({ type: "call-started", toolUseId: "toolu_1", name: "Bash", input: { command: "true" } });
+    const used = line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "true" } }] } });
+    const prompt = (uuid: string, text: string) => line({ type: "user", uuid, parentUuid: "root", origin: { kind: "human" }, message: { role: "user", content: text } });
+    const file = transcript("");
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    const of = (us: Updates) => us.map((u) => `${u.type} ${String(u.update.toolCallId ?? u.update.messageId)}`);
+    fs.appendFileSync(file, started + prompt("p1", "one"));
+    assert.deepEqual(of(tail.poll()), ["tool_call toolu_1", "user_message_chunk p1"]);
+    fs.appendFileSync(file, prompt("p2", "two"));
+    assert.deepEqual(of(tail.poll()), ["user_message_retracted p1", "user_message_chunk p2"]);
+    const mark = tail.mark();
+    fs.appendFileSync(file, used + prompt("p3", "three"));
+    assert.deepEqual(of(next(file, mark).first), ["user_message_retracted p2", "user_message_chunk p3"]);
+    // Stopped before its first look, a watch that found prompts taken back has not told them: the next one starts from the end and does.
+    const early = new TranscriptTail(() => file);
+    early.fromEnd();
+    assert.equal(early.mark(), null);
+    early.poll();
+    assert.equal(early.mark()!.offset, fs.statSync(file).size);
+  });
+
+  test("from the end, with nothing of what is there told: no mark, one too old, too much written since, another, a shorter or a rewritten file", () => {
+    const MiB = 1024 * 1024;
+    const filler = (bytes: number) => { const l = say("y".repeat(MiB / 2)); return l.repeat(Math.ceil(bytes / l.length)); };
+    const cases: Array<[string, (file: string, mark: NonNullable<ReturnType<TranscriptTail["mark"]>>) => ReturnType<TranscriptTail["mark"]> | undefined, boolean]> = [
+      ["no mark", () => undefined, false],
+      ["just now", (_, m) => m, true],
+      ["nine minutes", (_, m) => ({ ...m, at: m.at - 9 * 60_000 }), true],
+      ["eleven minutes", (_, m) => ({ ...m, at: m.at - 11 * 60_000 }), false],
+      ["3 MiB more", (f, m) => { fs.appendFileSync(f, filler(3 * MiB)); return m; }, true],
+      ["5 MiB more", (f, m) => { fs.appendFileSync(f, filler(5 * MiB)); return m; }, false],
+      ["another file", (_, m) => ({ ...m, file: `${m.file}.other` }), false],
+      ["shorter", (f, m) => { fs.writeFileSync(f, say("s")); return m; }, false],
+      ["rewritten, longer", (f, m) => { fs.writeFileSync(f, say("a rewritten line that is longer than the one before") + say("gap")); return m; }, false],
+    ];
+    for (const [what, change, resumes] of cases) {
+      const file = transcript(say("old one"));
+      const mark = stopped(file);
+      fs.appendFileSync(file, say("gap"));
+      const { first, tail } = next(file, change(file, mark));
+      assert.equal(texts(first).includes("gap"), resumes, what);
+      if (!resumes) assert.deepEqual(first, [], what);
+      fs.appendFileSync(file, say("new"));
+      assert.deepEqual(texts(tail.poll()), ["new"], `${what}: and goes on`);
+    }
+  });
+});
+
 describe("a step is told from the first line that names its call (Claude Code 2.1.358 writes a `call-started` line as a call starts)", () => {
   // The shapes measured on 2.1.358, ids and words replaced. In its auto mode the `tool_use` line comes 2.4-3.7 s after the
   // `call-started` one, for a short command together with its result; in bypass mode both come at once, in either order.
@@ -1550,6 +1665,139 @@ describe("attach end to end", () => {
     assert.equal(closedReason(h, sid), "terminal_closed");
     assert.ok(h.claw.eventsOf(sid, "session_started").every((e) => e.data.read_only === true), "never opened as a takeover");
     assert.ok(!adapterMethods(h).includes("session/resume"));
+  });
+
+  /**
+   * A watched conversation: what its terminal writes, what the chat was told of it, and the connector's restarts. Its connector ends with
+   * the test, not with the file: each one left running looks at every process of the machine with each heartbeat, beside the tests after it.
+   */
+  const watchedTerminal = async (t: TestContext, spectateCheckMs = 60_000) => {
+    const timing = { spectateMs: 20, spectateCheckMs };
+    const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing });
+    t.after(() => h.close());
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "");
+    const sid = await h.attach(REF);
+    const records = path.join(h.dirs.state, "sessions.json");
+    return {
+      h, sid, records,
+      writes: (text: string) => fs.appendFileSync(file, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } })}\n`),
+      told: (text: string) => h.claw.until(`"${text}"`, () => h.messages(sid).includes(text)),
+      mark: () => JSON.parse(fs.readFileSync(records, "utf8"))[sid].tail,
+      start: () => { h.connect({ timing }); h.start(); },
+    };
+  };
+
+  test("what the terminal writes while the connector restarts is sent once it is back, once, over one restart after another", async (t) => {
+    const w = await watchedTerminal(t);
+    w.writes("one");
+    await w.told("one");
+    await w.h.stop();
+    assert.equal(w.mark().offset > 0, true, "how far it read is on disk");
+    w.writes("two");
+    w.start();
+    await w.told("two");
+    assert.equal(w.mark(), undefined, "taken by the start that read on from it");
+    await w.h.stop();
+    w.start();
+    w.writes("three");
+    await w.told("three");
+    assert.deepEqual(w.h.messages(w.sid), ["one", "two", "three"]);
+  });
+
+  test("what was read and not delivered yet when the connector stopped is delivered by the next run, before what came in between", async (t) => {
+    const w = await watchedTerminal(t);
+    w.h.claw.failAllPosts = true;
+    w.writes("one");
+    await w.h.claw.until("a refused post of it", () => w.h.claw.posts.some((p) => p.status === 500 && p.events.some((e) => e.type === "agent_message_chunk")));
+    await w.h.stop();
+    w.writes("two");
+    w.h.claw.failAllPosts = false;
+    w.start();
+    await w.told("two");
+    assert.deepEqual(w.h.messages(w.sid), ["one", "two"]);
+  });
+
+  test("after a kill, which leaves no word of how far it read, a watch goes on from the end", async (t) => {
+    const w = await watchedTerminal(t);
+    w.writes("one");
+    await w.told("one");
+    await w.h.stop();
+    w.start();
+    await w.h.claw.until("the start to take the record", () => w.mark() === undefined);
+    const running = fs.readFileSync(w.records);
+    await w.h.stop();
+    fs.writeFileSync(w.records, running);   // (what a kill leaves: the records as they were while it ran)
+    w.writes("two");
+    w.start();
+    await w.h.claw.until("the connector to be up", () => w.h.audit().filter((a) => a.kind === "connector_online").length === 3);
+    w.writes("three");
+    await w.told("three");
+    assert.deepEqual(w.h.messages(w.sid), ["one", "three"]);
+  });
+
+  test("what the terminal writes while the connector is paused is not sent, by the next start either", async (t) => {
+    const w = await watchedTerminal(t);
+    w.writes("one");
+    await w.told("one");
+    const paused = path.join(w.h.dirs.state, "paused");
+    fs.writeFileSync(paused, "");
+    await w.h.claw.until("the pause", () => w.h.audit().some((a) => a.kind === "session_killed" && a.reason === "paused"));
+    w.writes("two");
+    fs.rmSync(paused);
+    await w.h.stop();
+    assert.equal(w.mark(), undefined);
+    w.start();
+    await w.h.claw.until("the connector to be up", () => w.h.audit().filter((a) => a.kind === "connector_online").length === 2);
+    w.writes("three");
+    await w.told("three");
+    assert.deepEqual(w.h.messages(w.sid), ["one", "three"]);
+  });
+
+  test("nothing read from the record on is sent before the disk has it that the record was used", async (t) => {
+    const w = await watchedTerminal(t);
+    await w.h.stop();
+    w.writes("one");
+    const real = fsp.rename;
+    let release = (): void => undefined;
+    const held = new Promise<void>((r) => { release = r; });
+    (fsp as { rename: unknown }).rename = async (from: string, to: string) => { if (to === w.records) await held; return real(from, to); };
+    try {
+      w.start();
+      await w.h.claw.until("the connector to be up", () => w.h.audit().filter((a) => a.kind === "connector_online").length === 2);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.ok(w.mark(), "the record is still there");
+      assert.deepEqual(w.h.messages(w.sid), [], "a connector killed now would send it from the record again");
+    } finally { release(); (fsp as { rename: unknown }).rename = real; }
+    await w.told("one");
+  });
+
+  test("a terminal that closes as the connector stops: the next run tells what it wrote last, then ends the watch", async (t) => {
+    // The look that finds nobody holding the conversation is under way as the connector stops, and answers after it has.
+    const real = AttachSupport.prototype.check;
+    let answer = (): void => undefined;
+    const held = new Promise<void>((r) => { answer = r; });
+    let nobody = false;
+    AttachSupport.prototype.check = async function (this: AttachSupport, ...a: Parameters<typeof real>) {
+      const v = await real.apply(this, a);
+      if (v.ok) { nobody = true; await held; }
+      return v;
+    };
+    let w: Awaited<ReturnType<typeof watchedTerminal>>;
+    try {
+      w = await watchedTerminal(t, 20);
+      w.h.setLive([]);
+      await w.h.claw.until("a look that finds nobody", () => nobody);
+      await w.h.stop();
+      w.writes("its last words");
+    } finally { answer(); AttachSupport.prototype.check = real; }
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(JSON.parse(fs.readFileSync(w.records, "utf8"))[w.sid].status, "active");
+    w.start();
+    await w.h.claw.until("the watch to end", () => closedReason(w.h, w.sid) !== undefined);
+    assert.equal(closedReason(w.h, w.sid), "terminal_closed");
+    assert.deepEqual(w.h.messages(w.sid), ["its last words"]);
   });
 
   test("a transcript reached through a link that leaves the config directory is not read", () => {
