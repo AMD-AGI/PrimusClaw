@@ -709,6 +709,7 @@ async function judgeOnce(url: string, model: string, key: string, prompt: string
   let noVerdict = false;
   let refused = false;
   for (let attempt = 1; attempt <= 2; attempt++) {
+    refused = false;
     try {
       const content = noVerdict ? prompt + JUDGE_RETRY_NOTE : prompt;
       const res = await fetch(`${url.replace(/\/+$/, "")}/v1/messages`, {
@@ -723,14 +724,15 @@ async function judgeOnce(url: string, model: string, key: string, prompt: string
       }
       const body = (await res.json()) as any;
       const text = (Array.isArray(body?.content) ? body.content : []).filter((b: any) => b?.type === "text").map((b: any) => String(b.text ?? "")).join("\n");
-      const word = judgeVerdict(text);
+      // What a refusal says is no verdict, also when it has the word in it.
+      refused = body?.stop_reason === "refusal";
+      const word = refused ? null : judgeVerdict(text);
       if (word) {
         const whole = scrubWith(text.trim(), [KEY, key, ...sendTokens]);
         return { pass: word === "PASS", why: whole.slice(0, 300), text: whole };
       }
       why = `judge gave no PASS or FAIL (stop_reason ${String(body?.stop_reason ?? "?")}, ${text.length} chars of text)`;
       noVerdict = true;
-      refused = body?.stop_reason === "refusal";
       if (refused && process.env.EVAL_JUDGE_FALLBACK_MODEL) break;   // the other model is asked, not this one again
     } catch (err) {
       why = `judge failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -1971,7 +1973,9 @@ function report(results: CaseResult[], selected: number, leftOpen: number[], cle
   console.log(scrub(renderTable(results)));
   console.log(JSON.stringify(summary));
   for (const why of cleanupFailed) console.error(`cleanup: ${why}`);
-  process.exit(results.every((r) => r.attempts.every((a) => !a.error)) && !cleanupFailed.length ? 0 : 1);
+  // A judge that gave no verdict is the run's failure also where the attempt is a FAIL without it (another check, an earlier vote).
+  const unread = (a: Attempt): boolean => !!a.error || !!a.judge?.failed || !!a.judge?.votes?.some((v) => v.failed);
+  process.exit(results.every((r) => !r.attempts.some(unread)) && !cleanupFailed.length ? 0 : 1);
 }
 
 void main();

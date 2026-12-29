@@ -1141,7 +1141,7 @@ release version, and its `appVersion` stays `latest`.
   that are open on the board when it starts, and leaves them as they are.
 - When the judge of the super-agent evaluation refuses to grade an answer, the model in `EVAL_JUDGE_FALLBACK_MODEL` grades it instead. An
   attempt no judge gave a verdict on is reported as not graded and left out of pass@1, unless another check failed it: that is a FAIL,
-  and so is a FAIL whose second vote is refused.
+  and so is a FAIL whose second vote is refused. The run exits 1 for each of them, as before.
 - A task the assistant hands to a session by the name the user gave it ("let docs run the tests") now tells the agent that the name is
   the session it is in. The agent did not know the name, could take it for another machine, and answered that it could not find it.
 - The assistant asks "I think <session> handles ..." only about a conversation in use: one its machine says is open, except a run of a

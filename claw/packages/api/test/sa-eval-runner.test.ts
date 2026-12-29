@@ -69,7 +69,7 @@
  *      judge answer, and a directory open to others, or under one others may change, refuses the run before anything is sent;
  *      R21b in a case of several turns it is shown the earlier answers, and every message of an item's answer, whose facts any of them may name
  *   R30 a judge that refuses: EVAL_JUDGE_FALLBACK_MODEL is asked instead, and its FAIL fails; without it the attempt is not graded; a
- *      refusal after a FAIL, or on an attempt a check failed, leaves the FAIL
+ *      refusal after a FAIL, or on an attempt a check failed, leaves the FAIL, and the run exits 1; what a refusal says is no verdict
  *   R31 the work items open before the run are named at its start and left alone, and a message sent with one of them may name it by
  *      its number alone, as with an item of the case
  *   R22 memory entries: the entries an attempt made (listed after it, not before) are deleted after it, by id, and the entries the
@@ -111,7 +111,7 @@ const API_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNNER = join(API_DIR, "test", "e2e", "sa-eval.ts");
 const EMAIL = "eval-identity@example.test";
 
-/** A judge's answer that is no answer: the model declined (`stop_reason` refusal, no text). */
+/** A judge's answer that is no answer: the model declined (`stop_reason` refusal), with the text that follows this mark, if any. */
 const REFUSES = "<refuses>";
 
 interface Item { item_id: string; seq: number; title: string; kind: string; board_state: string; can_accept: boolean; result_version: number; worker_session_id: string }
@@ -227,7 +227,10 @@ class FakeClaw {
       this.judgePrompts.push(String((JSON.parse(body || "{}") as any)?.messages?.[0]?.content ?? ""));
       this.judgeModels.push(String((JSON.parse(body || "{}") as any)?.model ?? ""));
       const a = this.judgeAnswers.shift() ?? "PASS: ok";
-      if (a === REFUSES) return send(200, { content: [], stop_reason: "refusal" });
+      if (typeof a === "string" && a.startsWith(REFUSES)) {
+        const text = a.slice(REFUSES.length);
+        return send(200, { content: text ? [{ type: "text", text }] : [], stop_reason: "refusal" });
+      }
       return typeof a === "number" ? send(a, { error: "down" }) : send(200, { content: [{ type: "text", text: a }] });
     }
     // Oracles: one that is down, one that answers.
@@ -1000,6 +1003,14 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
     assert.match(alone.run.out, /FAIL t-r-007#1 .*fact the count/);
     assert.deepEqual(alone.claw.judgeModels, ["m", "m", "m", "m"]);
     assert.equal(alone.of("t-r-007").error, undefined);
+
+    // A refusal with a verdict's words in it is a refusal. A judge that gave no verdict fails the run, also when a check failed the attempt.
+    const worded = await graded([`${REFUSES}PASS: I will not grade this`, "FAIL: wrong", "FAIL: wrong"], [answer("t-r-008")], { EVAL_JUDGE_FALLBACK_MODEL: "other" });
+    assert.match(worded.run.out, /FAIL t-r-008#1/, worded.run.out);
+    assert.deepEqual([worded.claw.judgeModels, worded.run.code], [["m", "other", "other"], 0]);
+    const checked = await graded([REFUSES, REFUSES], [answer("t-r-009", wrongCount)], { EVAL_INFRA_RETRY: "0" });
+    assert.match(checked.run.out, /FAIL t-r-009#1/, checked.run.out);
+    assert.deepEqual([checked.of("t-r-009").judge.failed, checked.run.code], [true, 1]);
   });
 
   it("R31 the items open before the run are named and left alone; a message sent with one may name it by its number", { timeout: 120_000 }, async () => {
