@@ -118,7 +118,7 @@ release version, and its `appVersion` stays `latest`.
 - Claw: a run whose model refuses a turn can go on with another model. With the new Brain setting `MODEL_REFUSAL_FALLBACK_MODEL` (empty by
   default: nothing changes), a turn that ends with `stop_reason: "refusal"` in the category `cyber` or `frontier_llm`, with no text and no
   tool call, is asked once more on the model it names, and the run stays on that model to its end, also when it is resumed from a
-  checkpoint. The session's next run starts on its own model again. If the second model refuses too, writes nothing or cannot be called,
+  checkpoint. The second call takes a turn of a requested review's budget, so with none left it is not made. The session's next run starts on its own model again. If the second model refuses too, writes nothing or cannot be called,
   the run ends as it does without the setting: as `model_refused`, or, when it had already reported something, with that. A cut stream or
   an overload of the second model is waited out as on any turn, a rate limit is not. The tokens of both calls count for the run, and the
   answer's `routed_model` names the model that gave it. Other categories, and a refusal after output, are not asked again. The call uses

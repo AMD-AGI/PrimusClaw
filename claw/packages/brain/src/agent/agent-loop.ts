@@ -2566,7 +2566,8 @@ class AgentLoopRunner {
   private async askModel(turn: number, turnStart: number): Promise<LlmTurnResult> {
     const first = await this.streamTurnWithRetry(turn, turnStart);
     const fallbackModel = MODEL_REFUSAL_FALLBACK_MODEL;
-    if (!fallbackModel || fallbackModel === this.model || !refusedBeforeOutput(first)
+    // One move a run: a run that moved, under this setting or an earlier one, ends when its model refuses.
+    if (!fallbackModel || fallbackModel === this.model || this.model !== this.opts.model || !refusedBeforeOutput(first)
       || (this.opts.turnPool && !takePooledTurn(this.opts.turnPool))) return first;
 
     // White space the refused turn wrote is no output, and does not stay on the screen beside the answer.

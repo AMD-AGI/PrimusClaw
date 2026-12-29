@@ -168,6 +168,12 @@ test("a run resumed from its checkpoint stays on the fallback model and does not
   assert.deepEqual(upstream.models(), [FALLBACK, FALLBACK]);
   assert.equal(resumed.checkpoints[0]!.refusal_fallback_model, FALLBACK, "and the next resume does too");
 
+  // A Brain that was given another fallback model in between keeps the run on the one it moved to: one move a run.
+  upstream.requests.length = 0;
+  script({ fallback: [cyber] });
+  await assert.rejects(run({ resumeFrom: { ...JSON.parse(JSON.stringify(moved)), refusal_fallback_model: "claude-earlier-setting" } }).result, refused);
+  assert.deepEqual(upstream.models(), ["claude-earlier-setting"]);
+
   // From a checkpoint of before the move (or of a Brain that knows no such field) the run's own model is asked, refuses, and the one
   // retry follows, as in the attempt that was interrupted.
   upstream.requests.length = 0;
