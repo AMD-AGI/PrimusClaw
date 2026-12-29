@@ -60,7 +60,6 @@ import { startA2aPushWorker } from "./routes/a2a-push.js";
 import { registerSystemEnvVarRoutes, publishSystemEnvToKv } from "./routes/system-env-vars.js";
 import { registerSandboxAdminRoutes } from "./routes/sandbox-admin.js";
 import { registerMcpRoutes } from "./routes/mcp.js";
-import { registerSandboxMcpRoutes } from "./sandbox-mcp/mcp.js";
 import { registerGithubReviewRoutes } from "./github-review/mcp.js";
 import { registerGithubMcpRoutes } from "./github-mcp/mcp.js";
 import { githubMcpStartupErrors } from "./github-mcp/public-read.js";
@@ -449,7 +448,6 @@ async function main() {
   await registerSystemEnvVarRoutes(app);
   await registerSandboxAdminRoutes(app);
   await registerMcpRoutes(app);
-  await registerSandboxMcpRoutes(app);
   await registerInternalTaskRoutes(app);
   await registerInternalRunRoutes(app);
   await registerInternalAppRoutes(app);

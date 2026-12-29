@@ -176,7 +176,7 @@ export const TOOL_CATALOG: ToolCatalog = {
     // A router turn reads trigger_list only through its own `schedules` entry (`ROUTER_TRIGGER_READ_TOOLS` of the API), never as a plugin server.
     notForRouter: { trigger_list: "not a plugin server: a router turn is given it by the API itself, where it minted the bearer" },
   },
-  // Agent Sandbox MCP server (`api/src/sandbox-mcp/tools.ts`), phase-one tools.
+  // Agent Sandbox MCP server (`sandbox/pkg/router/mcp_tools.json`), phase-one tools.
   "agent-sandbox": {
     listedAt: "2026-12-26",
     tools: {

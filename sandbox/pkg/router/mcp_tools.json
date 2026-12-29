@@ -1,0 +1,1026 @@
+[
+  {
+    "name": "sandbox_create",
+    "description": "Create a new sandbox from a template. Returns at once with state pending; read the sandbox with sandbox_get until it runs or ends. Credentials are left out of the answer and named in omittedCredentials: the user gets them by repeating the same create over the REST API with the returned idempotencyKey as Idempotency-Key and the body this tool sent, including the agent-sandbox.io/async metadata. Access: Platform API key (ak-...) or Sandbox key (e2b_...); a sandbox key is restricted to its bound workspace, allowed mounts, sandbox/GPU quotas, and egress policy.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "templateID": {
+          "type": "string",
+          "description": "Template ID or workspace template name"
+        },
+        "timeout": {
+          "description": "Sandbox lifetime in seconds",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "workspace": {
+          "description": "Workspace to run in; required for a system-admin and for callers with several workspaces",
+          "type": "string"
+        },
+        "image": {
+          "description": "Image that replaces the template image, when the template overrides allow it",
+          "type": "string"
+        },
+        "resources": {
+          "description": "Resources that replace those of the template, when the template overrides allow them",
+          "type": "object",
+          "properties": {
+            "cpu": {
+              "type": "string"
+            },
+            "memory": {
+              "type": "string"
+            },
+            "gpu": {
+              "type": "string"
+            },
+            "ephemeralStorage": {
+              "type": "string"
+            },
+            "ephemeralStorageLimit": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "mounts": {
+          "description": "Directories of the workspace to mount; mode defaults to ro",
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "ro",
+                  "rw"
+                ]
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "metadata": {
+          "description": "Key-value metadata",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "envVars": {
+          "description": "Environment variables injected into the sandbox",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Required key that makes a repeated create return the first sandbox, so a retry after a lost answer never makes a second one: 1 to 255 characters of a-z, 0-9, or -"
+        }
+      },
+      "required": [
+        "templateID",
+        "idempotencyKey"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "sandbox_list",
+    "description": "List sandboxes, pending ones included, as items with a nextToken when there are more. Access: Platform API key (ak-..., lists the caller's sandboxes; allUsers lists every sandbox for system-admin and system-admin-readonly and is ignored for others) or Sandbox key (e2b_..., lists only sandboxes created by that key).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allUsers": {
+          "default": false,
+          "description": "List the sandboxes of every user (administrators only)",
+          "type": "boolean"
+        },
+        "state": {
+          "description": "Comma-separated states (defaults to pending,running,paused)",
+          "type": "string"
+        },
+        "metadata": {
+          "description": "Metadata filter as a query string, e.g. key=value&other=value",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Page size",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "nextToken": {
+          "description": "Pagination cursor token",
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "sandbox_get",
+    "description": "Get a sandbox in any state, with why it is pending or why it ended. Access: Sandbox owner or system-admin (Platform API key ak-...), or the Sandbox key (e2b_...) that created the sandbox.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sandboxID": {
+          "type": "string",
+          "description": "Sandbox ID"
+        }
+      },
+      "required": [
+        "sandboxID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "sandbox_set_timeout",
+    "description": "Set the timeout of a running sandbox, counted from now and held to the max lifetime of the account. Access: Sandbox owner or system-admin (Platform API key ak-...), or the Sandbox key (e2b_...) that created the sandbox.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sandboxID": {
+          "type": "string",
+          "description": "Sandbox ID"
+        },
+        "timeout": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "New timeout in seconds"
+        }
+      },
+      "required": [
+        "sandboxID",
+        "timeout"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "sandbox_kill",
+    "description": "Terminate and delete a sandbox. Access: Sandbox owner or system-admin (Platform API key ak-...), or the Sandbox key (e2b_...) that created the sandbox.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sandboxID": {
+          "type": "string",
+          "description": "Sandbox ID"
+        }
+      },
+      "required": [
+        "sandboxID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "sandbox_get_network",
+    "description": "Get the current egress network policy of a sandbox. Access: Sandbox owner or system-admin (Platform API key ak-...), or the Sandbox key (e2b_...) that created the sandbox.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sandboxID": {
+          "type": "string",
+          "description": "Sandbox ID"
+        }
+      },
+      "required": [
+        "sandboxID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "sandbox_set_network",
+    "description": "Update the egress network policy of a sandbox (requires template egressControl=true). Access: Sandbox owner or system-admin (Platform API key ak-...), or the Sandbox key (e2b_...) that created the sandbox; a sandbox key restricted to llm-only cannot switch to default.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sandboxID": {
+          "type": "string",
+          "description": "Sandbox ID"
+        },
+        "policy": {
+          "type": "string",
+          "enum": [
+            "default",
+            "llm-only"
+          ],
+          "description": "Target egress policy"
+        }
+      },
+      "required": [
+        "sandboxID",
+        "policy"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "sandbox_key_create",
+    "description": "Issue a short-lived sandbox key scoped to one workspace, mount allow-list, quota, egress policy, and optional allowed template list (1 to 16 template IDs; creating from any other template returns 403 template_not_allowed). Access: Platform API key (ak-...) only, and the caller must belong to the target workspace. Sandbox keys and grant keys are rejected with 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "Target workspace ID"
+        },
+        "name": {
+          "description": "Optional key label (1-63 chars: letters, digits, '.', '_', '-')",
+          "type": "string"
+        },
+        "ttlSeconds": {
+          "description": "Lifetime in seconds (1 to 2592000)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2592000
+        },
+        "maxSandboxes": {
+          "description": "Maximum concurrent sandboxes held by this key",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxGpus": {
+          "description": "Maximum concurrent GPUs held by this key",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "egressPolicy": {
+          "description": "Optional egress restriction enforced on all sandboxes of this key",
+          "type": "string",
+          "enum": [
+            "llm-only"
+          ]
+        },
+        "templates": {
+          "description": "Optional list of 1 to 16 allowed template IDs; creating a sandbox with this key from any other template is rejected with 403 template_not_allowed",
+          "minItems": 1,
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "mounts": {
+          "description": "Allowed mount directories and modes",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Allowed host/shared directory path"
+              },
+              "mode": {
+                "description": "Mount mode: ro (default) or rw",
+                "type": "string",
+                "enum": [
+                  "ro",
+                  "rw"
+                ]
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      },
+      "required": [
+        "workspace"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "sandbox_key_list",
+    "description": "List sandbox keys issued by the calling account. Access: Platform API key (ak-...) only. Sandbox keys and grant keys are rejected with 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "sandbox_key_revoke",
+    "description": "Revoke a sandbox key and terminate all sandboxes created with it. Access: Platform API key (ak-...) of the key owner only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keyID": {
+          "type": "string",
+          "description": "Sandbox key ID"
+        }
+      },
+      "required": [
+        "keyID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "sandbox_key_list_sandboxes",
+    "description": "List sandboxes created by a specific sandbox key. Access: Platform API key (ak-...) of the key owner only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keyID": {
+          "type": "string",
+          "description": "Sandbox key ID"
+        },
+        "state": {
+          "description": "Comma-separated states",
+          "type": "string"
+        },
+        "metadata": {
+          "description": "Metadata filter",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Page size",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "nextToken": {
+          "description": "Pagination cursor token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "keyID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "sandbox_key_kill_sandbox",
+    "description": "Terminate one sandbox created by a specific sandbox key. Access: Platform API key (ak-...) of the key owner only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keyID": {
+          "type": "string",
+          "description": "Sandbox key ID"
+        },
+        "sandboxID": {
+          "type": "string",
+          "description": "Sandbox ID"
+        }
+      },
+      "required": [
+        "keyID",
+        "sandboxID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "template_create",
+    "description": "Create a sandbox template. Access: Platform API key (ak-...). Regular users can only create private templates in a workspace they belong to and cannot set public, dockerfile, warmPoolSize>0, or restricted spec fields; system-admin has full access including public templates, custom namespaces, and dockerfile builds.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Template name (workspace template names cannot start with 'e2b-')"
+        },
+        "workspace": {
+          "description": "Target workspace ID (required for non-admin callers with multiple workspaces)",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "Target Kubernetes namespace (system-admin only when auth is enabled)",
+          "type": "string"
+        },
+        "public": {
+          "description": "Make template public (system-admin only)",
+          "type": "boolean"
+        },
+        "dockerfile": {
+          "description": "Optional Dockerfile content to build image (system-admin only)",
+          "type": "string"
+        },
+        "spec": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {},
+          "description": "Template spec object (must include template.fromImage)"
+        }
+      },
+      "required": [
+        "name",
+        "spec"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "template_list",
+    "description": "List sandbox templates with optional filters, pagination, and sorting. Access: Platform API key (ak-...). Regular users see their own private templates and all public templates; system-admin and system-admin-readonly see all templates.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "description": "Exact namespace filter",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Exact workspace filter",
+          "type": "string"
+        },
+        "name": {
+          "description": "Substring match on template name",
+          "type": "string"
+        },
+        "userId": {
+          "description": "Exact creator user ID",
+          "type": "string"
+        },
+        "userName": {
+          "description": "Substring match on creator name",
+          "type": "string"
+        },
+        "public": {
+          "description": "Filter by visibility (true=public, false=private)",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "Page size (default 100)",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "offset": {
+          "description": "Page offset (default 0)",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sortBy": {
+          "description": "Sort field",
+          "type": "string",
+          "enum": [
+            "createdAt",
+            "name"
+          ]
+        },
+        "order": {
+          "description": "Sort order",
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ]
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "template_get",
+    "description": "Get a single sandbox template by namespace and name. Access: Platform API key (ak-...). Callers can read their own templates and public templates; reading another user's private template requires system-admin or system-admin-readonly.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Template namespace"
+        },
+        "name": {
+          "type": "string",
+          "description": "Template name"
+        }
+      },
+      "required": [
+        "namespace",
+        "name"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "template_update",
+    "description": "Replace the spec of an existing sandbox template. Access: Platform API key (ak-...). Regular users can only update their own private templates while they belong to that workspace; updating public templates, toggling public, or updating another user's template requires system-admin.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Template namespace"
+        },
+        "name": {
+          "type": "string",
+          "description": "Template name"
+        },
+        "public": {
+          "description": "Update public visibility (system-admin only)",
+          "type": "boolean"
+        },
+        "spec": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {},
+          "description": "Full replacement template spec"
+        }
+      },
+      "required": [
+        "namespace",
+        "name",
+        "spec"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "template_delete",
+    "description": "Delete a sandbox template and cascade-delete its WarmPool. Access: Platform API key (ak-...). Creators can delete their own private templates; deleting public templates or another user's template requires system-admin.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Template namespace"
+        },
+        "name": {
+          "type": "string",
+          "description": "Template name"
+        }
+      },
+      "required": [
+        "namespace",
+        "name"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "sandbox_gpu_status",
+    "description": "Query AMD GPU availability, memory, utilization, temperature, and ROCm version inside a sandbox. Access: Sandbox owner or system-admin (Platform API key ak-...); a sandbox created by a sandbox key is served only to a system-admin.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sandboxID": {
+          "type": "string",
+          "description": "Sandbox session ID (sent as x-session-id)"
+        },
+        "namespace": {
+          "default": "default",
+          "description": "Sandbox namespace",
+          "type": "string"
+        },
+        "codeInterpreter": {
+          "default": "default",
+          "description": "CodeInterpreter resource name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sandboxID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "sandbox_jobs_status",
+    "description": "Query tracked user processes running inside a sandbox to determine whether it is busy or idle. Access: Sandbox owner or system-admin (Platform API key ak-...); a sandbox created by a sandbox key is served only to a system-admin.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sandboxID": {
+          "type": "string",
+          "description": "Sandbox session ID (sent as x-session-id)"
+        },
+        "namespace": {
+          "default": "default",
+          "description": "Sandbox namespace",
+          "type": "string"
+        },
+        "codeInterpreter": {
+          "default": "default",
+          "description": "CodeInterpreter resource name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sandboxID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "sandbox_health",
+    "description": "Check the health of a running sandbox Pod via envd. Access: Sandbox owner or system-admin (Platform API key ak-...); a sandbox created by a sandbox key is served only to a system-admin.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sandboxID": {
+          "type": "string",
+          "description": "Sandbox session ID (sent as x-session-id)"
+        },
+        "namespace": {
+          "default": "default",
+          "description": "Sandbox namespace",
+          "type": "string"
+        },
+        "codeInterpreter": {
+          "default": "default",
+          "description": "CodeInterpreter resource name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sandboxID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "admin_owner_policy_list",
+    "description": "List all stored owner policy templates. Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "admin_owner_policy_get",
+    "description": "Get a single owner policy template by name. Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Owner policy template name"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "admin_owner_policy_put",
+    "description": "Create or replace an owner policy template and apply the stored policy. Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Owner policy template name"
+        },
+        "template": {
+          "type": "object",
+          "properties": {
+            "perGpuCount": {
+              "description": "GPU counts the template is registered for",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "spec": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {},
+              "description": "Template spec"
+            }
+          },
+          "required": [
+            "spec"
+          ],
+          "additionalProperties": false,
+          "description": "Owner policy template"
+        }
+      },
+      "required": [
+        "name",
+        "template"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "admin_owner_policy_delete",
+    "description": "Delete an owner policy template by name. Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Owner policy template name"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "admin_user_quota_get",
+    "description": "Get the sandbox quota set for one user (null when none is set) and the effective quota, as a user and as a system-admin. Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "userID": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Platform user ID, not a name or an email"
+        },
+        "workspace": {
+          "description": "Workspace whose section holds the quota; omit for the top level. The first quota of a workspace creates its section, and usage in a workspace with a section is counted apart from the top-level quota for every user",
+          "type": "string"
+        }
+      },
+      "required": [
+        "userID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "admin_user_quota_put",
+    "description": "Replace the sandbox quota set for one user. It applies to later creates and extensions; running sandboxes are kept. Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "userID": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Platform user ID, not a name or an email"
+        },
+        "workspace": {
+          "description": "Workspace whose section holds the quota; omit for the top level. The first quota of a workspace creates its section, and usage in a workspace with a section is counted apart from the top-level quota for every user",
+          "type": "string"
+        },
+        "quota": {
+          "type": "object",
+          "properties": {
+            "maxSandboxes": {
+              "description": "Sandboxes held at a time; -1 is unlimited",
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 9007199254740991
+            },
+            "maxGpus": {
+              "description": "GPUs held at a time; -1 is unlimited",
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 9007199254740991
+            },
+            "maxSandboxSeconds": {
+              "description": "Lifetime of one sandbox in seconds; 0 is unlimited",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "maxPriority": {
+              "description": "Highest Workload priority of a sandbox, 0 to 2",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "maxCpu": {
+              "description": "Most CPU of one pod, as a Kubernetes quantity",
+              "type": "string"
+            },
+            "maxMemory": {
+              "description": "Most memory of one pod, as a Kubernetes quantity",
+              "type": "string"
+            },
+            "maxEphemeralStorage": {
+              "description": "Most ephemeral storage of one pod, as a Kubernetes quantity",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "The whole entry; a field left out is inherited",
+          "minProperties": 1
+        }
+      },
+      "required": [
+        "userID",
+        "quota"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "admin_user_quota_delete",
+    "description": "Delete the sandbox quota set for one user, who returns to the inherited quota. Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "userID": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Platform user ID, not a name or an email"
+        },
+        "workspace": {
+          "description": "Workspace whose section holds the quota; omit for the top level. The first quota of a workspace creates its section, and usage in a workspace with a section is counted apart from the top-level quota for every user",
+          "type": "string"
+        }
+      },
+      "required": [
+        "userID"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "admin_default_quota_get",
+    "description": "Get the default sandbox quota of users and what it resolves to. Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "description": "Workspace whose section holds the quota; omit for the top level. The first quota of a workspace creates its section, and usage in a workspace with a section is counted apart from the top-level quota for every user",
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "admin_default_quota_put",
+    "description": "Replace the default sandbox quota of every user without a quota of their own. A field left out takes the inherited value. Access: Authenticated system-admin only (Platform API key ak-... with system-admin role); all other callers receive 403.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "description": "Workspace whose section holds the quota; omit for the top level. The first quota of a workspace creates its section, and usage in a workspace with a section is counted apart from the top-level quota for every user",
+          "type": "string"
+        },
+        "quota": {
+          "type": "object",
+          "properties": {
+            "maxSandboxes": {
+              "description": "Sandboxes held at a time; -1 is unlimited",
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 9007199254740991
+            },
+            "maxGpus": {
+              "description": "GPUs held at a time; -1 is unlimited",
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 9007199254740991
+            },
+            "maxSandboxSeconds": {
+              "description": "Lifetime of one sandbox in seconds; 0 is unlimited",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "maxPriority": {
+              "description": "Highest Workload priority of a sandbox, 0 to 2",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "maxCpu": {
+              "description": "Most CPU of one pod, as a Kubernetes quantity",
+              "type": "string"
+            },
+            "maxMemory": {
+              "description": "Most memory of one pod, as a Kubernetes quantity",
+              "type": "string"
+            },
+            "maxEphemeralStorage": {
+              "description": "Most ephemeral storage of one pod, as a Kubernetes quantity",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "The whole entry; a field left out is inherited",
+          "minProperties": 1
+        }
+      },
+      "required": [
+        "quota"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true
+    }
+  }
+]
