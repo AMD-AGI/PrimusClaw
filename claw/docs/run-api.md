@@ -150,9 +150,15 @@ carries no key of the user's), which is not the user's to cure, is `agent_error`
 
 A run whose model declined the request (the upstream ended a turn with `stop_reason: "refusal"` and nothing to show or run) records
 `model_refused`. Its `failure_message` is the sentence the user was told, in their language: that the model declined this request.
-The failed turn's `ResultMessage` on the session stream carries the same code as `failure_reason`. Such a run is not asked again
-(the same conversation meets the same refusal) and not redelivered. A turn that ends with no text and no tool call without a refusal
-is still `agent_error`, after one nudge.
+The failed turn's `ResultMessage` on the session stream carries the same code as `failure_reason`. The same model is not asked again
+(the same conversation meets the same refusal) and the run is not redelivered. A turn that ends with no text and no tool call without
+a refusal is still `agent_error`, after one nudge.
+
+A deployment that sets Brain's `MODEL_REFUSAL_FALLBACK_MODEL` has a refused turn asked once more on that model, when the refusal came
+before any output and its category is `cyber` or `frontier_llm`. If it answers, the run goes on and stays on that model to its end; the
+`routed_model` of its assistant messages names the model that answered, and the session's next run starts on its own model again. If it
+refuses too, writes nothing or cannot be called, the run ends as it does without the setting: `model_refused` as above, or, when it had
+already reported something, with that. The error of the second call is only in Brain's logs.
 
 `exit_code` is `null` when no exit code was ever reported -- most often because the
 run's worker went away with its node. Null means unknown; it is not a success and not

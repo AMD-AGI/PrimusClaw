@@ -100,6 +100,12 @@ export interface CheckpointState {
    * tools that are not plain reads. See {@link PendingTurn}.
    */
   pending_turn?: PendingTurn;
+  /**
+   * The model the run moved to when its own refused a turn (`askModel` in agent-loop.ts), and the one it resumes on whatever
+   * MODEL_REFUSAL_FALLBACK_MODEL says by then: `messages` still holds what was refused, so the run's own model would refuse it again.
+   * Absent for a run that is on its own model.
+   */
+  refusal_fallback_model?: string;
   /** The names this run gives its Agent Sandbox MCP servers, so that a plaintext checkpoint masks their calls and answers. */
   sandbox_servers?: string[];
   /** All configured MCP server names for this run, used to disambiguate prefix-overlapping server names. */
