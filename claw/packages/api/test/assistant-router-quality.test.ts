@@ -533,12 +533,12 @@ describe("router quality, the prompt", () => {
     // request pr_state says is not_found said not to exist; v26: v25 on router-v20); router-read-v9 adds
     // "how many" answered with the list, and a pull request that does not exist said so; router-read-v10 adds current facts read
     // now from the source that states them.
-    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v23");
+    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v24");
     // router-read-v19: a read the catalog keeps from the router is handed to a work item, no API key is created for the user, and no
     // value of an environment variable or a secret is quoted (`assistant-knowledge-text.test.ts`, KT4); router-read-v20: "my ..." is the
     // asking user's own, a remainder is not a per-unit figure, a change the user may not make is not started (KT6); router-read-v21: how a
     // scheduled run is going is read from its scheduler (KT8).
-    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v22");
+    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v23");
     assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v31");
     const system = p.renderRouterPrompt({ servers: ["agent-board"], github: ["issue_search", "repo_get_file", "pr_list"] });
     const rules: Array<[string, RegExp]> = [
@@ -563,10 +563,15 @@ describe("router quality, the prompt", () => {
       ["support for one named product from its matrix", /When the question names one product \(a GPU model such as MI355X\), read that version's compatibility matrix itself, not only its release notes, and give only what it states for that product/],
       // 研发进度 answered "17 merged, only 3 open" from 20 of the merged pull requests (complete: false) with a
       // release-gate fixture among the open ones.
-      ["a part is never answered as all", /A lookup that is not all of what the question asks about \(complete is false, total_count is null, partial is set, in_result is more than shown, or the state lists the latest N of a larger total\) is never answered as if it were all/],
-      ["read the rest or a window first", /the next page while the result gives a next_page, or one read that covers the question's window \(pr_list with since/],
+      ["a part is never answered as all", /A lookup that is not all of what the question asks about \(complete is false, total_count is null, partial is set, in_result or matched is more than shown, a page came back full, or the state lists the latest N of a larger total\) is never answered as if it were all/],
+      ["read the rest or a window first", /the next page while the last one was full or gives a next_page, or one read that covers the question's window \(pr_list with since/],
       ["the scope in the first line", /When you still answer from a part, the first line says its scope, in the user's language \(最近 20 条里/],
-      ["totals only from a whole count", /a total, "all", "only N left" or a share \(19 of 20\) is said only from a count the result gives for the whole/],
+      ["totals only from a whole count", /A total, "all", "only N left", a share \(19 of 20\) or a count of one kind \(open, merged, per board\) is said only from a count a result gives for the whole \(total_count, matched, in_result, by, by_repo, the state's total\)/],
+      // router-read-v23: 297 tracked pull requests were split by state from the newest 50, with an offer to look the real count up.
+      ["a count of one kind from a read with that filter", /for one kind the total of a read with that filter, made now, never offered; without one, leave it out\. Never count a part's items, nor call a count uncertain because its list was cut\./],
+      // "平台上现有的 workspace 只有 3 个", from a list of the workspaces the user may use.
+      ["a list of what exists is what the user may see", /What exists \(workspaces, boards\) is listed only as far as the user may see, even by a tool said to list all: never say there are only these \(平台上只有 3 个\), or that one not listed is gone\./],
+      ["whether there is any: how many and the newest", /Whether there is any \(anything unread\?\) is answered with how many \(at least 30 after a full page\), the three newest and an offer of the rest\./],
       ["a fixture is nobody's work", /A release-gate fixture pull request \(left out by default: fixtures_excluded\) is never counted as anyone's work/],
       ["progress is read live", /When the user asks how far an item got, what it is doing now, or when it will finish, look now: call work_recall\(item, "live"\)/],
       ["progress is never estimated", /Never work out how far it got or when it ends from when it started or how long it was expected to take/],
@@ -604,17 +609,24 @@ describe("router quality, the prompt", () => {
       ["a worker's report is read with work_recall", /What a worker reported, found or answered on an item[^\n]*work_recall\(item, "reports"\) for that item[^\n]*never from its line in the list alone/],
       ["memory is never a setting tool", /the memory tools of the Memory section[^\n]*never a setting tool in their place/],
       ["a brief or a pause is never a scheduled task", /A daily brief or a pause of notifications is never a scheduled task \(trigger_create\) and never a work item/],
-      // router-v23 and router-read-v22 (nightly cases that failed every night).
-      ["only what was asked for in full is long", /advice, an explanation or a how-to is within that too, so give at most five points of one short sentence each, or one paragraph, and offer more\. Only what the user asked to have in full \(a list, a table, a document, the whole of a result\), or a rule below gives whole \(the list of their pull requests\), is longer/],
+      // router-v23 and router-read-v22 (nightly cases that failed every night); router-v24: the length in words and points that fit it, and
+      // an example of it, since "100 words" and "five points" together were longer than the characters named.
+      ["the brief length, with an example", /Keep it to 60 words and never over 600 characters, also for advice, an explanation or what a page says: an opening line, at most three points of one short sentence each, and an offer of more\. Asked how to write a good commit message, that is: "/],
+      ["only what was asked for in full is long", /Want a template\?" Only what the user asked to have in full \(a list, a table, a document, the whole of a result\), or a rule below gives whole \(the list of their pull requests\), is longer/],
       ["an answer in a fixed form that would be false is not given", /only when no answer in that form would be true \(what they ask about does not exist, or could not be read\) say that instead\./],
       ["a fixed form is all there is", /When the user fixes the form of the answer \(only the number, yes or no, one line\), text is that and nothing else/],
-      ["only the number is allowed for how many", /never the number alone \(unless the user asked for only the number\)/],
+      ["only the number is allowed for how many", /When the user fixes the form of the answer \(only the number, [^\n]*whatever is said below about listing/],
       ["a resolve or release is asked about", /which allocation to resolve or release and whether they checked that nothing on it still runs/],
-      ["who mentioned me, in every repository", /"who mentioned me" \(谁 @ 我\) is list_issues with mentioned_by set to their login \(get_me\) in every repository of the board[^\n]*the first line says which you searched/],
+      ["who mentioned me, in every repository", /"Who mentioned me" \(谁 @ 我\) there is list_issues with mentioned_by set to their login \(get_me\) in every repository of the board \(list_org_repos\), side by side\./],
+      // 3 of 24 boards read one by one, and one of them told as where the week's activity is.
+      ["what is new on the board is one read", /What is new on the agent board \(最近动态\) is notification_read first: one call covers every board the user follows\. Say them newest first, a full page as the newest of more \(最新 30 条\), never as a total \(共 30 条\) or as which board is busiest\. list_issues is for a board they name, or when that call is empty\./],
       ["an unknown name is looked for", /A project or a piece of work the user names that you do not know is looked for, on the board and in their work items, before you say it is not found; then say where you looked\./],
       ["my pull requests are by author", /"My pull requests" are only those the user wrote: search with author:@me, or pass their own login as author to pr_list[^\n]*A repository's whole list is never theirs\./],
     ];
     for (const [what, re] of rules) assert.match(system, re, what);
+    // The example of the brief length keeps the length it is an example of.
+    const example = /that is: "([^"]+)"/.exec(system)?.[1] ?? "";
+    assert.ok(example.split(/\s+/).length <= 60 && example.match(/^- /gm)?.length === 3, example);
     // The board's rules are only where its reads are; /github unbind only where a binding counts.
     assert.ok(!p.renderRouterPrompt({ servers: ["safe"], github: [] }).includes(p.ROUTER_BOARD_RULE));
     assert.match(p.renderRouterPrompt({ servers: [], github: ["pr_list"], githubBinding: true }),

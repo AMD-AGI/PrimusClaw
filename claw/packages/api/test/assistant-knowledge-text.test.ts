@@ -123,6 +123,8 @@ test("KT3 a long text is read in pages that add up to it, cut by what the answer
 test("KT4 the section tells the router the rules; the read section hands what the catalog keeps from it to a worker", () => {
   const cited = prompts.renderRouterKnowledgeSection({ cite: true, help: "ask in the\n  support channel" });
   for (const rule of [
+    // router-knowledge-v4: "我们现在有哪些项目" was answered with the user's own work items.
+    /what it can do, which systems or projects we have \(我们有哪些项目: the platform's, never the user's work items\), what a term, a state or an error means/,
     /knowledge_read\(skill\?, path\?, page\?\)/,
     /Read the index first, then the one file that matches the question \(two at most\), never the others/,
     /is answered from this reference: read it in the first step, then make the lookup of the user's own data the question also needs, and answer after\./,
@@ -143,7 +145,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
   assert.doesNotMatch(plain, /Then tell them where to ask/);
   // Without citing there is no rule about an address in the text: the help line is given as it is.
   assert.match(prompts.renderRouterKnowledgeSection({ cite: false, help: "ask at the help page" }), /Then tell them where to ask: ask at the help page\.\n/);
-  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v3");
+  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v4");
 
   const system = prompts.renderRouterPrompt({ servers: ["agent-board", "safe"], github: [] });
   // The reads the catalog keeps from the router are named, with the server, and handed to a worker.
@@ -201,7 +203,7 @@ test("KT7 the read section: \"my ...\" is the asking user's own, no other person
     // The work-first rule gives way for such a change: the grant is read first, and the item starts only after the user confirms.
     /call work_create before you look anything up, except for a change you have reason to think needs a permission or role the user may lack \(the Platform knowledge notes, where the turn has them, say which\): look up what they hold first, and start that item only after what you read shows they hold it and they have confirmed it; and when what you read shows that work is needed, say what you found and what you would do, and let the user confirm it\./,
   ]) assert.match(system, rule);
-  assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v22");
+  assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v23");
   // With platform knowledge, the work-first rule says the index read is no lookup in its sense (it closes nothing: knowledge_read stays open
   // after a lookup) and comes first; without it, the rule says nothing of an index.
   const withKnowledge = prompts.renderRouterPrompt({ servers: ["safe"], github: [], knowledge: true });
@@ -222,7 +224,8 @@ test("KT8 the read section: how a scheduled run is going is read from its schedu
     /Which model did best, by how much, and what was used are the board's to answer,/,
     /for a release test also get_releases: take the newest release and say its verdict\./,
     /A plan's own settings \(retry, resume, notification\) are read from that plan \(get_plans, then get_plans_plan_id\) before you say what they are or which to change\./,
-    /so are the upstream pull requests it tracks \(such as whether one rebases cleanly\): read upstream_prs, then upstream_pr, not GitHub alone\./,
+    // How many there are is the read's own total, also for one state (router-read-v23).
+    /so are the upstream pull requests it tracks: read upstream_prs, not GitHub alone \(matched counts them all, or with a state those of that state\), then upstream_pr for one \(whether it rebases cleanly\)\./,
   ]) assert.match(rule, part);
   assert.ok(prompts.renderRouterPrompt({ servers: ["dispatron", "pulse"], github: [] }).includes(rule));
   assert.ok(!prompts.renderRouterPrompt().includes(rule), "a turn with no lookups has no such rule");

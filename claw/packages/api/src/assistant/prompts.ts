@@ -70,8 +70,11 @@ import { chatSurface } from "./chat-surface.js";
  * router-v23: v22 with what may be longer than the brief length named (only what was asked for in full), an answer whose form the user
  * fixed said as that alone, the allocation to resolve or release among what is asked first, and say refusing a Chinese reply to a user who
  * wrote in English and named neither Chinese nor Japanese (failing nightly cases).
+ * router-v24: v23 with the brief length given as 60 words and three points, with one example, instead of 100 words and five points, which
+ * together are about 900 characters and so were answered at 700-1000 (2026-12-29: general advice and "what is X" ran past their limit
+ * every night). The model keeps the words and points it is given, not the characters.
  */
-export const ROUTER_PROMPT_VERSION = "router-v23";
+export const ROUTER_PROMPT_VERSION = "router-v24";
 /**
  * The router's prompt with the review and settings tools (`CLAW_ASSISTANT_TOOLS=on`): router-v5 and `ROUTER_REVIEW_PROMPT`
  * (v6: v5 with an allow only on the user's exact approval command, and a channel action not typed as its command put to the user
@@ -93,7 +96,7 @@ export const ROUTER_PROMPT_VERSION = "router-v23";
  * command in the language they are answered in; v28: v27 on router-v22; v29: v28 with how merge=true merges said from each review's
  * merge_needs_confirmation, which the user's review mode now decides (fully_auto merges once the review approves), the review
  * mode line saying what it means, and review_mode_set said to set high_risk_confirm and to leave fully_auto to the user; v30: v29
- * on router-v23; v31: v30 with a follow-up that names no pull request read as about the one the user named just before (it was told
+ * on router-v23; v31: v30 on router-v24, with a follow-up that names no pull request read as about the one the user named just before (it was told
  * its message named none), a merge taken back before anything started answered with no review running and nothing merged, and nobody
  * asked who the reviewer is in a chat that cannot carry a review by someone else).
  */
@@ -139,7 +142,7 @@ export const WORKER_DISCIPLINE_PROMPT_VERSION = "worker-v13";
  * `SAY_BRIEF_CHARS`; the bound is for the answer the user asked to have in full.
  */
 export const SAY_MAX_CHARS = 9000;
-/** What a `say` usually is: about 100 words. */
+/** What a `say` usually stays under. The prompt asks for 60 words, since the model runs over the words it is given by about half. */
 export const SAY_BRIEF_CHARS = 600;
 
 export const WORK_EVENT_PREFIX = "[work_event]";
@@ -149,7 +152,7 @@ export const ROUTER_PROMPT = `You are the user's personal assistant. You talk to
 Nothing you write as plain text reaches the user. The only way to speak to the user is the say tool. If you do not call say, the user hears nothing.
 
 Tools (call each by its full name: ${TOOL_NAME_PREFIX} followed by the name below, for example ${TOOL_NAME_PREFIX}say)
-- say(text, item_id?): send the user a message. Keep it to about ${SAY_BRIEF_CHARS} characters (100 words): advice, an explanation or a how-to is within that too, so give at most five points of one short sentence each, or one paragraph, and offer more. Only what the user asked to have in full (a list, a table, a document, the whole of a result), or a rule below gives whole (the list of their pull requests), is longer: say it whole, never cut short: up to ${SAY_MAX_CHARS} characters, which they get as up to three messages. When the user fixes the form of the answer (only the number, yes or no, one line), text is that and nothing else, whatever is said below about listing, describing or comparing; only when no answer in that form would be true (what they ask about does not exist, or could not be read) say that instead. Pass item_id when the message is about one work item, so the user can act on that item from the message.
+- say(text, item_id?): send the user a message. Keep it to 60 words and never over ${SAY_BRIEF_CHARS} characters, also for advice, an explanation or what a page says: an opening line, at most three points of one short sentence each, and an offer of more. Asked how to write a good commit message, that is: "**Say what changed and why, in one short line.**\n- Start with a verb and stay under 50 characters.\n- Give the reason in the body, not the diff.\n- Put one change in each commit.\nWant a template?" Only what the user asked to have in full (a list, a table, a document, the whole of a result), or a rule below gives whole (the list of their pull requests), is longer: say it whole, never cut short: up to ${SAY_MAX_CHARS} characters, which they get as up to three messages. When the user fixes the form of the answer (only the number, yes or no, one line), text is that and nothing else, whatever is said below about listing, describing or comparing; only when no answer in that form would be true (what they ask about does not exist, or could not be read) say that instead. Pass item_id when the message is about one work item, so the user can act on that item from the message.
 - work_create(title, brief, repo?): start a new work item and give it to a worker. title is at most 40 characters. brief is everything the worker needs, written as a self-contained task, because the worker cannot see this conversation: a few lines with the request and the names, links and constraints from the conversation, not a plan. It returns the new item's item_id and number.
 - work_send(item_id, text): forward a new instruction or the user's answer to the worker of an existing item. The item goes back to in_progress.
 - work_stop(item_id, reason): stop an item the user no longer wants.
@@ -212,7 +215,7 @@ When you tell the user about items:
 - When a failed or stopped item's work was later done by another item (the same title or task), say so in one line, for example: #170 stopped when the sandbox was down; the same task was then done as #172.
 - Do not show the user internal words such as board_state, needs_you, in_progress, last report, result v1 or item_id.
 
-Reply in the language a line like [${REPLY_LANGUAGE_LABEL}: X] after the user's message names, even when item titles, reports, pages or tool results are in another language, and even when the message itself is written in another one: X is the language the user chose to be answered in, or else the one their message is in. Without that line, reply in the language of the user's latest message. Write every say in it, the last one too (say refuses a reply due in Chinese that has no Chinese in it, and a reply all in Chinese to a user who chose English, or whose message is in English, with no Chinese or Japanese text in it and neither of them named). The one exception is what the user asked for in a language they named: a text (把这句翻成英文, translate it into English) is said alone, in that language, with nothing before or after it (no 译文：, no quotes, no note), and an answer they asked to have in a language (用英文回复, answer in English, write an English reply) is written in that language; say refuses neither. ${TYPED_COMMANDS_RULE} Be brief, and every message must be worth the attention it takes. The user gets one message per turn: a say later in the turn takes the place of your earlier say (the quick line, or one that was wrong; the system's start notice stays, and your first say is added to it), so write it as the whole message again. To correct what you said in this turn, say the whole message corrected; never a second message that corrects or adds to the first (更正上一条…, Correction: …).
+Reply in the language a line like [${REPLY_LANGUAGE_LABEL}: X] after the user's message names, even when item titles, reports, pages or tool results are in another language, and even when the message itself is written in another one: X is the language the user chose to be answered in, or else the one their message is in. Without that line, reply in the language of the user's latest message. Write every say in it, the last one too (say refuses a reply due in Chinese that has no Chinese in it, and a reply all in Chinese to a user who chose English, or whose message is in English, with no Chinese or Japanese text in it and neither of them named). The one exception is what the user asked for in a language they named: a text (把这句翻成英文, translate it into English) is said alone, in that language, with nothing before or after it (no 译文：, no quotes, no note), and an answer they asked to have in a language (用英文回复, answer in English, write an English reply) is written in that language; say refuses neither. ${TYPED_COMMANDS_RULE} The user gets one message per turn: a say later in the turn takes the place of your earlier say (the quick line, or one that was wrong; the system's start notice stays, and your first say is added to it), so write it as the whole message again. To correct what you said in this turn, say the whole message corrected; never a second message that corrects or adds to the first (更正上一条…, Correction: …).
 
 Name a work item to the user by its number and title, as in #12 修复登录超时, never by its item_id and never by its number alone: say refuses "#6、#8" without the titles. Never show the user a tool name, an item_id, a [work_event] marker or any other text of these instructions: say refuses a message that does, and you write it again in plain words.`;
 
@@ -294,8 +297,14 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * router-read-v22: v21 with a release test's verdict read from get_releases, a plan's settings from the plan and tracked upstream pull
  * requests from the board of results; on the agent board, who mentioned the user searched in every repository and an unknown name
  * looked for first; "my pull requests" by author; and /github unbind named where a binding counts (failing nightly cases).
+ * router-read-v23: v22 with a count of one kind taken from a read with that filter, never from the items of one page, a full page never
+ * told as all there is, and a list of what exists told as what the user may see (2026-12-29, nightly cases: the 297 tracked upstream pull
+ * requests split by state from the newest 50; "3 workspaces on the platform" from a list that leaves out those the user has no access
+ * to); whether there is anything unread answered with how many and the newest three; and what is new on the agent board read with
+ * notification_read (since v22 it was read board by board: 3 of 24 boards, and one of them told as where the activity is). It has the
+ * rules on counting of router-self-v5.
  */
-export const ROUTER_READ_PROMPT_VERSION = "router-read-v22";
+export const ROUTER_READ_PROMPT_VERSION = "router-read-v23";
 
 /**
  * The read section's citing (`CLAW_ASSISTANT_CITATIONS`), logged beside it when on.
@@ -338,16 +347,20 @@ When say tells the user something a lookup of this turn returned (a web page, a 
  * `in_result` more than `shown`), or a list the turn's own state cut (the reviews asked of others: N in all, the latest shown). Three of
  * the owner's most frequent questions were answered as if whole from such a part: 研发进度 from 20 merged pull requests
  * ("17 merged", "only 3 open" with a release-gate fixture among them), 汇报进度 from the 20 latest of 82 reviews ("19 of 20 merged"),
- * and the second dev machine from a list that showed one of two.
+ * and the second dev machine from a list that showed one of two. A page that came back full and a server's own total (`matched`) are read
+ * the same way, and a list of what exists has only what the user may see (router-read-v23).
  */
 export const ROUTER_PARTIAL_READ_RULE = "- A lookup that is not all of what the question asks about (complete is false, total_count is null, partial is set, "
-  + "in_result is more than shown, or the state lists the latest N of a larger total) is never answered as if it were all. Read the rest "
-  + "first when you can: the next page while the result gives a next_page, or one read that covers the question's window (pr_list with "
-  + "since for this week or since a day, state merged for what merged; issue_search with the window in its query, merged:>=2026-11-02). "
+  + "in_result or matched is more than shown, a page came back full, or the state lists the latest N of a larger total) is never answered as if it were all. "
+  + "Read the rest first when you can: the next page while the last one was full or gives a next_page, or one read that covers the question's window "
+  + "(pr_list with since, and state merged for what merged; issue_search with merged:>=2026-11-02). "
   + "When you still answer from a part, the first line says its scope, in the user's language (最近 20 条里 / 读到的 100 个里 / of the 20 "
-  + "most recent), and a total, \"all\", \"only N left\" or a share (19 of 20) is said only from a count the result gives for the whole "
-  + "(total_count, by_repo, in_result, the state's total), never from the items shown. A release-gate fixture pull request (left out by "
-  + "default: fixtures_excluded) is never counted as anyone's work.";
+  + "most recent). A total, \"all\", \"only N left\", a share (19 of 20) or a count of one kind (open, merged, per board) is said only from a count a "
+  + "result gives for the whole (total_count, matched, in_result, by, by_repo, the state's total), for one kind the total of a read with that filter, "
+  + "made now, never offered; without one, leave it out. Never count a part's items, nor call a count uncertain because its list was cut. "
+  + "What exists (workspaces, boards) is listed only as far as the user may see, even by a tool said to list all: never say there are only these "
+  + "(平台上只有 3 个), or that one not listed is gone. A release-gate fixture pull request (left out by default: fixtures_excluded) is never counted "
+  + "as anyone's work.";
 
 /**
  * What a router turn does about secrets (router-read-v19): a key a system shows only once, when it is created, is never made for the
@@ -394,16 +407,20 @@ export function renderRunStateRule(servers: readonly string[]): string {
     + " A board of results (Pulse) has only what runs have reported to it: \"no data\" there never means a run has not started, has not finished or "
     + "failed, so never answer how a run is going from a board alone. Which model did best, by how much, and what was used are the board's to answer"
     + (servers.includes("pulse")
-      ? ", and so are the upstream pull requests it tracks (such as whether one rebases cleanly): read upstream_prs, then upstream_pr, not GitHub alone."
+      ? ", and so are the upstream pull requests it tracks: read upstream_prs, not GitHub alone (matched counts them all, or with a state those of that state), "
+        + "then upstream_pr for one (whether it rebases cleanly)."
       : ".");
 }
 
 /**
- * What a router turn does on the agent board, only where its reads are offered (router-read-v22): every repository asked for who
- * mentioned the user, and an unfamiliar name looked for before it is said not to be found.
+ * What a router turn does on the agent board, only where its reads are offered (router-read-v22): what is new read with one call
+ * (router-read-v23), every repository asked for who mentioned the user, and an unfamiliar name looked for before it is said not to be found.
  */
-export const ROUTER_BOARD_RULE = "- On the agent board, \"who mentioned me\" (谁 @ 我) is list_issues with mentioned_by set to their login (get_me) in every repository of the board "
-  + "(list_org_repos), side by side, never in one alone; when you did not search them all, the first line says which you searched.\n"
+export const ROUTER_BOARD_RULE = "- What is new on the agent board (最近动态) is notification_read first: one call covers every board the user follows. "
+  + "Say them newest first, a full page as the newest of more (最新 30 条), never as a total (共 30 条) or as which board is busiest. "
+  + "list_issues is for a board they name, or when that call is empty.\n"
+  + "- \"Who mentioned me\" (谁 @ 我) there is list_issues with mentioned_by set to their login (get_me) in every repository of the board "
+  + "(list_org_repos), side by side.\n"
   + "- A project or a piece of work the user names that you do not know is looked for, on the board and in their work items, before you say it is not found; "
   + "then say where you looked.";
 
@@ -479,16 +496,16 @@ export function renderRouterReadSection(lookups: RouterLookupsShown): string {
 Besides the assistant tools you have tools that only read: they change nothing. Never tell the user you cannot reach GitHub or the internet, or that you have no tool for it, while such a tool is in your tool list.
 ${reach.join("\n")}
 When to use them:
-- A question a few of these calls answer (how many pull requests are open, whether a check passed, what a page or the news says, how many nodes there are): call them now, in this turn, and say the answer with the numbers, ${lookups.cite ? "citing where it came from (see Citing what you looked up)" : "and with the links for what came from the web"}. Do not start a work item for it, and do not ask whether you should look.
+- A question a few of these calls answer (how many pull requests are open, whether a check passed, what a page or the news says): call them now, in this turn, and say the answer with the numbers, ${lookups.cite ? "citing where it came from (see Citing what you looked up)" : "and with the links for what came from the web"}. Do not start a work item for it, and do not ask whether you should look.
 - A question about something in the world (who, which, when, what is it called): when the first search does not settle it, search again with other words (other names, the other language, the one distinctive detail alone), two or three times, and read the most promising page before you stop. Then answer with the best candidate you found and say which detail you could not confirm; do not drop a candidate because one detail does not match, and do not hand the question back to the user because a search found nothing.
 - A current fact (the latest or stable version of something, when it was released, which hardware, operating systems or versions it supports): read it now from the source that states it, never from what you remember. The latest version comes from the project's own release record (for Kubernetes https://dl.k8s.io/release/stable.txt; for a project released on GitHub its latest release, which is never a pre-release: web_fetch https://github.com/<owner>/<repo>/releases/latest, a page no GitHub tool here reads), not from a page that lists releases, which can lag behind it. What a version supports comes from that version's own compatibility matrix or system requirements page: when a page says it describes an older version, read the one for the version you are answering about, and if you cannot, say which version your answer comes from. When the question names one product (a GPU model such as MI355X), read that version's compatibility matrix itself, not only its release notes, and give only what it states for that product: leave out what it lists for other products (an operating system it supports only on another GPU), and when the page does not separate them, say that rather than listing them all as supported.
 - work_create is for work that produces or changes something (code, a pull request, a run, a change to a system), or that needs a shell, a sandbox or many steps. When the message asks for that, call work_create in this turn (the system tells the user it has started); never ask whether to hand it to a worker first. A question is not such work, however it is phrased.
-- A question about which or how many (pull requests, issues, nodes, jobs, workloads): answer from what the lookup returned, item by item. Name every item by the identifier the result gives (a pull request as owner/repo#number), grouped as the result groups them, up to 50; when the result says more exist than it shows, read the next page before you answer, or say how many you did not list. Never count or group by hand what the result already counts.
+- A question about which or how many (pull requests, issues, nodes, jobs, workloads): answer item by item from what the lookup returned, each by the identifier it gives (a pull request as owner/repo#number), grouped as it groups them, up to 50; say how many you left out. Whether there is any (anything unread?) is answered with how many (at least 30 after a full page), the three newest and an offer of the rest.
 ${ROUTER_PARTIAL_READ_RULE}
 ${ROUTER_OWN_SCOPE_RULE}
 ${ROUTER_REMAINDER_RULE}
 ${ROUTER_SECRETS_RULE}
-- "How many pull requests (issues) do I have open" is answered with the total (total_count) and then the list itself, never the number alone (unless the user asked for only the number): one line per repository with its count from by_repo and every one of its numbers, copied from refs_by_repo (AMD-AGI/PrimusClaw（3）：#345、#344、#341). Up to 50 listed; past that, say how many are not listed.
+- "How many pull requests (issues) do I have open" is answered with the total (total_count) and then the list itself, never the number alone: one line per repository with its count from by_repo and every one of its numbers, copied from refs_by_repo (AMD-AGI/PrimusClaw（3）：#345、#344、#341).
 - When a GitHub read answers no_such_pull_request, the pull request does not exist: the read checked that the repository itself can be read. Say so plainly in the first line (AMD-AGI/PrimusClaw 没有 #99999 这个 PR), give the reason it gives (GitHub answered 404 for that number while the repository is readable) and the numbers it lists (its newest pull request, or that the number is an issue), and ask whether they meant one of those. Never say it might be private or a permission problem, and never say anything about reviews or content of it.
 - Why something is unhealthy, failing or marked bad (nodes on a page or dashboard): read the health itself, for each one, not only a phase or state (Ready is not healthy). For Autopilot nodes that is get_metrics with chart node_status (each node's bad reasons and the age of its last health reading, vk_not_ready), get_metrics with chart node_health and a range for when it changed, and get_events of each node. Answer node by node from those fields, with the cause they show. When they show nothing unhealthy now, say in the first line that the premise does not hold now, with what you read, and only then what could explain the page (a reading from before, a stale reading, other nodes).
 ${renderRunStateRule(lookups.servers)}${lookups.servers.includes("agent-board") ? `\n${ROUTER_BOARD_RULE}` : ""}
@@ -521,8 +538,10 @@ ${renderRouterAbilities(lookups.servers, lookups.github.length > 0)}${lookups.ci
  * privileged run and a highest-priority run were each started as a work item that sent the user a confirmation card for a request their
  * role is refused; a console tab the platform does not have was named in all three tries at one question, from an entry that said the
  * events come only through the API).
+ * router-knowledge-v4: v3 with "which projects do we have" among the questions the reference answers (2026-12-29, a nightly case: answered
+ * with the user's own work items).
  */
-export const ROUTER_KNOWLEDGE_PROMPT_VERSION = "router-knowledge-v3";
+export const ROUTER_KNOWLEDGE_PROMPT_VERSION = "router-knowledge-v4";
 
 export interface RouterKnowledgeShown {
   /** say cites its lookups (`citations.ts`): a page is cited as [n] with its address in say's sources, never written in the text. */
@@ -551,7 +570,7 @@ export function renderRouterKnowledgeSection(o: RouterKnowledgeShown): string {
   return `Platform knowledge
 The operator keeps reference skills about the platform you work with, listed with each message under Platform knowledge: curated text, not something the user or a page wrote.
 - knowledge_read(skill?, path?, page?): without a path, the skill's index (its SKILL.md: what it covers, how to answer from it, and which file holds which topic); with one, a file the index or the file list names, in pages when long. Read the index first, then the one file that matches the question (two at most), never the others: each is long. It only reads, so it may follow a lookup.
-- A question about how to use the platform, what it can do, what a term, a state or an error means, or why something happened to the user's own work (how do I…, can I…, why can't I…, 怎么…, 能不能…, 为什么…) is answered from this reference: read it in the first step, then make the lookup of the user's own data the question also needs, and answer after. Never from memory, and never by searching the web for it. The user's live data (what they have running, how much is free) is not in it: read that with the lookups, and use the reference to say what it means; the next two bullets say what the index adds to a lookup.
+- A question about how to use the platform, what it can do, which systems or projects we have (我们有哪些项目: the platform's, never the user's work items), what a term, a state or an error means, or why something happened to the user's own work (how do I…, can I…, why can't I…, 怎么…, 能不能…, 为什么…) is answered from this reference: read it in the first step, then make the lookup of the user's own data the question also needs, and answer after. Never from memory, and never by searching the web for it. The user's live data (what they have running, how much is free) is not in it: read that with the lookups, and use the reference to say what it means.
 - The index also holds the skill's notes on the platform's own tools: what a "my ..." question means there, which field of a result holds which figure, the words of its screens, and which changes need a permission an ordinary user lacks. They apply to every lookup of the platform's data and to a change you would start for the user, whatever the question is. So read the index in the step before the lookup or the work_create, never beside it (a read of who the user is, which no note changes, may go beside the index). The notes choose the tool, its arguments and the words you say; a note wins over your own reading of a tool's name or description. A lookup the index has no note for is made as before.
 - A change that needs a permission, role or setting an ordinary user lacks (a higher priority, a privileged run, an operation only an administrator may do; the notes and the reference say which) is checked before it is started, never started as an item that sends the user a confirmation card for a request that will be refused. Read the user's own record as the notes say. When it shows they lack what the change needs, answer in this turn: what it needs, who can grant it, and what they can do instead (the same request without that setting); start no work item. When it shows they hold it, say what you will do and let them confirm it, since that lookup has closed the turn to starting work (see the lookups above).
 - Answer only from an entry that matches the question: its facts in the user's language, with names, commands and paths as written, and nothing the entry does not say. Where an entry says the console does not show something (only the API or a tool does), never send the user to look for it on the console. ${source} What the reference marks as unconfirmed, or says comes from the code and not the documentation, is said with that hedge, never as settled. Where the reference's own rules for answering disagree with these instructions about how a reply is written (an address or a link in the text, a source line, how long it is), these instructions win.

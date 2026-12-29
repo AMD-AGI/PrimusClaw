@@ -673,6 +673,8 @@ release version, and its `appVersion` stays `latest`.
 
 ### Changed
 
+- Assistant: advice, an explanation or what a page says is answered shorter: an opening line, at most three points and an offer of
+  more. What the user asks to have in full is still said whole.
 - Claw: a code change's artifacts are read and released by the task id of the attempt's run, through routes every task
   that keeps artifacts shares: `GET /v1/tasks/{id}/artifacts` (the manifest, its digest and the retention),
   `GET /v1/tasks/{id}/artifacts/{name}` (with `x-claw-artifact-sha256`) and `POST /v1/tasks/{id}/artifacts/release`
@@ -1093,6 +1095,15 @@ release version, and its `appVersion` stays `latest`.
   unsafe". The model declines harmless questions too, and why is not known. The notice now says that there was no answer and asks for
   the message to be put another way. This notice, and the ones for a turn that failed, was stopped or had its answer held back, now
   name the message they answer (`turn_message_id`) in the session's events. The delivery to a channel is unchanged.
+- Assistant: a number in a reply is the lookup's own total. Asked how many upstream pull requests there are, it gave the right total and
+  then split it by state from the newest 50, and a full first page of notifications was told as all of them. A count of one kind is now
+  read with that filter or left out, and an answer from a full page says there may be more ("at least 30 unread").
+- Assistant: a workspace the user has no access to is no longer said to be gone, nor the ones they can use said to be all the platform
+  has: the reply says that it sees only what they may see.
+- Assistant: "which projects do we have" is answered with the platform's systems, not with the user's own work items (where
+  `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` names a skill that lists them).
+- Assistant: what is new on the agent board is read in one call across the boards the user follows. It was read board by board, so the
+  answer could cover a few boards only.
 - `POST /v1/sessions` (API): `config.primus_anthropic_compat` is refused with `400 config.primus_anthropic_compat is server-managed`. Only
   the Anthropic-compatible routes write it. The MCP servers a session already holds there are checked at each of its turns as those of a
   message are.
