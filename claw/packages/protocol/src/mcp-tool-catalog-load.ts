@@ -4,7 +4,8 @@
 /**
  * Optional on-disk MCP tool catalog (`MCP_TOOL_CATALOG_FILE`).
  * When the file is set and valid it *replaces* TOOL_CATALOG for that process (one place to configure).
- * Unset, missing, unreadable, invalid, or weakening a built-in write → built-in catalog only.
+ * Unset, missing, unreadable, invalid, or weakening the built-in floor → keep the last accepted catalog
+ * for that path when one exists, otherwise the built-in catalog.
  * Re-read when the file's mtime changes (same pattern as PLATFORM_DEFAULTS_FILE).
  */
 
@@ -21,12 +22,25 @@ import {
   type ToolHints,
 } from "./mcp-tool-catalog.js";
 
+/** Last accepted (or built-in fallback) catalog for a file path, keyed by path. */
 let cache: { file: string; mtimeMs: number; value: ToolCatalog } | null = null;
+/** Missing-file errors already logged for this path (avoid per-call spam). */
+let missingLogged = new Set<string>();
 
 export interface ToolCatalogProblem {
   server: string;
   tool: string;
   problem: string;
+}
+
+/** Reject tool names that would broaden allowlists (wildcards / padding). */
+function assertSafeToolName(server: string, field: string, tool: string): void {
+  if (!tool.trim() || tool !== tool.trim()) {
+    throw new Error(`tool catalog file ${server}.${field} has a blank or padded tool name`);
+  }
+  if (tool.includes("*") || tool.includes("?") || /\s/.test(tool)) {
+    throw new Error(`tool catalog file ${server}.${field}.${tool} must not contain wildcards or whitespace`);
+  }
 }
 
 /** Parse a full tool catalog JSON object (replacement, not a partial overlay). */
@@ -36,7 +50,9 @@ export function parseToolCatalogFile(raw: unknown): ToolCatalog {
   }
   const out: Record<string, ServerCatalog> = {};
   for (const [server, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!server.trim()) throw new Error("tool catalog file has an empty server name");
+    if (!server.trim() || server !== server.trim()) {
+      throw new Error("tool catalog file has an empty or padded server name");
+    }
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error(`tool catalog file server ${server} must be an object`);
     }
@@ -65,7 +81,7 @@ function parseHintsMap(server: string, field: string, raw: unknown): Record<stri
   }
   const out: Record<string, ToolHints> = {};
   for (const [tool, hints] of Object.entries(raw as Record<string, unknown>)) {
-    if (!tool.trim()) throw new Error(`tool catalog file ${server}.${field} has an empty tool name`);
+    assertSafeToolName(server, field, tool);
     if (!hints || typeof hints !== "object" || Array.isArray(hints)) {
       throw new Error(`tool catalog file ${server}.${field}.${tool} must be an object`);
     }
@@ -90,6 +106,7 @@ function parseClassMap(server: string, field: string, raw: unknown): Record<stri
   }
   const out: Record<string, ToolClass> = {};
   for (const [tool, cls] of Object.entries(raw as Record<string, unknown>)) {
+    assertSafeToolName(server, field, tool);
     if (cls !== "read" && cls !== "write") {
       throw new Error(`tool catalog file ${server}.${field}.${tool} must be "read" or "write"`);
     }
@@ -104,6 +121,7 @@ function parseStringMap(server: string, field: string, raw: unknown): Record<str
   }
   const out: Record<string, string> = {};
   for (const [tool, why] of Object.entries(raw as Record<string, unknown>)) {
+    assertSafeToolName(server, field, tool);
     if (typeof why !== "string" || !why.trim()) {
       throw new Error(`tool catalog file ${server}.${field}.${tool} must be a non-empty string`);
     }
@@ -145,12 +163,17 @@ export function toolCatalogProblems(catalog: ToolCatalog): ToolCatalogProblem[] 
 }
 
 /**
- * Ways a candidate catalog would weaken the built-in approval floor:
- * a built-in write must stay a write, and must not newly become releasable.
+ * Ways a candidate catalog would weaken the built-in approval / router floor:
+ * built-in writes stay writes and not newly releasable; every built-in server stays;
+ * built-in notForRouter / askFirst entries stay.
  */
 export function catalogWeakensBuiltIn(candidate: ToolCatalog, baseline: ToolCatalog = TOOL_CATALOG): ToolCatalogProblem[] {
   const out: ToolCatalogProblem[] = [];
   for (const [server, c] of Object.entries(baseline)) {
+    if (!own(candidate, server)) {
+      out.push({ server, tool: "*", problem: "built-in server must remain in the catalog file" });
+      continue;
+    }
     for (const tool of Object.keys(c.tools)) {
       if (catalogClassOf(server, tool, baseline) !== "write") continue;
       if (catalogClassOf(server, tool, candidate) !== "write") {
@@ -159,8 +182,24 @@ export function catalogWeakensBuiltIn(candidate: ToolCatalog, baseline: ToolCata
         out.push({ server, tool, problem: "built-in write must not newly become releasable" });
       }
     }
+    for (const tool of Object.keys(c.notForRouter ?? {})) {
+      if (own(candidate[server]?.notForRouter, tool) === undefined) {
+        out.push({ server, tool, problem: "built-in notForRouter entry must remain" });
+      }
+    }
+    for (const tool of Object.keys(c.askFirst ?? {})) {
+      if (own(candidate[server]?.askFirst, tool) === undefined) {
+        out.push({ server, tool, problem: "built-in askFirst entry must remain" });
+      }
+    }
   }
   return out;
+}
+
+/** Prefer the last good catalog for this path; otherwise the built-in table. */
+function fallbackCatalog(filePath: string): ToolCatalog {
+  if (cache && cache.file === filePath) return cache.value;
+  return TOOL_CATALOG;
 }
 
 function rejectFile(filePath: string, reason: string, problems?: ToolCatalogProblem[]): ToolCatalog {
@@ -168,12 +207,12 @@ function rejectFile(filePath: string, reason: string, problems?: ToolCatalogProb
     ? problems.slice(0, 8).map((p) => `${p.server}.${p.tool}: ${p.problem}`).join("; ")
     : reason;
   console.error(`[mcp-tool-catalog] rejecting ${filePath}: ${detail}`);
-  return TOOL_CATALOG;
+  return fallbackCatalog(filePath);
 }
 
 /**
  * Built-in catalog, or a full replacement from MCP_TOOL_CATALOG_FILE when valid.
- * Never throws: a missing or bad file leaves the built-in catalog in place.
+ * Never throws. A bad reload keeps the last accepted catalog for that path when one exists.
  */
 export function loadEffectiveToolCatalog(filePath: string = (process.env.MCP_TOOL_CATALOG_FILE ?? "").trim()): ToolCatalog {
   if (!filePath) return TOOL_CATALOG;
@@ -188,12 +227,17 @@ export function loadEffectiveToolCatalog(filePath: string = (process.env.MCP_TOO
     } finally {
       fs.closeSync(fd);
     }
+    missingLogged.delete(filePath);
   } catch (err) {
-    console.error(`[mcp-tool-catalog] cannot read ${filePath}: ${(err as Error).message}`);
-    cache = { file: filePath, mtimeMs: -1, value: TOOL_CATALOG };
-    return TOOL_CATALOG;
+    if (!missingLogged.has(filePath)) {
+      console.error(`[mcp-tool-catalog] cannot read ${filePath}: ${(err as Error).message}`);
+      missingLogged.add(filePath);
+    }
+    const value = fallbackCatalog(filePath);
+    cache = { file: filePath, mtimeMs: -1, value };
+    return value;
   }
-  let value: ToolCatalog = TOOL_CATALOG;
+  let value: ToolCatalog;
   try {
     const parsed = parseToolCatalogFile(JSON.parse(text));
     const structural = toolCatalogProblems(parsed);
@@ -201,7 +245,7 @@ export function loadEffectiveToolCatalog(filePath: string = (process.env.MCP_TOO
       value = rejectFile(filePath, "structural problems", structural);
     } else {
       const weaken = catalogWeakensBuiltIn(parsed);
-      if (weaken.length) value = rejectFile(filePath, "weakens built-in writes", weaken);
+      if (weaken.length) value = rejectFile(filePath, "weakens built-in floor", weaken);
       else value = parsed;
     }
   } catch (err) {
@@ -214,4 +258,5 @@ export function loadEffectiveToolCatalog(filePath: string = (process.env.MCP_TOO
 /** Clear the mtime cache (tests only). */
 export function resetToolCatalogLoadCacheForTest(): void {
   cache = null;
+  missingLogged = new Set();
 }

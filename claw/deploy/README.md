@@ -211,7 +211,7 @@ kubectl -n <ns> create configmap claw-mcp-tool-catalog \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-A file that demotes a built-in write to a read, or newly marks a built-in write as `releasable`, is rejected and the built-in catalog stays in effect (logged on api/brain).
+A file that demotes a built-in write, drops a built-in server, removes a built-in `notForRouter`/`askFirst` entry, newly marks a built-in write as `releasable`, or uses wildcard tool names is rejected. A bad reload keeps the last accepted catalog for that path when one exists (otherwise the built-in table). Logged on api/brain.
 
 ### Secret (`primus-claw-secrets`)
 

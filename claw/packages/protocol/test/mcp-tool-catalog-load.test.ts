@@ -60,18 +60,22 @@ test("parseToolCatalogFile accepts a full catalog and refuses a bad shape", () =
   assert.throws(() => parseToolCatalogFile([]));
   assert.throws(() => parseToolCatalogFile({ safe: { tools: {} } }));
   assert.throws(() => parseToolCatalogFile({ safe: { listedAt: "x", tools: { a: "read" }, reviewed: {} } }));
+  assert.throws(() => parseToolCatalogFile({
+    ...serializeCatalog(TOOL_CATALOG),
+    safe: {
+      ...serializeCatalog(TOOL_CATALOG).safe as object,
+      tools: { ...(serializeCatalog(TOOL_CATALOG).safe as { tools: object }).tools, "*": { readOnlyHint: true } },
+    },
+  }), /wildcard/);
 });
 
-test("catalogWeakensBuiltIn catches demoted writes and new releasable", () => {
+test("catalogWeakensBuiltIn catches demoted writes, new releasable, dropped server and notForRouter", () => {
   const demoted = structuredClone(serializeCatalog(TOOL_CATALOG)) as ReturnType<typeof fullCatalogWithOpsRead>;
   demoted.safe.tools.node_reboot = { readOnlyHint: true };
   delete demoted.safe.reviewed.node_reboot;
   const demotedParsed = parseToolCatalogFile(demoted);
   assert.ok(catalogWeakensBuiltIn(demotedParsed).some((p) => p.tool === "node_reboot"));
 
-  const releasable = structuredClone(serializeCatalog(TOOL_CATALOG)) as ReturnType<typeof fullCatalogWithOpsRead>;
-  releasable.safe.releasable = { ...(releasable.safe as { releasable?: Record<string, string> }).releasable, node_reboot: "no" };
-  // parse needs releasable on the object - add via cast after serialize shape
   const withRel = parseToolCatalogFile({
     ...serializeCatalog(TOOL_CATALOG),
     safe: {
@@ -80,6 +84,14 @@ test("catalogWeakensBuiltIn catches demoted writes and new releasable", () => {
     },
   });
   assert.ok(catalogWeakensBuiltIn(withRel).some((p) => p.tool === "node_reboot" && p.problem.includes("releasable")));
+
+  const noPulse = { ...serializeCatalog(TOOL_CATALOG) };
+  delete noPulse.pulse;
+  assert.ok(catalogWeakensBuiltIn(parseToolCatalogFile(noPulse)).some((p) => p.server === "pulse"));
+
+  const noNfr = structuredClone(serializeCatalog(TOOL_CATALOG)) as ReturnType<typeof fullCatalogWithOpsRead>;
+  delete noNfr.safe.notForRouter;
+  assert.ok(catalogWeakensBuiltIn(parseToolCatalogFile(noNfr)).some((p) => p.problem.includes("notForRouter")));
 });
 
 test("loadEffectiveToolCatalog falls back when the file is absent or invalid", () => {
@@ -101,7 +113,7 @@ test("loadEffectiveToolCatalog falls back when the file is absent or invalid", (
   assert.equal(loadEffectiveToolCatalog(partial), TOOL_CATALOG, "partial catalog weakens built-in writes");
 });
 
-test("loadEffectiveToolCatalog replaces with a full valid catalog and re-reads on mtime change", () => {
+test("loadEffectiveToolCatalog replaces with a full valid catalog and keeps last good on bad reload", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claw-catalog-"));
   const file = path.join(dir, "catalog.json");
   fs.writeFileSync(file, JSON.stringify(fullCatalogWithOpsRead()));
@@ -127,4 +139,10 @@ test("loadEffectiveToolCatalog replaces with a full valid catalog and re-reads o
   fs.utimesSync(file, later, later);
   const second = loadEffectiveToolCatalog(file);
   assert.equal(catalogClassOf("safe", "brand_new_read", second), "read");
+
+  const later2 = new Date(Date.now() + 4000);
+  fs.writeFileSync(file, "{not json");
+  fs.utimesSync(file, later2, later2);
+  const kept = loadEffectiveToolCatalog(file);
+  assert.equal(catalogClassOf("safe", "brand_new_read", kept), "read", "bad reload keeps last accepted catalog");
 });
