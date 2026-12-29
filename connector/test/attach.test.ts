@@ -1745,14 +1745,120 @@ describe("attach end to end", () => {
     fs.writeFileSync(paused, "");
     await w.h.claw.until("the pause", () => w.h.audit().some((a) => a.kind === "session_killed" && a.reason === "paused"));
     w.writes("two");
-    fs.rmSync(paused);
     await w.h.stop();
     assert.equal(w.mark(), undefined);
+    fs.rmSync(paused);
     w.start();
     await w.h.claw.until("the connector to be up", () => w.h.audit().filter((a) => a.kind === "connector_online").length === 2);
     w.writes("three");
     await w.told("three");
     assert.deepEqual(w.h.messages(w.sid), ["one", "three"]);
+  });
+
+  test("a connector started while paused watches nothing; after resume a watch goes on from there", async (t) => {
+    const w = await watchedTerminal(t);
+    w.writes("one");
+    await w.told("one");
+    await w.h.stop();
+    w.writes("two");
+    const paused = path.join(w.h.dirs.state, "paused");
+    fs.writeFileSync(paused, "");
+    w.start();
+    await w.h.claw.until("the connector to be up", () => w.h.audit().filter((a) => a.kind === "connector_online").length === 2);
+    w.writes("three");
+    await new Promise((r) => setTimeout(r, 300));
+    fs.rmSync(paused);
+    await w.h.claw.until("the resume", () => w.h.audit().some((a) => a.kind === "resumed"));
+    await new Promise((r) => setTimeout(r, 200));
+    w.writes("four");
+    await w.told("four");
+    assert.deepEqual(w.h.messages(w.sid), ["one", "four"]);
+  });
+
+  test("after a pause and a resume of a running connector a watch goes on, without what was written meanwhile", async (t) => {
+    const w = await watchedTerminal(t);
+    const paused = path.join(w.h.dirs.state, "paused");
+    fs.writeFileSync(paused, "");
+    await w.h.claw.until("the pause", () => w.h.audit().some((a) => a.kind === "session_killed" && a.reason === "paused"));
+    w.writes("one");
+    fs.rmSync(paused);
+    await w.h.claw.until("the resume", () => w.h.audit().some((a) => a.kind === "resumed"));
+    await new Promise((r) => setTimeout(r, 200));
+    w.writes("two");
+    await w.told("two");
+    assert.deepEqual(w.h.messages(w.sid), ["two"]);
+  });
+
+  // `resolve`: the pause comes before the connector has made anything of the chat; `check`: while it asks who has the conversation open.
+  for (const step of ["resolve", "check"] as const) for (const over of [false, true]) {
+    test(`a pause while a chat is being attached (at ${step}, done ${over ? "after the resume" : "during the pause"}): followed once`, async (t) => {
+      const timing = { spectateMs: 20, spectateCheckMs: 60_000 };
+      const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing });
+      t.after(() => h.close());
+      const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "");
+      const writes = (text: string) => fs.appendFileSync(file, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } })}\n`);
+      const support = (h.connector.manager as unknown as { env: { attach: Map<string, AttachSupport> } }).env.attach.get("fake")!;
+      let release = (): void => undefined;
+      const held = new Promise<void>((r) => { release = r; });
+      let looking = false;
+      const hold = async () => { looking = true; await held; };
+      const { check, resolve } = { check: support.check.bind(support), resolve: support.resolve.bind(support) };
+      if (step === "check") support.check = async (...args) => { await hold(); return check(...args); };
+      else support.resolve = async (...args) => { const found = await resolve(...args); await hold(); return found; };
+      const recorded = () => h.claw.until("the chat to be recorded", () => h.audit().some((a) => a.kind === "session_spectating"));
+      const attached = h.attach(REF);
+      await h.claw.until("the look", () => looking);
+      const paused = path.join(h.dirs.state, "paused");
+      fs.writeFileSync(paused, "");
+      await h.claw.until("the pause", () => h.audit().some((a) => a.kind === "paused"));
+      await new Promise((r) => setTimeout(r, 100));
+      writes("one");
+      if (!over) { release(); await recorded(); }
+      writes("two");
+      await new Promise((r) => setTimeout(r, 200));
+      fs.rmSync(paused);
+      await h.claw.until("the resume", () => h.audit().some((a) => a.kind === "resumed"));
+      if (over) { release(); await recorded(); }
+      const sid = await attached;
+      await new Promise((r) => setTimeout(r, 200));
+      writes("three");
+      await h.claw.until("three", () => h.messages(sid).includes("three"));
+      await new Promise((r) => setTimeout(r, 200));
+      // One the connector only made something of after the resume is an attach like any other: the recent past is shown first.
+      assert.deepEqual(h.messages(sid), step === "resolve" && over ? ["one", "two", "three"] : ["three"]);
+    });
+  }
+
+  test("a command under way when the pause comes, for a chat not brought back yet, follows nothing during the pause", async (t) => {
+    const w = await watchedTerminal(t);
+    // As after a start at which the folder's disk did not answer: the chat is on record alone, and the next command for it brings it back.
+    const m = w.h.connector.manager as unknown as { sessions: Map<string, { stopTail(): void }>; where: (...a: unknown[]) => Promise<unknown> };
+    m.sessions.get(w.sid)!.stopTail();
+    m.sessions.delete(w.sid);
+    const where = m.where.bind(m);
+    let release = (): void => undefined;
+    const held = new Promise<void>((r) => { release = r; });
+    let looking = false;
+    m.where = async (...a) => { looking = true; await held; return where(...a); };
+    w.h.prompt(w.sid, "say hello");
+    await w.h.claw.until("the look at the folder", () => looking);
+    const paused = path.join(w.h.dirs.state, "paused");
+    fs.writeFileSync(paused, "");
+    await w.h.claw.until("the pause", () => w.h.audit().some((a) => a.kind === "paused"));
+    await new Promise((r) => setTimeout(r, 100));
+    release();
+    await w.h.claw.until("the refusal", () => w.h.audit().some((a) => a.kind === "command_rejected"));
+    w.writes("one");
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(paused);
+    await w.h.claw.until("the resume", () => w.h.audit().some((a) => a.kind === "resumed"));
+    await new Promise((r) => setTimeout(r, 200));
+    w.writes("two");
+    await w.told("two");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(w.h.messages(w.sid), ["two"]);
   });
 
   test("nothing read from the record on is sent before the disk has it that the record was used", async (t) => {

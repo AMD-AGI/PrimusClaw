@@ -904,6 +904,7 @@ export class Connector {
         this.paused = false;
         this.d.audit.record("resumed");
         this.d.log.info("resumed");
+        await this.manager.restoreReadOnly().catch((e: unknown) => this.d.log.warn("the terminals watched before the pause are not watched again", { error: errMessage(e) }));
       }
       await sleep(this.timing.pausePollMs, this.ctl.signal);
     }
@@ -1597,7 +1598,8 @@ export class Connector {
     try {
       const up = await this.startup();
       if (up !== "ok") return (result = up);
-      await this.manager.restoreReadOnly();
+      if (this.paused) this.manager.forgetTailMarks();
+      else await this.manager.restoreReadOnly();
       // The approval hooks reach this run through a socket in the state directory; one that cannot be opened costs only them.
       closeApprovals = await serveApprovals(this.d.dirs.state, this.approvals, (m) => (typeof m.dir === "string" ? m.dir : ""),
         (msg, detail) => this.d.log.warn(msg, detail)).catch((e: unknown) => { this.d.log.warn("the approval socket could not be opened; terminals answer their own questions", { error: errMessage(e) }); return null; });

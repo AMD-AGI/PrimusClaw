@@ -360,6 +360,9 @@ export class Session {
   /** Whether this session recorded once that its terminal's Claude Code version is not one measured for `busy` (it waits as before). */
   private terminalRestoring: Promise<void> | null = null;
   private tail: TranscriptTail | null = null;
+  private tailHeld = false;
+  /** {@link stopTail} was called: this object follows nothing (any more). */
+  unfollowed = false;
   private tailTimer: NodeJS.Timeout | undefined;
   private lastTerminalCheck = 0;
   private checkingTerminal = false;
@@ -499,8 +502,10 @@ export class Session {
     let terminalMode: string | null = null;
     if (this.terminal) { try { const r = await this.terminal.readiness(); terminalMode = r.ready ? r.mode : null; } catch { /* unread */ } }
     if (this.closed) return;
-    this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
-    const backlog = this.tail.backlog();
+    // Stopped or paused while this was looked up: the chat is recorded and said to be open, and nothing of the terminal is read
+    // (`SessionManager.attachNew` has it followed later).
+    if (!this.unfollowed) this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
+    const backlog = this.tail?.backlog() ?? [];
     this.env.store.put(this.id, {
       agent_id: this.agent.id, acp_session_id: this.acpId, cwd: this.cwd, status: "active", mode: null, read_only: true,
       ...(pane.ok ? { terminal_input: true } : {}), created_at: new Date().toISOString(),
@@ -525,7 +530,7 @@ export class Session {
     }
     this.announced = true;
     for (const u of backlog) this.emitTranscript(u, true);
-    this.followTail(support);
+    if (this.tail) this.followTail(support);
   }
 
   /**
@@ -544,16 +549,19 @@ export class Session {
       }).finally(() => { this.terminalRestoring = null; });
       for (const id of this.env.store.get(this.id)?.own_tasks ?? []) this.ownTasks.add(id);
     }
+    if (this.unfollowed) return;
     this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
     const mark = this.env.store.get(this.id)?.tail;
     this.tail.fromEnd(mark);
     if (!mark) { this.followTail(support); return; }
     // Used once: nothing is read from the mark on before the disk has it that the mark was taken, so a connector killed meanwhile never
     // leaves both it and what was read, and the next run does not tell that again. If the disk refuses it, the watch starts from the end.
+    this.tailHeld = true;
     this.env.store.patch(this.id, { tail: undefined });
     void this.env.store.recordsWritten().then((taken) => {
       if (!this.tail) return;   // stopped or closed meanwhile (a stop recorded the same place again)
       if (!taken) this.tail.fromEnd();
+      this.tailHeld = false;
       this.followTail(support);
     });
   }
@@ -1126,8 +1134,9 @@ export class Session {
     for (const item of q) { item.started(); this.rejectCommand("prompt", item.cmdId, reason, item.cmdSeq); }
   }
 
-  /** The process is stopping: the transcript is no longer followed (the session itself stays recorded, read-only). */
+  /** The process is stopping, or paused: the transcript is no longer followed (the session itself stays recorded, read-only). */
   stopTail(): void {
+    this.unfollowed = true;
     clearInterval(this.tailTimer);
     this.tailTimer = undefined;
     this.tail = null;
@@ -2170,8 +2179,9 @@ export class Session {
     if (!wasRunning) this.emit("turn_end", { stopReason: "cancelled", cmd_id: null, cmd_seq: null });
   }
 
-  /** What the terminal recorded since the last look, read now. */
+  /** What the terminal recorded since the last look, read now (not while {@link restoreSpectate} still waits for the disk). */
   private readTail(): void {
+    if (this.tailHeld) return;
     for (const u of this.tail?.poll() ?? []) this.emitTranscript(u, false);
   }
 

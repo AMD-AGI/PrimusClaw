@@ -39,6 +39,8 @@ export class SessionManager {
   readonly sessions = new Map<string, Session>();
   /** Takeovers that have passed the "already attached" check and have not yet registered their session (`agent:ref`). */
   private readonly attaching = new Set<string>();
+  /** False from {@link killAll} (paused, stopping) or a start while paused until {@link restoreReadOnly}: no terminal is followed. */
+  private following = true;
   private readonly chains = new Map<string, Promise<void>>();
   /** The sessions {@link killAll} stopped: {@link idle} also waits for the prompts they were still counting. */
   private stopped: Session[] = [];
@@ -273,9 +275,12 @@ export class SessionManager {
       if (takeover && !(typeof cmd.takeover_until === "number" && Date.now() <= cmd.takeover_until)) return refuse("takeover_expired");
       // Registered before anything is awaited, so from here the session itself is the claim.
       const s = new Session(sid, agent, found.item.cwd, this.env, found.item.ref);
+      if (!this.following) s.stopTail();
       this.sessions.set(sid, s);
       this.attaching.delete(claim);
       await s.attach(typeof cmd.mode === "string" ? cmd.mode : null, found.item.title, takeover);
+      // Paused meanwhile, it only recorded the chat, which is followed from the `resume` on: if that has been, from now on.
+      if (s.readOnly && s.unfollowed && this.following) await this.restoreReadOnly();
     } finally {
       this.attaching.delete(claim);
     }
@@ -324,17 +329,28 @@ export class SessionManager {
     if (raced) return raced;
     const s = new Session(sid, agent, verdict.real, this.env, rec.acp_session_id, rec.mode);
     this.sessions.set(sid, s);
+    if (!this.following) s.stopTail();
     // It stays read-only: a prompt to it after a restart is refused as before, never a takeover by surprise.
     if (rec.read_only) s.restoreSpectate(rec.terminal_input === true);
     return s;
   }
 
-  /** At start: every session that was watching a terminal's conversation goes on watching it (and notices when it ends). */
+  /** At start, and on `resume`: every session that was watching a terminal's conversation goes on watching it (and notices when it ends). */
   async restoreReadOnly(): Promise<void> {
+    this.following = true;
     for (const sid of this.env.store.ids()) {
       const rec = this.env.store.get(sid);
-      if (rec?.read_only && rec.status === "active" && !this.sessions.has(sid)) await this.lookup(sid);
+      if (!rec?.read_only || rec.status !== "active") continue;
+      // (one a command still under way brought back during the pause follows nothing: another takes its place)
+      if (this.sessions.get(sid)?.unfollowed) this.sessions.delete(sid);
+      if (!this.sessions.has(sid)) await this.lookup(sid);
     }
+  }
+
+  /** Paused, or started while paused: nothing is watched, and what the terminals wrote since the last run is not told after `resume` either. */
+  forgetTailMarks(): void {
+    this.following = false;
+    for (const sid of this.env.store.ids()) if (this.env.store.get(sid)?.tail) this.env.store.patch(sid, { tail: undefined });
   }
 
   /** After the command stream reconnects: cards still waiting are shown again. */
@@ -413,6 +429,8 @@ export class SessionManager {
    * turn ends here and queued prompts count as handled.
    */
   async killAll(reason: string, restarting = false): Promise<void> {
+    this.following = false;
+    if (reason === "paused") this.forgetTailMarks();
     for (const s of this.sessions.values()) {
       this.env.audit.record("session_killed", { session_id: s.id, reason });
       if (restarting) s.shutdown();
