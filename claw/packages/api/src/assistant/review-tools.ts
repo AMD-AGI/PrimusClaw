@@ -503,46 +503,21 @@ export function prGrounded(text: string, pr: PrRef): boolean {
   return full.length === 0 || full.includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase());
 }
 
+/** An apostrophe of a word, which is no quotation mark: `don't`, `it’s`, `the users' own`. */
+const APOSTROPHE = /(?<=[\p{Script=Latin}\p{N}])['’＇](?:(?:s|t|d|m|re|ve|ll)(?!\p{Script=Latin})|(?=[\s.,;:!?)]|$))/giu;
 /**
- * The marks that open and that close a quotation: by Unicode's classes, every quotation mark and every bracket there is, but for the plain
- * round, square and curly brackets, which people put around their own words and links.
+ * Any quotation mark, and any bracket that is used as one: by Unicode's classes, all but the plain round, square and curly brackets, which
+ * people put around their own words and links. Backticks too: what stands in them is copied from somewhere.
  */
-const OPENS_QUOTE = /[\p{Pi}❛❝]|(?![([{（［｛])\p{Ps}/u;
-const CLOSES_QUOTE = /[\p{Pf}❜❞]|(?![)\]}）］｝])\p{Pe}/u;
-/** Marks that open and close alike. Backticks too: what stands in them is copied from somewhere. */
-const QUOTE_EITHER_WAY = new Set(["\"", "＂", "`", "'", "＇"]);
-const LATIN = /\p{Script=Latin}/u;
-const LATIN_OR_DIGIT = /[\p{Script=Latin}\p{N}]/u;
+const QUOTATION_MARK = /["＂`'＇❛❜❝❞\p{Pi}\p{Pf}]|(?![()[\]{}（）［］｛｝])[\p{Ps}\p{Pe}]/u;
 
 /**
- * The message without what stands in quotation marks (there the person tells what someone wrote, or a title), over lines too. An apostrophe
- * in or after a word (`don't`, `the users' own`) is no mark. A quotation that is not closed runs to the end.
+ * What the message says before its first quotation mark. From there on it may be someone else's words, or a title. Where a quotation ends is
+ * not told (marks nest, are left open, and one of them is the apostrophe), so nothing after the first mark is taken for the person's own.
  */
-export function withoutQuotations(message: string): string {
-  const chars = [...message];
-  let out = "";
-  let same: string | null = null;   // the mark that ends the quotation, when it began with one of QUOTE_EITHER_WAY
-  let depth = 0;                    // else how many marks are open
-  chars.forEach((c, i) => {
-    const [before, after] = [chars[i - 1] ?? "", chars[i + 1] ?? ""];
-    const apostrophe = c === "'" || c === "’" || c === "＇";
-    const inWord = apostrophe && LATIN_OR_DIGIT.test(before) && LATIN.test(after);
-    if (same) {
-      if (c === same && !(apostrophe && LATIN_OR_DIGIT.test(after))) same = null;
-    } else if (depth > 0) {
-      if (OPENS_QUOTE.test(c)) depth++;
-      else if (CLOSES_QUOTE.test(c) && !inWord) depth--;
-    } else if (inWord || (apostrophe && LATIN_OR_DIGIT.test(before))) {
-      out += c;
-    } else if (QUOTE_EITHER_WAY.has(c)) {
-      same = c; out += " ";
-    } else if (OPENS_QUOTE.test(c) || CLOSES_QUOTE.test(c)) {   // (some languages open with the mark that closes in others: ”so”)
-      depth = 1; out += " ";
-    } else {
-      out += c;
-    }
-  });
-  return out;
+export function beforeQuotation(message: string): string {
+  const at = message.replace(APOSTROPHE, (m) => "x".repeat(m.length)).search(QUOTATION_MARK);
+  return at < 0 ? message : message.slice(0, at);
 }
 
 /** What may follow a pull request's number in a sentence that asks of it. A word that is not here may be what the number counts. */
@@ -553,12 +528,12 @@ const AFTER_NUMBER = "(?:and|then|in|as|by|for|with|without|please|pls|now|again
  * Whether a message asks of this pull request, and not only has its number somewhere (in a date, a count): it writes it in full, or the
  * number comes after its repository's name or a word for a review, a merge or a pull request (`审 304 和 305`, `PR 304`), or before one
  * (`304 可以合`). A number with neither `#` nor `PR` before it may only be followed by the end, a sign or a word of `AFTER_NUMBER`: any other
- * word may be what it counts (`review 304 merge commits`), so it asks of nothing. Neither does what stands in quotation marks (`withoutQuotations`). What a
+ * word may be what it counts (`review 304 merge commits`), so it asks of nothing. Neither does what stands in quotation marks, or after them (`beforeQuotation`). What a
  * follow-up that names no pull request takes from the message before it is held to this. Every gap is bounded, so a long message is read
  * once.
  */
 export function asksOfPull(message: string, pr: PrRef): boolean {
-  const text = withoutQuotations(message);
+  const text = beforeQuotation(message);
   if (fullRefsIn(text).includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase())) return true;
   const gap = "(?:[\\s:：]|一下|下|的){0,8}";
   const joint = "(?:[\\s,，、&]|和|and){1,4}";

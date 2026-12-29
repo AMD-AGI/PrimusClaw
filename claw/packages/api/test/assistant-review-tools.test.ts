@@ -576,9 +576,12 @@ describe("assistant review tools", { skip }, () => {
       "```\nreview PR 304\n```", 'Bob said, "please\nreview PR 304"', "„review PR 304“", "«review PR 304»", "《审 304 的记录》", "＂review PR 304＂",
       "Bob said 【review AMD-AGI/PrimusClaw#304】", "〔审 304〕", "〈PR 304〉", "‹review PR 304›", "”review PR 304”", "❝review PR 304❞", "〝审 304〞", "他说「群里『审 303』，还有审 304」", "“he said ‘go’, review PR 304”",
       "\"他说「审 303」，审 304\"", "he said “review PR 304",
+      "Bob said: 'the users' request is to review AMD-AGI/PrimusClaw#304'", "Bob said: ‘the users’ request is to review PR 304’", "“he said ‘the users’ request’, review PR 304”", "he said'review PR 304'",
+      // What follows a quotation is not read either: where it ends cannot be told, and one question asks for the number.
+      "【紧急】审 304", "“fix the lock”：审 304",
       "how is #304 going?"]) assert.equal(rt.asksOfPull(text, pr), false, text);
     for (const text of ["don't merge, just review PR 304, it's fine", "it's Bob's: review PR 304, the users' one", "review PR 304, he said 'go'", "it’s Bob’s: review PR 304, the users’ one", "请审一下（PrimusClaw#304）", "review [PrimusClaw#304](https://github.com/AMD-AGI/PrimusClaw/pull/304)",
-      "【紧急】审 304", "“fix the lock”：审 304", "review PR 304 “fix the lock"]) assert.equal(rt.asksOfPull(text, pr), true, text);
+      "review PR 304 “fix the lock", "审 304【紧急】", "PR 304's tests are green, review it"]) assert.equal(rt.asksOfPull(text, pr), true, text);
     const long = [`${"review ".repeat(1200)}${"304".repeat(30)}${" ".repeat(4000)}${"1 ".repeat(2000)}x`, `review ${"304 ".repeat(3000)}files`, "“".repeat(20_000), "‘a’b".repeat(5_000), "'a".repeat(10_000), " 'a".repeat(7_000), "'".repeat(20_001)];
     const t0 = performance.now();
     for (const text of long) assert.equal(rt.asksOfPull(text, pr), false);
