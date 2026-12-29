@@ -104,6 +104,8 @@ export interface RunSubagentOptions {
   platformMcpClients?: Map<string, { sandbox?: boolean; tools?: ReadonlySet<string>; callTool: (name: string, args: Record<string, unknown>) => Promise<string> }>;
   /** Shared collector of Agent Sandbox environment values for this run. */
   sandboxValues?: import("../events/sandbox-values.js").SandboxValues;
+  /** The names of the run's configured MCP servers, connected or not: all of them, and the Agent Sandbox's. */
+  mcpServerNames?: { all: string[]; sandbox: string[] };
   /** The parent's approval gate: a sub-agent must not be a way around it. */
   hitl?: import("./hitl.js").HitlController;
   onEvent: EventCallback;
@@ -269,6 +271,7 @@ export async function runSubagent(opts: RunSubagentOptions): Promise<SubagentRes
     router,
     platformMcpClients: opts.platformMcpClients,
     sandboxValues: opts.sandboxValues,
+    mcpServerNames: opts.mcpServerNames,
     onEvent: bubble,
     signal: opts.signal,
     userId: opts.userId,

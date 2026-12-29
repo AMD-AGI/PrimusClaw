@@ -258,7 +258,7 @@ PG_SSL_NO_VERIFY
 EXTRA_CA_CERTS_CONFIGMAP EXTRA_CA_CERTS_KEY
 GRANT_SIGNING_KEY_ENABLED
 E2B_HANDS_TEMPLATE E2B_REVIEW_TEMPLATE E2B_CLUSTER_TEMPLATES E2B_HANDS_ENV_NAMES
-E2B_API_URL E2B_SANDBOX_URL SANDBOX_ROUTER_URL SANDBOX_ADMIN_URL"
+E2B_API_URL E2B_SANDBOX_URL SANDBOX_NAMESPACE SANDBOX_ROUTER_URL SANDBOX_ADMIN_URL"
 for _recorded_key in $CLAW_RECORDED_KEYS; do
   eval "_SHELL_${_recorded_key}=\${${_recorded_key}:-}"
 done
@@ -341,9 +341,9 @@ for _recorded_key in $CLAW_RECORDED_KEYS; do
   fi
   # Exported: deploy.sh builds its values JSON from the environment, and a
   # field the file left blank was never exported by sourcing it.
-  case " SANDBOX_ROUTER_URL SANDBOX_ADMIN_URL " in
+  case " SANDBOX_NAMESPACE SANDBOX_ROUTER_URL SANDBOX_ADMIN_URL " in
     *" $_recorded_key "*)
-      # A blank endpoint stays unset, so the namespace-derived default in deploy.sh applies.
+      # A blank namespace or endpoint stays unset, so the default in deploy.sh applies.
       eval "_recorded_value=\${_SHELL_${_recorded_key}}"
       if [ -z "${!_recorded_key:-}" ] && [ -n "$_recorded_value" ]; then
         printf -v "$_recorded_key" '%s' "$_recorded_value"
@@ -381,6 +381,11 @@ if [ "${DRY_RUN:-false}" != "true" ]; then
     fi
   done
   unset _recorded_val
+fi
+# A blank management Router in the values file is the default of the Sandbox namespace, which an upgrade writes over the
+# Secret's. A file that does not name it leaves the Secret's own.
+if [ -z "${SANDBOX_ADMIN_URL:-}" ] && grep -q '^SANDBOX_ADMIN_URL=' "$_VALUES_FILE"; then
+  export SANDBOX_ADMIN_URL="http://agent-sandbox-router.${SANDBOX_NAMESPACE:-agent-sandbox-system}.svc.cluster.local:8080"
 fi
 unset _SHELL_DOMAIN _SHELL_AUTH_INTERNAL_TOKEN _SHELL_S3_ENDPOINT \
       _SHELL_S3_API_ENDPOINT _SHELL_S3_ACCESS_KEY _SHELL_S3_SECRET_KEY

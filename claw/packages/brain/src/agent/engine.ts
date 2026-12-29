@@ -838,6 +838,10 @@ export class AgentEngine {
           toolAllowlist,
           platformMcpClients: mcpResult.clients,
           sandboxValues: extras?.sandboxValues,
+          mcpServerNames: {
+            all: Object.keys(mergedMcp),
+            sandbox: Object.entries(mergedMcp).filter(([name, spec]) => isAgentSandboxServer(name, spec)).map(([name]) => name),
+          },
           recreateHands: extras?.recreateHands,
           hooks: hookRunner,
           hitl,

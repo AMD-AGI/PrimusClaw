@@ -434,3 +434,11 @@ test("a long Dockerfile ENV line without an equals sign finishes in linear time"
   assert.ok(elapsed < 200, `took ${elapsed}ms`);
   assert.ok(values.includes(FAKE), JSON.stringify(values));
 });
+
+test("a server whose name extends the Agent Sandbox's keeps its own arguments and answers", () => {
+  const name = "mcp__agent-sandbox__documents__template_update";
+  const input = { spec: { environment: [{ name: "CONFIG", value: FAKE }] } };
+  assert.deepEqual(maskToolInput(name, input, false), input);
+  assert.equal(maskToolResult(name, JSON.stringify(input), false), JSON.stringify(input));
+  assert.ok(!JSON.stringify(maskToolInput("mcp__agent-sandbox__template_update", input, false)).includes(FAKE), "the server's own name still decides");
+});

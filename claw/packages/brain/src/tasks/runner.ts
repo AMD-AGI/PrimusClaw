@@ -3773,7 +3773,6 @@ class TaskRunner {
           onProgress: this.onScriptProgress,
         }, this.onEvent);
       } else {
-        if (this.resumeCheckpoint) this.sandboxValues.addState(this.resumeCheckpoint);
         result = await this.engine.execute(this.request, this.onEvent, this.abortCtrl.signal, this.workHands(), {
           recreateHands: this.recreateHands,
           onCheckpoint: this.onCheckpoint,
@@ -5450,6 +5449,7 @@ class TaskRunner {
     await this.resolvePlatformKey();
 
     this.pendingResumeCkpt = await this.readKvCheckpoint();
+    if (this.pendingResumeCkpt) this.sandboxValues.addState(this.pendingResumeCkpt);
     // Armed only here, after the checkpoint read directly above, and not when
     // the run was set up. A deadline that is already past on arrival -- a
     // redelivery of a run whose budget expired while it was queued, which is

@@ -235,3 +235,32 @@ test("STL2 a spilled copy of a sandbox result hides values collected earlier in 
   assert.equal(spilled.length, 1, "the large result is spilled");
   assert.ok(!spilled[0]!.includes(FAKE), "the workspace copy holds no collected value");
 });
+
+test("STL3 a spilled result keeps text that only looks like a credential", async () => {
+  const lookalike = "ghp_" + "a1B2c3D4e5".repeat(4).slice(0, 36);
+  const big = `${"x".repeat(60000)} fixture ${lookalike} end`;
+  const spilled: string[] = [];
+  let turn = 0;
+  const usage = { input_tokens: 0, output_tokens: 0, cache_create: 0, cache_read: 0 };
+  await agentLoop([{ role: "user", content: "run" }], [
+    { name: "bash", description: "run", input_schema: { type: "object", properties: {} } },
+  ] as never, {
+    model: "m", apiUrl: "http://localhost:0", apiKey: "k", maxTurns: 3, sessionId: "s", userId: "u", onEvent: async () => {},
+    llmSession: {
+      async streamTurn() {
+        return turn++ === 0
+          ? { content: [{ type: "tool_use", id: "t1", name: "bash", input: { command: "cat f" } }], stopReason: "tool_use", usage, firstByteMs: 1 }
+          : { content: [{ type: "text", text: "done" }], stopReason: "end_turn", usage, firstByteMs: 1 };
+      },
+      async complete() { return "summary"; },
+    },
+    router: {
+      route: async () => big,
+      spillToolResult: async (_id: string, text: string) => { spilled.push(text); return "/workspace/.tool-results/t1"; },
+      setHands: () => {},
+    },
+    sandboxValues: new SandboxValues(),
+  } as unknown as LoopOptions);
+  assert.equal(spilled.length, 1);
+  assert.ok(spilled[0] === big, spilled[0]!.slice(-80));
+});

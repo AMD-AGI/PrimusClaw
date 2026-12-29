@@ -17,8 +17,11 @@ import { registerSandboxTools } from "./tools.js";
 
 const logger = pino({ name: "sandbox-mcp" });
 
-/** Whether the Router authenticates its callers. Without it the Router serves /v1 as system-admin. */
-export const sandboxMcpSettings = { routerAuth: SANDBOX_ROUTER_AUTH_ENABLED };
+/**
+ * `routerAuth`: whether the Router authenticates its callers. Without it the Router serves /v1 as system-admin.
+ * `progressIntervalMs`: how often a running call reports progress to a caller that asked for it.
+ */
+export const sandboxMcpSettings = { routerAuth: SANDBOX_ROUTER_AUTH_ENABLED, progressIntervalMs: 20_000 };
 
 const ROUTER_AUTH_TIMEOUT_MS = 5_000;
 
@@ -40,7 +43,7 @@ export function createSandboxMcpServer(client: SandboxClient): McpServer {
     name: SANDBOX_MCP_SERVER,
     version: "1.0.0",
   });
-  registerSandboxTools(mcp, client);
+  registerSandboxTools(mcp, client, sandboxMcpSettings.progressIntervalMs);
   return mcp;
 }
 

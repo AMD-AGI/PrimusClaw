@@ -563,7 +563,14 @@ for key in ("sandboxRouterUrl", "sandboxAdminUrl"):
     assert secret.get(key) == want, f"blank endpoint: {key}={secret.get(key)!r}"
 PY
 
-# An upgrade patches a configured management Router into the Secret, and leaves the key alone when none is configured.
+# The Sandbox namespace is recorded, so a deploy that does not name it derives the same endpoints.
+grep -qx 'SANDBOX_NAMESPACE="sbx-system"' "$default_values_file" || {
+  echo "the Sandbox namespace was not recorded in the values file" >&2
+  exit 1
+}
+
+# An upgrade patches a configured management Router into the Secret, resets it to the default of the Sandbox namespace when
+# the values file holds a blank one, and leaves the key alone when the file does not name it.
 upgrade_patch() {
   : >"$tmp/kubectl.args"
   : >"$capture"
@@ -573,15 +580,6 @@ upgrade_patch() {
       >"$tmp/upgrade-endpoint.log" 2>&1 || { command cat "$tmp/upgrade-endpoint.log" >&2; exit 1; }
   grep 'patch secret primus-claw-secrets' "$tmp/kubectl.args" >"$tmp/patch.args"
 }
-upgrade_patch
-if grep -q 'sandboxAdminUrl' "$capture"; then
-  echo "an upgrade without a configured SANDBOX_ADMIN_URL rendered one" >&2
-  exit 1
-fi
-if grep -q 'SANDBOX_ADMIN_URL' "$tmp/patch.args"; then
-  echo "an upgrade without a configured SANDBOX_ADMIN_URL patched it" >&2
-  exit 1
-fi
 sed -i 's|^SANDBOX_ADMIN_URL=.*$|SANDBOX_ADMIN_URL="https://admin.example"|' "$default_values_file"
 upgrade_patch
 grep -q '"SANDBOX_ADMIN_URL": "https://admin.example"' "$tmp/patch.args" || {
@@ -593,5 +591,27 @@ grep -q 'secret.sandboxAdminUrl=https://admin.example' "$capture" || {
   echo "an upgrade did not render the configured SANDBOX_ADMIN_URL into the API Deployment" >&2
   exit 1
 }
+
+sed -i 's|^SANDBOX_ADMIN_URL=.*$|SANDBOX_ADMIN_URL=""|' "$default_values_file"
+upgrade_patch
+default_admin_url="http://agent-sandbox-router.sbx-system.svc.cluster.local:8080"
+grep -q "\"SANDBOX_ADMIN_URL\": \"$default_admin_url\"" "$tmp/patch.args" || {
+  echo "an upgrade did not reset a cleared SANDBOX_ADMIN_URL to its default" >&2
+  exit 1
+}
+grep -q "secret.sandboxAdminUrl=$default_admin_url" "$capture" || {
+  echo "an upgrade did not render the reset SANDBOX_ADMIN_URL into the API Deployment" >&2
+  exit 1
+}
+grep -qx 'SANDBOX_ADMIN_URL=""' "$default_values_file" || {
+  echo "an upgrade recorded the derived SANDBOX_ADMIN_URL" >&2
+  exit 1
+}
+sed -i '/^SANDBOX_ADMIN_URL=/d' "$default_values_file"
+upgrade_patch
+if grep -q 'sandboxAdminUrl' "$capture" || grep -q 'SANDBOX_ADMIN_URL' "$tmp/patch.args"; then
+  echo "an upgrade changed a SANDBOX_ADMIN_URL the values file does not name" >&2
+  exit 1
+fi
 
 echo "deploy values persistence: ok"

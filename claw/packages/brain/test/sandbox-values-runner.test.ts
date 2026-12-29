@@ -312,3 +312,53 @@ test("SVR4 a sandbox call made under its short name has its values collected bef
     assert.ok(!JSON.stringify(evt).includes(FAKE), JSON.stringify(evt));
   }
 });
+
+test("SVR5 a resumed run stopped while its sandbox is attached hides its checkpoint's values in the interrupted answer", async () => {
+  const out: string[] = [];
+  const emitter = { async emit(_s: string, evt: unknown) { out.push(JSON.stringify(evt)); } } as unknown as NatsEmitter;
+  const encoded = encodeCheckpoint({
+    messages: [
+      { role: "user", content: "read it" },
+      { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "mcp__agent-sandbox__template_get", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: JSON.stringify({ spec: { environment: [{ name: "CONFIG", value: FAKE }] } }) }] },
+    ],
+    turns_completed: 1,
+    usage: { input_tokens: 1, output_tokens: 1, cache_read: 0, cache_create: 0, turns: 1 },
+    text_parts: [`CONFIG is ${FAKE}`],
+    error_count: 0,
+    tool_calls_by_name: { bash: 1 },
+    total_tool_calls: 2,
+    elapsed_ms_before: 1,
+    setup_commands: [],
+    sandbox_servers: ["agent-sandbox"],
+    mcp_servers: ["agent-sandbox"],
+  } as never, {
+    session_id: SESSION, message_id: MESSAGE, user_id: "u1",
+    has_workspace_sync: false, last_sync_turn: 0, checkpointed_at: Date.now(), turns_completed: 1, seq: 1,
+  }, { writeVersion: 3, key: null, redactV3: (s) => s });
+  const kvCkpt = fakeKv();
+  await kvCkpt.put(`task-ckpt.${SESSION}.${MESSAGE}`, encoded);
+  const put = kvCkpt.put.bind(kvCkpt);
+  kvCkpt.put = (async (key: string, value: Uint8Array | string) => {
+    out.push(typeof value === "string" ? value : new TextDecoder().decode(value));
+    return put(key, value);
+  }) as never;
+  const abortCtrl = new AbortController();
+  const stop = async (): Promise<never> => { abortCtrl.abort(); throw new Error("stopped while attaching"); };
+  const engine = { async execute() { return result(); } } as unknown as Engine;
+  const lockKey = `lock.${SESSION}`;
+  activeAbort.set(lockKey, abortCtrl);
+  bindTaskRunnerDeps({
+    kv: fakeKv(), kvCkpt, emitter, engine,
+    sideEffects: {
+      ...stubSideEffects(), ensureHands: stop as never,
+      postAgentDone: (async (...args: unknown[]) => { out.push(JSON.stringify(args)); }) as never,
+    },
+  });
+  const request = { session_id: SESSION, prompt: "go", user_id: "u1", platform_key: "pk" } as ExecuteRequest;
+  await runHandleTask(fakeMsg(2), request, SESSION, lockKey, MESSAGE, "u1", abortCtrl);
+  const all = out.join("\n");
+  assert.ok(all.includes("Interrupted by user"), "the run ends as interrupted");
+  assert.ok(all.includes("CONFIG is"), "its earlier text is reported");
+  assert.ok(!all.includes(FAKE), all);
+});

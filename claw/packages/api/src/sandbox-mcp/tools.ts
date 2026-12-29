@@ -8,6 +8,8 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
+import type { ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import { SANDBOX_MCP_SERVER, TOOL_CATALOG } from "@claw/protocol";
 import { z } from "zod";
 import { encodeRelativePath, encodeSegment, SandboxClient, SandboxHttpError } from "./client.js";
@@ -20,6 +22,8 @@ export const PHASE_ONE_TOOLS: Readonly<Record<string, { read: boolean; destructi
   ]),
 );
 
+/** How long a template create is waited for: longer than the longest image build and the template's start after it. */
+const TEMPLATE_CREATE_TIMEOUT_MS = 15 * 60_000;
 const DEFAULT_SANDBOX_LIST_STATES = "pending,running,paused";
 const SENSITIVE_CREATE_FIELDS = ["envdAccessToken", "sshPrivateKey"] as const;
 /** The replay keys the Router accepts in Idempotency-Key. */
@@ -88,8 +92,26 @@ function invocationPath(namespace: string, codeInterpreter: string, endpoint: st
   return `/v1/namespaces/${ns}/code-interpreters/${name}/invocations${ep}`;
 }
 
+/** Runs a tool call and, for a caller that asked for progress, reports it every intervalMs until the call answers. */
+async function withProgress(
+  extra: RequestHandlerExtra<ServerRequest, ServerNotification>, intervalMs: number, call: () => Promise<ToolResult>,
+): Promise<ToolResult> {
+  const progressToken = extra._meta?.progressToken;
+  if (progressToken === undefined) return call();
+  let progress = 0;
+  const timer = setInterval(() => {
+    progress += 1;
+    void extra.sendNotification({ method: "notifications/progress", params: { progressToken, progress } }).catch(() => {});
+  }, intervalMs);
+  try {
+    return await call();
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 /** Registers all Agent Sandbox MCP tools on the provided McpServer instance. */
-export function registerSandboxTools(mcp: McpServer, client: SandboxClient): void {
+export function registerSandboxTools(mcp: McpServer, client: SandboxClient, progressIntervalMs: number): void {
   /** Registers one tool when it is listed in PHASE_ONE_TOOLS. */
   function tool<S extends z.ZodRawShape>(
     name: string, description: string, shape: S, handler: (params: z.infer<z.ZodObject<S>>) => Promise<ToolResult>,
@@ -100,7 +122,7 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
       description,
       inputSchema: shape as z.ZodRawShape,
       annotations: { readOnlyHint: hints.read, destructiveHint: hints.destructive },
-    }, async (params) => handler(params as z.infer<z.ZodObject<S>>));
+    }, async (params, extra) => withProgress(extra, progressIntervalMs, () => handler(params as z.infer<z.ZodObject<S>>)));
   }
 
   // =========================================================================
@@ -455,6 +477,7 @@ export function registerSandboxTools(mcp: McpServer, client: SandboxClient): voi
           method: "POST",
           path: "/ext/v1/templates",
           body: params,
+          timeoutMs: TEMPLATE_CREATE_TIMEOUT_MS,
         }),
       ),
   );

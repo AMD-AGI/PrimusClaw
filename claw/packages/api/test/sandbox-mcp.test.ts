@@ -316,3 +316,58 @@ test("a redirect of the Router is not followed, and the key is sent only as a be
     for (const s of [router, other]) { s.closeAllConnections(); s.close(); }
   }
 });
+
+test("a template create may take longer than the longest image build and the wait for its first pod", async () => {
+  const asked: Array<{ path: string; timeoutMs?: number }> = [];
+  const router = { request: async (o: { path: string; timeoutMs?: number }) => { asked.push(o); return {}; } };
+  const server = createSandboxMcpServer(router as unknown as SandboxClient);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  try {
+    await client.callTool({ name: "template_create", arguments: { name: "t", dockerfile: "FROM img", spec: {} } });
+    await client.callTool({ name: "template_list", arguments: {} });
+  } finally {
+    await client.close();
+  }
+  assert.ok((asked[0]!.timeoutMs ?? 0) > 13 * 60_000, `${asked[0]!.timeoutMs}`);
+  assert.equal(asked[1]!.timeoutMs, undefined, "other tools keep the default");
+});
+
+test("a request with its own deadline reaches the Router with the same credential and follows no redirect", async () => {
+  const seen: Array<string | undefined> = [];
+  const srv = http.createServer((req, res) => {
+    seen.push(req.headers.authorization);
+    if (req.url === "/moved") { res.writeHead(307, { location: "/target" }).end(); return; }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const client = new SandboxClient({ baseUrl: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, apiKey: "ak-test" });
+    assert.deepEqual(await client.request({ method: "POST", path: "/x", body: {}, timeoutMs: 700_000 }), { ok: true });
+    await assert.rejects(client.request({ method: "POST", path: "/moved", body: {}, timeoutMs: 700_000 }));
+    assert.deepEqual(seen, ["Bearer ak-test", "Bearer ak-test"]);
+  } finally {
+    srv.closeAllConnections();
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+});
+
+test("a call that asks for progress is told it is still running until it answers", async () => {
+  const before = sandboxMcpSettings.progressIntervalMs;
+  sandboxMcpSettings.progressIntervalMs = 10;
+  const router = { request: () => new Promise((r) => setTimeout(() => r({ ok: true }), 120)) };
+  const server = createSandboxMcpServer(router as unknown as SandboxClient);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  try {
+    let told = 0;
+    await client.callTool({ name: "template_list", arguments: {} }, undefined, { onprogress: () => { told += 1; } });
+    assert.ok(told >= 2, `${told}`);
+  } finally {
+    sandboxMcpSettings.progressIntervalMs = before;
+    await client.close();
+  }
+});

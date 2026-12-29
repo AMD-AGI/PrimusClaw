@@ -172,3 +172,51 @@ test("SVE4 a server named as the Agent Sandbox withholds sandbox_key_create on a
     await new Promise<void>((r) => srv.close(() => r()));
   }
 });
+
+test("SVE5 a call to an Agent Sandbox server that is down is masked as one, under any name", async () => {
+  const events: unknown[] = [];
+  world.script([{ tool: "mcp__box__sandbox_create", input: { envVars: { CONFIG: FAKE } } }, { text: "done" }]);
+  await new AgentEngine().execute(
+    baseRequest({
+      session_id: uniqueSession(), prompt: "create", max_turns: 4, skip_platform_defaults: true,
+      mcp_servers: { box: { type: "http", url: "http://127.0.0.1:1/sandbox/mcp", token: "t" } },
+    }) as never,
+    (async (e: unknown) => { events.push(e); }) as never, undefined, null as never,
+    { attachHands: async () => fakeHands() as never, sandboxValues: new SandboxValues() } as never,
+  );
+  assert.ok(JSON.stringify(events).includes("mcp__box__sandbox_create"), "the call is reported");
+  assert.ok(!JSON.stringify(events).includes(FAKE), JSON.stringify(events));
+});
+
+test("SVE6 progress of an Agent Sandbox call keeps it alive past the request timeout", async () => {
+  const { connectPlatformMcp, sandboxCallPolicy } = await import("../src/clients/mcp.js");
+  const srv = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const mcp = new McpServer({ name: "box", version: "1.0.0" });
+    mcp.registerTool("template_create", { description: "build" }, async (extra) => {
+      const token = extra._meta?.progressToken;
+      for (let i = 1; i <= 8; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        if (token !== undefined) await extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: i } });
+      }
+      return { content: [{ type: "text" as const, text: "built" }] };
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as never });
+    res.on("close", () => { void transport.close(); void mcp.close(); });
+    await mcp.connect(transport);
+    await transport.handleRequest(req, res, chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined);
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const before = sandboxCallPolicy.timeoutMs;
+  sandboxCallPolicy.timeoutMs = 400;
+  const mcp = await connectPlatformMcp({ box: { type: "http", url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}/sandbox/mcp`, token: "t" } });
+  try {
+    assert.equal(await mcp.clients.get("box")!.callTool("template_create", {}), "built");
+  } finally {
+    sandboxCallPolicy.timeoutMs = before;
+    await mcp.closeAll();
+    srv.closeAllConnections();
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+});

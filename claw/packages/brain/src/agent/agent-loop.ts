@@ -34,7 +34,7 @@ import {
 } from "@claw/protocol";
 import type { RunIdentity } from "../tasks/run-identity.js";
 import { safePreview, maskToolInput, maskToolResult } from "@claw/utils";
-import { redactEgressPayload } from "../events/redaction.js";
+import { redactEgressPayload, redactExactSecrets } from "../events/redaction.js";
 import type { SandboxValues } from "../events/sandbox-values.js";
 import {
   HandsClient, isHandsNetworkError, isHandsToolTimeout, explainHandsError, handsNetworkErrorReason, type ToolImage,
@@ -541,6 +541,8 @@ export interface LoopOptions {
   platformMcpClients?: Map<string, { sandbox?: boolean; tools?: ReadonlySet<string>; callTool: (name: string, args: Record<string, unknown>) => Promise<string> }>;
   /** Shared collector of Agent Sandbox environment values for this run (parent and sub-agents). */
   sandboxValues?: SandboxValues;
+  /** The names of the run's configured MCP servers, connected or not: all of them, and the Agent Sandbox's. */
+  mcpServerNames?: { all: string[]; sandbox: string[] };
   /** Optional in-flight sandbox rebuild hook. When the agent-loop sees enough
    *  consecutive Hands network errors (per `SANDBOX_REBUILD_THRESHOLD`) it
    *  invokes this to obtain a freshly-created sandbox. Caller is responsible
@@ -1766,21 +1768,21 @@ class AgentLoopRunner {
     };
   }
 
-  /** The names of the run's Agent Sandbox MCP servers: those connected now, and those of the checkpoint it resumed from. */
+  /** The names of the run's Agent Sandbox MCP servers: those connected or configured now, and those of the checkpoint it resumed from. */
   private get sandboxServers(): string[] {
     const connected = [...this.opts.platformMcpClients ?? []].filter(([, c]) => c.sandbox).map(([name]) => name);
-    return [...new Set([...this.opts.resumeFrom?.sandbox_servers ?? [], ...connected])];
+    return [...new Set([...this.opts.resumeFrom?.sandbox_servers ?? [], ...this.opts.mcpServerNames?.sandbox ?? [], ...connected])];
   }
 
   /** All configured MCP server names for this run, used to disambiguate prefix-overlapping server names in checkpoints. */
   private get mcpServers(): string[] {
     const connected = [...this.opts.platformMcpClients?.keys() ?? []];
-    return [...new Set([...this.opts.resumeFrom?.mcp_servers ?? [], ...connected])];
+    return [...new Set([...this.opts.resumeFrom?.mcp_servers ?? [], ...this.opts.mcpServerNames?.all ?? [], ...connected])];
   }
 
   /** The text with the run's collected Agent Sandbox values hidden wherever they appear. */
   private hidden(text: string): string {
-    return this.opts.sandboxValues ? redactEgressPayload(text, this.opts.sandboxValues.joined([])) : text;
+    return this.opts.sandboxValues ? redactExactSecrets(text, this.opts.sandboxValues.joined([])) : text;
   }
 
   /** A log preview of the text, with the run's collected Agent Sandbox values hidden. */
@@ -2123,7 +2125,7 @@ class AgentLoopRunner {
     if (this.opts.sandboxValues) {
       for (const b of content) {
         if ((b as any).type === "tool_use" && typeof (b as any).name === "string"
-          && isSandboxMcpTool(this.opts.platformMcpClients, (b as any).name, this.sandboxServers)) {
+          && isSandboxMcpTool(this.opts.platformMcpClients, (b as any).name, this.sandboxServers, this.mcpServers)) {
           this.opts.sandboxValues.add((b as any).name, (b as any).input);
         }
       }
@@ -2311,7 +2313,7 @@ class AgentLoopRunner {
       // The copy in the workspace is masked as an event is: any process of the sandbox can read it.
       const savedAt = spillsWhenCut(raw, tc.name as string)
         ? await this.router.spillToolResult(tc.id as string, this.hidden(maskToolResult(tc.name as string, raw,
-          isSandboxMcpTool(this.opts.platformMcpClients, tc.name as string, this.sandboxServers)))) ?? undefined
+          isSandboxMcpTool(this.opts.platformMcpClients, tc.name as string, this.sandboxServers, this.mcpServers)))) ?? undefined
         : undefined;
       return {
         type: "tool_result",
@@ -2650,7 +2652,7 @@ class AgentLoopRunner {
       const toolName = tc.name as string;
       const toolId = tc.id as string;
       const toolInput = tc.input as Record<string, unknown>;
-      const sandbox = isSandboxMcpTool(this.opts.platformMcpClients, toolName, this.sandboxServers);
+      const sandbox = isSandboxMcpTool(this.opts.platformMcpClients, toolName, this.sandboxServers, this.mcpServers);
 
       // Log the tool call input, redacted and truncated to keep logs readable.
       // Inputs routinely carry credentials: a `write` of a config file, or a
@@ -3205,6 +3207,7 @@ class AgentLoopRunner {
         hands: subHands,
         platformMcpClients: this.opts.platformMcpClients,
         sandboxValues: this.opts.sandboxValues,
+        mcpServerNames: { all: this.mcpServers, sandbox: this.sandboxServers },
           // Register sub's router as a child of the parent's so an in-flight
           // sandbox rebuild also swaps the sub's HandsClient transparently.
         parentRouter: this.router,

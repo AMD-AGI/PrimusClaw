@@ -278,8 +278,16 @@ function huntableSecrets(secrets: RuntimeSecrets): string[] {
   return hunt.sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
 }
 
-function redactString(text: string, secrets: RuntimeSecrets): string {
+/** The text with every huntable secret replaced where it appears exactly, and nothing else changed. */
+export function redactExactSecrets(text: string, runtimeSecrets: RuntimeSecretsInput): string {
   let out = text;
+  for (const secret of huntableSecrets(asRuntimeSecrets(runtimeSecrets))) {
+    out = out.split(secret).join("<redacted>");
+  }
+  return out;
+}
+
+function redactString(text: string, secrets: RuntimeSecrets): string {
   // Exact matches first, shape scan second. The shape pass rewrites what it
   // recognizes, so running it first can consume PART of a known secret --
   // `ghp_...:second-half` loses its vendor-shaped prefix to redactSecrets and
@@ -290,10 +298,7 @@ function redactString(text: string, secrets: RuntimeSecrets): string {
   // The two halves of that argument are the same one: whatever runs first
   // rewrites what the rest can still find. It applies between the exact
   // secrets as well, which is what the ordering in huntableSecrets is for.
-  for (const secret of huntableSecrets(secrets)) {
-    out = out.split(secret).join("<redacted>");
-  }
-  return redactSecrets(out).text;
+  return redactSecrets(redactExactSecrets(text, secrets)).text;
 }
 
 function redactValue(

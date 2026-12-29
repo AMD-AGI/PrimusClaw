@@ -5,6 +5,11 @@
  * HTTP client for forwarding Sandbox MCP tool calls to the Agent Sandbox Router.
  */
 
+import { Agent, fetch as undiciFetch } from "undici";
+
+/** Connections of the requests with a deadline of their own, which alone limits how long the answer is waited for. */
+const longRequests = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+
 export interface SandboxClientConfig {
   /** Base URL of the Agent Sandbox Router (e.g. http://agent-sandbox-router...:8080 or https://<host>). */
   baseUrl: string;
@@ -31,6 +36,8 @@ export interface SandboxRequestOptions {
   binary?: boolean;
   /** When true, return the list as items with the nextToken of the X-Next-Token header. */
   paged?: boolean;
+  /** Timeout of this request in milliseconds, in place of the client's. */
+  timeoutMs?: number;
 }
 
 /** Error returned when the Sandbox Router answers with a non-2xx HTTP status. */
@@ -99,14 +106,17 @@ export class SandboxClient {
       body = JSON.stringify(opts.body);
     }
 
-    const resp = await fetch(url.toString(), {
+    const init = {
       method: opts.method,
       headers,
       body,
       // A redirect is answered as an error status: the caller's credential is for the configured Router only.
-      redirect: "manual",
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
+      redirect: "manual" as const,
+      signal: AbortSignal.timeout(opts.timeoutMs ?? this.timeoutMs),
+    };
+    const resp = opts.timeoutMs === undefined
+      ? await fetch(url.toString(), init)
+      : await undiciFetch(url.toString(), { ...init, dispatcher: longRequests });
 
     if (resp.status === 204) {
       return { ok: true, status: 204 };

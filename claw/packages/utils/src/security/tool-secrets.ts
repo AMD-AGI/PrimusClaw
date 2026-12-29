@@ -30,8 +30,8 @@ const NAMES_SECRET = new Set(["secret_update", "secret_delete"]);
 
 /** SaFE's name in `mcpServers`, as in the tool catalog: another server's tool of the same name takes other arguments. */
 const SAFE_TOOL = /^mcp__safe__(.+)$/;
-/** The Agent Sandbox server's own name in `mcpServers`: its tools are the Sandbox's whatever else is known. */
-const SANDBOX_NAMED = /^mcp__agent-sandbox__/;
+/** The Agent Sandbox server's own name in `mcpServers`: its tools, whose names hold no `__`, are the Sandbox's whatever else is known. */
+const SANDBOX_NAMED = /^mcp__agent-sandbox__(?:(?!__).)+$/;
 const SANDBOX_KEY_ANSWERS = /^mcp__.+__sandbox_key_create$/;
 /** An Agent Sandbox tool under any server name: the name in `mcpServers` is the caller's choice. */
 const SANDBOX_TOOL = new RegExp(`^mcp__.+__(${Object.keys(SANDBOX_SECRET_ARGUMENTS).join("|")})$`);
