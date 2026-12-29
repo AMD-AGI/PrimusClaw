@@ -360,11 +360,6 @@ export class Session {
   /** Whether this session recorded once that its terminal's Claude Code version is not one measured for `busy` (it waits as before). */
   private terminalRestoring: Promise<void> | null = null;
   private tail: TranscriptTail | null = null;
-  /**
-   * Settles once the record of where the last run stopped reading is gone from the disk ({@link restoreSpectate}). What is read from there on
-   * is written to the outbox only then, so a connector killed meanwhile never leaves both, and the next run does not tell it again.
-   */
-  private tailTaken: Promise<unknown> | undefined;
   private tailTimer: NodeJS.Timeout | undefined;
   private lastTerminalCheck = 0;
   private checkingTerminal = false;
@@ -551,12 +546,16 @@ export class Session {
     }
     this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
     const mark = this.env.store.get(this.id)?.tail;
-    if (mark) {
-      this.env.store.patch(this.id, { tail: undefined });
-      this.tailTaken = this.env.store.written();
-    }
     this.tail.fromEnd(mark);
-    this.followTail(support);
+    if (!mark) { this.followTail(support); return; }
+    // Used once: nothing is read from the mark on before the disk has it that the mark was taken, so a connector killed meanwhile never
+    // leaves both it and what was read, and the next run does not tell that again. If the disk refuses it, the watch starts from the end.
+    this.env.store.patch(this.id, { tail: undefined });
+    void this.env.store.written().then((taken) => {
+      if (!this.tail) return;   // stopped or closed meanwhile (a stop recorded the same place again)
+      if (!taken) this.tail.fromEnd();
+      this.followTail(support);
+    });
   }
 
   private followTail(support: AttachSupport): void {
@@ -679,7 +678,7 @@ export class Session {
     const data = limitStrings(redactDeep({ sessionId: this.acpId, update: u.update }) as Record<string, unknown>, MAX_TOOL_OUTPUT_BYTES);
     // (what a retraction tells is not history, whenever it was written: a chat that showed the prompt earlier takes it away; a session typed
     // into is not read-only while its pane is still being proven again after a restart, when what was written in between is sent)
-    this.emit(u.type, { ...data, ...(this.terminal || this.terminalRestoring ? {} : { read_only: true }), ...(replay && u.type !== "user_message_retracted" ? { replay: true } : {}) }, this.tailTaken, entryTime(u.at));
+    this.emit(u.type, { ...data, ...(this.terminal || this.terminalRestoring ? {} : { read_only: true }), ...(replay && u.type !== "user_message_retracted" ? { replay: true } : {}) }, undefined, entryTime(u.at));
   }
 
   /**

@@ -526,7 +526,8 @@ above. A watched session stays read-only across a restart of the connector.
 A connector that stops (an upgrade, `service restart`, a stop signal) records how far it has read each conversation it follows in a
 terminal, one typed into (below) as well, and the next start reads on from there, once: what the terminal wrote in between is sent as
 anything new is, each line once. It starts from the transcript's end instead, and what was written in between is not sent, when
-there is no record (the connector was killed or crashed, or stopped following because it was paused or revoked), when it was away for more
+there is no record (the connector was killed or crashed, or stopped following because it was paused or revoked) or the disk refuses to
+have it taken off (it is used once, so that nothing is told twice), when it was away for more
 than 10 minutes or more than 4 MiB was written meanwhile, or when the transcript is another file or was rewritten.
 
 A person's prompt is sent with the id of its transcript entry (`update.messageId`). A person who presses Esc before anything has

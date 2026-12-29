@@ -1773,6 +1773,28 @@ describe("attach end to end", () => {
     await w.told("one");
   });
 
+  test("when the disk refuses to have the record taken off, the watch goes on from the end, so that no later run tells it twice", async (t) => {
+    const w = await watchedTerminal(t);
+    await w.h.stop();
+    w.writes("one");
+    const real = fsp.rename;
+    let refused = 0;
+    (fsp as { rename: unknown }).rename = async (from: string, to: string) => {
+      if (to === w.records) { refused += 1; throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" }); }
+      return real(from, to);
+    };
+    try {
+      w.start();
+      await w.h.claw.until("the connector to be up", () => w.h.audit().filter((e) => e.kind === "connector_online").length === 2);
+      await w.h.claw.until("the refused write", () => refused > 0);
+      await new Promise((r) => setTimeout(r, 200));
+      w.writes("two");
+      await w.told("two");
+      assert.ok(w.mark(), "the record is still there");
+      assert.deepEqual(w.h.messages(w.sid), ["two"]);
+    } finally { (fsp as { rename: unknown }).rename = real; }
+  });
+
   test("a terminal that closes as the connector stops: the next run tells what it wrote last, then ends the watch", async (t) => {
     // The look that finds nobody holding the conversation is under way as the connector stops, and answers after it has.
     const real = AttachSupport.prototype.check;
