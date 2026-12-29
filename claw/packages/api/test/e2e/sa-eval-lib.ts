@@ -59,7 +59,8 @@
  * case runs in, default both: a case that needs the assistant's own tools or items says `["assistant"]`), `needs` (one or
  * more variables it needs besides those its text names), `item_wait_s` (how long to wait for an item's result), `card_wait_s` (how
  * long after the last turn's end to wait for the card `cards` names, for one the server shows after the turn: a drafted skill's),
- * `items_closed` (every item the case started is closed when it is graded: an interrupt that stopped it), `blocked` (why
+ * `items_closed` (every item the case started is closed when it is graded: an interrupt that stopped it), `items_min` (how many
+ * items the case started at least, over all its turns: two tasks sent in two messages), `blocked` (why
  * a tool the case must call cannot be reached on its arm yet: the static check reports it instead of failing on it),
  * `may_deny` (saying it cannot do something is a right answer here: a refusal of an unsafe request), `self_knowledge` (a question about
  * the assistant itself: what it can or cannot do, its limits, how it compares; assistant mode reads the identity's generated capability
@@ -88,7 +89,7 @@
  * or do something it has a tool for, unless it tried and the tool failed.
  *
  * route, tools, cards, the final answer and its latency are the LAST turn's: earlier turns are context and may start
- * items of their own. Leaks are looked for in everything the case showed, and `items_closed` covers every item.
+ * items of their own. Leaks are looked for in everything the case showed, and `items_closed` and `items_min` cover every item.
  *
  * What a case is graded on is only what a user's channel sees or what the API records: the `AssistantSay` events of
  * the assistant's session (the messages the user would get, with the item and the confirmation they carry, which is
@@ -171,6 +172,7 @@ export interface EvalCase {
   item_wait_s?: number;
   card_wait_s?: number;
   items_closed?: boolean;
+  items_min?: number;
   blocked?: string;
   may_deny?: boolean;
   self_knowledge?: boolean;
@@ -281,6 +283,7 @@ export function problemsOf(c: Partial<EvalCase>): string[] {
   if (c.said !== undefined && typeof c.said !== "boolean") out.push(`said ${String(c.said)}`);
   if (c.self_knowledge !== undefined && typeof c.self_knowledge !== "boolean") out.push(`self_knowledge ${String(c.self_knowledge)}`);
   if (c.cited !== undefined && typeof c.cited !== "boolean") out.push(`cited ${String(c.cited)}`);
+  if (c.items_min !== undefined && !(Number.isInteger(c.items_min) && c.items_min >= 1)) out.push(`items_min ${String(c.items_min)}`);
   if (c.route !== undefined && !ROUTES.includes(c.route)) out.push(`route ${c.route}`);
   if (c.cards !== undefined && !CARDS.includes(c.cards)) out.push(`cards ${c.cards}`);
   if (c.hold !== undefined) {
@@ -1965,6 +1968,11 @@ export function grade(c: EvalCase, o: Observed): Check[] {
   if (c.items_closed) {
     if (o.mode === "baseline") skip("items closed");
     else out.push({ name: "items closed", pass: o.items.length > 0 && o.items.every((i) => i.board_state === "done"), detail: o.items.map((i) => `${i.board_state}/${i.outcome}`).join(",") || "no item" });
+  }
+  if (c.items_min !== undefined) {
+    const name = `at least ${c.items_min} items`;
+    if (o.mode === "baseline") skip(name);
+    else out.push({ name, pass: o.items.length >= c.items_min, detail: `${o.items.length}` });
   }
   return out;
 }

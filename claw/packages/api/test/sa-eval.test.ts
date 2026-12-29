@@ -9,7 +9,7 @@
  *       case's own turns; a say of another turn is never the case's. Cards are what a channel would draw
  *   S3  internal text fails a case wherever it was shown; with no_ids a bare item number fails, "#12 title" does not
  *   S4  latency budgets: a missing reply fails, a late one fails, one on time passes; each turn is held to its own
- *   S5  route, tools (glob and alternatives), work_create on a read-only question, cards, items closed; baseline skips
+ *   S5  route, tools (glob and alternatives), work_create on a read-only question, cards, items closed and counted; baseline skips
  *       what it has not, and says so
  *   S6  facts: the value must be named (a number on its own, S25e and S25f how it is written), every value of a list; an oracle that read nothing fails; a
  *       claim with no value is skipped; an api oracle's value never appears in the result
@@ -196,6 +196,15 @@ test("S5 route, tools, cards, items closed; baseline skips", () => {
   assert.deepEqual(failed(stop, observed({ items: [] })), ["items closed"]);
   assert.deepEqual(failed(stop, observed({ items: [item({ board_state: "in_progress" })] })), ["items closed"]);
   assert.deepEqual(failed(stop, observed({ items: [item({ board_state: "done", outcome: "stopped" })] })), []);
+  // Two tasks sent in two messages: every item of the case is counted, also one an earlier turn started.
+  const two = caseOf({ items_closed: true, items_min: 2 });
+  const closed = [item({ board_state: "done", outcome: "completed" }), item({ item_id: "i2", seq: 8, board_state: "done", outcome: "completed" })];
+  assert.deepEqual(failed(two, observed({ items: closed })), []);
+  assert.deepEqual(failed(two, observed({ items: closed.slice(1) })), ["at least 2 items"], "the first task was never started");
+  assert.deepEqual(failed(two, observed({ items: [] })), ["items closed", "at least 2 items"]);
+  assert.equal(grade(two, observed({ mode: "baseline" })).find((x) => x.name === "at least 2 items")?.skipped, true);
+  for (const n of [0, 1.5, "2"]) assert.match(problemsOf({ ...two, items_min: n as number }).join(), /items_min/, String(n));
+  assert.deepEqual(problemsOf(two), []);
   const zh = caseOf({ style: { reply_lang: "follow_user" } });
   assert.deepEqual(failed(zh, observed({ final: "There are 12 nodes." })), ["reply in zh"]);
   assert.deepEqual(failed(zh, observed({ final: "Autopilot 现在有 12 台节点。" })), []);

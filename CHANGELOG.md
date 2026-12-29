@@ -670,6 +670,8 @@ release version, and its `appVersion` stays `latest`.
   Workload. The `direct` backend refuses the create with `safe_backend_required`, a template with `egressControl`
   returns `422 sandbox_refused`, and a replay of an idempotency key must repeat the value. It needs a SaFE release
   that serves these annotations; an older SaFE ignores them. See `sandbox/docs/E2B.md`.
+- Claw: a case of the super-agent evaluation can say how many work items it must have started, over all its turns (`items_min`).
+  Two tasks sent in two messages are then known to have started two items; `items_closed` alone passed when one never started.
 
 ### Changed
 
