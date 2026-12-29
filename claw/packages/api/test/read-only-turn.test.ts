@@ -142,7 +142,7 @@ function assertReadOnly(turn: Turn): void {
   const claims = claimsOf(turn.platform_key as string);
   assert.deepEqual([claims.sub, claims.aud, claims.scope, claims.act], ["u-alice", "primus-safe", "safe.read safe.llm", { sub: CLAW, act: { sub: SERVICE } }]);
   assert.equal(turn.llm_api_key, turn.platform_key, "model calls authenticate with the same token");
-  assert.deepEqual([turn.sandbox_spec, turn.skip_platform_defaults], ["none", true]);
+  assert.deepEqual([turn.sandbox_spec, turn.skip_platform_defaults, turn.decision_wait_ms], ["none", true, 0]);
   for (const field of ["sandbox_image", "resources", "user_env"]) assert.equal(turn[field], undefined, field);
   assert.equal(turn.mcp_servers?.[TRIGGERS], undefined, "no tools that schedule runs as the person");
   for (const secret of ["ak-alice", STORED]) assert.ok(!JSON.stringify(turn).includes(secret), `${secret} is in the turn`);
@@ -233,7 +233,7 @@ test("R5 the token does not replace a stored key, and a turn on a person's key i
   const id = await agentSession();
   assert.equal((await send(id, hi, PERSON)).status, 200, "Alice writes in the session herself");
   const own = published[0]!;
-  assert.deepEqual([own.platform_key, own.sandbox_spec, own.skip_platform_defaults], ["ak-alice", undefined, undefined]);
+  assert.deepEqual([own.platform_key, own.sandbox_spec, own.skip_platform_defaults, own.decision_wait_ms], ["ak-alice", undefined, undefined, undefined]);
   assert.deepEqual([own.user_env, Boolean(own.mcp_servers?.[TRIGGERS])], [{ GITHUB_TOKEN: STORED }, true]);
   const stored = await configOf(id);
   await idle(id);

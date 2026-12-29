@@ -655,8 +655,10 @@ export interface ExecuteRequest {
    * How long, in milliseconds, this run waits for a person's decision on a held tool call or for the answer to an
    * `ask_user_question`, in place of Brain's `HITL_DECISION_TIMEOUT_MS` and `ASK_USER_QUESTION_TIMEOUT_MS`; the
    * `timeout_ms` of the request it announces says the same. The API sets it on the turns of an assistant's work item,
-   * whose person is told on a channel and may not be looking. Absent, or not a whole number from 1000 to 86400000:
-   * Brain's own settings, as before the field existed.
+   * whose person is told on a channel and may not be looking. 0: nobody is asked in this run. A held call is refused
+   * at once and no question is put; the API sets it on a read-only turn, whose credential makes no write even when a
+   * person approves it. Absent, or any other value that is not a whole number from 1000 to 86400000: Brain's own
+   * settings, as before the field existed.
    */
   decision_wait_ms?: number;
   /** Pass-through MCP server configs (resolved at admission time). */

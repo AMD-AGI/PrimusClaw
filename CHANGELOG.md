@@ -1085,6 +1085,9 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Claw: a turn that runs on a read-only token (`CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`) no longer waits for a person to approve a
+  write. The write is refused at once and the model is told so. It was held for `HITL_DECISION_TIMEOUT_MS`, although the server refuses
+  every write made with that token, approved or not. In the request Brain gets this is `decision_wait_ms: 0`.
 - Assistant reviews: a message with no number in it ("actually just review it, don't merge", "PrimusClaw's") is about the pull
   request the user named in their own signed-in message before it, up to ten minutes earlier. It was refused, and the user was told
   that they had not named one. A pull request that is only in words they quoted or forwarded, or in a message posted for them, is

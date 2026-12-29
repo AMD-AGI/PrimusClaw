@@ -264,7 +264,8 @@ exchanges the service's delegated token for one for SaFE's audience (`CLAW_IDENT
   `workload_logs` or `workload_events`, is refused too.
 - **What the turn does not have.** A sandbox, neither a new one nor the one of its session; the deployment's default MCP servers and
   skills; the person's stored variables, memory and personal skills; the servers this API adds for the owner (GitHub, hosted
-  applications); the tools that schedule runs. What the turns do is not learned from for the person's skills. An `x-api-key` beside the token is not read.
+  applications); the tools that schedule runs; an approval: a call that Brain would hold for a person (a write, or a tool the MCP tool
+  catalog does not know) is refused at once. What the turns do is not learned from for the person's skills. An `x-api-key` beside the token is not read.
 - **When there is no token.** A provider that refuses the exchange, or grants other scopes than these two, leaves the turn refused with
   403 `read_only_credential_required`; one that cannot be reached is a 503.
 - **How long it lasts.** The token lives as long as this API's client allows (`tokenTtlSeconds`, at most 15 minutes in

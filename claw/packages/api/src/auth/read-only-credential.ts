@@ -57,12 +57,14 @@ export async function readOnlyCredentialOf(
 
 /**
  * Holds a turn that runs on the read-only credential to what its own request carries: no sandbox, neither a new one nor one the session
- * has already, whose environment may hold the person's key, and none of the deployment's default MCP servers and skills. A turn that
- * runs on a person's key is left as it is.
+ * has already, whose environment may hold the person's key, and none of the deployment's default MCP servers and skills. Nobody is asked
+ * to approve a write either: every server of the turn is called with this credential, so an approved write would be refused all the same.
+ * A turn that runs on a person's key is left as it is.
  */
 export function applyReadOnlyTurn(task: Record<string, unknown>): void {
   if (!isReadOnlyCredential(task.platform_key)) return;
   task.sandbox_spec = "none";
   task.skip_platform_defaults = true;
+  task.decision_wait_ms = 0;
   for (const field of ["sandbox_image", "resources", "user_env"]) delete task[field];
 }
