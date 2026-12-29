@@ -69,6 +69,10 @@ spec:
           (get .Values.api "admitHardGpuNodes" | default 0)
           (get .Values.api "admitTreeMaxNodes" | default 0)
           (get .Values.api "admitTreeMaxDepth" | default 0) | sha256sum }}
+        {{- with .Values.secret.sandboxAdminUrl }}
+        # The management Router, which the pods read from the Secret at start.
+        checksum/sandbox-admin-url: {{ . | sha256sum }}
+        {{- end }}
     spec:
       # Room for the drain in infra/graceful-shutdown.ts: the preStop sleep
       # below, then up to SHUTDOWN_DEADLINE_MS (75s by default) of requests and

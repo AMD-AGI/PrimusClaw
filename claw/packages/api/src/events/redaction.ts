@@ -41,13 +41,18 @@ export function redactPublicJson(value: unknown): unknown {
   return safe;
 }
 
+/** Whether an event says its tool's server is the Agent Sandbox's (`sandbox_server`); undefined when it does not say. */
+export const sandboxServerOf = (event: Record<string, unknown>): boolean | undefined => (
+  typeof event.sandbox_server === "boolean" ? event.sandbox_server : undefined);
+
 /** An event that names a tool call (`tool` with `input`, or `argumentsDetail`), with that tool's secret arguments masked. */
 function withToolSecretsMasked(record: Record<string, unknown>): Record<string, unknown> {
   const { tool, input, argumentsDetail: detail } = record;
+  const sandbox = sandboxServerOf(record);
   let out = record;
-  if (typeof tool === "string" && input !== undefined) out = { ...out, input: maskToolInput(tool, input) };
+  if (typeof tool === "string" && input !== undefined) out = { ...out, input: maskToolInput(tool, input, sandbox) };
   if (detail && typeof detail === "object" && !Array.isArray(detail)) {
-    const masked = Object.fromEntries(Object.entries(detail).map(([name, args]) => [name, maskToolInput(name, args)]));
+    const masked = Object.fromEntries(Object.entries(detail).map(([name, args]) => [name, maskToolInput(name, args, sandbox)]));
     out = { ...out, argumentsDetail: masked };
   }
   return out;

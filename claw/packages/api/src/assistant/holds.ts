@@ -33,6 +33,7 @@
  */
 import pino from "pino";
 import { CLAW_NOTIFICATIONS_ENABLED, NOTIFY_LINK_BASE } from "../config.js";
+import { sandboxServerOf } from "../events/redaction.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { approvalAction, approvalTarget, redactCommandSecrets } from "../notifications/approval-target.js";
 import {
@@ -251,9 +252,9 @@ export async function holdForPerson(
     const questions = request.kind === "question" ? heldQuestions(input.event.questions) : [];
     const target = request.kind === "question"
       ? (questions[0]?.question ?? "the worker asks you something")
-      : approvalTarget(request.tool, input.event.input);
+      : approvalTarget(request.tool, input.event.input, sandboxServerOf(input.event));
     const zh = await personWritesChinese(q, item.user_id, item.title);
-    const said = request.kind === "approval" ? approvalAction(request.tool, input.event.input, zh) : null;
+    const said = request.kind === "approval" ? approvalAction(request.tool, input.event.input, zh, sandboxServerOf(input.event)) : null;
     const question = pendingText(request.kind, target, zh, said?.action);
     const attention = Number(item.attention_seq) + 1;
     const recorded: Hold = {

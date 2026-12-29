@@ -50,17 +50,17 @@ function clip(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-function salientInput(tool: string, input: unknown, maxFields = MAX_FIELDS): string {
+function salientInput(tool: string, input: unknown, sandbox?: boolean, maxFields = MAX_FIELDS): string {
   if (!input || typeof input !== "object" || Array.isArray(input)) return "";
   // Keys that look like credentials are masked by value, and kept, so the reader
   // sees that one was passed.
-  const safe = redactPublicJson(maskToolInput(tool, input)) as Record<string, unknown>;
+  const safe = redactPublicJson(maskToolInput(tool, input, sandbox)) as Record<string, unknown>;
   const parts: string[] = [];
   for (const [key, value] of Object.entries(safe)) {
     if (parts.length >= maxFields) break;
     if (value === null || value === undefined || value === "") continue;
     const text = typeof value === "object" ? JSON.stringify(value) : String(value);
-    parts.push(`${key}=${clip(oneLine(text), (key === "params" || key === "values") && hasSecretArguments(tool) ? MASKED_MAX : VALUE_MAX)}`);
+    parts.push(`${key}=${clip(oneLine(text), (key === "params" || key === "values") && hasSecretArguments(tool, sandbox) ? MASKED_MAX : VALUE_MAX)}`);
   }
   return parts.join(" ");
 }
@@ -68,16 +68,16 @@ function salientInput(tool: string, input: unknown, maxFields = MAX_FIELDS): str
 /**
  * The redacted, clipped (<= 300 characters) summary of what a held tool call
  * would do: the command for `bash`, otherwise the tool's name and its salient
- * inputs.
+ * inputs. `sandbox`: whether the tool's server is the Agent Sandbox's; left out when not known.
  */
-export function approvalTarget(tool: unknown, input: unknown): string {
+export function approvalTarget(tool: unknown, input: unknown, sandbox?: boolean): string {
   const name = typeof tool === "string" ? tool : "";
   let raw: string;
   if (name.toLowerCase() === "bash") {
     const command = input && typeof input === "object" ? (input as Record<string, unknown>).command : undefined;
     raw = typeof command === "string" ? command : name;
   } else {
-    const salient = salientInput(name, input);
+    const salient = salientInput(name, input, sandbox);
     raw = salient ? `${name} ${salient}` : name;
   }
   return clip(oneLine(redactCommandSecrets(raw.slice(0, SCAN_MAX))), APPROVAL_TARGET_MAX);
@@ -98,10 +98,11 @@ export const APPROVAL_DETAIL_MAX = 1500;
  * cover, and any other input that carries a value is appended as `key=value`, the way the target shows it. A field added to a tool
  * later is therefore shown, not dropped, until the words learn to say it. The only inputs a known tool's words leave unsaid are its
  * preconditions (`expected_*`, `confirm_*`): they change nothing, they make the call refuse when the thing changed since it was read.
+ * `sandbox` as in {@link approvalTarget}.
  */
-export function approvalAction(tool: unknown, input: unknown, zh: boolean): { action: string; detail: string } {
+export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandbox?: boolean): { action: string; detail: string } {
   const name = typeof tool === "string" ? tool : "";
-  const shown = maskToolInput(name, input);
+  const shown = maskToolInput(name, input, sandbox);
   const a = shown && typeof shown === "object" && !Array.isArray(shown) ? shown as Record<string, unknown> : {};
   const str = (v: unknown, max = VALUE_MAX): string => clip(oneLine(redactCommandSecrets(typeof v === "string" ? v : typeof v === "number" ? String(v) : "")), max);
   const list = (v: unknown): string => (Array.isArray(v) ? v.filter((x) => typeof x === "string" || typeof x === "number").map((x) => str(x)).join(", ") : "");
@@ -118,7 +119,7 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean): { ac
     }
     // Masked as the target is: a value can carry a command line's credential shapes (`GH_TOKEN=…`), which only the target's masking knows.
     // Every one of them, not the target's first six: what is approved is what is shown.
-    const more = redactCommandSecrets(salientInput(name, rest, Infinity));
+    const more = redactCommandSecrets(salientInput(name, rest, sandbox, Infinity));
     const action = zh ? known.zh : known.en;
     if (!more) return { action, detail: body };
     if (mcp?.[1] === "github") return { action: zh ? `${action}（另设 ${more}）` : `${action} (also setting ${more})`, detail: body };
@@ -128,7 +129,7 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean): { ac
     const command = str(a.command, APPROVAL_TARGET_MAX);
     return { action: zh ? `运行命令：${command}` : `Run the command: ${command}`, detail: "" };
   }
-  const target = approvalTarget(name, input);
+  const target = approvalTarget(name, input, sandbox);
   return { action: zh ? `执行 ${target}` : `Run ${target}`, detail: body };
 }
 

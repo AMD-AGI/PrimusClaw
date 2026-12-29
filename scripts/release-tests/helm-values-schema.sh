@@ -282,4 +282,17 @@ checksum_off="$(doorbell_checksum_of false)"
   || bad "disabling Doorbell did not change checksum/rollout-config, so the pods would not restart"
 ok "an explicit false Doorbell value rolls the API pods"
 
+admin_url_checksum_of() {
+  helm template rollout-test "$chart_dir" "${release_base[@]}" ${1:+--set-string "secret.sandboxAdminUrl=$1"} \
+    --show-only templates/api-deployment.yaml 2>"$err" |
+    { rg -o 'checksum/sandbox-admin-url: \S+' || true; }
+}
+admin_a="$(admin_url_checksum_of https://a.example)"
+admin_b="$(admin_url_checksum_of https://b.example)"
+[ -n "$admin_a" ] || bad "api-deployment.yaml carries no checksum/sandbox-admin-url annotation"
+[ "$admin_a" != "$admin_b" ] \
+  || bad "changing the management Router did not change checksum/sandbox-admin-url, so the pods would not restart"
+[ -z "$(admin_url_checksum_of "")" ] || bad "checksum/sandbox-admin-url is rendered with no management Router"
+ok "a management Router change rolls the API pods"
+
 echo "helm values schema: $pass checks passed"

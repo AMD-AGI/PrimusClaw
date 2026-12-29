@@ -33,7 +33,9 @@ import {
   KNOWLEDGE_READ_TOOL, modelKeyRefusalOf,
 } from "@claw/protocol";
 import type { RunIdentity } from "../tasks/run-identity.js";
-import { safePreview, maskToolInput } from "@claw/utils";
+import { safePreview, maskToolInput, maskToolResult } from "@claw/utils";
+import { redactEgressPayload, redactExactSecrets } from "../events/redaction.js";
+import type { SandboxValues } from "../events/sandbox-values.js";
 import {
   HandsClient, isHandsNetworkError, isHandsToolTimeout, explainHandsError, handsNetworkErrorReason, type ToolImage,
 } from "../clients/hands.js";
@@ -46,6 +48,7 @@ import { fitJsonResult, LIST_FIT_MAX_CHARS } from "./list-fit.js";
 import { toolNotAllowedMessage, type ToolAllowlist } from "../tools/allowlist.js";
 import type { HookRunner } from "./hooks.js";
 import { refusalMessage, type HitlController } from "./hitl.js";
+import { isSandboxMcpTool } from "../clients/mcp.js";
 import { latestUserText, type Completer } from "./approval-explain.js";
 import { summaryCompleter, summarySessionId } from "./summary-completer.js";
 import { answerWithoutNotes } from "./answer-text.js";
@@ -303,6 +306,21 @@ export class EmptyAgentTurnError extends Error {
 }
 
 /**
+ * The copy of a tool call's input that may be logged: masked, with the run's collected Agent Sandbox values hidden at any
+ * depth, and each string cut short.
+ */
+export function loggedToolInput(
+  toolName: string,
+  input: Record<string, unknown>,
+  sandbox: boolean,
+  values?: SandboxValues,
+): Record<string, unknown> {
+  const masked = (maskToolInput(toolName, input, sandbox) as Record<string, unknown> | undefined) ?? {};
+  const shown = values ? redactEgressPayload(masked, values.joined([])) : masked;
+  return Object.fromEntries(Object.entries(shown).map(([k, v]) => [k, typeof v === "string" ? safePreview(v, 300) : v]));
+}
+
+/**
  * A run whose model declined: the upstream ended a turn with stop_reason "refusal" and either gave nothing to show or run in a
  * top-level run that had said nothing, or was calling a tool (`LlmTurnResult.refusedToolCalls`), whatever had been said before:
  * the work that call was for is not done, so the run is not a success. A sub-agent's run fails on the second only.
@@ -520,7 +538,11 @@ export interface LoopOptions {
   runIdentity?: RunIdentity;
   /** Platform MCP clients (same map the parent is using), so sub-agents can
    *  reuse the parent's MCP connections without reconnecting. */
-  platformMcpClients?: Map<string, { callTool: (name: string, args: Record<string, unknown>) => Promise<string> }>;
+  platformMcpClients?: Map<string, { sandbox?: boolean; tools?: ReadonlySet<string>; callTool: (name: string, args: Record<string, unknown>) => Promise<string> }>;
+  /** Shared collector of Agent Sandbox environment values for this run (parent and sub-agents). */
+  sandboxValues?: SandboxValues;
+  /** The names of the run's configured MCP servers, connected or not: all of them, and the Agent Sandbox's. */
+  mcpServerNames?: { all: string[]; sandbox: string[] };
   /** Optional in-flight sandbox rebuild hook. When the agent-loop sees enough
    *  consecutive Hands network errors (per `SANDBOX_REBUILD_THRESHOLD`) it
    *  invokes this to obtain a freshly-created sandbox. Caller is responsible
@@ -1741,7 +1763,31 @@ class AgentLoopRunner {
       todo_state: [...this.todoState],
       rebuilds_used: this.rebuildsUsed,
       recoveries_used: this.recoveriesUsed,
+      ...(this.sandboxServers.length ? { sandbox_servers: this.sandboxServers } : {}),
+      ...(this.mcpServers.length ? { mcp_servers: this.mcpServers } : {}),
     };
+  }
+
+  /** The names of the run's Agent Sandbox MCP servers: those connected or configured now, and those of the checkpoint it resumed from. */
+  private get sandboxServers(): string[] {
+    const connected = [...this.opts.platformMcpClients ?? []].filter(([, c]) => c.sandbox).map(([name]) => name);
+    return [...new Set([...this.opts.resumeFrom?.sandbox_servers ?? [], ...this.opts.mcpServerNames?.sandbox ?? [], ...connected])];
+  }
+
+  /** All configured MCP server names for this run, used to disambiguate prefix-overlapping server names in checkpoints. */
+  private get mcpServers(): string[] {
+    const connected = [...this.opts.platformMcpClients?.keys() ?? []];
+    return [...new Set([...this.opts.resumeFrom?.mcp_servers ?? [], ...this.opts.mcpServerNames?.all ?? [], ...connected])];
+  }
+
+  /** The text with the run's collected Agent Sandbox values hidden wherever they appear. */
+  private hidden(text: string): string {
+    return this.opts.sandboxValues ? redactExactSecrets(text, this.opts.sandboxValues.joined([])) : text;
+  }
+
+  /** A log preview of the text, with the run's collected Agent Sandbox values hidden. */
+  private preview(text: string, max: number): string {
+    return safePreview(this.hidden(text), max);
   }
 
   /** Whether a call is journalled: anything at the top level that is not a plain read. */
@@ -2073,6 +2119,17 @@ class AgentLoopRunner {
     this.turnText = content.filter((b: any) => b.type === "text").map((b: any) => String(b.text ?? "")).join(" ");
     // A replayed turn's text was published, and kept, by the attempt that
     // received it.
+    // Short names are renamed first, so the pre-collection below and the text published after it see the full names.
+    this.nameOfferedTools(content.filter((b: any) => b.type === "tool_use"));
+    // Pre-collect Agent Sandbox tool-call arguments before publishing turn text or tool-start events.
+    if (this.opts.sandboxValues) {
+      for (const b of content) {
+        if ((b as any).type === "tool_use" && typeof (b as any).name === "string"
+          && isSandboxMcpTool(this.opts.platformMcpClients, (b as any).name, this.sandboxServers, this.mcpServers)) {
+          this.opts.sandboxValues.add((b as any).name, (b as any).input);
+        }
+      }
+    }
     const toolTurn = content.some((b: any) => b.type === "tool_use");
     const firstPart = this.textParts.length;
     for (const b of replay ? [] : content) {
@@ -2082,7 +2139,7 @@ class AgentLoopRunner {
         this.textParts.push(text);
         // The model reproduces whatever it was shown, so its output can carry a
         // credential the agent read out of a file moments earlier.
-        logger.info({ turn, sessionId: this.sessionId, textLen: text.length, textPreview: safePreview(text, 500) }, "llm.text_block");
+        logger.info({ turn, sessionId: this.sessionId, textLen: text.length, textPreview: this.preview(text, 500) }, "llm.text_block");
         await this.onEvent({ type: "AssistantMessage", data: { content: [b] }, ...turnTokenStats });
       } else if ((b as any).type === "thinking") {
         logger.info({ turn, sessionId: this.sessionId, thinkingLen: ((b as any).thinking || "").length }, "llm.thinking_block");
@@ -2109,9 +2166,6 @@ class AgentLoopRunner {
     }
 
     const toolUses = content.filter((b: any) => b.type === "tool_use");
-    // A short name for an offered MCP tool (`say` for `mcp__assistant__say`) is that tool: renamed in place, before anything
-    // reads the call, so the checks below, the router and the history all see the name the model was given (`offered-name.ts`).
-    this.nameOfferedTools(toolUses);
     const saidSomething = content.some(
       (b: any) => b.type === "text" && typeof b.text === "string" && b.text.trim() !== "",
     );
@@ -2256,8 +2310,10 @@ class AgentLoopRunner {
     // running the command again.
     const results: Array<Record<string, unknown>> = await Promise.all(toolUses.map(async (tc: any) => {
       const raw = resultByToolId.get(tc.id as string) ?? "(no result)";
+      // The copy in the workspace is masked as an event is: any process of the sandbox can read it.
       const savedAt = spillsWhenCut(raw, tc.name as string)
-        ? await this.router.spillToolResult(tc.id as string, raw) ?? undefined
+        ? await this.router.spillToolResult(tc.id as string, this.hidden(maskToolResult(tc.name as string, raw,
+          isSandboxMcpTool(this.opts.platformMcpClients, tc.name as string, this.sandboxServers, this.mcpServers)))) ?? undefined
         : undefined;
       return {
         type: "tool_result",
@@ -2596,14 +2652,12 @@ class AgentLoopRunner {
       const toolName = tc.name as string;
       const toolId = tc.id as string;
       const toolInput = tc.input as Record<string, unknown>;
+      const sandbox = isSandboxMcpTool(this.opts.platformMcpClients, toolName, this.sandboxServers, this.mcpServers);
 
       // Log the tool call input, redacted and truncated to keep logs readable.
       // Inputs routinely carry credentials: a `write` of a config file, or a
       // `bash` command with a token on its argument list.
-      const logInput: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(maskToolInput(toolName, toolInput) as Record<string, unknown> ?? {})) {
-        logInput[k] = typeof v === "string" ? safePreview(v, 300) : v;
-      }
+      const logInput = loggedToolInput(toolName, toolInput, sandbox, this.opts.sandboxValues);
     logger.info({ turn, sessionId: this.sessionId, toolName, input: logInput }, "tool.call");
 
       // Outside the run's tool allowlist: answered here, before a hook, an
@@ -2629,7 +2683,9 @@ class AgentLoopRunner {
     if (isRead) this.readsStarted++;
     await this.onEvent({
         type: "toolUsed", tool: toolName, actionId: toolId, status: "start",
-        argumentsDetail: { [toolName]: toolInput },
+        argumentsDetail: { [toolName]: maskToolInput(toolName, toolInput, sandbox) },
+        // Which server the call is for, as the API cannot tell it from the tool's name.
+        ...(toolName.startsWith("mcp__") ? { sandbox_server: sandbox } : {}),
       });
     this.totalToolCalls++;
     if (isRead) this.readsCounted++;
@@ -2655,7 +2711,7 @@ class AgentLoopRunner {
     if (this.opts.hitl) {
       const decide = () => this.opts.hitl!.beforeToolUse({
         sessionId: this.sessionId ?? "", userId: this.userId, actionId: toolId,
-        tool: toolName, input: finalInput, signal: this.signal,
+        tool: toolName, input: finalInput, signal: this.signal, sandbox,
         explain: {
           toolDescription: this.tools.find((t) => t.name === toolName)?.description,
           intent: this.turnText,
@@ -2791,7 +2847,7 @@ class AgentLoopRunner {
         const answer = await waiting;
           const resultMsg = answer ? JSON.stringify(answer.answers ?? {}) : "No answer received";
         await this.onEvent({ type: "toolUsed", tool: toolName, actionId: toolId, status: "success", description: resultMsg.slice(0, 200) });
-        logger.info({ turn, sessionId: this.sessionId, toolName, resultLen: resultMsg.length, resultPreview: safePreview(resultMsg, 200) }, "tool.result");
+        logger.info({ turn, sessionId: this.sessionId, toolName, resultLen: resultMsg.length, resultPreview: this.preview(resultMsg, 200) }, "tool.result");
           resultByToolId.set(toolId, resultMsg);
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -2874,7 +2930,7 @@ class AgentLoopRunner {
             resultLen: resultText.length,
             // Tool output is the widest exposure of the four: this is the text
             // of whatever the agent just read, ran or searched.
-            resultPreview: outcome.withheld ?? safePreview(resultText, 500),
+            resultPreview: outcome.withheld ?? this.preview(maskToolResult(toolName, resultText, sandbox), 500),
           },
           "tool.result",
         );
@@ -2958,7 +3014,7 @@ class AgentLoopRunner {
         // turn is rebuilt with (`completion-turns.ts` keeps an "error" result as it keeps a "success" one); is_error says the same
         // for readers of the earlier shape.
         type: "toolUsed", tool: toolName, actionId: toolId, status: toolOutcome.isError ? "error" : "success",
-        description: toolOutcome.withheld ?? resultText.slice(0, 2000),
+        description: toolOutcome.withheld ?? maskToolResult(toolName, resultText, sandbox).slice(0, 2000),
         ...(toolOutcome.isError ? { is_error: true } : {}),
         // The file a client offers for download (tools/deliver-file.ts).
         ...(toolOutcome.delivery ? { delivery: toolOutcome.delivery } : {}),
@@ -3110,7 +3166,7 @@ class AgentLoopRunner {
         this.totalToolCalls++;
         this.toolCallsByName["task"] = (this.toolCallsByName["task"] || 0) + 1;
           logger.warn(
-          { sessionId: this.sessionId, subagentId, subagentType, skillPathHits, promptPreview: safePreview(promptText, 200) },
+          { sessionId: this.sessionId, subagentId, subagentType, skillPathHits, promptPreview: this.preview(promptText, 200) },
             "task.blocked_skill_read",
           );
           resultByToolId.set(toolId, errMsg);
@@ -3150,6 +3206,8 @@ class AgentLoopRunner {
         parentSchemas: this.tools,
         hands: subHands,
         platformMcpClients: this.opts.platformMcpClients,
+        sandboxValues: this.opts.sandboxValues,
+        mcpServerNames: { all: this.mcpServers, sandbox: this.sandboxServers },
           // Register sub's router as a child of the parent's so an in-flight
           // sandbox rebuild also swaps the sub's HandsClient transparently.
         parentRouter: this.router,

@@ -5,7 +5,8 @@
 // duplicated: both passes mask the same agent-loop events (here on the way into
 // NATS, there on the way out over SSE), and a sensitive name added to one copy
 // would have left the other leaking.
-import { isSensitiveKey, looksLikeVersionString, maskToolInput, redactSecrets } from "@claw/utils";
+import { isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets, serverOfTool } from "@claw/utils";
+import type { CheckpointState } from "../agent/index.js";
 
 /**
  * Whether a credential value is distinctive enough to hunt by substring.
@@ -277,8 +278,16 @@ function huntableSecrets(secrets: RuntimeSecrets): string[] {
   return hunt.sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
 }
 
-function redactString(text: string, secrets: RuntimeSecrets): string {
+/** The text with every huntable secret replaced where it appears exactly, and nothing else changed. */
+export function redactExactSecrets(text: string, runtimeSecrets: RuntimeSecretsInput): string {
   let out = text;
+  for (const secret of huntableSecrets(asRuntimeSecrets(runtimeSecrets))) {
+    out = out.split(secret).join("<redacted>");
+  }
+  return out;
+}
+
+function redactString(text: string, secrets: RuntimeSecrets): string {
   // Exact matches first, shape scan second. The shape pass rewrites what it
   // recognizes, so running it first can consume PART of a known secret --
   // `ghp_...:second-half` loses its vendor-shaped prefix to redactSecrets and
@@ -289,10 +298,7 @@ function redactString(text: string, secrets: RuntimeSecrets): string {
   // The two halves of that argument are the same one: whatever runs first
   // rewrites what the rest can still find. It applies between the exact
   // secrets as well, which is what the ordering in huntableSecrets is for.
-  for (const secret of huntableSecrets(secrets)) {
-    out = out.split(secret).join("<redacted>");
-  }
-  return redactSecrets(out).text;
+  return redactSecrets(redactExactSecrets(text, secrets)).text;
 }
 
 function redactValue(
@@ -314,14 +320,17 @@ function redactValue(
   const out: Record<string, unknown> = {};
   for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
     out[childKey] = key === TOOL_ARGS_KEY && isToolInputObject(childValue)
-      ? redactToolArguments(childKey, maskToolInput(childKey, childValue) as Record<string, unknown>, seen, runtimeSecrets)
+      ? redactToolArguments(childKey, maskToolInput(childKey, childValue, false) as Record<string, unknown>, seen, runtimeSecrets)
       : redactValue(childValue, seen, runtimeSecrets, childKey);
   }
   seen.delete(value);
   return out;
 }
 
-/** Event field that maps a tool NAME to that call's input object. */
+/**
+ * Event field that maps a tool NAME to that call's input object. The loop has masked an Agent Sandbox server's input under
+ * any server name before the event gets here; here only the server's own name is known.
+ */
 const TOOL_ARGS_KEY = "argumentsDetail";
 
 function isToolInputObject(v: unknown): v is Record<string, unknown> {
@@ -456,4 +465,45 @@ export function redactEgressPayload<T>(
   runtimeSecrets: RuntimeSecretsInput,
 ): T {
   return redactValue(value, new WeakSet<object>(), asRuntimeSecrets(runtimeSecrets)) as T;
+}
+
+/**
+ * A checkpoint's state with the Agent Sandbox calls and answers in its conversation masked, for a store that keeps it in
+ * plain text. The state given is not changed.
+ */
+export function maskSandboxState(state: CheckpointState): CheckpointState {
+  const tools = new Map<string, string>();
+  const sandboxSet = new Set(state.sandbox_servers ?? []);
+  const allServers = [...new Set([...(state.mcp_servers ?? []), ...sandboxSet])];
+  const isSandbox = (tool: string): boolean => {
+    const owner = serverOfTool(allServers, tool);
+    return owner !== undefined && sandboxSet.has(owner);
+  };
+  const maskText = (id: unknown, text: string): string => {
+    const tool = tools.get(id as string);
+    return tool === undefined ? text : maskToolResult(tool, text, isSandbox(tool));
+  };
+  const maskBlock = (block: unknown): unknown => {
+    if (!block || typeof block !== "object") return block;
+    const b = block as Record<string, unknown>;
+    if (b.type === "tool_use" && typeof b.name === "string") {
+      tools.set(b.id as string, b.name);
+      // SaFE's calls keep the shape they are replayed with: only an Agent Sandbox call is masked here.
+      return /^mcp__safe__/.test(b.name) && !isSandbox(b.name) ? b : { ...b, input: maskToolInput(b.name, b.input, isSandbox(b.name)) };
+    }
+    if (b.type !== "tool_result") return b;
+    if (typeof b.content === "string") return { ...b, content: maskText(b.tool_use_id, b.content) };
+    if (!Array.isArray(b.content)) return b;
+    return {
+      ...b,
+      content: b.content.map((part: { type?: unknown; text?: unknown }) => (
+        part?.type === "text" && typeof part.text === "string" ? { ...part, text: maskText(b.tool_use_id, part.text) } : part)),
+    };
+  };
+  const messages = state.messages.map((m) => (
+    Array.isArray(m.content) ? { ...m, content: m.content.map(maskBlock) } as typeof m : m));
+  if (!state.pending_turn) return { ...state, messages };
+  const content = state.pending_turn.content.map(maskBlock);
+  const results = Object.fromEntries(Object.entries(state.pending_turn.results).map(([id, text]) => [id, maskText(id, text)]));
+  return { ...state, messages, pending_turn: { ...state.pending_turn, content, results } };
 }

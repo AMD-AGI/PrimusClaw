@@ -54,7 +54,7 @@
  * those tools and turns nothing else on (`operatorActive`).
  */
 import pino from "pino";
-import { TOOL_CATALOG, catalogClassOf, isCataloguedServer, isPlatformMcpServer, isReleasableWrite, type ToolCatalog } from "@claw/protocol";
+import { TOOL_CATALOG, catalogClassOf, isCataloguedServer, isPlatformMcpServer, isReleasableWrite, isSandboxMcpServer, SANDBOX_MCP_SERVER, type ToolCatalog } from "@claw/protocol";
 
 const logger = pino({ name: "approval-policy" });
 
@@ -164,8 +164,8 @@ interface ServerRule {
   autos: Array<AutoMatcher | null>;
   /** False for a server the API adds itself, whose rule holds its own tools and turns nothing else on. */
   operator: boolean;
-  /** The catalogued server whose writes this rule holds and releases only as the catalog says; null for one it does not know. */
-  catalog: string | null;
+  /** The catalogued servers whose writes this rule holds and releases only as each catalog says; empty for one none knows. */
+  catalogs: string[];
 }
 
 /**
@@ -214,13 +214,16 @@ export function approvalPolicyFromMcp(
     }
     const ownRule = holds.length > 0;
     // Whatever the spec says, a write the catalog lists for this server waits for a person, and so does a tool it does not list
-    // (one the server added since the catalog was reviewed: it is not known to read). By name only: a server that takes a
-    // catalogued name gets the catalog whatever its URL says, the API's own trigger server included.
-    const catalog = tools !== null && isCataloguedServer(name, tools) ? name : null;
-    if (catalog !== null) holds.push((bare) => heldByCatalog(catalog, bare, tools!));
+    // (one the server added since the catalog was reviewed: it is not known to read). By name: a server that takes a
+    // catalogued name gets the catalog whatever its URL says, the API's own trigger server included. The Agent Sandbox
+    // server is known by its path as well, under any name.
+    // A server that takes a catalogued name and is served on the Agent Sandbox path is held by both catalogs.
+    const named = isSandboxMcpServer(spec) && name !== SANDBOX_MCP_SERVER ? [name, SANDBOX_MCP_SERVER] : [name];
+    const catalogs = tools === null ? [] : named.filter((c) => isCataloguedServer(c, tools));
+    for (const catalog of catalogs) holds.push((bare) => heldByCatalog(catalog, bare, tools!));
     if (holds.length === 0) continue;
     rules.push({
-      prefix, holds: (bare) => holds.some((h) => h(bare)), autos, catalog,
+      prefix, holds: (bare) => holds.some((h) => h(bare)), autos, catalogs,
       // A hold only the catalog adds is the platform's, like the API's own servers': it turns nothing else on.
       operator: ownRule && !isPlatformMcpServer(name, spec),
     });
@@ -237,7 +240,7 @@ export function approvalPolicyFromMcp(
       if (r.autos.length === 0) return null;
       // What the catalog holds is released only when it calls it a releasable write, whatever auto_approve lists.
       const bare = toolName.slice(r.prefix.length);
-      if (r.catalog !== null && heldByCatalog(r.catalog, bare, tools!) && !isReleasableWrite(r.catalog, bare, tools!)) return null;
+      if (r.catalogs.some((c) => heldByCatalog(c, bare, tools!) && !isReleasableWrite(c, bare, tools!))) return null;
       for (const a of r.autos) {
         const entry = a === null ? null : a(toolName.slice(r.prefix.length), input ?? {});
         if (entry === null) return null;

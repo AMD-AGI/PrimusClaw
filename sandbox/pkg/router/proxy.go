@@ -52,8 +52,8 @@ func (s *Server) proxyToWM(c *gin.Context) {
 		return
 	}
 
-	// Build target URL: WM base URL + original request path (+ query string)
-	targetURL := strings.TrimRight(wmURL, "/") + c.Request.URL.Path
+	// Build target URL: WM base URL + escaped request path (+ query string)
+	targetURL := strings.TrimRight(wmURL, "/") + c.Request.URL.EscapedPath()
 	if c.Request.URL.RawQuery != "" {
 		targetURL += "?" + c.Request.URL.RawQuery
 	}

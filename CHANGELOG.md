@@ -115,6 +115,19 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Agent Sandbox: a `system-admin` reads, replaces and deletes the quota of one user
+  (`GET`/`PUT`/`DELETE /v1/admin/owner-policy/owners/{userId}`) and reads or replaces the default quota
+  (`GET`/`PUT /v1/admin/owner-policy/default`), at the top level or in the section of the `workspace` query. A quota is applied
+  once it is stored. An invalid quota is refused with `400 invalid_quota`, a delete of a quota that is not set answers
+  `404 quota_not_found`, and a read of a stored policy with an invalid quota answers `500 owner_policy_invalid`.
+- Claw: a Sandbox MCP server with 24 tools (sandboxes, templates, egress policy, owner policy templates, user and default
+  quotas, health, GPU and job diagnostics), over stdio and at `/sandbox/mcp` of the API. `/sandbox/mcp` sends the Router the
+  platform key of the verified caller, and answers `503` unless `SANDBOX_ROUTER_AUTH_ENABLED=true` and the Router refuses a
+  request without a credential. `sandbox_create` answers while the sandbox is pending, without its credentials and with the
+  idempotency key that replays the create. Brain holds the writes of the server for approval and masks environment values in
+  the calls it shows. The quota tools need an Agent Sandbox with the quota routes above.
+- Claw: the chart value `secret.sandboxAdminUrl` sets `SANDBOX_ADMIN_URL`, the Router the console's sandbox views and
+  `/sandbox/mcp` use. The installers set it to the Router Service in `SANDBOX_NAMESPACE`; an explicit `SANDBOX_ADMIN_URL` wins.
 - Claw: an A2A message takes `metadata.tools_allowlist`, the tools its task may use, as `POST /v1/sessions/{id}/messages` does. With
   `CLAW_A2A_CONTEXT_TASKS` on, the first list a context is given holds for every later task in it, and a later message may only
   name tools within it. A message without the field is sent as before. An API replica of an earlier version ignores the field:

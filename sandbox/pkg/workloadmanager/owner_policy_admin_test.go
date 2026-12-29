@@ -4,6 +4,7 @@
 package workloadmanager
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -54,7 +55,11 @@ func newOwnerPolicyServer(t *testing.T, enableAuth bool) *Server {
 	cfg.EnableAuth = enableAuth
 	cfg.Identity = identity.NewClient(idp.URL, "agent-sandbox", "secret", "")
 	s := New(cfg, store.NewMemoryStore())
-	s.WithOwnerPolicyStore(grant.NewOwnerPolicyStore(cl, cl, "agent-sandbox-system", "owner-policy", grants, nil))
+	store := grant.NewOwnerPolicyStore(cl, cl, "agent-sandbox-system", "owner-policy", grants, nil)
+	if err := store.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.WithOwnerPolicyStore(store)
 	return s
 }
 

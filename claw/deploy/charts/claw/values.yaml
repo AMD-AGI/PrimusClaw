@@ -434,6 +434,10 @@ secret:
   # one per gateway node of a remote cluster; Brain moves to the next only when a
   # connection cannot be opened.
   sandboxRouterUrl: http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080
+  # One base URL of the in-cluster Router that serves the management API (SANDBOX_ADMIN_URL), for the
+  # console's sandbox views and /sandbox/mcp. Empty: the API's default, the Router Service in
+  # agent-sandbox-system.
+  sandboxAdminUrl: ""
   sandboxNamespace: default
   # Reach Hands through the Router's port proxy instead of the sandbox's cluster DNS name
   # (SANDBOX_HANDS_VIA_ROUTER). Only needed when sandboxes run in another cluster, where
