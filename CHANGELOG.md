@@ -1121,6 +1121,9 @@ release version, and its `appVersion` stays `latest`.
   spaces out first, read "1.1200", and failed a right reply. A number in groups of three ("1 200") is still one number.
 - The super-agent evaluation reads every title on the person's board as a name when it judges the language of a reply. An English
   report that listed items with Chinese titles failed as not English when no call of the turn had read those titles.
+- The super-agent evaluation no longer takes these numbers for work items named without their title: a pull request, an issue or a board
+  topic the case read, in an earlier turn too; the entries of a list under a bold heading that names pull requests or topics; a number in
+  brackets after a plan's name; and the item a message is sent with, which the person sees beside it.
 - A task the assistant hands to a session by the name the user gave it ("let docs run the tests") now tells the agent that the name is
   the session it is in. The agent did not know the name, could take it for another machine, and answered that it could not find it.
 - The assistant asks "I think <session> handles ..." only about a conversation in use: one its machine says is open, except a run of a

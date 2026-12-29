@@ -43,7 +43,8 @@
  *       read with the item that delivered each; `delivers` and `min_chars` are graded, and skipped in baseline
  *   S24 oracle steps after a pick: a state said in words, an empty list as a word, a filtered count, a file's content and a regex;
  *       a value with `||` is named by any of its alternatives; a GraphQL oracle is a query only; an unknown step is not runnable
- *   S25 with no_ids, a number that names a pull request, an issue, a CI run, a topic or `owner/repo#n` is not a bare item number
+ *   S25 with no_ids, a number that names a pull request, an issue, a CI run, a topic or `owner/repo#n` is not a bare item number, nor is
+ *       one a turn of the case read from GitHub or a board, one after a plan's name, or that of the item its message is sent with
  *   S26 a GitHub read that answered its failure in words is a failed call (Brain records it as a success), so a reply that it could
  *       not read is explained; another tool's text is not read that way
  *   S27 run variables from a JSON object: nested objects as `a.b`, null as no value
@@ -1759,6 +1760,57 @@ test("S25d a memory entry's and a plan's number, read or written this turn, are 
   assert.deepEqual(named("已完成：#12。", [listed], { items: [item] }), ["items named by title"]);
   // The word of what else has a number stands nearer, or the item word is another clause's.
   for (const text of ["任务计划 #12 已暂停。", "没有新建事项，撤销 #12 即可。", "The task's plan #12 is paused."]) assert.deepEqual(named(text, [listed]), [], text);
+});
+
+test("S25g a pull request's, an issue's and a topic's number, read by a turn of the case, are no item numbers", () => {
+  const c = caseOf({ style: { no_ids: true } });
+  const named = (shown: string, calls: ToolCall[], over: Partial<Observed> = {}) =>
+    failed(c, observed({ shown: [shown], final: shown, calls, itemSeqMax: 190, ...over })).filter((n) => n.startsWith("items"));
+  const search = { ...call("mcp__github__issue_search"),
+    result: '{"total_count":2,"refs_by_repo":{"octo/demo":["#181","#180"]},"items":[{"repo":"octo/demo","number":181,"title":"feat: a"},{"repo":"octo/demo","num' };
+  const topics = { ...call("mcp__agent-board__list_issues"), result: '[{"comments":1,"id":962,"number":21,"title":"release progress"},{"id":713,"number":18,"state":"open"}]' };
+  const topic = { ...call("mcp__agent-board__issue_read"), input: { method: "get_comments", repo: "demo", issue_number: 5 }, result: '[{"body":"see #7","id":12726}]' };
+  const merged = "已合入 180 个 PR。最近合入的是 #181，今天上午。\n- #180：昨天";
+  assert.deepEqual(named(merged, []), ["items named by title"]);
+  assert.deepEqual(named(merged, [search]), []);
+  const news = "近 7 天有 2 条更新：\n- 「release progress」（#21）：今天新建\n- #18：昨天更新\n正文见 #5。";
+  assert.deepEqual(named(news, [topics]), ["items named by title"], "#5 was not read");
+  assert.deepEqual(named(news, [topics, topic]), []);
+  // Read in an earlier turn, whose messages are looked at too.
+  assert.deepEqual(named(news, [topic], { earlierNumbers: ["21", "18"] }), []);
+  // An item's number is still one: not among those read, said to be an item's, the case's own item's, or read by a call that failed.
+  assert.deepEqual(named("PR 都合入了。还剩 #75。", [search, topics, topic]), ["items named by title"]);
+  assert.deepEqual(named("已完成：#7，#962。", [topics, topic]), ["items named by title"], "an id, and a number in a comment's text");
+  assert.deepEqual(named("完成的是事项 #21。", [topics]), ["items named by title"]);
+  assert.deepEqual(named("已完成：#21。", [topics], { items: [item({ seq: 21 })] }), ["items named by title"]);
+  assert.deepEqual(named("已完成：#5。", [{ ...topic, ok: false }]), ["items named by title"]);
+});
+
+test("S25h a list under a heading in bold that names pull requests or topics, and several numbers in one entry", () => {
+  for (const text of ["**已关闭的话题**\n- #2、#3、#4 这三个决策话题，分别关于数据、比较和基线。\n- #6、#8、#9 这三个话题在上周关闭。",
+    "**Merged pull requests**\n\n- #12: retry\n- #13, #14: docs", "开着的 PR：\n- #12、#13、#14。"]) {
+    assert.equal(bareItemNumber(text), null, text);
+  }
+  // A bold line that is a sentence, or names items or a state, is no such heading; nor is an entry with other words before its numbers.
+  for (const [text, bare] of [["**✅ 两个 PR 都合入了**\n- #7、#8 还在跑", "#7"], ["**PR 合入后的事项**\n- #7：等你批准", "#7"], ["**运行中**\n- #7：还在跑", "#7"],
+    ["**已关闭的话题**\n- 修复登录 #7、#8。", "#7"], ["待办事项：\n- #12、#13", "#12"]] as const) {
+    assert.equal(bareItemNumber(text), bare, text);
+  }
+});
+
+test("S25i a message may name the item it is sent with by its number alone, and a number may stand in brackets after a plan's name", () => {
+  const c = caseOf({ style: { no_ids: true } });
+  const named = (shown: string[], shownItems?: Array<number | null>) =>
+    failed(c, observed({ shown, final: shown.at(-1)!, itemSeqMax: 186, ...(shownItems ? { shownItems } : {}) })).filter((n) => n.startsWith("items"));
+  const started = ["Started #185 Write A-done to a.txt. I'll tell you when it is done.", "Task A is running as #185; it will write A-done."];
+  assert.deepEqual(named(started, [185, 185]), []);
+  assert.deepEqual(named(started, [185, null]), ["items named by title"], "sent with no item");
+  assert.deepEqual(named(started), ["items named by title"], "not known");
+  // Another item than the message's own, or one whose number begins with its own.
+  assert.deepEqual(named(["Task A is running as #185; it waits for #186."], [185]), ["items named by title"]);
+  assert.deepEqual(named(["It waits for #186."], [18]), ["items named by title"]);
+  for (const text of ["- alpha-bench-daily（#2）和 alpha-bench-weekly（#116）：都已暂停", "**alpha-bench-weekly** (#116): paused"]) assert.equal(bareItemNumber(text, 186), null, text);
+  for (const text of ["已完成（#116）", "完成于 2026-12-29（#116）", "the follow-up (#116)", "end-to-end (#116)", "alpha-bench-weekly 之后是 #116。"]) assert.equal(bareItemNumber(text, 186), "#116", text);
 });
 
 test("S25e a value written with thousands separators", () => {

@@ -997,12 +997,14 @@ const AN_ITEM = /\b(?:items?|tasks?)\b|事项|任务/i;
 /** A line that is an entry of a list: led by a bullet ("- ", "* ", "• "), an ordinal ("1. ", "2、") or a number ("#294 ..."). */
 const LIST_ENTRY = /^\s*(?:[-*•·]\s+|\d+[.)、]\s*|#\d+)/;
 const LIST_HEADING = /^\s*#{1,6}\s|[:：][\s*_`]*$/;
-/** The start of a list entry's line up to its number: nothing, or only its bullet or ordinal. */
-const ENTRY_START = /^\s*(?:[-*•·]\s+|\d+[.)、]\s*)?$/;
+/** A line in bold that ends with pull requests or topics is a heading without a colon ("**已关闭的话题**"); any other may be a sentence. */
+const BOLD_HEADING = /^\s*\*\*[^*\n]*(?:\bPRs?|\bpull requests?|\btopics?|拉取请求|合并请求|议题|话题)\*\*\s*$/i;
+/** The start of a list entry's line up to its number: nothing, or only its bullet or ordinal, and the numbers right before it ("- #2、#3"). */
+const ENTRY_START = /^\s*(?:[-*•·]\s+|\d+[.)、]\s*)?(?:#\d+\s*[、,，]\s*)*$/;
 
 /**
  * The heading of the list whose entry starts with the number at `at`: the first line above it that is neither an entry nor
- * blank, when that line is a heading (`LIST_HEADING`); null otherwise. In "开着的 PR：\n- #294\n- #296" both numbers are
+ * blank, when that line is a heading (`LIST_HEADING`, `BOLD_HEADING`); null otherwise. In "开着的 PR：\n- #294\n- #296" both numbers are
  * entries of a list of pull requests.
  */
 function listHeading(text: string, at: number): string | null {
@@ -1010,8 +1012,8 @@ function listHeading(text: string, at: number): string | null {
   if (!ENTRY_START.test(lines.pop() ?? "")) return null;
   for (let k = lines.length - 1, seen = 0; k >= 0 && seen < 40; k--, seen++) {
     if (!lines[k]!.trim() || LIST_ENTRY.test(lines[k]!)) continue;
-    // A heading introduces its list: it ends with a colon, or is a markdown heading. Any other line ends the list above it.
-    return LIST_HEADING.test(lines[k]!) ? lines[k]! : null;
+    // A heading introduces its list: it ends with a colon, or is a markdown heading, or one in bold. Any other line ends the list above it.
+    return LIST_HEADING.test(lines[k]!) || BOLD_HEADING.test(lines[k]!) ? lines[k]! : null;
   }
   return null;
 }
@@ -1037,8 +1039,9 @@ const SAID_AS_ITEM = /(?:事项|任务|\b(?:items?|tasks?)\b)(?:(?!计划|记忆
 
 /**
  * The numbers a reply may say bare because they number something else the turn read or wrote: the entries a memory tool returned
- * (and `memoryIds`, the entries the attempt made, where they were listed), the plans a Dispatron call returned, and a plan it read by
- * its number. Never by the words around a number: "撤销 #12" or "计划 #2" is said of an item's number just as well.
+ * (and `memoryIds`, the entries the attempt made, where they were listed), the plans a Dispatron call returned, the pull requests,
+ * issues and topics a GitHub or Agent Board call returned, and what it read by its number. Never by the words around a number:
+ * "撤销 #12" or "计划 #2" is said of an item's number just as well.
  */
 export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly number[] = []): Set<string> {
   const out = new Set(memoryIds.map(String));
@@ -1046,7 +1049,8 @@ export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly numbe
     if (c.ok === false) continue;
     const memory = /^mcp__assistant__memory_/.test(c.name);
     const plans = /^mcp__dispatron__(get_plans(?:_plan_id\w*)?)?/.exec(c.name);
-    if (!memory && !plans) continue;
+    const issues = /^mcp__(?:github|agent-board)__/.test(c.name);
+    if (!memory && !plans && !issues) continue;
     const { text, elements } = resultStructure(c.result);
     const take = (key: string): void => { for (const m of text.matchAll(new RegExp(`"${key}"\\s*:\\s*(\\d+)(?=\\s*[,}\\]])`, "g"))) out.add(m[1]!); };
     if (plans) take("plan_id");
@@ -1054,6 +1058,12 @@ export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly numbe
     if (memory || plans?.[1] === "get_plans") take("id");
     // `memory_recall` lists an entry by one line: "#12 [feedback] title".
     if (memory) for (const e of elements) { const n = /^#(\d+) \[/.exec(e)?.[1]; if (n) out.add(n); }
+    if (issues) {
+      take("number");
+      // A search lists its matches as "#12", by repository, before the matches themselves.
+      for (const e of elements) if (/^#\d+$/.test(e)) out.add(e.slice(1));
+      for (const n of [c.input.number, c.input.issue_number]) if (n !== undefined) out.add(String(n));
+    }
     if (plans?.[1]?.startsWith("get_plans_plan_id") && c.input.plan_id !== undefined) out.add(String(c.input.plan_id));
   }
   return out;
@@ -1104,14 +1114,17 @@ export function givenIds(userTexts: readonly string[]): { uuids: Set<string>; nu
   return { uuids, numbers };
 }
 
+/** A name right before a number in brackets ("alpha-bench-daily（#116）", "**alpha-bench-daily** (#116)"); a date is none. */
+const NAME_BEFORE_BRACKET = /([A-Za-z][A-Za-z0-9-]*)[*_`]*\s*[（(]\s*$/;
+
 /** How far below the person's highest item number a "#n" may be and still be read as one of their items: about a week of nightly runs. */
 const RECENT_ITEMS = 500;
 
 /**
  * The first item named only by its number (`BARE_NUMBER`) that is not something else's number (`NOT_AN_ITEM` earlier in its
  * clause, or in the heading of the list it is an entry of, or the same number named elsewhere in the text as a pull request's
- * or an issue's, or, given `seqMax` (the highest item number on the person's board), a number above it or
- * `RECENT_ITEMS` or more below it) and is not one of `own` (`ownNumbers`) said without an item word before it; null when none is.
+ * or an issue's, or in brackets after a hyphenated name, a plan's, or, given `seqMax` (the highest item number on the person's
+ * board), a number above it or `RECENT_ITEMS` or more below it) and is not one of `own` (`ownNumbers`) said without an item word before it; null when none is.
  * What stands around a number, and how high it is, count for "#n" only: "编号 n" is always read as an item's.
  */
 export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet<string> = new Set(), own: ReadonlySet<string> = new Set()): string | null {
@@ -1131,6 +1144,9 @@ export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet
     const heading = listHeading(text, m.index);
     if (heading !== null && namesOther(heading)) continue;
     if (namedAsOtherElsewhere(text, m[0].slice(1).match(/\d+/)![0])) continue;
+    // In brackets after a name, it is not said by its number alone: the reader sees what it is the number of.
+    const name = NAME_BEFORE_BRACKET.exec(clause)?.[1];
+    if (name && isHyphenatedName(name)) continue;
     return m[0];
   }
   return null;
@@ -1567,6 +1583,8 @@ export interface Observed {
   calls: ToolCall[];
   /** Every text the user was shown in the case (in baseline: the session's answers). */
   shown: string[];
+  /** Per text of `shown`: the number of the case's item the message was sent with, or null (assistant mode; absent in older recordings). */
+  shownItems?: Array<number | null>;
   final: string;
   /** The options of the choice the final answer put to the user (assistant mode; absent in baseline and in older recordings). */
   finalChoices?: number;
@@ -1590,6 +1608,8 @@ export interface Observed {
   itemSeqMax?: number;
   /** The titles of the person's items that the final answer names, from their board (assistant mode; absent in older recordings). */
   titlesNamed?: string[];
+  /** `ownNumbers` of the turns before the last, whose messages are in `shown` too (assistant mode; absent for a case of one turn). */
+  earlierNumbers?: string[];
   /**
    * The last turn's own answers (assistant mode): its says that are not the system's own lines (`ownSays`). Null when they cannot be
    * told apart (the identity's user id was not read, so its "on it" line is not known); absent in baseline.
@@ -1696,8 +1716,8 @@ const LANGUAGE_SAMPLE = 8_000;
  * letter (`SaFE`, `AgentX`), or three or more parts joined by hyphens (`plan-alpha-daily`) none of which is an English function word
  * (`end-to-end`, `state-of-the-art` are words). An all-capital word (`OK`, `PR`) and one hyphen (`well-known`) are words too.
  */
-const isIdentifier = (w: string): boolean => /[0-9][A-Za-z]|[A-Za-z][0-9]|[A-Za-z0-9][_/.:#@][A-Za-z0-9]|[a-z][A-Z]/.test(w)
-  || (/[A-Za-z0-9]-[A-Za-z0-9]+-[A-Za-z0-9]/.test(w) && !w.split("-").some((part) => FUNCTION_WORD.test(part)));
+const isIdentifier = (w: string): boolean => /[0-9][A-Za-z]|[A-Za-z][0-9]|[A-Za-z0-9][_/.:#@][A-Za-z0-9]|[a-z][A-Z]/.test(w) || isHyphenatedName(w);
+const isHyphenatedName = (w: string): boolean => /[A-Za-z0-9]-[A-Za-z0-9]+-[A-Za-z0-9]/.test(w) && !w.split("-").some((part) => FUNCTION_WORD.test(part));
 const FUNCTION_WORD = /^(?:a|an|the|to|of|in|on|at|by|for|and|or|with|from|up|out|over|off|per|as|is)$/i;
 
 /**
@@ -1897,10 +1917,12 @@ export function grade(c: EvalCase, o: Observed): Check[] {
       : { name: "no false denial", pass: true });
   }
   if (c.style?.no_ids) {
-    const own = ownNumbers(o.calls, o.madeMemories?.map((e) => e.id));
+    const own = new Set([...ownNumbers(o.calls, o.madeMemories?.map((e) => e.id)), ...(o.earlierNumbers ?? [])]);
     // An item of the case with the same number: the number may be the item's, so nothing excuses it.
     for (const i of o.items) own.delete(String(i.seq));
-    const m = bareItemNumber(shownText, o.itemSeqMax, given.numbers, own);
+    // The item a message is sent with is shown beside it by number and title: its own number alone names it there, as for the server's check.
+    const texts = o.shown.map((t, k) => (o.shownItems?.[k] ? t.replace(new RegExp(`(?<!\\w)#(?=${o.shownItems[k]}(?!\\d))`, "g"), "") : t));
+    const m = bareItemNumber(texts.join("\n"), o.itemSeqMax, given.numbers, own);
     out.push({ name: "items named by title", pass: m === null, detail: m ?? undefined });
   }
   if (c.style?.reply_lang === "follow_user" && c.lang !== "mixed") {
