@@ -56,6 +56,7 @@
  *   D34 a terminal at its prompt gets a task at once, though its transcript was written a moment ago (no quiet time is waited for)
  *   D35 nothing is typed into a turn that is running in a terminal: working, waiting for the user, or when its state is not reported;
  *       the sweep leaves it queued
+ *   D35c a task one drain fails while another drain is looking at it stays failed and out of the queue
  *   D36 a terminal's queue goes one task at a time, in order, each on the report that frees the seat, and holds at three
  *   D37 a conversation that runs nowhere is taken over at once, though its transcript was written a second ago
  *   D38 a drain that finds the seat's lock held (another replica) looks again soon, so the freeing heartbeat is not lost
@@ -519,6 +520,50 @@ describe("seat dispatch", { skip }, () => {
     assert.deepEqual([failed.board_state, failed.params.queued], ["needs_you", undefined]);
     await dispatch.runErrandSweep("alice");
     await until("the next one goes", () => item(next.item_id), (r) => r.params.queued === undefined);
+    const went = await prompted(cid);
+    assert.equal(went.length, 1);
+    assert.match(String(went[0]!.payload.text), /做第 2 件$/);
+  });
+
+  test("D35c a task one drain fails while another drain is looking at it stays failed and out of the queue", async (t) => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
+    const seatId = await terminalSeat(cid);
+    const long = await create(await userTurn(alice, "第 1 件"), `seat:${seatId}`, "任务 1", "做第 1 件");
+    const next = await create(await userTurn(alice, "第 2 件"), `seat:${seatId}`, "任务 2", "做第 2 件");
+    await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('brief', $2::text) WHERE item_id = $1",
+      [long.item_id, "x".repeat(protocol.REMOTE_AGENT_LIMITS.maxPromptBytes - 150)]);
+    await beat("alice", cid, [claude(), terminal(1, "idle")]);
+    // The first drain has found the task at the head of the queue; before it takes the seat's lock, a second one fails that task, and has
+    // not yet written its state when the first goes on.
+    const db = w.h.app.db.db;
+    const query = db.query;
+    let second: Promise<number> | null = null;
+    let release = (): void => undefined;
+    const reported = new Promise<void>((r) => { release = r; });
+    let left = (): void => undefined;
+    const out = new Promise<void>((r) => { left = r; });
+    t.after(() => { db.query = query; release(); });
+    db.query = (async (text: string, params?: unknown[]) => {
+      const res = await query(text, params);
+      if (!second && text.includes("ORDER BY params->>'queued_at', seq LIMIT 1")) {
+        second = dispatch.drainSeatsOf("alice", []);
+        await out;
+      } else if (text.includes("params - 'queued' - 'queued_at' - 'queue_expires_at'")) {
+        left();
+        await reported;
+      }
+      return res;
+    }) as typeof query;
+    await dispatch.drainSeatsOf("alice", []);
+    assert.equal((await item(long.item_id)).params.queued, undefined, "not put back into the queue");
+    release();
+    await second;
+    db.query = query;
+    const failed = await item(long.item_id);
+    assert.deepEqual([failed.board_state, failed.last_report_kind, failed.params.queued], ["needs_you", "failed", undefined]);
+    await dispatch.drainSeatsOf("alice", []);
+    assert.equal((await item(next.item_id)).params.queued, undefined);
     const went = await prompted(cid);
     assert.equal(went.length, 1);
     assert.match(String(went[0]!.payload.text), /做第 2 件$/);

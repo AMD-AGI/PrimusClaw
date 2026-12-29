@@ -344,9 +344,10 @@ function placeIn(live: SeatLive, itemId: string): { position: number; ahead: num
 /**
  * Send a task to its seat now, or put it in the seat's queue (`queued`), under the seat's lock. A task already in the queue keeps its
  * place; a new one is refused when the queue is full. The seat is read again here: whatever a card showed, it is what it is now.
+ * `fromQueue`: the caller found the task in the queue; one that has left it since (failed by another drain) is not put back.
  */
 export async function dispatchErrand(
-  owner: string, itemId: string, opts: { wait?: boolean; onlineWindowMs?: number; sendNow?: boolean } = {},
+  owner: string, itemId: string, opts: { wait?: boolean; onlineWindowMs?: number; sendNow?: boolean; fromQueue?: boolean } = {},
 ): Promise<DispatchOutcome | null> {
   const onlineWindowMs = opts.onlineWindowMs ?? REMOTE_AGENT_TIMING.onlineWindowMs;
   const read = async () => (await db.query(
@@ -362,6 +363,10 @@ export async function dispatchErrand(
     if (!item || item.board_state === "done" || item.params?.errand !== true) return { error: "item_closed", message: "that task is closed" };
     if (!item.params.queued && Array.isArray(item.params.open_cmd_seqs) && item.params.open_cmd_seqs.length > 0) {
       return { dispatch: "sent", session_id: String(item.params.session_id) };
+    }
+    // A drain that failed this task took it out of the queue before its state says so (`failQueued`): it is not a new task to queue again.
+    if (opts.fromQueue === true && !(item.params.queued && SEAT_QUEUE_REASONS.includes(item.params.queued))) {
+      return { error: "not_queued", message: "that task no longer waits in its seat's queue" };
     }
     const all = await seatsLive(owner, onlineWindowMs);
     const live = all.get(seatId);
@@ -1269,7 +1274,7 @@ export async function drainSeatsOf(owner: string, _sessionIds: readonly string[]
         [owner, s.seat_id, SEAT_QUEUE_REASONS],
       )).rows[0] as { item_id: string } | undefined;
       if (!head) continue;
-      const out = await dispatchErrand(owner, head.item_id, { wait: false });
+      const out = await dispatchErrand(owner, head.item_id, { wait: false, fromQueue: true });
       if (out === null) locked = true;
       if (out && "dispatch" in out && out.dispatch === "sent") sent += 1;
       if (out && "error" in out && PERMANENT.has(out.error)) {
