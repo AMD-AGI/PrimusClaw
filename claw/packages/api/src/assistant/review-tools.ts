@@ -561,14 +561,14 @@ const QUOTED_LINE = /^[ \t]*>/m;
 /**
  * The request a message that names no pull request follows up ("just review it, don't merge"): the person's own last message before it
  * (`messagesBefore`) that has a number, replies (`确认 <name>`) aside. Null when `text`, the message, has a number itself (that is then
- * what it names), quotes someone, or is such a reply (`requestAnswered`). Null too when that message, or any of theirs since, is not the
- * person's own words alone (it quotes someone, or was posted for them, `via`) or its turn read untrusted text, which the router still
- * sees now: no older message is taken instead.
+ * what it names), quotes someone, was posted for the person (`via`), or is such a reply (`requestAnswered`). Null too when that earlier
+ * message, or any of theirs since, is not the person's own words alone (it quotes someone, or was posted for them) or its turn read
+ * untrusted text, which the router still sees now: no older message is taken instead.
  */
 async function requestFollowedUp(
   q: Querier, sessionId: string, userId: string, message: TurnMessage, text: string,
 ): Promise<EarlierMessage | null> {
-  if (NUMBER.test(text) || QUOTED_LINE.test(text) || isReviewerReply(text, message.context.people)) return null;
+  if (message.context.via || NUMBER.test(text) || QUOTED_LINE.test(text) || isReviewerReply(text, message.context.people)) return null;
   const earlier = await messagesBefore(q, sessionId, userId, message);
   const at = earlier.findIndex((m) => NUMBER.test(m.content) && !isReviewerReply(m.content, m.context.people));
   const ownWords = (m: EarlierMessage) => !QUOTED_LINE.test(m.content) && !m.context.via && !m.readUntrusted;

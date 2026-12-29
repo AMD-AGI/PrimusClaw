@@ -337,9 +337,9 @@ They act only for the person, never for a key or a report:
   minutes of the request, starts that request with that reviewer; a sentence that only starts with 确认 is a request of its own.
   A message longer than 8 KiB is not read for a name at all: it names nobody, and gets the same offer.
   A message with no number in it ("just review it, don't merge") follows up the user's own last signed-in message in that session, sent
-  within the same ten minutes, that has one: that message's pull requests are the ones it may start. Nothing is followed up when that
-  message, or any of the user's since, quotes or forwards someone, was posted for the user (`channel_context.via`), or was answered by a
-  turn that read what a worker wrote (`pr_not_in_message`).
+  within the same ten minutes, that has one: that message's pull requests are the ones it may start. Nothing is followed up when the
+  follow-up itself, that message, or any of the user's between them quotes or forwards someone or was posted for the user
+  (`channel_context.via`), or when a turn that answered one of them read what a worker wrote (`pr_not_in_message`).
 - **`merge=true` merges unasked only under `fully_auto`.** Whether the user asked for a merge is the router's reading of a
   sentence. For a user whose review mode is `high_risk_confirm` (the default) that sentence never approves a merge: every review
   the router starts or restarts (`review_start`, `review_restart`, whatever `merge` says) is made with

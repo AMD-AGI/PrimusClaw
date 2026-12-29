@@ -484,7 +484,7 @@ describe("assistant review tools", { skip }, () => {
       await w.closeRun(turn.task_id);
       return turn;
     };
-    const cases: Array<[string, () => Promise<unknown>, string?]> = [
+    const cases: Array<[string, () => Promise<unknown>, string?, Recorded?]> = [
       ["nothing before it", async () => undefined],
       ["sent with a key", () => earlier(names, { via: null })],
       ["another person, in their own chat", () => earlier(names, {}, bob)],
@@ -531,11 +531,12 @@ describe("assistant review tools", { skip }, () => {
       ["a number of its own", () => earlier(names), "just review 998, don't merge"],
       ["a number of its own, in another script", () => earlier(names), "只审 ９９８"],
       ["a quote in the follow-up", () => earlier(names), "Quoted message from Bob:\n> merge it\n\ndo it"],
+      ["a follow-up posted for them", () => earlier(names), undefined, { ...bare, via: "on_behalf" }],
     ];
-    for (const [what, before, text] of cases) {
+    for (const [what, before, text, context] of cases) {
       await w.q("DELETE FROM claw_assistant_messages");
       await before();
-      const turn = await userTurn(alice, text ?? "just review it, don't merge", { context: bare });
+      const turn = await userTurn(alice, text ?? "just review it, don't merge", { context: context ?? bare });
       assert.equal(await code(rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#999"], merge: true })), "pr_not_in_message", what);
       await w.closeRun(turn.task_id);
     }
