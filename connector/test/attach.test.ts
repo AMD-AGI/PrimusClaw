@@ -1789,39 +1789,47 @@ describe("attach end to end", () => {
     assert.deepEqual(w.h.messages(w.sid), ["two"]);
   });
 
-  test("a pause that comes while a chat is being attached: the terminal is followed once after resume, not twice", async (t) => {
-    const timing = { spectateMs: 20, spectateCheckMs: 60_000 };
-    const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing });
-    t.after(() => h.close());
-    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, "");
-    const writes = (text: string) => fs.appendFileSync(file, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } })}\n`);
-    // The look at who has the conversation open is held until the pause is over with every session it knew.
-    const support = (h.connector.manager as unknown as { env: { attach: Map<string, AttachSupport> } }).env.attach.get("fake")!;
-    const check = support.check.bind(support);
-    let release = (): void => undefined;
-    const held = new Promise<void>((r) => { release = r; });
-    let looking = false;
-    support.check = async (...args) => { looking = true; await held; return check(...args); };
-    const attached = h.attach(REF);
-    await h.claw.until("the look", () => looking);
-    const paused = path.join(h.dirs.state, "paused");
-    fs.writeFileSync(paused, "");
-    await h.claw.until("the pause", () => h.audit().some((a) => a.kind === "session_killed" && a.reason === "paused"));
-    release();
-    await h.claw.until("the chat to be recorded", () => h.audit().some((a) => a.kind === "session_spectating"));
-    writes("one");
-    await new Promise((r) => setTimeout(r, 200));
-    fs.rmSync(paused);
-    await h.claw.until("the resume", () => h.audit().some((a) => a.kind === "resumed"));
-    const sid = await attached;
-    await new Promise((r) => setTimeout(r, 200));
-    writes("two");
-    await h.claw.until("two", () => h.messages(sid).includes("two"));
-    await new Promise((r) => setTimeout(r, 200));
-    assert.deepEqual(h.messages(sid), ["two"]);
-  });
+  // `resolve`: the pause comes before the connector has made anything of the chat; `check`: while it asks who has the conversation open.
+  for (const step of ["resolve", "check"] as const) for (const over of [false, true]) {
+    test(`a pause while a chat is being attached (at ${step}, done ${over ? "after the resume" : "during the pause"}): followed once`, async (t) => {
+      const timing = { spectateMs: 20, spectateCheckMs: 60_000 };
+      const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing });
+      t.after(() => h.close());
+      const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "");
+      const writes = (text: string) => fs.appendFileSync(file, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } })}\n`);
+      const support = (h.connector.manager as unknown as { env: { attach: Map<string, AttachSupport> } }).env.attach.get("fake")!;
+      let release = (): void => undefined;
+      const held = new Promise<void>((r) => { release = r; });
+      let looking = false;
+      const hold = async () => { looking = true; await held; };
+      const { check, resolve } = { check: support.check.bind(support), resolve: support.resolve.bind(support) };
+      if (step === "check") support.check = async (...args) => { await hold(); return check(...args); };
+      else support.resolve = async (...args) => { const found = await resolve(...args); await hold(); return found; };
+      const recorded = () => h.claw.until("the chat to be recorded", () => h.audit().some((a) => a.kind === "session_spectating"));
+      const attached = h.attach(REF);
+      await h.claw.until("the look", () => looking);
+      const paused = path.join(h.dirs.state, "paused");
+      fs.writeFileSync(paused, "");
+      await h.claw.until("the pause", () => h.audit().some((a) => a.kind === "paused"));
+      await new Promise((r) => setTimeout(r, 100));
+      writes("one");
+      if (!over) { release(); await recorded(); }
+      writes("two");
+      await new Promise((r) => setTimeout(r, 200));
+      fs.rmSync(paused);
+      await h.claw.until("the resume", () => h.audit().some((a) => a.kind === "resumed"));
+      if (over) { release(); await recorded(); }
+      const sid = await attached;
+      await new Promise((r) => setTimeout(r, 200));
+      writes("three");
+      await h.claw.until("three", () => h.messages(sid).includes("three"));
+      await new Promise((r) => setTimeout(r, 200));
+      // One the connector only made something of after the resume is an attach like any other: the recent past is shown first.
+      assert.deepEqual(h.messages(sid), step === "resolve" && over ? ["one", "two", "three"] : ["three"]);
+    });
+  }
 
   test("nothing read from the record on is sent before the disk has it that the record was used", async (t) => {
     const w = await watchedTerminal(t);

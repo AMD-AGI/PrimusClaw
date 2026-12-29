@@ -1207,7 +1207,7 @@ release version, and its `appVersion` stays `latest`.
   of the conversation, as before. The first restart into this version is still such a gap: the version it replaces records nothing.
 - Connector 0.3.23: a connector started while paused (`claw-connector pause`) no longer follows the terminals a chat was following: it
   sent on what they wrote although the machine was paused. On `resume` those chats follow their terminals again, from then on; until now
-  only a restart brought that back. What a terminal writes during a pause is never sent.
+  only a restart brought that back. What a terminal writes during a pause is not sent to the chats that follow it.
 - Connector 0.3.22: a conversation open in a terminal: when Claude Code answers background work that a message sent from the chat or a
   task started there, the connector now ends that turn with a `turn_end` that names no prompt (`agent_initiated`), so the late answer
   is told. It was sent without an end, and nobody was told of it. Work the person at the terminal started is left alone. A personal
