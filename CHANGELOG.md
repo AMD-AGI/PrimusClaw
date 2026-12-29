@@ -151,7 +151,8 @@ release version, and its `appVersion` stays `latest`.
   identity token runs on a read-only token in place of the person's key. The API exchanges the service's token for one for SaFE's
   audience with the scopes `safe.read` and `safe.llm`; the turn's model calls and MCP servers authenticate with it, and it has no
   sandbox and no platform defaults. Such a service creates sessions, sends turns to those it created and reads; every other route is
-  closed to it. Its turns use only the MCP servers in `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` (default none). It works with either `CLAW_AUTH_PROVIDER`. The rules and what the provider has to grant are in
+  closed to it. A service that is also in `CLAW_A2A_IDENTITY_CLIENT_IDS` starts such turns over A2A too, in the contexts it created (see
+  [a2a.md](claw/docs/a2a.md)). Its turns use only the MCP servers in `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` (default none). It works with either `CLAW_AUTH_PROVIDER`. The rules and what the provider has to grant are in
   [identity-client.md](claw/docs/identity-client.md).
 - `MCP_SERVER_ALLOWED_HOSTS` (API): an entry may be an origin, `https://mcp.example.com` or `https://mcp.example.com:8443`. A request's
   own MCP server at a private address is then accepted at that scheme, host and port only, with any path (a server allowed as
