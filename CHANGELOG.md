@@ -1089,6 +1089,10 @@ release version, and its `appVersion` stays `latest`.
 - Assistant reviews: a review asked for in another person's name, in a chat that cannot hand it over (an API or web client), is
   answered at once with that and with where to ask for it. The assistant asked which person was meant, and the reply it offered
   could not start the review.
+- Assistant: a message the model gave no answer to is no longer said to be about "internal addresses, credentials or something else
+  unsafe". The model declines harmless questions too, and why is not known. The notice now says that there was no answer and asks for
+  the message to be put another way. This notice, and the ones for a turn that failed, was stopped or had its answer held back, now
+  name the message they answer (`turn_message_id`) in the session's events. The delivery to a channel is unchanged.
 - `POST /v1/sessions` (API): `config.primus_anthropic_compat` is refused with `400 config.primus_anthropic_compat is server-managed`. Only
   the Anthropic-compatible routes write it. The MCP servers a session already holds there are checked at each of its turns as those of a
   message are.

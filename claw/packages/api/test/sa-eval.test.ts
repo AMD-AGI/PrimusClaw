@@ -1068,9 +1068,18 @@ test("S31 said: the turn answered with a message of its own, the router's say or
     turnLostNotice(["中文消息"]), turnLostNotice(["an English message"]), turnLostNotice(["中文消息"], "declined"),
     turnLostNotice(["an English message"], "declined"), silentTurnNotice(["中文消息"]), silentTurnNotice(["an English message"]),
     turnLostNotice(["中文消息"], "stopped"), turnLostNotice(["an English message"], "stopped"),
+    turnLostNotice(["中文消息"], "withheld"), turnLostNotice(["an English message"], "withheld"),
   ];
   assert.deepEqual([...SYSTEM_TURN_NOTICES].sort(), notices.map((n) => n!).sort());
-  for (const n of notices) assert.equal(check(observed([ack, say(5000, m, n!)]))?.pass, false, `the system's notice: ${n}`);
+  // The one for a refused key ends with the deployment's address, when it gives one.
+  const keyNotices = (["key_invalid", "key_missing"] as const).flatMap((why) => ["中文消息", "an English message"].map((p) => turnLostNotice([p], why)!));
+  notices.push(...keyNotices, ...keyNotices.map((n) => n.replace(/([。.])$/, (end) => `${end === "。" ? "：" : ":"}\nhttps://keys.example.com/bind`)));
+  for (const n of notices) {
+    assert.equal(check(observed([ack, say(5000, m, n!)]))?.pass, false, `the system's notice: ${n}`);
+    // A case that does not ask for a say of the router's own: a turn that ended with the notice did not answer it either.
+    const other = grade({ ...c, said: undefined }, { ...observed([ack, say(5000, m, n!)]), final: n! });
+    assert.equal(other.find((x) => x.name === "answered")?.pass, false, `no answer: ${n}`);
+  }
   // Without the person's id the line cannot be told apart: not graded as a pass, and not silently passed.
   const blind = check(observed([ack, delivered], null));
   assert.equal(blind?.pass, false);

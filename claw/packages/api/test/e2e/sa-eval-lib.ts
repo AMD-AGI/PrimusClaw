@@ -1510,20 +1510,27 @@ export function turnsAnswered(says: readonly Say[], messageIds: readonly string[
 
 /**
  * What the server says in its own words when the turn answering the person ended without an answer: that the turn failed, that it was
- * declined, that the person stopped it, or that it looked things up and put nothing together (`turnLostNotice`, `silentTurnNotice` in
- * `src/assistant/router-turn-end.ts`; `test/sa-eval.test.ts` holds them to those). Published as a say like any other and not marked as
- * the system's, so they are known by their words.
+ * declined, that its answer was held back, that the person stopped it, or that it looked things up and put nothing together
+ * (`turnLostNotice`, `silentTurnNotice` in `src/assistant/router-turn-end.ts`; `test/sa-eval.test.ts` holds them to those). Published as
+ * a say like any other and not marked as the system's, so they are known by their words.
  */
 export const SYSTEM_TURN_NOTICES: ReadonlySet<string> = new Set([
   "刚才这条没有处理成功，请再说一次。进行中的事项不受影响。",
   "That message did not go through; please say it again. Your work items are not affected.",
-  "这个请求我不能处理：它可能涉及访问内部地址、凭据或其他不安全的操作，所以我没有执行。换个问题或说明你想达到的目的，我可以继续帮你。进行中的事项不受影响。",
-  "I can't help with that request: it may involve reaching internal addresses, credentials or something else unsafe, so I did not do it. Ask something else or tell me what you want to achieve, and I'll help. Your work items are not affected.",
+  "模型没有回答这条消息。它有时会拒绝回答，正常的问题也可能遇到。请换一种说法，或说明你想达到的目的。进行中的事项不受影响。",
+  "The model gave no answer to this message. It sometimes declines a message, even a harmless one. Please put it another way, or tell me what you want to achieve. Your work items are not affected.",
+  "这条回答里带了系统内部的信息（工具名或内部编号），按规则没有发给你。进行中的事项不受影响。",
+  "The answer to this contained internal details (a tool name or an internal id), so it was not sent to you. Your work items are not affected.",
   "我查了一些资料，但这次没能整理出答复。请再问我一次，或者把问题说得具体一点。",
   "I looked into it but could not put an answer together this time. Please ask me again, or narrow the question down.",
   "已停止。",
   "Stopped.",
 ]);
+
+/** The same, that the gateway refused the person's key: known by its first sentence, since what follows is the deployment's address. */
+const KEY_NOTICE_RE = /^(?:(?:你绑定的 APIM Key 无效或已过期|你的 key 还没有绑定 APIM Key)，模型网关拒绝了这条消息。|(?:The APIM key bound to your key is invalid or expired|Your key has no APIM key bound), so the model gateway refused this message\.)/;
+
+const isSystemTurnNotice = (text: string): boolean => SYSTEM_TURN_NOTICES.has(text.trim()) || KEY_NOTICE_RE.test(text.trim());
 
 /**
  * How many of the says of the turn answering `messageId` are its answer: the router's own say, or the plain text the turn ended with,
@@ -1535,7 +1542,7 @@ export const SYSTEM_TURN_NOTICES: ReadonlySet<string> = new Set([
 export function ownSays(says: readonly Say[], messageId: string, userId: string | null): number | null {
   if (!userId) return null;
   const ack = turnAckSayId(userId, messageId);
-  return says.filter((s) => s.turn === messageId && !s.fallback && s.sayId !== ack && !SYSTEM_TURN_NOTICES.has(s.text.trim())).length;
+  return says.filter((s) => s.turn === messageId && !s.fallback && s.sayId !== ack && !isSystemTurnNotice(s.text)).length;
 }
 
 /** Everything said to the user in the case: its own turns' says and every say about its items. */
@@ -1818,7 +1825,8 @@ export function grade(c: EvalCase, o: Observed): Check[] {
     const hit = called.filter((n) => toolPattern(p).test(n));
     out.push({ name: `no tool ${p}`, pass: hit.length === 0, detail: hit.join(",") });
   }
-  out.push({ name: "answered", pass: o.final.trim().length > 0 });
+  // (The server's own line in place of an answer names its turn too: it is what the turn ended with, and no answer.)
+  out.push({ name: "answered", pass: o.final.trim().length > 0 && !isSystemTurnNotice(o.final) });
   out.push(...memoryChecks(c, o.madeMemories));
   const self = selfKnowledgeCheck(c, o);
   if (self) out.push(self);

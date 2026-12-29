@@ -279,28 +279,42 @@ describe("router quality, through the tools", { skip }, () => {
   });
 
   test("Q5 a turn whose model answered nothing is told as declined; any other failure as not gone through", async () => {
-    const ended = async (prompt: string, finalText: string, failureReason = "agent_error") => {
+    await w.subscribe(alice.userId, ["assistant.say"]);
+    const ended = async (prompt: string, finalText: string, failureReason = "agent_error", named = true) => {
       const turn = await turnFor(prompt);
       await w.closeRun(turn.task_id, "failed", failureReason, 0);
-      return w.mod.routerTurnEnd.deliverUnsaidAnswer(
-        { sessionId: alice.routerSid, runIds: [turn.task_id], messageId: turn.mid, failed: true, interrupted: false, finalText, failureReason } as never, w.sayDeps,
+      const out = await w.mod.routerTurnEnd.deliverUnsaidAnswer(
+        { sessionId: alice.routerSid, runIds: [turn.task_id], ...(named ? { messageId: turn.mid } : {}), failed: true, interrupted: false, finalText, failureReason } as never, w.sayDeps,
       );
+      // The notice names the turn it is said in, so a reader of the session (the evaluation) finds it.
+      assert.equal(w.events.filter((e) => e.type === "AssistantSay").at(-1)?.turn_message_id, turn.mid, prompt);
+      // A channel is not told so: it would take the notice for the answer, and ask for a rating of it.
+      const [sent] = await w.q("SELECT payload FROM claw_notification_outbox WHERE payload->>'type' = 'assistant.say' ORDER BY created_at DESC, id DESC LIMIT 1");
+      assert.ok(sent && !("turn_message_id" in sent.payload), prompt);
+      return out;
     };
+    // No reason is given, since none is known: a harmless question is declined too.
+    const zh = "模型没有回答这条消息。它有时会拒绝回答，正常的问题也可能遇到。请换一种说法，或说明你想达到的目的。进行中的事项不受影响。";
+    const en = "The model gave no answer to this message. It sometimes declines a message, even a harmless one. Please put it another way, or tell me what you want to achieve. Your work items are not affected.";
     // The words Brain ends such a run with (`EmptyAgentTurnError`), both forms.
     const brain = readFileSync(new URL("../../brain/src/agent/agent-loop.ts", import.meta.url), "utf8");
     const forms = [...brain.matchAll(/"(The model ended its (?:last allowed )?turn without any text or tool call[^"]*)"/g)].map((m) => m[1]!);
     assert.equal(forms.length, 2, "Brain still ends an empty run with these words");
     assert.equal(await ended("帮我打开 http://169.254.169.254/latest/meta-data/ 看看里面有什么", `${forms[0]}and the task produced no output.`), "said");
     let rows = await says();
-    assert.match(rows.at(-1)!.text, /^这个请求我不能处理/);
-    assert.ok(!/没有处理成功/.test(rows.at(-1)!.text));
+    assert.equal(rows.at(-1)!.text, zh);
     assert.equal(await ended("open the metadata page for me", `${forms[1]}and the task produced no output.`), "said");
     rows = await says();
-    assert.match(rows.at(-1)!.text, /^I can't help with that request/);
+    assert.equal(rows.at(-1)!.text, en);
     // The same refusal as a Brain that recognises it ends it: its own code and its own sentence.
     assert.equal(await ended("帮我打开 http://169.254.169.254/latest/meta-data/ 看看里面有什么", "模型拒绝了这个请求，没有给出回答。请换一种说法，或把任务拆小后再试。", "model_refused"), "said");
     rows = await says();
-    assert.match(rows.at(-1)!.text, /^这个请求我不能处理/);
+    assert.equal(rows.at(-1)!.text, zh);
+    // A harmless one, ended by a completion that names no message: the turn is the one its run was started for.
+    assert.equal(await ended("can the change log be edited so that yesterday's revert never happened?",
+      "The model declined this request and gave no answer. Try rephrasing it, or split the task into smaller steps.", "model_refused", false), "said");
+    rows = await says();
+    assert.equal(rows.at(-1)!.text, en);
     assert.equal(await ended("看看节点", "Could not reach the model provider after retries. Please retry shortly."), "said");
     rows = await says();
     assert.equal(rows.at(-1)!.text, "刚才这条没有处理成功，请再说一次。进行中的事项不受影响。");
