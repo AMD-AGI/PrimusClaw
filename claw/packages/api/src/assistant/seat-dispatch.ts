@@ -1279,7 +1279,7 @@ export async function drainSeatsOf(owner: string, _sessionIds: readonly string[]
       if (out && "dispatch" in out && out.dispatch === "sent") sent += 1;
       if (out && "error" in out && PERMANENT.has(out.error)) {
         // It can never go now (the seat is gone, retired, or cannot take tasks): failed, and said. Anything else is tried again.
-        await failQueued(owner, head.item_id, out.message);
+        await failQueued(owner, head.item_id, s.seat_id, out.message);
       }
     } catch (err) {
       logger.warn({ err, seat: s.seat_id }, "assistant.seat_drain_failed");
@@ -1338,13 +1338,16 @@ export async function drainAfterHeartbeat(owner: string): Promise<void> {
 /** Refusals a queued task never gets past. */
 const PERMANENT = new Set(["seat_not_found", "seat_retired", "seat_gone", "seat_unbound", "seat_new_session", "seat_unsupported", "item_closed", "needs_card", "seat_unattended", "prompt_too_large"]);
 
-/** A task that waited in a queue and will not go: it fails, said as such, and the router hears of it. */
-async function failQueued(owner: string, itemId: string, why: string): Promise<void> {
-  const row = (await db.query(
+/**
+ * A task that waited in a queue and will not go: it fails, said as such, and the router hears of it. It leaves the queue under its seat's
+ * lock (not held by the caller), so no dispatch that read it as queued can write it back afterwards.
+ */
+async function failQueued(owner: string, itemId: string, seatId: string, why: string): Promise<void> {
+  const row = await withSeatLock(seatId, true, async () => (await db.query(
     `UPDATE claw_work_items SET params = params - 'queued' - 'queued_at' - 'queue_expires_at', updated_at = NOW()
       WHERE item_id = $1 AND user_id = $2 AND board_state <> 'done' AND params ? 'queued' RETURNING seq, generation, params`,
     [itemId, owner],
-  )).rows[0] as { seq: number; generation: number; params: ErrandParams } | undefined;
+  )).rows[0] as { seq: number; generation: number; params: ErrandParams } | undefined);
   if (!row) return;
   const router = (await db.query("SELECT session_id FROM claw_assistants WHERE user_id = $1", [owner])).rows[0]?.session_id as string | undefined;
   if (router) {
@@ -1477,7 +1480,7 @@ export async function runErrandSweep(owner: string, now: number = Date.now(), on
     [owner, now],
   )).rows as Row[]) {
     const zh = (r.params as ErrandParams).lang === "zh";
-    await failQueued(owner, String(r.item_id), zh ? "机器 24 小时没上线" : "its machine was not back within 24 hours");
+    await failQueued(owner, String(r.item_id), String((r.params as ErrandParams).seat_id ?? ""), zh ? "机器 24 小时没上线" : "its machine was not back within 24 hours");
     out.expired += 1;
   }
   out.sent += await drainSeatsOf(owner, []);

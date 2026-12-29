@@ -56,7 +56,8 @@
  *   D34 a terminal at its prompt gets a task at once, though its transcript was written a moment ago (no quiet time is waited for)
  *   D35 nothing is typed into a turn that is running in a terminal: working, waiting for the user, or when its state is not reported;
  *       the sweep leaves it queued
- *   D35c a task one drain fails while another drain is looking at it stays failed and out of the queue
+ *   D35c a task one drain takes out of the queue while another drain has picked it is not put back
+ *   D35d a drain that read a task as queued cannot write it back after another drain failed it
  *   D36 a terminal's queue goes one task at a time, in order, each on the report that frees the seat, and holds at three
  *   D37 a conversation that runs nowhere is taken over at once, though its transcript was written a second ago
  *   D38 a drain that finds the seat's lock held (another replica) looks again soon, so the freeing heartbeat is not lost
@@ -525,7 +526,8 @@ describe("seat dispatch", { skip }, () => {
     assert.match(String(went[0]!.payload.text), /做第 2 件$/);
   });
 
-  test("D35c a task one drain fails while another drain is looking at it stays failed and out of the queue", async (t) => {
+  /** A task at the head of its seat's queue that can never be sent, and one behind it; the seat's terminal is at its prompt. */
+  async function tooLongAtHead(): Promise<{ cid: string; long: Recorded; next: Recorded }> {
     const alice = await w.user("alice");
     const cid = await machine("alice", "devbox", [claude(), terminal(1, "working")]);
     const seatId = await terminalSeat(cid);
@@ -534,30 +536,41 @@ describe("seat dispatch", { skip }, () => {
     await w.q("UPDATE claw_work_items SET params = params || jsonb_build_object('brief', $2::text) WHERE item_id = $1",
       [long.item_id, "x".repeat(protocol.REMOTE_AGENT_LIMITS.maxPromptBytes - 150)]);
     await beat("alice", cid, [claude(), terminal(1, "idle")]);
-    // The first drain has found the task at the head of the queue; before it takes the seat's lock, a second one fails that task, and has
-    // not yet written its state when the first goes on.
+    return { cid, long, next };
+  }
+  const settled = (): { promise: Promise<void>; done: () => void } => {
+    let done = (): void => undefined;
+    const promise = new Promise<void>((r) => { done = r; });
+    return { promise, done };
+  };
+
+  test("D35c a task one drain takes out of the queue while another drain has picked it is not put back", async (t) => {
+    const { cid, long, next } = await tooLongAtHead();
+    // The first drain has picked the task at the head of the queue. Before it takes the seat's lock, a second one takes that task out of
+    // the queue, and has not yet written that it failed when the first goes on.
     const db = w.h.app.db.db;
     const query = db.query;
+    const out = settled();
+    const report = settled();
     let second: Promise<number> | null = null;
-    let release = (): void => undefined;
-    const reported = new Promise<void>((r) => { release = r; });
-    let left = (): void => undefined;
-    const out = new Promise<void>((r) => { left = r; });
-    t.after(() => { db.query = query; release(); });
+    let left = false;
+    t.after(() => { db.query = query; report.done(); });
     db.query = (async (text: string, params?: unknown[]) => {
+      if (left && text === "SELECT session_id FROM claw_assistants WHERE user_id = $1") {
+        out.done();
+        await report.promise;
+      }
       const res = await query(text, params);
+      if (text.includes("params - 'queued' - 'queued_at' - 'queue_expires_at'")) left = true;
       if (!second && text.includes("ORDER BY params->>'queued_at', seq LIMIT 1")) {
         second = dispatch.drainSeatsOf("alice", []);
-        await out;
-      } else if (text.includes("params - 'queued' - 'queued_at' - 'queue_expires_at'")) {
-        left();
-        await reported;
+        await out.promise;
       }
       return res;
     }) as typeof query;
     await dispatch.drainSeatsOf("alice", []);
     assert.equal((await item(long.item_id)).params.queued, undefined, "not put back into the queue");
-    release();
+    report.done();
     await second;
     db.query = query;
     const failed = await item(long.item_id);
@@ -567,6 +580,41 @@ describe("seat dispatch", { skip }, () => {
     const went = await prompted(cid);
     assert.equal(went.length, 1);
     assert.match(String(went[0]!.payload.text), /做第 2 件$/);
+  });
+
+  test("D35d a drain that read a task as queued cannot write it back after another drain failed it", async (t) => {
+    const { cid, long } = await tooLongAtHead();
+    // As the first drain takes the task out of the queue, a second one looks at the seat. If it could read the task as queued now, it
+    // would go on once the task has left the queue and its seat is busy again, and make it wait for the seat.
+    const db = w.h.app.db.db;
+    const query = db.query;
+    const has = settled();
+    const go = settled();
+    let second: Promise<number> | null = null;
+    let reads = 0;
+    t.after(() => { db.query = query; go.done(); });
+    db.query = (async (text: string, params?: unknown[]) => {
+      if (!second && text.includes("params - 'queued' - 'queued_at' - 'queue_expires_at'")) {
+        second = dispatch.drainSeatsOf("alice", []);
+        await Promise.race([has.promise, second]);
+        const res = await query(text, params);
+        await beat("alice", cid, [claude(), terminal(1, "working")]);
+        go.done();
+        return res;
+      }
+      const res = await query(text, params);
+      // Its second read of the task is the one under the seat's lock.
+      if (second && text.startsWith("SELECT item_id, seq, generation, board_state, params FROM claw_work_items") && (reads += 1) === 2) {
+        has.done();
+        await go.promise;
+      }
+      return res;
+    }) as typeof query;
+    await dispatch.drainSeatsOf("alice", []);
+    await second;
+    db.query = query;
+    const failed = await item(long.item_id);
+    assert.deepEqual([failed.board_state, failed.last_report_kind, failed.params.queued], ["needs_you", "failed", undefined]);
   });
 
   test("D36 a terminal's queue goes one task at a time, in order, each on the report that frees the seat, and holds at three", async () => {
