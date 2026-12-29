@@ -504,13 +504,47 @@ export function prGrounded(text: string, pr: PrRef): boolean {
 }
 
 /**
- * Words in quotation marks, over lines too: the person tells what someone wrote, or a title. An apostrophe inside a word (`don't`) is no
- * mark. Backticks count as marks: what stands in them is copied from somewhere.
+ * The marks that open and that close a quotation: by Unicode's classes, every quotation mark and every bracket there is, but for the plain
+ * round, square and curly brackets, which people put around their own words and links.
  */
-const QUOTED_WORDS = new RegExp([
-  "\"[^\"]*\"", "＂[^＂]*＂", "`[^`]*`", "“[^“”]*”", "„[^„“”]*[“”]", "‘[^‘’]*(?:’(?=\\p{Script=Latin})[^‘’]*)*’", "«[^«»]*»", "「[^「」]*」", "『[^『』]*』", "《[^《》]*》",
-  "(?<![\\p{Script=Latin}\\p{N}])'(?:[^']|(?<=\\p{Script=Latin})'(?=\\p{Script=Latin}))*'(?![\\p{Script=Latin}\\p{N}])",
-].join("|"), "gu");
+const OPENS_QUOTE = /[\p{Pi}❛❝]|(?![([{（［｛])\p{Ps}/u;
+const CLOSES_QUOTE = /[\p{Pf}❜❞]|(?![)\]}）］｝])\p{Pe}/u;
+/** Marks that open and close alike. Backticks too: what stands in them is copied from somewhere. */
+const QUOTE_EITHER_WAY = new Set(["\"", "＂", "`", "'", "＇"]);
+const LATIN = /\p{Script=Latin}/u;
+const LATIN_OR_DIGIT = /[\p{Script=Latin}\p{N}]/u;
+
+/**
+ * The message without what stands in quotation marks (there the person tells what someone wrote, or a title), over lines too. An apostrophe
+ * in or after a word (`don't`, `the users' own`) is no mark. A quotation that is not closed runs to the end.
+ */
+export function withoutQuotations(message: string): string {
+  const chars = [...message];
+  let out = "";
+  let same: string | null = null;   // the mark that ends the quotation, when it began with one of QUOTE_EITHER_WAY
+  let depth = 0;                    // else how many marks are open
+  chars.forEach((c, i) => {
+    const [before, after] = [chars[i - 1] ?? "", chars[i + 1] ?? ""];
+    const apostrophe = c === "'" || c === "’" || c === "＇";
+    const inWord = apostrophe && LATIN_OR_DIGIT.test(before) && LATIN.test(after);
+    if (same) {
+      if (c === same && !(apostrophe && LATIN_OR_DIGIT.test(after))) same = null;
+    } else if (depth > 0) {
+      if (OPENS_QUOTE.test(c)) depth++;
+      else if (CLOSES_QUOTE.test(c) && !inWord) depth--;
+    } else if (inWord || (apostrophe && LATIN_OR_DIGIT.test(before))) {
+      out += c;
+    } else if (QUOTE_EITHER_WAY.has(c)) {
+      same = c; out += " ";
+    } else if (OPENS_QUOTE.test(c) || CLOSES_QUOTE.test(c)) {   // (some languages open with the mark that closes in others: ”so”)
+      depth = 1; out += " ";
+    } else {
+      out += c;
+    }
+  });
+  return out;
+}
+
 /** What may follow a pull request's number in a sentence that asks of it. A word that is not here may be what the number counts. */
 const AFTER_NUMBER = "(?:and|then|in|as|by|for|with|without|please|pls|now|again|first|only|but|if|when|before|after|today|tomorrow|asap|thanks)\\b"
   + "|[和与及并或再先后就只不没通可能请帮麻谢如然给用让由在的了吧呢吗啊这两看审合是有]";
@@ -519,12 +553,12 @@ const AFTER_NUMBER = "(?:and|then|in|as|by|for|with|without|please|pls|now|again
  * Whether a message asks of this pull request, and not only has its number somewhere (in a date, a count): it writes it in full, or the
  * number comes after its repository's name or a word for a review, a merge or a pull request (`审 304 和 305`, `PR 304`), or before one
  * (`304 可以合`). A number with neither `#` nor `PR` before it may only be followed by the end, a sign or a word of `AFTER_NUMBER`: any other
- * word may be what it counts (`review 304 merge commits`), so it asks of nothing. Neither does what stands in quotation marks. What a
+ * word may be what it counts (`review 304 merge commits`), so it asks of nothing. Neither does what stands in quotation marks (`withoutQuotations`). What a
  * follow-up that names no pull request takes from the message before it is held to this. Every gap is bounded, so a long message is read
  * once.
  */
 export function asksOfPull(message: string, pr: PrRef): boolean {
-  const text = message.replace(QUOTED_WORDS, " ");
+  const text = withoutQuotations(message);
   if (fullRefsIn(text).includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase())) return true;
   const gap = "(?:[\\s:：]|一下|下|的){0,8}";
   const joint = "(?:[\\s,，、&]|和|and){1,4}";
