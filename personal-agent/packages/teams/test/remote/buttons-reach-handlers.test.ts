@@ -11,10 +11,17 @@ import { test } from "node:test";
 
 import { remoteDomain, remoteView } from "@primusclaw/personal-agent";
 
-import { REMOTE, connector, agent, windowState } from "../../../../test-support/card-catalog/remote.js";
+import { REMOTE, SETUP, connector, agent, session, windowState } from "../../../../test-support/card-catalog/remote.js";
 import { remoteWorld } from "../../../../test-support/remote-world.js";
 import { toInboundEvent } from "../../src/activity/inbound/index.js";
-import { hiddenCard, machineChoiceCard, modeCard, takeoverCard, windowCard } from "../../src/views/remote/index.js";
+import {
+  earlierCard,
+  hiddenCard,
+  machineChoiceCard,
+  modeCard,
+  takeoverCard,
+  windowCard,
+} from "../../src/views/remote/index.js";
 import { dm } from "../activity/fixtures.js";
 
 type Json = Record<string, unknown>;
@@ -53,7 +60,12 @@ function moreCards(): Json[] {
   const entry = remoteDomain.resumableOf(a)[0];
   if (!entry) throw new Error("the fixture lost a conversation");
   const options = remoteDomain.parseOptions([{ optionId: "o1", kind: "allow_once", name: "Allow" }]);
+  const old = session({ sessionId: "s2", connectorId: "c1", agentId: "a1", status: "active", updatedAt: "2026-10-01" });
+  const input = { connectors: [hiding], sessions: [old], attached: null, now: 1_800_000_000, setup: SETUP };
+  const past = remoteView.earlierView("c1", input);
+  if (past === null) throw new Error("the fixture lost its earlier sessions");
   return [
+    earlierCard(past),
     hiddenCard(remoteView.hiddenView(hiding, 0)),
     machineChoiceCard(remoteView.machineChoiceView(hiding, hiding.agents, "tok", "/w")),
     modeCard(remoteView.modeView("s1", "a", ["a", "b"])),

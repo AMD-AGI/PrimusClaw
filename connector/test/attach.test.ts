@@ -556,7 +556,7 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
     const both = listed.find((r) => r.ref === REF2)!;
     assert.equal(both.state, "live");
     assert.equal(both.activity, "working", "the terminal's own activity, not the adapter's wait");
-    [phone] = listed;
+    phone = listed.find((r) => r.ref === REF)!;
     assert.equal(phone!.state, "idle", "the adapter's row moved to the other conversation: the first is held by nobody");
     await stop(term);
     await stop(mine);
@@ -748,11 +748,11 @@ describe("which user turns of a terminal's transcript are a person's prompt (wha
     assert.deepEqual(shown(user("/compact")), ["/compact"], "a slash command as typed, from a Claude Code that does not say where it came from");
   });
 
-  test("a background task's notification is nothing (the turn Claude Code takes on its own)", () => {
+  test("a background task's notification is nothing to show: it only tells the session of the turn Claude Code takes on its own", () => {
     const notification = { promptId: "44444444-4444-4444-8444-444444444444", origin: { kind: "task-notification", producer: "session-task", runId: "0abc-def" },
       promptSource: "system", turnOrigin: "task_notification", queueSkipAttachments: true, permissionMode: "bypassPermissions" };
-    assert.deepEqual(shown(user(NOTIFICATION, notification)), []);
-    assert.deepEqual(shown(user(NOTIFICATION, { origin: { kind: "task-notification" } })), [], "by origin alone");
+    assert.deepEqual(shown(user(NOTIFICATION, notification)), ["task_notified"], "never sent on (terminal-own-turn.test.ts)");
+    assert.deepEqual(shown(user(NOTIFICATION, { origin: { kind: "task-notification" } })), ["task_notified"], "by origin alone");
     assert.deepEqual(shown(user(NOTIFICATION, { promptSource: "system" })), [], "by promptSource alone");
     assert.deepEqual(shown(user(NOTIFICATION)), [], "an entry that says nothing: by how it begins");
     assert.deepEqual(shown(user(`\n${NOTIFICATION}`)), [], "(leading blank lines included)");
@@ -889,6 +889,118 @@ describe("reading a transcript another process writes", () => {
   });
 });
 
+describe("a step is told from the first line that names its call (Claude Code 2.1.358 writes a `call-started` line as a call starts)", () => {
+  // The shapes measured on 2.1.358, ids and words replaced. In its auto mode the `tool_use` line comes 2.4-3.7 s after the
+  // `call-started` one, for a short command together with its result; in bypass mode both come at once, in either order.
+  const at = (s: number) => new Date(Date.parse("2026-12-28T04:56:00.000Z") + s * 1000).toISOString();
+  const input = (n: number) => ({ command: `sleep ${n}`, description: `wait ${n} seconds` });
+  const started = (id: string, n: number, s: number, o: Record<string, unknown> = {}) =>
+    JSON.stringify({ type: "call-started", sessionId: REF, timestamp: at(s), toolUseId: id, name: "Bash", input: input(n), promptUuid: "p-1", lastRowUuid: "r-1", ...o });
+  const entry = (o: Record<string, unknown>) => JSON.stringify({ parentUuid: "r-1", isSidechain: false, uuid: "u-1", sessionId: REF, ...o });
+  const says = (text: string, s: number) => entry({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] }, timestamp: at(s) });
+  const call = (id: string, n: number, s: number, text?: string) => entry({
+    type: "assistant", timestamp: at(s),
+    message: { role: "assistant", content: [...(text ? [{ type: "text", text }] : []), { type: "tool_use", id, name: "Bash", input: input(n) }] },
+  });
+  const result = (id: string, s: number) => entry({ type: "user", timestamp: at(s), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] }, toolUseResult: {} });
+
+  type Updates = ReturnType<TranscriptTail["poll"]>;
+  /** One word per update: `start a`, `over a`, or the words said. */
+  const told = (us: Updates) => us.map((u) => (u.type === "tool_call" ? `start ${String(u.update.toolCallId)}` : u.type === "tool_call_update" ? `over ${String(u.update.toolCallId)}`
+    : String((u.update.content as { text?: string } | undefined)?.text ?? u.type)));
+  const transcript = (...lines: string[]) => {
+    const file = path.join(tmpdir("cc-tail-"), "t.jsonl");
+    const add = (...more: string[]) => fs.appendFileSync(file, more.map((l) => `${l}\n`).join(""));
+    fs.writeFileSync(file, "");
+    add(...lines);
+    return { file, add };
+  };
+  /** A watch of an empty transcript: what each look told, the lines of `looks[i]` written before it. */
+  const watched = (...looks: string[][]) => {
+    const { file, add } = transcript();
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    return looks.map((lines) => { add(...lines); return tail.poll(); });
+  };
+
+  test("call-started first: the step is told at once, as its tool_use line would have told it, dated when it started; that line then tells only its words", () => {
+    const [first, late, over] = watched([started("a", 2, 19)], [call("a", 2, 18, "Waiting a moment.")], [result("a", 21), says("Done.", 22)]);
+    const [, asToolUse] = transcriptUpdates(call("a", 2, 18, "Waiting a moment."));
+    assert.equal(asToolUse?.type, "tool_call");
+    assert.deepEqual(first, [{ ...asToolUse!, at: Date.parse(at(19)) }], "same title, input and tool name; its own time");
+    assert.equal(first![0]!.update.title, "Bash: wait 2 seconds");
+    assert.deepEqual(told(late!), ["Waiting a moment."]);
+    assert.deepEqual(told(over!), ["over a", "Done."]);
+  });
+
+  test("tool_use first, or both in one look, in either order: one step", () => {
+    assert.deepEqual(watched([call("a", 2, 18)], [started("a", 2, 19)], [result("a", 21)]).map(told), [["start a"], [], ["over a"]]);
+    assert.deepEqual(watched([started("a", 2, 19), call("a", 2, 18), result("a", 21)]).map(told), [["start a", "over a"]]);
+    assert.deepEqual(watched([call("a", 2, 18), started("a", 2, 19), result("a", 21)]).map(told), [["start a", "over a"]]);
+  });
+
+  test("an older Claude Code, which writes no such line: as before", () => {
+    assert.deepEqual(watched([call("a", 2, 18, "First."), result("a", 21)], [call("b", 3, 22), result("b", 25)]).map(told), [["First.", "start a", "over a"], ["start b", "over b"]]);
+  });
+
+  test("several calls of one message: each told once, in the order they started, whatever ends first", () => {
+    const both = entry({ type: "assistant", timestamp: at(18), message: { role: "assistant", content: ["a", "b", "c"].map((id, i) => ({ type: "tool_use", id, name: "Bash", input: input(i) })) } });
+    assert.deepEqual(watched([started("a", 0, 19), started("b", 1, 19)], [says("Three at once.", 18), both], [result("b", 20), result("a", 21), started("c", 2, 21)], [result("c", 23)]).map(told),
+      [["start a", "start b"], ["Three at once.", "start c"], ["over b", "over a"], ["over c"]]);
+    assert.deepEqual(watched([started("a", 0, 19), started("b", 1, 19), call("a", 0, 18), call("b", 1, 18), call("c", 2, 18), result("a", 20)]).map(told), [["start a", "start b", "start c", "over a"]],
+      "each call on a line of its own");
+  });
+
+  test("a call-started line that does not say its call tells nothing, and the tool_use line tells the step as before", () => {
+    for (const [what, o] of Object.entries({
+      "no id": { toolUseId: undefined }, "an id that is no text": { toolUseId: 7 }, "an empty id": { toolUseId: "" },
+      "no name": { name: undefined }, "a name that is no text": { name: { is: "Bash" } }, "no input": { input: undefined }, "an input that is no object": { input: "sleep 2" },
+      "a sub-agent's": { isSidechain: true },
+    })) {
+      const [first, late] = watched([started("a", 2, 19, o)], [call("a", 2, 18)]);
+      assert.deepEqual(told(first!), [], what);
+      assert.deepEqual(told(late!), ["start a"], what);
+      assert.equal(late![0]!.update.title, "Bash: wait 2 seconds", what);
+    }
+    const [undated] = watched([started("a", 2, 19, { timestamp: "soon" })]);
+    assert.deepEqual([told(undated!), undated![0]!.at], [["start a"], undefined], "no time: dated when it is sent");
+  });
+
+  test("the history a watch starts with has each call once, in order, and counts it once; what comes after it tells none again", () => {
+    const { file, add } = transcript(...Array.from({ length: 12 }, (_, i) => [started(`c${i}`, i, i), call(`c${i}`, i, i), result(`c${i}`, i + 1)]).flat(), started("last", 2, 50));
+    const tail = new TranscriptTail(() => file);
+    const want = Array.from({ length: 12 }, (_, i) => [`start c${i}`, `over c${i}`]).flat();
+    assert.deepEqual(told(tail.backlog()), [...want, "start last"].slice(-20), "the last twenty");
+    add(call("last", 2, 49, "The last one."), result("last", 52));
+    assert.deepEqual(told(tail.poll()), ["The last one.", "over last"]);
+    assert.deepEqual(told(tail.backlog()), [...want, "start last", "The last one.", "over last"].slice(-20), "a history read again is whole");
+  });
+
+  test("a watch that starts again from the end tells no call twice that started before it, and reads a line still being written whole", () => {
+    const { file, add } = transcript(started("a", 2, 19));
+    const line = started("b", 3, 20);
+    fs.appendFileSync(file, line.slice(0, 80));
+    const tail = new TranscriptTail(() => file);
+    tail.fromEnd();
+    assert.deepEqual(tail.poll(), []);
+    add(line.slice(80), call("a", 2, 18, "Two at once."), call("b", 3, 18));
+    assert.deepEqual(told(tail.poll()), ["start b", "Two at once."]);
+  });
+
+  test("a call-started line too long to hold is passed over; one that is only long is read", () => {
+    const long = (n: number) => ({ input: { ...input(2), content: "x".repeat(n) } });
+    assert.deepEqual(watched([started("a", 2, 19, long(900_000))], [call("a", 2, 18)]).map(told), [["start a"], []]);
+    assert.deepEqual(watched([started("a", 2, 19, long(1_500_000)), started("b", 2, 20)], [call("a", 2, 18)]).map(told), [["start b"], ["start a"]]);
+  });
+
+  test("the calls remembered are bounded: the oldest are forgotten first", () => {
+    const many = Array.from({ length: 1_001 }, (_, i) => started(`c${i}`, i, 19));
+    const [first, again] = watched(many, [call("c0", 0, 18), call("c1000", 1_000, 18), call("c500", 500, 18)]);
+    assert.equal(first!.length, 1_001);
+    assert.deepEqual(told(again!), ["start c0"]);
+  });
+});
+
 // ---- the connector, end to end ---------------------------------------------------------------------------
 
 const hs: Harness[] = [];
@@ -1010,16 +1122,16 @@ describe("who wrote what a transcript gained between two prompts", () => {
 });
 
 describe("attach end to end", () => {
-  test("the heartbeat lists what can be taken over, newest first, inside the roots, with its state; the kind is opaque", async () => {
+  test("the heartbeat lists what can be taken over, open ones first, then the newest, inside the roots, with its state; the kind is opaque", async () => {
     const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF2, status: "idle" }] });
     await h.online();
     const hb = await h.claw.until("a heartbeat with the list", () => h.claw.heartbeats.find((b) => b.agents[0].capabilities.resumable?.length));
     const a = hb.agents[0];
     assert.equal(a.kind, "attach");
     assert.equal(a.capabilities.watch_live, true, "it says a conversation open in a terminal can be watched");
-    assert.deepEqual(a.capabilities.resumable.map((r: any) => [r.ref, r.title, r.state]), [[REF, "Fix the flaky test", "idle"], [REF2, "Second", "live"]], "REF3 is outside the roots and is not offered");
-    assert.equal(a.capabilities.resumable[0].updated_at, Date.parse("2026-10-29T10:00:00.000Z") / 1000);
-    assert.equal(a.capabilities.resumable[0].cwd, fs.realpathSync(h.work));
+    assert.deepEqual(a.capabilities.resumable.map((r: any) => [r.ref, r.title, r.state]), [[REF2, "Second", "live"], [REF, "Fix the flaky test", "idle"]], "REF3 is outside the roots and is not offered");
+    assert.equal(a.capabilities.resumable[1].updated_at, Date.parse("2026-10-29T10:00:00.000Z") / 1000);
+    assert.equal(a.capabilities.resumable[1].cwd, fs.realpathSync(h.work));
     assert.ok(!JSON.stringify(a).includes("claude") && !JSON.stringify(a).includes("Claude"), "Claw is told nothing about the product");
   });
 
@@ -1033,7 +1145,7 @@ describe("attach end to end", () => {
     const hb = await h.claw.until("a heartbeat that says REF is unknown", () => h.claw.heartbeats.find((b) =>
       b.agents[0].capabilities.resumable?.some((r: any) => r.ref === REF && r.state === "unknown")));
     // REF was "idle" (offered to take over); REF2 is still the live one its own row names
-    assert.deepEqual(hb.agents[0].capabilities.resumable.map((r: any) => [r.ref, r.state]), [[REF, "unknown"], [REF2, "live"]]);
+    assert.deepEqual(hb.agents[0].capabilities.resumable.map((r: any) => [r.ref, r.state]), [[REF2, "live"], [REF, "unknown"]]);
   });
 
   test("a session is taken over in its own directory, in the ask mode, whatever mode it was left in; a write asks", async () => {
@@ -1251,6 +1363,30 @@ describe("attach end to end", () => {
       const at = ts("agent_message_chunk", (e) => e.data.update.content.text === text)!;
       assert.ok(at >= sentFrom - 1_000 && at <= Date.now(), `${text}: ${at - sentFrom}`);
     }
+  });
+
+  test("a watched terminal's step reaches Claw while its command still runs, from the line Claude Code writes as it starts, and only once", async () => {
+    const h = await attachHarness({ live: [{ pid: process.pid, sessionId: REF, status: "busy" }], timing: { spectateMs: 20, spectateCheckMs: 60_000 } });
+    const file = path.join(h.attachDir, "projects", fs.realpathSync(h.work).replace(/[^A-Za-z0-9]/g, "-"), `${REF}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const line = (doc: Record<string, unknown>) => fs.appendFileSync(file, `${JSON.stringify({ sessionId: REF, ...doc })}\n`);
+    line({ type: "user", message: { role: "user", content: "wait a bit" } });
+    const sid = await h.attach(REF);
+    const t0 = Date.now() - 1_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const input = { command: "sleep 2 && echo ghp_abcdefghijklmnopqrstuvwxyz0123", description: "wait two seconds" };
+    line({ type: "call-started", timestamp: iso(t0), toolUseId: "toolu_1", name: "Bash", input, promptUuid: "p", lastRowUuid: "p" });
+    const step = await h.claw.until("the step", () => h.claw.eventsOf(sid, "tool_call")[0]);
+    assert.deepEqual([step.data.update.toolCallId, step.data.update.title, step.data.update._meta, step.data.read_only, step.data.replay, step.ts],
+      ["toolu_1", "Bash: wait two seconds", { claudeCode: { toolName: "Bash" } }, true, undefined, t0]);
+    assert.ok(!JSON.stringify(step.data).includes("ghp_abcdef"), "scrubbed as every event is");
+    // (Claude Code's auto mode writes the assistant's entry seconds later, with the words before the call)
+    line({ type: "assistant", timestamp: iso(t0 - 300), message: { role: "assistant", content: [{ type: "text", text: "Waiting." }, { type: "tool_use", id: "toolu_1", name: "Bash", input }] } });
+    line({ type: "user", timestamp: iso(t0 + 900), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] } });
+    line({ type: "assistant", timestamp: iso(t0 + 950), message: { role: "assistant", content: [{ type: "text", text: "Done." }] } });
+    const live = () => h.claw.eventsOf(sid).filter((e) => e.type !== "session_started" && e.data.replay !== true).map((e) => [e.type, e.data.update.content?.text ?? e.data.update.status]);
+    await h.claw.until("the last words", () => live().some(([, what]) => what === "Done."));
+    assert.deepEqual(live(), [["tool_call", "in_progress"], ["agent_message_chunk", "Waiting."], ["tool_call_update", "completed"], ["agent_message_chunk", "Done."]]);
   });
 
   test("a takeover the person confirmed ends the terminal that has the conversation open, then resumes it; without it, the same request is only watched", async () => {
@@ -2102,6 +2238,76 @@ CLAUDE_CONFIG_DIR = ${JSON.stringify(dir)}
 // Code processes behind: Claude Code never got to remove them. Measured on a dev machine (2026-12-03): 49 rows, 41 older than a day, 21
 // of them `busy`, in 11 pid domains. A conversation open in a terminal here, idle, was reported as `working` for two days because two
 // such rows (10-12, 10-14) said busy, and everything Claw hands to that terminal waited for a turn that was not running.
+describe("which conversations the heartbeat reports, and how it names them", { skip: process.platform !== "linux" }, () => {
+  const work = fs.realpathSync(tmpdir("cc-work-"));
+  const refOf = (n: number) => `${String(n).padStart(8, "0")}-0000-4000-8000-000000000000`;
+
+  function row(dir: string, proc: ChildProcess, ref: string, extra: Record<string, unknown> = {}): void {
+    registryRow(dir, proc.pid!, { sessionId: ref, procStart: processStart(proc.pid!), pidDomain: localPidDomain(), entrypoint: "cli", ...extra });
+  }
+  /** What the heartbeat says, of a list with conversation `n` written `n` hours ago. */
+  async function reported(s: AttachSupport, count: number): Promise<Resumable[]> {
+    const any = s as unknown as { listed: unknown[]; waitedOnce: boolean; listedAt: number };
+    any.listed = Array.from({ length: count }, (_, n) => ({ ref: refOf(n), title: `conversation ${n}`, cwd: work, updatedAt: Date.now() - n * 3_600_000 }));
+    any.waitedOnce = true;
+    any.listedAt = Date.now();
+    return s.resumable(20_000);
+  }
+
+  test("a terminal left alone for a day is reported before the conversations written since", async () => {
+    const dir = configDir();
+    const term = sleeper();
+    row(dir, term, refOf(30));
+    const items = await reported(support(dir), 40);
+    assert.equal(items.length, MAX_REPORTED);
+    assert.deepEqual([items[0]!.ref, items[0]!.state], [refOf(30), "live"]);
+    assert.deepEqual(items.slice(1).map((r) => r.ref), Array.from({ length: MAX_REPORTED - 1 }, (_, n) => refOf(n)), "then the newest");
+    await stop(term);
+  });
+
+  test("a terminal carries the name its person gave it, not the generated title", async () => {
+    const dir = configDir();
+    const [named, unnamed] = [sleeper(), sleeper()];
+    row(dir, named, refOf(0), { name: "api", nameSource: "user" });
+    row(dir, unnamed, refOf(1), { name: "work-5f", nameSource: "derived" });
+    // The command lists the first too, without its name: the row of the registry still says it.
+    const fake = fakeCli("ok", [{ pid: named.pid, sessionId: refOf(0), status: "busy", kind: "interactive" }]);
+    const items = await reported(support(dir, { cli: fake.cli, cliEnv: fake.env }), 3);
+    assert.deepEqual(items.map((r) => [r.title, r.state]), [["api", "live"], ["conversation 1", "live"], ["conversation 2", "idle"]]);
+    await stop(named);
+    await stop(unnamed);
+  });
+
+  test("a run no terminal has is marked, reported last and never typed into; one a terminal has too is that terminal's", async () => {
+    const dir = configDir();
+    const [sdk, background, both, term] = [sleeper(), sleeper(), sleeper(), sleeper()];
+    // Started by a session of a tmux pane, whose variables it inherits.
+    const run = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", env: { ...process.env, TMUX: "/tmp/claw-test-tmux.sock,1,0", TMUX_PANE: "%5" } });
+    children.push(run);
+    row(dir, run, refOf(0), { entrypoint: "sdk-cli", status: "busy" });
+    row(dir, sdk, refOf(1), { entrypoint: "sdk-ts" });
+    row(dir, background, refOf(2), { kind: "bg" });
+    row(dir, both, refOf(3), { entrypoint: "sdk-cli" });
+    row(dir, term, refOf(3));
+    const items = await reported(support(dir), 5);
+    assert.deepEqual(items.map((r) => [r.title, r.state, r.one_shot]), [
+      ["conversation 3", "live", undefined], ["conversation 4", "idle", undefined],
+      ["conversation 0", "live", true], ["conversation 1", "live", true], ["conversation 2", "live", true],
+    ]);
+    assert.equal(items[2]!.input, undefined, "a message for the run would land in the pane of the session that started it");
+    for (const p of [run, sdk, background, both, term]) await stop(p);
+  });
+
+  test("the rows terminals left behind when they ended hold nothing open, whatever they say", async () => {
+    const dir = configDir();
+    const gone = Array.from({ length: 20 }, () => sleeper());
+    gone.forEach((p, n) => { row(dir, p, refOf(n % 4), { status: "busy", name: "api", nameSource: "user" }); });
+    for (const p of gone) await stop(p);
+    const items = await reported(support(dir), 4);
+    assert.deepEqual(items.map((r) => [r.title, r.state]), [0, 1, 2, 3].map((n) => [`conversation ${n}`, "idle"]));
+  });
+});
+
 describe("rows of other pid domains in a shared config directory (S25Y)", { skip: process.platform !== "linux" }, () => {
   const HOUR = 3_600_000;
   const work = fs.realpathSync(tmpdir("cc-work-"));

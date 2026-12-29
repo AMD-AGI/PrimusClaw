@@ -15,7 +15,8 @@ import { ConfigError, parseConfig } from "../src/config.js";
 import { CLAUDE_MODE_INDICATORS, DIALOG_SUMMARY_MAX, MODES_THAT_DO_NOT_ASK, actsAsCommand, cleanInput, dialogOnScreen, dialogSummary, inputBox, findPane, terminalMode, TerminalInput, tmuxRunner } from "../src/terminal-input.js";
 import { redactText } from "../src/redact.js";
 import { echoOf, wholeLinesOf } from "../src/session.js";
-import { transcriptUpdates } from "../src/attach.js";
+import { localPidDomain, transcriptUpdates } from "../src/attach.js";
+import { processStart } from "../src/children.js";
 import { Harness, tmpdir } from "./support/harness.js";
 import { stubUpgrader } from "./support/upgrader.js";
 import { resolveDirs } from "../src/paths.js";
@@ -255,7 +256,13 @@ describe("the terminal's permission mode, and whether the agent's policy lets th
   });
   test("a message that would run a shell command (!) or a slash command (/) there is not a prompt", () => {
     for (const t of ["!rm -rf ~", "  !ls", "/permissions", " /add-dir /", "/clear\nmore"]) assert.equal(actsAsCommand(t), true, t);
+    for (const t of ["/ compact", "/", "/apps:web", "/apps/web:deploy", "/a/b.ts:12 fails", "!// x", "!/usr/bin/x"]) assert.equal(actsAsCommand(t), true, t);
     for (const t of ["hello", "what does ! do", "a/b", "# heading"]) assert.equal(actsAsCommand(t), false, t);
+  });
+  test("code with a comment first and a file's path are prompts", () => {
+    for (const t of ["/shared/reports/a.md", "/usr/bin/x fails here", "/tmp/", "/shared/a.md\n/shared/b.md\ncompare them", "// pause 2h\nbreak;", "  // x", "//compact", "/// permissions", "/* permissions */ int a;", "/**\n * doc\n */"]) {
+      assert.equal(actsAsCommand(t), false, t);
+    }
   });
 });
 
@@ -317,6 +324,28 @@ describe("typing into a terminal, through a real tmux", { skip: NO_TMUX }, () =>
     await until("an empty box again", () => inputBox(t.tmux("capture-pane", "-p", "-e", "-t", "%0")) === "empty");
     await input.type("hello from the phone");
     await until("the prompt in the transcript", () => typed(t.transcript).includes("hello from the phone"));
+  });
+
+  test("a run of a single prompt started from a pane is only watched: a message for it is not typed into that pane", async () => {
+    const work = tmpdir("cc-work-");
+    const h = await Harness.create({
+      work, timing: { spectateMs: 20, spectateCheckMs: 60_000, terminalIdleMs: 2_000 } as never,
+      attach: { tmux: "tmux", sessions: [{ sessionId: REF, cwd: work, title: "Read the notes", updatedAt: "2026-11-07T10:00:00.000Z" }] },
+    });
+    hs.push(h);
+    const t = terminal(work, h.attachDir);
+    fs.mkdirSync(path.join(h.attachDir, "sessions"), { recursive: true });
+    fs.writeFileSync(path.join(h.attachDir, "sessions", `${t.pid}.json`),
+      JSON.stringify({ pid: t.pid, sessionId: REF, status: "idle", kind: "interactive", entrypoint: "sdk-cli", procStart: processStart(t.pid), pidDomain: localPidDomain() }));
+    h.setLive([{ pid: t.pid, sessionId: REF, status: "idle", cwd: work }]);
+    await until("an empty box", () => inputBox(t.tmux("capture-pane", "-p", "-e", "-t", "%0")) === "empty");
+    await h.online();
+    const sid = await h.attach(REF);
+    const started = h.claw.eventsOf(sid, "session_started")[0]!.data;
+    assert.deepEqual([started.read_only, started.input], [true, undefined], JSON.stringify(started));
+    h.prompt(sid, "for the run");
+    assert.equal((await h.turnEnd(sid)).data.error, "read_only_live_session");
+    assert.deepEqual(typed(t.transcript), []);
   });
 
   test("two messages from Claw are typed into the terminal as the person's own prompts, and the replies come back", async () => {
@@ -894,6 +923,13 @@ describe("typing into a terminal, through a real tmux", { skip: NO_TMUX }, () =>
     assert.equal(r.data.reason, "terminal_command_refused");
     assert.match(String(r.data.hint), /starts with ! or \//);
     assert.ok(!typed(t.transcript).includes("!touch pwned"));
+    // Code with a comment first and a file's path are typed as they are.
+    for (const words of ["// pause 2h\nbreak;", "/shared/reports/a.md is this right?"]) {
+      const seq = h.prompt(sid, words);
+      await h.claw.until(`the end of ${words}`, () => h.turnEnds(sid).find((e) => e.data.cmd_seq === seq), 15_000);
+      assert.ok(typed(t.transcript).some((said) => String(said).includes(words.split("\n")[0]!)), words);
+      assert.equal(h.claw.eventsOf(sid, "command_rejected").some((e) => e.data.cmd_seq === seq), false, words);
+    }
     return out;
   };
 

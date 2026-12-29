@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import type { OutMessage } from "../../src/ports/surface.js";
+import { ok } from "../../src/result.js";
 import { LiveView } from "../../src/turn/live-view.js";
 import { plainMessage } from "../../src/turn/progress/answer-messages.js";
 import { StatusMessage, STREAM_CLOSE_SECONDS, turnStatusMessage } from "../../src/turn/progress/status-message.js";
@@ -35,6 +36,7 @@ function streaming(options: BusOptions = {}, lang = "en") {
 }
 
 const RUNNING: Step = { tool: ["bash", "start"] };
+const READING: Step = { tool: ["read", "start"] };
 
 it("a turn cancelled while its stream is open closes the stream with Interrupted, in the person's language", async () => {
   const { clock, bus, status } = streaming({}, "zh");
@@ -49,6 +51,39 @@ it("a turn cancelled while its stream is open closes the stream with Interrupted
       ["finish", "已中断。"],
     ],
   );
+});
+
+it("a turn cancelled while more of its words are on their way closes the bubble after those words", async () => {
+  const clock = new Timeline();
+  const bus = new Bus(clock);
+  const open = bus.openStream.bind(bus);
+  // (the chat takes half a second to answer an update, and shows its words whatever becomes of the turn)
+  bus.openStream = async (replyTo, first) => {
+    const opened = await open(replyTo, first);
+    if (!opened.ok) return opened;
+    const emit = opened.value.emit.bind(opened.value);
+    return ok({ ...opened.value, emit: (text) => clock.sleep(500).then(() => emit(text)) });
+  };
+  const status = turnStatusMessage(bus, {
+    clock,
+    log: new RecordingLogger(),
+    lang: "en",
+    streamReplyTo: "act-1",
+    streamText: true,
+  });
+  status.begin();
+  status.progress({ partial: "The first part." });
+  await clock.advanceTo(clock.start + 2.5);
+  status.progress({ partial: "The first part. And the second." });
+  await clock.advanceTo(clock.start + 3.75);
+  assert.deepEqual(bus.streamOps.map((o) => o.text).slice(1), ["The first part."]); // (the second is on its way)
+  status.close(true);
+  await clock.drain();
+  assert.deepEqual(bus.streamOps.map((o) => [o.op, o.text]).slice(1), [
+    ["emit", "The first part."],
+    ["emit", "The first part. And the second."],
+    ["finish", "The first part. And the second.\n\nInterrupted."],
+  ]);
 });
 
 it("a turn cancelled before its stream opened closes it as soon as it opens, and a refused close is only logged", async () => {
@@ -70,21 +105,25 @@ it("a status update the chat throttles is sent again after the interval; any oth
   });
   status.begin();
   status.progress(RUNNING);
+  await clock.advanceTo(clock.start + 1);
+  status.progress(READING);
   await clock.advanceTo(clock.start + 4);
   assert.deepEqual(
     bus.streamOps.map((o) => [o.op, o.text]),
     [
       ["open", "⏳ Running a command"],
-      ["inform", "⏳ Running a command"],
+      ["inform", "⏳ Reading a file"],
     ],
   );
   assert.ok(log.lines.some((l) => l.message.startsWith("a status update of the turn's stream was not taken")));
   const broken = streaming({ stream: { refuse: (op) => (op.op === "inform" ? 500 : undefined) } });
   broken.status.begin();
   broken.status.progress(RUNNING);
+  await broken.clock.advanceTo(broken.clock.start + 1);
+  broken.status.progress(READING);
   await broken.clock.advanceTo(broken.clock.start + 4);
   const posted = broken.bus.sent.filter((s) => s.operation === "send" && s.kind === "message");
-  assert.equal(textOf(posted[0]?.message), "Working on it...\n\n⏳ Running a command");
+  assert.equal(textOf(posted[0]?.message), "Working on it...\n\n⏳ Reading a file");
   await broken.clock.pump(broken.status.finish(["the answer", "more"]));
   // the stream that was refused is still closed, with the first part, and the rest follows as messages
   assert.equal(broken.bus.streamOps.at(-1)?.op, "finish");
@@ -98,12 +137,16 @@ it("a refused stream with nothing to close it with is closed with Done, and one 
   const empty = streaming({ stream: { refuse: refuse(false) } });
   empty.status.begin();
   empty.status.progress(RUNNING);
+  await empty.clock.advanceTo(empty.clock.start + 1);
+  empty.status.progress(READING);
   await empty.clock.advanceTo(empty.clock.start + 4);
   await empty.clock.pump(empty.status.finish([]));
   assert.equal(empty.bus.streamOps.at(-1)?.text, "Done.");
   const closed = streaming({ stream: { refuse: refuse(true) } });
   closed.status.begin();
   closed.status.progress(RUNNING);
+  await closed.clock.advanceTo(closed.clock.start + 1);
+  closed.status.progress(READING);
   await closed.clock.advanceTo(closed.clock.start + 4);
   await closed.clock.pump(closed.status.finish(["one", "two"]));
   assert.ok(closed.bus.texts.includes("one") && closed.bus.texts.includes("two"));
@@ -419,6 +462,8 @@ it("a turn cancelled after its stream was refused closes the stream and retires 
   const { clock, bus, status } = streaming({ stream: { refuse: (op) => (op.op === "inform" ? 403 : undefined) } });
   status.begin();
   status.progress(RUNNING);
+  await clock.advanceTo(clock.start + 1);
+  status.progress(READING);
   await clock.advanceTo(clock.start + 4);
   assert.equal(bus.chat.length, 1); // (the progress message took over)
   status.close(true);

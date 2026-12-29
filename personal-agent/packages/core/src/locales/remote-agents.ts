@@ -16,39 +16,39 @@ export const remoteAgentText = defineCatalog({
     outdated:
       "That machine's connector is too old for a new session, so nothing was started. On that machine, run `npm install -g @primusclaw/connector@latest && claw-connector stop && claw-connector service install` to upgrade it and restart it. Then try again.",
     queuedBehind: (p: { n: number }) =>
-      (p.n === 1
+      p.n === 1
         ? "Got it. The agent is still on your previous message; this one is queued and goes to it as soon as that is answered."
-        : `Got it. This one is queued as number ${String(p.n)}; the agent takes them in order once it has answered your previous message.`) +
-      " /stop stops the running one and drops what is queued.",
-    /** `typed`: the chat's messages are typed into a terminal, where `/stop` ends the agent's work there: it is not offered as a way on. */
+        : `Got it. This one is queued as number ${String(p.n)}; the agent takes them in order once it has answered your previous message.`,
+    /** `typed`: the chat's messages are typed into a terminal, which takes them in between the steps of the turn it runs. */
     queueFull: (p: { n: number; typed: boolean }) =>
-      `${String(p.n)} messages already wait behind the running one, so this one was not sent. ` +
-      (p.typed
-        ? "Send it again once the agent has got to some of them."
-        : "Send it once the agent has answered, or /stop to stop it and drop the queue."),
+      p.typed
+        ? `The terminal already has ${String(p.n)} messages the agent has not got to, so this one was not sent. Send it again once it has got to some of them.`
+        : `${String(p.n)} messages already wait behind the running one, so this one was not sent. Send it once the agent has answered.`,
     queueDropped: (p: { n: number }) =>
       p.n === 1
         ? " The message queued behind it was dropped too."
         : ` The ${String(p.n)} messages queued behind it were dropped too.`,
     queuedRefused: (p: { reason: string }) => `A message you queued was not run on the machine: ${p.reason}`,
-    /** `/stop` in a chat whose messages are typed into a terminal: what waits behind is not given up here (the connector says which it drops). */
+    /** The session's Stop where messages are typed into a terminal: what waits behind is not given up here (the connector says what it drops). */
     queuedKept: (p: { n: number }) =>
       (p.n === 1 ? " The message queued behind it:" : ` The ${String(p.n)} messages queued behind it:`) +
       " any stopped along with this turn is not handled; any still in the terminal's queue runs next; you will be told of any never typed in.",
-    /** `queuedBehind` for a chat whose messages are typed into a terminal. `/stop` is not named: it would interrupt the work there. */
-    queuedTyped: (p: { n: number }) =>
-      p.n === 1
-        ? "Got it. The agent is still on your previous message; this one goes to the terminal behind it."
-        : `Got it. This one goes to the terminal in order, as number ${String(p.n)}.`,
-    /** The message waits for the turn the terminal is running (`terminal_input_queued`, `terminal_working`), said once per message. */
-    terminalBusy: "The session is busy: your message is queued and goes in when the current turn ends.",
-    /** Said instead when Claude Code's own queue there has it (`held: "terminal"`): it is there already, taken in at the turn's next step or once it ends, and only the terminal can take it back. */
-    terminalBusyHeld:
-      "Your message is in the terminal. The agent is busy and takes it in at its next step, or once the current turn ends. To withdraw it, press ↑ in that terminal: the queued message goes back into its input box.",
-    /** A message said to wait that the terminal's own queue has taken since: where it is now, and how to take it back from there. */
-    terminalBusyNowHeld:
-      "Your queued message is now in the terminal's own queue: the agent takes it in at its next step, or once the current turn ends. To withdraw it, press ↑ in that terminal.",
-    stopFirst: "A task is still running. Send /stop first.",
+    /** Where a message sent to a terminal at work is (`turns/receipts.ts`: one text per message, changed in place). */
+    inTerminal: "It is in the terminal: the agent reads it after the step it is on.",
+    /** ... it cannot be typed now (`why`: `remoteQueuedText`'s words, or `frontWaits`). */
+    notInTerminalYet: (p: { why: string }) =>
+      `It cannot go into the terminal just now (${p.why.toLowerCase()}); it goes in by itself as soon as it can.`,
+    frontWaits: "the message before it still waits",
+    /** ... it never will be. */
+    notThrough: (p: { reason: string }) => `One of your messages did not get through: ${p.reason}`,
+    /** The connection to a terminal's session was closed under what the terminal already has: that is neither cancelled nor failed. */
+    terminalGoesOn:
+      "The connection to this session was closed. What you sent is in the terminal, and the agent goes on with it there.",
+    stopFirst:
+      "The session is still working. Wait for it to finish, or first press “Stop the session's turn” on its card or in /agents.",
+    /** Another session was asked for while this one works: leaving it ends nothing, so nothing has to be stopped. */
+    leaveFirst:
+      "The session is still working. To use another one, leave this one first with `/agent detach` (it goes on by itself), then try again.",
     notAttached:
       "You are not attached to a remote session. Start one with `/agent new AGENT PATH`, or `/agent attach N`.",
     approvalInactive: "That approval request is no longer active.",
@@ -57,6 +57,8 @@ export const remoteAgentText = defineCatalog({
     unreachableTail:
       "I could not read where the agent stands just now, so nothing was sent (it would have been mixed with what the agent said before). Please send your message again in a moment.",
     attachedBelow: "Attached. The session is in the message below.",
+    /** Asked to attach to what the chat is attached to: nothing was done. */
+    alreadyConnected: (p: { where: string }) => `This chat is already connected to ${p.where}.`,
     sessionGone: "That remote session is no longer available. Start a new one with `/agent new AGENT PATH`.",
     sessionLimit:
       "You already have the maximum number of active remote sessions. Close one with `/agent close N` first.",
@@ -74,6 +76,9 @@ export const remoteAgentText = defineCatalog({
     /** A New session tap or `/agent new`, said at once: what starts where; where messages go is said once the agent has started. */
     starting: (p: { label: string; host: string; folder: string }) =>
       `Starting ${p.label} on ${p.host}${p.folder ? ` in ${p.folder}` : ""}… I will say here when it is running.`,
+    /** Said when a conversation that is open in a terminal is not joined within a few seconds: nothing starts there. */
+    connecting: (p: { label: string; host: string; folder: string }) =>
+      `Connecting to ${p.label} on ${p.host}${p.folder ? ` (${p.folder})` : ""}… I will say here when it is connected.`,
     tapInactive: "That button is not active any more.",
     tapInvalid: "That button is no longer valid.",
     cardExpired: "That card has expired. Send the command again, or use /agents.",
@@ -94,7 +99,7 @@ export const remoteAgentText = defineCatalog({
     cannotTakeOver:
       "That machine's connector cannot take over a conversation that is open in a terminal. Exit it there first, or update the connector.",
     modesUnknown: "I do not know the agent's modes yet; they are known once the session has started.",
-    nothingRunning: "Nothing is running.",
+    nothingRunning: "The session has nothing running.",
     stopping: "Stopping the agent.",
     stopQueuedOffline:
       "That machine is offline. The stop is queued and the agent stops when it is back; I stopped watching. What it says after that reaches you here.",
@@ -109,7 +114,7 @@ export const remoteAgentText = defineCatalog({
     filesNotTaken:
       "Your words reached the session, but the files sent with them did not: the server does not pass files on to a session yet.",
     noAnswerableOption:
-      "The agent asked for permission but offered no answer I can pass on, so nothing can be approved here. Send /stop to cancel it.",
+      "The agent asked for permission but offered no answer I can pass on, so nothing can be approved here. To cancel it, press “Stop the session's turn” on the session's card or in /agents.",
     notReported: "The agent has not reported in yet. You can send your message anyway, or `/agent detach`.",
     reconnecting: (p: { name: string }) =>
       `${p.name} lost its connection a moment ago and is most likely reconnecting by itself (this happens for a few ` +
@@ -145,7 +150,7 @@ export const remoteAgentText = defineCatalog({
     turnFailed: (p: { ref: string }) => `The agent's turn failed (ref ${p.ref}).`,
     turnEnded: (p: { reason: string }) => `The turn ended (${p.reason})`,
     lostConnection:
-      "I lost the connection to PrimusClaw while the agent was working. It may still be running: send a message to see where it stands, or /stop.",
+      "I lost the connection to PrimusClaw while the agent was working. It may still be running: send a message to see where it stands.",
     watchFailed: (p: { ref: string }) =>
       `Something went wrong on my side while watching the agent (ref ${p.ref}). Send a message to see where it stands.`,
     noModeSays: (p: { which: string }) =>
@@ -158,6 +163,12 @@ export const remoteAgentText = defineCatalog({
     switchedTo: (p: { mode: string }) => ` Switched to \`${p.mode}\`.`,
     watchingHead: (p: { label: string; host: string }) =>
       `${p.label} on ${p.host} is open in a terminal: watching it read-only.`,
+    /** The whole message of a chat that is the agent's window: what it shows, that it takes nothing, and how it would. */
+    watchingOnly: (p: { label: string; host: string }) =>
+      `${p.label} on ${p.host} is open in a terminal: you can watch it here, but not write to it. To write from here, open the conversation in tmux, then send /agents and tap Connect (the terminal keeps working).`,
+    /** The same for a run of a single prompt, which no terminal has. */
+    watchingRun: (p: { label: string; host: string }) =>
+      `${p.label} on ${p.host} is running a single prompt: you can watch it here, but not write to it. Once it has ended, send /agents and take it over under Earlier sessions to go on with it here.`,
     readyMode: (p: { mode: string }) => ` Mode: \`${p.mode}\`.`,
     readyUnattended: (p: { note: string }) => ` ⚠️ ${p.note}.`,
     ready: (p: { label: string; host: string; mode: string; unattended: string; switched: string }) =>
@@ -176,6 +187,9 @@ export const remoteAgentText = defineCatalog({
     closedNumber: (p: { number: number; where: string }) => `Closed session ${String(p.number)}${p.where}.`,
     closedSession: (p: { where: string }) => `Closed the session${p.where}.`,
     closedIn: (p: { folder: string }) => ` in ${p.folder}`,
+    /** Leaving a terminal's conversation: it goes on there. */
+    disconnectedFrom: (p: { name: string }) => `Disconnected from “${p.name}”.`,
+    closedAlready: "That session is closed already.",
     closedBack: (p: { bot: string }) => ` Your messages go to ${p.bot} again.`,
     newUsage:
       "Use `/agent new AGENT PATH`, for example `/agent new codex /home/me/repo`, or pick a folder here and tap New session.",
@@ -192,12 +206,17 @@ export const remoteAgentText = defineCatalog({
     pairHead: "To connect a new machine:",
     pairAbove: " the command is in the message above; run it on that machine.",
     emptySend: "Write in the box first, then press Send.",
+    /** `/stop` written in the session card's box. */
+    stopNotSent:
+      "/stop stops only me, so nothing was sent to the session. To interrupt the session, press “Stop the session's turn”.",
     noOutputYet: "There is no output yet.",
     fullOutputHead: (p: { i: number; n: number; label: string; host: string }) =>
       `Full output ${String(p.i)}/${String(p.n)} · ${p.label} @ ${p.host}`,
     askingSwitch: (p: { mode: string }) => `Asking the agent to switch to ${p.mode}. I will say when it has.`,
     offlineTap: (p: { host: string }) => `${p.host} is offline. Start its connector again, then try again.`,
     stopReadOnly: "This is a read-only watch: the terminal is using it, so stop it there.",
+    stopTerminalsOwn:
+      "What runs in the terminal was started there, so it was not interrupted. To stop it, press Esc in the terminal.",
   },
   zh: {
     notEnabled: "这个 PrimusClaw 还没有打开远程 agent。",
@@ -206,29 +225,26 @@ export const remoteAgentText = defineCatalog({
     outdated:
       "那台机器的连接器太旧，开不了新会话，什么都没有启动。在那台机器上运行 `npm install -g @primusclaw/connector@latest && claw-connector stop && claw-connector service install` 升级并重启它。然后再试一次。",
     queuedBehind: (p) =>
-      (p.n === 1
+      p.n === 1
         ? "收到。agent 还在处理你上一条消息，这条已排在后面，上一条回答完就接着处理它。"
-        : `收到。这条已排队（第 ${String(p.n)} 条），agent 回答完上一条后按顺序处理。`) +
-      "发 /stop 会停下正在运行的这条，并撤回排队的消息。",
+        : `收到。这条已排队（第 ${String(p.n)} 条），agent 回答完上一条后按顺序处理。`,
     queueFull: (p) =>
-      `正在运行的这条后面已经排了 ${String(p.n)} 条消息，这条没有发出去。` +
-      (p.typed ? "等 agent 处理掉几条后再发。" : "等 agent 回答后再发，或者发 /stop 停下并清空排队。"),
+      p.typed
+        ? `终端里已有 ${String(p.n)} 条消息还没处理，这条没有发出去。等 agent 处理掉几条后再发。`
+        : `正在运行的这条后面已经排了 ${String(p.n)} 条消息，这条没有发出去。等 agent 回答后再发。`,
     queueDropped: (p) =>
       p.n === 1 ? "排在后面的那条消息也一起撤回了。" : `排在后面的 ${String(p.n)} 条消息也一起撤回了。`,
     queuedRefused: (p) => `你排队的一条消息没有在机器上运行：${p.reason}`,
     queuedKept: (p) =>
       (p.n === 1 ? "排在后面的那条消息：" : `排在后面的 ${String(p.n)} 条消息：`) +
       "跟着这一轮一起停的不再处理，还在终端队列里的会接着处理，没打进去的会另外告诉你。",
-    queuedTyped: (p) =>
-      p.n === 1
-        ? "收到。agent 还在处理你上一条消息，这条会接着送进终端。"
-        : `收到。这条是第 ${String(p.n)} 条，会按顺序送进终端。`,
-    terminalBusy: "会话正忙，已排队，当前回合结束后发送。",
-    terminalBusyHeld:
-      "已送进终端。agent 正忙，会在下一步或当前回合结束后处理。要撤回：在那台机器的终端里按 ↑，排队的消息会回到输入框。",
-    terminalBusyNowHeld:
-      "排队的消息已进入终端自己的队列，agent 会在下一步或当前回合结束后处理。要撤回：在那台机器的终端里按 ↑。",
-    stopFirst: "还有任务在运行。先发 /stop。",
+    inTerminal: "已送进终端，agent 做完手上这一步就会读到。",
+    notInTerminalYet: (p) => `暂时送不进终端（${p.why}），能送时会自动送进去。`,
+    frontWaits: "前一条还在等",
+    notThrough: (p) => `有一条消息没发成：${p.reason}`,
+    terminalGoesOn: "和这个会话的连接已关闭。消息已经在终端里，agent 会在那里接着做。",
+    stopFirst: "会话还在运行。等它结束，或先在会话卡片或 /agents 里点「停止会话当前任务」。",
+    leaveFirst: "会话还在运行。要换一个，先发 `/agent detach` 离开它（它会照常运行），再试一次。",
     notAttached: "你还没有接入远程会话。用 `/agent new AGENT PATH` 开一个，或者发 `/agent attach N`。",
     approvalInactive: "这个审批请求已经失效了。",
     approvalAnswered: "这个审批已经答复过，或者已经过期了。",
@@ -236,6 +252,7 @@ export const remoteAgentText = defineCatalog({
     unreachableTail:
       "我刚才读不到 agent 进行到哪一步了，所以什么都没有发出去（不然会和 agent 之前说的混在一起）。请稍后再发一次。",
     attachedBelow: "已接入。会话在下面的消息里。",
+    alreadyConnected: (p) => `已经接入 ${p.where} 了。`,
     sessionGone: "那个远程会话已经不在了。用 `/agent new AGENT PATH` 开一个新的。",
     sessionLimit: "你的活跃远程会话已经到上限了。先用 `/agent close N` 关掉一个。",
     sessionEnded: "那个会话已经结束了。用 `/agent new AGENT PATH` 开一个新的。",
@@ -248,6 +265,7 @@ export const remoteAgentText = defineCatalog({
     backToBot: (p) => `你的消息会重新发给 ${p.bot}。`,
     stillToBot: (p) => `你的消息仍然发给 ${p.bot}。`,
     starting: (p) => `正在 ${p.host} 上启动 ${p.label}${p.folder ? `（${p.folder}）` : ""}……启动好了我在这里说。`,
+    connecting: (p) => `正在连接 ${p.host} 上的 ${p.label}${p.folder ? `（${p.folder}）` : ""}……连上了我在这里说。`,
     tapInactive: "这个按钮已经失效了。",
     tapInvalid: "这个按钮已经不能用了。",
     cardExpired: "这张卡片已经过期了。重新发一次命令，或者用 /agents。",
@@ -267,7 +285,7 @@ export const remoteAgentText = defineCatalog({
     machineGone: "那个会话所在的机器已经断开了。在另一台机器上开一个新会话。",
     cannotTakeOver: "那台机器的连接器接管不了终端里开着的会话。先在终端里退出它，或者升级连接器。",
     modesUnknown: "我还不知道这个 agent 有哪些模式；会话启动后就知道了。",
-    nothingRunning: "现在没有在运行的任务。",
+    nothingRunning: "会话现在没有在运行的任务。",
     stopping: "正在停止 agent。",
     stopQueuedOffline:
       "那台机器离线了。停止指令已排队，机器回来后 agent 就会停下；我先不跟了，之后它说的话会发到这里。",
@@ -279,7 +297,8 @@ export const remoteAgentText = defineCatalog({
       "发 `/agent attach N`（N 是 `/agent sessions` 里的编号），或者写出 agent：`/agent attach 机器名/agent`。",
     lostTrack: "我没跟上你上一个任务。现在把它的结果显示出来；它结束后请把你的消息再发一次。",
     filesNotTaken: "你的文字已经交给会话，但随附的文件没有：服务端还不能把文件转给会话。",
-    noAnswerableOption: "agent 请求批准，但没有给出可以转达的选项，所以这里批不了。发 /stop 取消它。",
+    noAnswerableOption:
+      "agent 请求批准，但没有给出可以转达的选项，所以这里批不了。要取消它，在会话卡片或 /agents 里点「停止会话当前任务」。",
     notReported: "agent 还没有报到。可以直接发消息，或者发 `/agent detach`。",
     reconnecting: (p) =>
       `${p.name} 刚刚断开了连接，多半正在自己重连（PrimusClaw 更新时会断开几秒）。过一分钟再试；不用重启它的连接器。`,
@@ -310,7 +329,7 @@ export const remoteAgentText = defineCatalog({
     turnEnded: (p) => `这一轮结束了（${p.reason}）`,
     // (said in English, as the worker did)
     lostConnection:
-      "I lost the connection to PrimusClaw while the agent was working. It may still be running: send a message to see where it stands, or /stop.",
+      "I lost the connection to PrimusClaw while the agent was working. It may still be running: send a message to see where it stands.",
     watchFailed: (p) => `我这边跟进 agent 时出错了（参考号 ${p.ref}）。发一条消息看看它进行到哪了。`,
     // (the worker said these in English whatever the chat's language)
     noModeSays: (p) => ` The agent does not say which of its modes ${p.which}, so I left its mode as it is.`,
@@ -321,6 +340,10 @@ export const remoteAgentText = defineCatalog({
     switchUnconfirmed: " I asked it to switch its mode, but it has not confirmed yet. Tap Mode to see where it stands.",
     switchedTo: (p) => ` Switched to \`${p.mode}\`.`,
     watchingHead: (p) => `${p.label}（${p.host}）正在终端里打开着：只读旁观。`,
+    watchingOnly: (p) =>
+      `${p.label}（${p.host}）正在终端里用着：这里只能看，不能发消息。要在这里发：先在 tmux 里打开这个会话，再发 /agents，点「连上（终端照常用）」。`,
+    watchingRun: (p) =>
+      `${p.label}（${p.host}）在做一次性运行：这里只能看，不能发消息。等它结束，发 /agents，在「较早的会话」里接管它，就能在这里接着聊。`,
     readyMode: (p) => `模式：\`${p.mode}\`。`,
     readyUnattended: (p) => `${p.note}。`,
     ready: (p) => `${p.label} 已在 ${p.host} 上就绪。${p.mode}${p.unattended}${p.switched}直接发消息就行。`,
@@ -339,6 +362,8 @@ export const remoteAgentText = defineCatalog({
     closedNumber: (p) => `已关闭会话 ${String(p.number)}${p.where}。`,
     closedSession: (p) => `已关闭会话${p.where}。`,
     closedIn: (p) => `（${p.folder}）`,
+    disconnectedFrom: (p) => `已断开「${p.name}」。`,
+    closedAlready: "那个会话已经关闭了。",
     closedBack: (p) => `你的消息会重新发给 ${p.bot}。`,
     // (said in English, as the worker did)
     newUsage:
@@ -355,11 +380,13 @@ export const remoteAgentText = defineCatalog({
     pairHead: "连接新机器：",
     pairAbove: "命令在上面的消息里，在那台机器上运行它。",
     emptySend: "先在输入框里写好，再按发送。",
+    stopNotSent: "/stop 只停我自己，没有发给会话。要打断会话，点「停止会话当前任务」。",
     noOutputYet: "还没有输出。",
     fullOutputHead: (p) => `完整输出 ${String(p.i)}/${String(p.n)} · ${p.label} @ ${p.host}`,
     askingSwitch: (p) => `正在让 agent 切换到 ${p.mode}，切好了我会说。`,
     offlineTap: (p) => `${p.host} 离线了。先重新运行它的连接器，再试一次。`,
     stopReadOnly: "这是只读旁观：终端里正在用，要停止请在终端里操作。",
+    stopTerminalsOwn: "终端里正在跑的任务是在那边发起的，没有打断。要停它，请在终端里按 Esc。",
   },
 });
 

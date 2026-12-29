@@ -370,9 +370,11 @@ All of these run on your machine and fail closed.
 
 An agent made from the `claude-attach` preset lists the Claude Code conversations on this machine whose directory is inside
 its `roots`, and lets you continue one from your phone. It reports them to Claw as an opaque list (`capabilities.resumable`:
-reference, title, directory, last activity, and whether anything holds it open), newest first, at most a dozen, so that a
-chat client can offer a choice; `session.new` then names the chosen one (`resume_ref`). Claw and the chat client know no
-product: the agent's `kind` is the label `attach`.
+reference, title, directory, last activity, and whether anything holds it open), at most a dozen: the ones a terminal has open
+or this connector holds, then the newest others, so that a chat client can offer a choice. A conversation open in a terminal
+carries the name its person gave it (`/rename`, `claude -n`), else the title Claude Code made up, and one that runs without a
+terminal (`claude -p`, a program using the SDK, a background session) says `one_shot: true` and comes last. `session.new` then
+names the chosen one (`resume_ref`). Claw and the chat client know no product: the agent's `kind` is the label `attach`.
 
 **You do not have to add this agent.** Every agent made from the `claude` preset brings one with the same roots, adapter,
 approval and environment, named `<id>-sessions`, so the conversations already on the machine show up on the phone by
@@ -511,6 +513,8 @@ and sends each new line as the update an adapter would have sent (the user's wor
 and how they end; thinking and sub-agents are left out), scrubbed for credentials like every event and marked `read_only`.
 The transcript is read every 250 ms, and each event carries the time Claude Code wrote on its line (`ts`), not the time it was
 read; a step's `tool_call` names its tool in `_meta.claudeCode.toolName`, as the Claude Code ACP adapter does.
+It is sent once per call, from the first line that names the call: the assistant's `tool_use`, or the `call-started` line a newer Claude
+Code writes as the call starts (in its auto mode the `tool_use` comes seconds later, so words written before the call can follow the step).
 The last twenty updates already there are sent first, marked `replay`. `session_started` says `read_only: true` and
 `read_only_reason: "session_live"`. A prompt, a mode change or a decision sent to it is refused with
 `read_only_live_session` and reaches nothing that could write to the transcript; the server refuses them too
@@ -539,8 +543,9 @@ transcript reading and no footer decides when it may be typed). That holds for t
 each message is typed as soon as the one before it is recorded (submitted, or in Claude Code's queue), not when its turn ends,
 and at most 5 wait behind the first. Each gets its own `turn_end`, in the order the messages were sent; several that one turn
 took in end together when it does, the reply going with the first of them. When the busy terminal draws the paste late, and once Claude Code has queued it (its `queue-operation` enqueue in the transcript), the phone is told, each at most once (`terminal_input_queued`,
-`reason` `terminal_working`; `held: "terminal"` once it is in Claude Code's queue, where only the terminal can take it back, with ↑;
-said of the first of them only, not of one sent behind another of the phone's). It waits (one notice, `terminal_input_queued`, with `reason`
+`reason` `terminal_working`; `held: "terminal"` once it is in Claude Code's queue, where only the terminal can take it back, with ↑).
+A message that waited, or was sent behind one the terminal did not have yet, gets that `held` notice when it goes in at the prompt
+too, so that what a chat said of its wait can be corrected. It waits (one notice, `terminal_input_queued`, with `reason`
 `terminal_typing`, `terminal_dialog`, `terminal_screen` or `terminal_scrolled`) only while it could not be typed safely: the input
 box holds someone's half-typed text, a question or a menu is on the screen (an Enter there would answer it: on a permission
 question it would approve a tool call), or the pane is scrolled back. A `terminal_dialog` notice also says what the question asks
@@ -570,7 +575,10 @@ turn ends as any other, with `input_unconfirmed: true` on its `turn_end`. One Cl
 `turn_end`: the reply is the earlier one's, and a client shows nothing for it rather than "no output". The `turn_end` of
 the message whose turn took others in, or of a message taken into a turn already running, says `whole_reply: true`: an
 answer to a message put in midway may be text written before a later tool call, so a client shows all of that turn's text,
-not only its last piece. A
+not only its last piece. When work that the turn of a phone's message put in the background is over, Claude Code answers it with
+a turn of its own (the transcript's `origin.kind: "task-notification"`, naming the task): that turn ends with a `turn_end` that
+names no prompt (`agent_initiated: true`), also after a restart of the connector in between; one that answers work the person at
+the terminal started has none. A
 `cancel` presses Esc in the terminal, once, only for a turn of the phone's own: one its message started (submitted straight at a
 prompt), or one that took in from Claude Code's queue a message sent while such a turn ran (with nothing the person at the
 terminal queued in between). That stops the turn and ends the messages it had taken in as `cancelled`; what the agent had written
@@ -599,7 +607,8 @@ refused (`terminal_screen_unknown`); while it waits the phone is
 told why (`terminal_input_queued`). Connectors 0.1.8 to 0.1.13 refused a mode the agent's approval did not allow
 (`terminal_mode_not_allowed`, `terminal_mode_unknown`); this one no longer sends those. A message that starts with `!`
 (Claude Code runs the rest as a shell command, with no question) or `/` (a slash command such as `/permissions` or `/add-dir`) is
-never typed, in any mode (`terminal_command_refused`). The audit log records each message typed (`terminal_input`: the pid, the pane, its length, line count and a digest,
+never typed, in any mode (`terminal_command_refused`); code with a comment first (`//`, `/*`) and
+a file's path (`/var/log/x.log`) are prompts to Claude Code and are typed (before connector 0.3.22 they were refused too). The audit log records each message typed (`terminal_input`: the pid, the pane, its length, line count and a digest,
 never its words). The heartbeat marks such a conversation `input: "terminal"` and the agent's capabilities say `terminal_input: true`.
 
 Only the terminal of this connector's own user is typed into, and only one that is proven: exactly one local process holds the

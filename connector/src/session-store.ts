@@ -21,6 +21,8 @@ export interface SessionRecord {
   used_at?: string;
   /** Started new by this connector and no prompt has reached it yet; absent when unknown (older records, takeovers). */
   unused?: boolean;
+  /** The background tasks the messages typed into its terminal started, so that a restart still knows them (session.ts `ownTasks`). */
+  own_tasks?: string[];
 }
 
 /** A turn the agent was running, kept from the moment its prompt reaches the agent until its `turn_end` is emitted. */

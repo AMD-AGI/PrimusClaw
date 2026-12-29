@@ -58,7 +58,25 @@ describe("messages sent while a turn runs in the terminal, through a real tmux",
     assert.deepEqual([e1, e2, e3].map((e) => e.data.folded), [undefined, undefined, undefined], "each had a turn of its own");
     assert.deepEqual([e1, e2, e3].map((e) => e.data.whole_reply), [undefined, undefined, undefined]);
     assert.equal(s.h.claw.eventsOf(s.sid, "user_message_chunk").filter((e) => !e.data.replay && ["one", "two", "three"].includes(e.data.update.content.text)).length, 0, "no echo of the phone's own is news");
-    assert.deepEqual(s.h.claw.eventsOf(s.sid, "terminal_input_queued").map((e) => e.data.cmd_seq), [], "none behind the first is said to wait");
+    assert.deepEqual(s.h.claw.eventsOf(s.sid, "terminal_input_queued").map((e) => [e.data.cmd_seq, e.data.held]), [[two, "terminal"], [three, "terminal"]],
+      "none is said to wait; of each behind the first the phone is told once that the terminal has it");
+  });
+
+  test("a turn whose step is told as it starts, its words and its tool_use line after it: one step, and the turn ends once, after its reply", async () => {
+    const s = await several(3_000);
+    const one = await s.first("one");
+    const line = (doc: Record<string, unknown>) => fs.appendFileSync(s.t.transcript, `${JSON.stringify({ sessionId: REF, timestamp: new Date().toISOString(), ...doc })}\n`);
+    line({ type: "call-started", toolUseId: "toolu_1", name: "Bash", input: { command: "sleep 2" }, promptUuid: "p", lastRowUuid: "p" });
+    await s.h.claw.until("the step", () => s.h.claw.eventsOf(s.sid, "tool_call")[0]);
+    assert.deepEqual(s.ends(), [], "told while the turn runs");
+    line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Waiting." }, { type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "sleep 2" } }] } });
+    line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] } });
+    await s.endOf(one);
+    const kinds = ["tool_call", "agent_message_chunk", "tool_call_update", "turn_end"];
+    assert.deepEqual(s.h.claw.eventsOf(s.sid).filter((e) => kinds.includes(e.type) && !e.data.replay).map((e) => [e.type, e.data.update?.content?.text ?? e.data.update?.toolCallId ?? e.data.cmd_seq]), [
+      ["tool_call", "toolu_1"], ["agent_message_chunk", "Waiting."], ["tool_call_update", "toolu_1"], ["agent_message_chunk", "echo: one"], ["turn_end", one],
+    ]);
+    assert.deepEqual(s.ends(), [[one, "end_turn", undefined]]);
   });
 
   test("messages Claude Code takes into the running turn end with it, in order; the same words twice are two messages", async () => {
@@ -132,6 +150,25 @@ describe("messages sent while a turn runs in the terminal, through a real tmux",
     await s.queuedNow(1);
     await s.endOf(two);
     assert.deepEqual(s.ends(), [[one, "end_turn", undefined], [two, "end_turn", undefined]]);
+    assert.deepEqual(s.h.claw.eventsOf(s.sid, "terminal_input_queued").filter((e) => e.data.cmd_seq === two).map((e) => [e.data.reason, e.data.held]),
+      [["terminal_dialog", undefined], ["terminal_working", "terminal"]], "told that it waits, then that the terminal has it");
+  });
+
+  test("messages that wait for a question at an idle prompt go in once it is answered, and of each the phone is told that the terminal has it", async () => {
+    const question = path.join(tmpdir("cc-q-"), "up");
+    const s = await several(1_000, { FAKE_QUESTION_FILE: question });
+    fs.writeFileSync(question, "");
+    await until("the question", () => dialogOnScreen(s.t.tmux("capture-pane", "-p", "-e", "-t", "%0")));
+    const one = s.h.prompt(s.sid, "one");
+    await s.h.claw.until("the notice", () => s.h.claw.eventsOf(s.sid, "terminal_input_queued").find((e) => e.data.cmd_seq === one));
+    const two = s.h.prompt(s.sid, "two");
+    fs.unlinkSync(question);
+    await s.endOf(two);
+    const told = (seq: number) => s.h.claw.eventsOf(s.sid, "terminal_input_queued").filter((e) => e.data.cmd_seq === seq);
+    assert.deepEqual(told(one).map((e) => [e.data.reason, e.data.held]), [["terminal_dialog", undefined], ["terminal_dialog", "terminal"]]);
+    assert.equal(told(two).at(-1)?.data.held, "terminal");
+    assert.equal(told(two).filter((e) => e.data.held).length, 1);
+    assert.ok(told(one).at(-1)!.seq < s.says("echo: one")!.seq, "before its reply");
   });
 
   test("/stop with two messages queued behind the phone's turn: one Esc, the first ends cancelled, the others run and keep their ends; a second /stop stops them", async () => {
@@ -395,7 +432,10 @@ describe("messages sent while a turn runs in the terminal, through a real tmux",
     const one = h.prompt(sid, "from the phone");
     const told = await h.claw.until("the notice that it waits", () => h.claw.eventsOf(sid, "terminal_input_queued").find((e) => e.data.cmd_seq === one), 8_000);
     assert.equal(told.data.reason, "terminal_working");
+    // (sent while the first is not in the terminal yet: a chat says of it that it waits too, so it is told as well once it is there)
+    const two = h.prompt(sid, "right behind it");
     await until("the message queued by Claude Code", () => queuedIn(t.transcript).includes("from the phone"), 15_000);
+    await h.claw.until("the second in the terminal", () => h.claw.eventsOf(sid, "terminal_input_queued").find((e) => e.data.cmd_seq === two && e.data.held === "terminal"), 20_000);
     const end = await h.claw.until("the turn's end", () => h.turnEnds(sid).find((e) => e.data.cmd_seq === one), 30_000);
     // (told it waits, then that Claude Code's queue holds it: only the terminal can take it back from there)
     assert.deepEqual(h.claw.eventsOf(sid, "terminal_input_queued").filter((e) => e.data.cmd_seq === one).map((e) => [e.data.reason, e.data.held]),

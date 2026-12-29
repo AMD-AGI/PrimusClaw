@@ -61,7 +61,7 @@ test("agents lists my machines and nobody elses", () =>
     assert.ok(
       text.includes("Codex") &&
         text.includes("Claude Code") &&
-        text.includes("Cursor (offline)") &&
+        !text.includes("Cursor") && // (nothing on a machine that is offline can be used)
         !text.includes("bobs-box"),
     );
     assert.deepEqual(new Set(w.server.keysSeen), new Set(["ak-alice"]));

@@ -120,12 +120,16 @@ const QUEUED_KEYS: ReadonlyMap<string, QueuedKey> = new Map([
   ["terminal_scrolled", "terminalScrolled"],
 ]);
 
-/** What a message for a conversation open in a terminal waits for (`terminal_input_queued`), in the chat's language: one short
- * line within WAIT_LINE_MAX_ZH / WAIT_LINE_MAX_EN, so that a phone shows all of it. */
-export function queuedLine(reason: string, lang: Lang): string {
+/** What a message for a conversation open in a terminal waits for (`terminal_input_queued`), in a few words of the chat's language. */
+export function queuedWhy(reason: string, lang: Lang): string {
   const words = remoteQueuedText.in(lang);
   const key = QUEUED_KEYS.get(reason);
-  return `⏳ ${key ? words[key] : words.other}`;
+  return key ? words[key] : words.other;
+}
+
+/** ... as one short line within WAIT_LINE_MAX_ZH / WAIT_LINE_MAX_EN, so that a phone shows all of it. */
+export function queuedLine(reason: string, lang: Lang): string {
+  return `⏳ ${queuedWhy(reason, lang)}`;
 }
 
 /** The whole line of a wait, for the turn's live view and the session card (not cut to the floating status): what a question on the

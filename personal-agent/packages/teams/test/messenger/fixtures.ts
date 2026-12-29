@@ -9,7 +9,7 @@ import { SeededRandom } from "../../../../test-support/random.js";
 import { DEFAULT_STYLE, type Style } from "../../src/config/style.js";
 import { teamsCaps } from "../../src/caps.js";
 import { AckRegistry } from "../../src/messenger/acks.js";
-import { TeamsConversation } from "../../src/messenger/conversation.js";
+import { LastEdits, TeamsConversation } from "../../src/messenger/conversation.js";
 import type { Masker } from "../../src/messenger/masker.js";
 import type { Outbox } from "../../src/outbound/outbox.js";
 import { BusyConversations } from "../../src/stream/busy.js";
@@ -46,6 +46,7 @@ export interface BuildOptions {
   readonly renderers?: Renderers;
   readonly clock?: FakeClock;
   readonly acks?: AckRegistry;
+  readonly edits?: LastEdits;
 }
 
 export function build(outbox: Outbox, options: BuildOptions = {}): Built {
@@ -59,6 +60,7 @@ export function build(outbox: Outbox, options: BuildOptions = {}): Built {
     caps: teamsCaps("direct"),
     outbox,
     acks,
+    edits: options.edits ?? new LastEdits(),
     clock,
     random: new SeededRandom(7),
     render: { style, renderers: options.renderers ?? RENDERERS, masker: options.masker },

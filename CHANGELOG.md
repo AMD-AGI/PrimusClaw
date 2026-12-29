@@ -1081,6 +1081,11 @@ release version, and its `appVersion` stays `latest`.
   "Failed to recv, got 0 bytes". The nat and filter chains now also let through packets to the sandbox's own
   addresses (`-m addrtype --dst-type LOCAL`), which never leave its network namespace. Takes effect for sandboxes whose network is cut after
   envd is updated. See `sandbox/docs/egress-control.md`.
+- A task the assistant hands to a session by the name the user gave it ("let docs run the tests") now tells the agent that the name is
+  the session it is in. The agent did not know the name, could take it for another machine, and answered that it could not find it.
+- The assistant asks "I think <session> handles ..." only about a conversation in use: one its machine says is open, except a run of a
+  single prompt (connector 0.3.21 and later say which are), or one a chat used within a day. It used to ask about any conversation
+  written within a week. A guess the user asks for is still put to them whatever its age.
 - Assistant: a Chinese, Japanese or Korean reply written as plain text no longer starts with the short English note the model
   wrote to itself before using a tool ("Need the policy first."). Brain also sends the answer without those one-line notes on
   the completion (`answer_text`); any other text is kept.
@@ -1199,6 +1204,28 @@ release version, and its `appVersion` stays `latest`.
   taken in at the agent's next step or once the current turn ends, no longer to go in only when that turn ends.
 - Personal agent 0.16.5: an assistant's answer to a message sent from a phone or a tablet carries the worker's own rating card
   instead of Teams' thumbs, which there never reach the worker.
+- Connector 0.3.22: a conversation open in a terminal: when Claude Code answers background work that a message sent from the chat or a
+  task started there, the connector now ends that turn with a `turn_end` that names no prompt (`agent_initiated`), so the late answer
+  is told. It was sent without an end, and nobody was told of it. Work the person at the terminal started is left alone. A personal
+  agent before 0.16.7 can take that end for the end of a message sent meanwhile: upgrade it first. A message that starts with a code
+  comment (`//`, `/*`) or with a file's path is typed into the terminal: Claude Code takes it as a prompt. It was refused as a command.
+- Connector 0.3.21: the conversations a heartbeat reports (`capabilities.resumable`, at most twelve) are first those a terminal has open or
+  the connector holds, then the newest others, so a terminal left alone for a day is no longer pushed out by newer runs. A run no
+  terminal has (`claude -p`, a program using the SDK, a background session) says `one_shot: true`, comes last and is only watched:
+  a message for it is no longer typed into the pane it was started from. An open terminal carries the name its person gave it. A client that does
+  not know `one_shot` lists such a run as before.
+- Connector 0.3.21: a step of a conversation open in a terminal is sent as it starts. In its auto permission mode Claude Code (measured on
+  2.1.358) writes the assistant's entry seconds after the command started, for a short command only together with its result, so a chat
+  showed the step only once it was over. The step is now read from whichever comes first, that entry or the line Claude Code writes at the
+  start, and sent once. Words the agent wrote before the call can then come after the step.
+- Connector 0.3.21: once the terminal has a message, the phone is told so for each message (`terminal_input_queued` with
+  `held: "terminal"`), also for one sent behind another and for one that waited for a question or someone's half-typed text and then
+  went in at the prompt. It was said of the first open message only, so a chat went on showing that the others waited. A personal
+  agent before 0.16.6 shows that notice on the answer it is reading, until the next step: upgrade it first.
+- Personal agent 0.16.6, for a chat attached to an agent's session: `/stop` stops the assistant only and never the session, which has a
+  Stop button of its own in the lists too; a card button that arrives twice is handled once; each message sent to a busy terminal is
+  answered at once with where it is; the small text under an answer says the step that runs now; and `/agents` lists only what
+  can be used now, with the rest behind "Earlier sessions". See its own changelog.
 - Claw deploy: the NATS pods of `deploy/nats-values.yaml` request CPU and memory (`250m` and `1Gi`, memory limit `4Gi`, no
   CPU limit). They ran without requests, so a workload that filled a node could leave the replica there without the CPU to
   keep its place in the cluster. On an existing deployment, the next `deploy.sh` run without `--skip-nats`, or the next

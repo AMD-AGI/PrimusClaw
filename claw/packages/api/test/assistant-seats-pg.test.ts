@@ -575,6 +575,42 @@ describe("seats", { skip }, () => {
     assert.deepEqual([roster.seats[0]!.role, roster.seats[0]!.alias, roster.seats[0]!.role_state], [null, null, "suggested"]);
   });
 
+  test("a guess is asked about only while its conversation is in use, unless the user asked for it", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe(alice.userId);
+    const day = 86_400;
+    const now = Math.floor(Date.now() / 1000);
+    const cid = await machine("alice", "devbox", { agents: [CLAUDE, {
+      agent_id: "claude-sessions", kind: "attach", name: "Claude Code (existing sessions)",
+      capabilities: { resumable: [
+        { ref: "11111111-1111-4111-8111-111111111111", title: "ended", cwd: "/home/u/ended", updated_at: now - 2 * day, state: "idle" },
+        { ref: "22222222-2222-4222-8222-222222222222", title: "one prompt, running", cwd: "/home/u/once", updated_at: now - 60, state: "live", one_shot: true },
+        // (what the connector reports of such a run once it ended: nothing says that it was one)
+        { ref: "33333333-3333-4333-8333-333333333333", title: "one prompt, ended", cwd: "/home/u/ran", updated_at: now - 60, state: "idle" },
+        { ref: "44444444-4444-4444-8444-444444444444", title: "in a terminal", cwd: "/home/u/open", updated_at: now - 2 * day, state: "live", activity: "idle" },
+      ] },
+    }] });
+    await chatSession("alice", cid, "/home/u/chat");
+    await seats.syncSeats("alice");
+    await w.q(`UPDATE claw_devenv_seats SET role_state = 'suggested', infer_state = 'done', suggestion = jsonb_build_object('id', cwd, 'role', '负责博客', 'tags', '[]'::jsonb)`);
+    const turn = await userTurn(alice, "早");
+    const ask = () => seats.maybeSeatCard({ sessionId: alice.routerSid, userId: "alice", messageId: turn.mid });
+    const askedOf = async () => {
+      const rows = await w.q("SELECT params FROM claw_assistant_confirmations WHERE kind = 'seat_role' ORDER BY created_at");
+      await w.q("UPDATE claw_assistant_confirmations SET status = 'expired' WHERE kind = 'seat_role'");
+      return rows.map((r) => r.params.cwd);
+    };
+    assert.equal(await ask(), "shown");
+    assert.deepEqual(await askedOf(), ["/home/u/open"], "open in a terminal, whenever it was written");
+    assert.equal(await ask(), "shown");
+    assert.deepEqual(await askedOf(), ["/home/u/open", "/home/u/chat"]);
+    assert.equal(await ask(), "none", "neither the one that ended days ago nor a run of one prompt, running or ended");
+    // The user asked for a new guess of one (`seat_set` with refresh): that one is put to them.
+    await w.q("UPDATE claw_devenv_seats SET refreshed_at = NOW() WHERE cwd = '/home/u/ended'");
+    assert.equal(await ask(), "shown");
+    assert.deepEqual(await askedOf(), ["/home/u/open", "/home/u/chat", "/home/u/ended"]);
+  });
+
   test("S6 the guess card: one at a time after the user's turn; Right confirms, Deny retires; a replaced guess fails; seat_set closes it", async () => {
     const alice = await w.user("alice");
     await w.subscribe(alice.userId);
@@ -747,7 +783,7 @@ describe("seats", { skip }, () => {
     assert.equal(dispatch.seatLabel(live.get(seatOf("claude", "/w"))!), "devpod/claude", "a seat with no named session: its machine and agent");
     // A guess card names the seat's sessions too.
     await w.q("DELETE FROM claw_assistant_confirmations");
-    await w.q(`UPDATE claw_devenv_seats SET role_state = 'suggested', card_state = NULL, suggestion = '{"id":"g8","role":"负责博客","tags":[]}'::jsonb WHERE conversation_ref = '${ref(3)}'`);
+    await w.q(`UPDATE claw_devenv_seats SET role_state = 'suggested', card_state = NULL, refreshed_at = NOW(), suggestion = '{"id":"g8","role":"负责博客","tags":[]}'::jsonb WHERE conversation_ref = '${ref(3)}'`);
     const t3 = await userTurn(alice, "嗯");
     assert.equal(await seats.maybeSeatCard({ sessionId: alice.routerSid, userId: "alice", messageId: t3.mid }), "shown");
     assert.match(await said(), /负责：负责博客\n会话名：「blog」\n对吗？/);

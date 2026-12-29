@@ -15,6 +15,79 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.16.7
+
+A patch release over [0.16.6](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.6). It reads the end of a turn that an agent takes by itself in a terminal. No plugin port (core's `src/plugins/`) changed and the store is unchanged.
+
+**Connector:** the late answer is told with connector 0.3.22; upgrade the personal agent first. An older connector works as before.
+**Claw:** nothing newer is needed.
+
+**Incompatible:** none.
+
+### Fixed
+
+- In a chat attached to a session in a terminal, the end of a turn that the agent takes by itself, when work in the background is
+  over, is no longer taken for the end of a message sent meanwhile: what that turn said comes first, then the reply to the message.
+
+## 0.16.6
+
+A patch release over [0.16.5](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.5). It corrects the chat with an attached agent session: card buttons, message receipts, the small progress text, the session lists and `/stop`. No plugin port (core's `src/plugins/`) changed and the store is unchanged.
+
+**Connector:** of the twelve conversations an agent of a machine reports, connector 0.3.21 sends the open terminals first. With an
+older one, a terminal that is not among the twelve written last is still missing from the list, and a `claude -p` run is listed as
+a terminal while it runs. **Claw:** nothing newer is needed.
+
+**Incompatible:** `RemoteChat` of `@primusclaw/personal-agent` has no `stop` and no `currentTurn` any more, and the `RemoteTurn`
+type is gone: nothing sends `/stop` to an attached session. `remoteDomain` has no `shownSessions`, `SESSIONS_PER_AGENT`,
+`CONVERSATIONS_PER_AGENT`, `IDLE_SHOWN` and `RESUMABLE_SHOWN` any more (`listSessions` says what the lists show). `ViewMap` gains
+the card `remoteEarlier`, which a channel of your own has to render.
+
+### Fixed
+
+- `/stop` stops the assistant only. In a chat attached to an agent's session (1:1, or a group bound to one), it interrupted the
+  session's running turn and dropped what waited behind it. Now the session gets nothing, stays attached and goes on, and the
+  answer says so, however it is written (`/stop`, `／stop`, `/stop.`, `/stop 。`, "stop", 停止), in the text box of
+  the session's card too. To interrupt the session, press "Stop the session's turn" on its card or, new, on its row in `/agents`
+  and `/agent sessions`. A turn that was started at the terminal is not interrupted from the chat: its row has no such button, and
+  a press on an older card says so instead of "Stopping the agent."
+- A command written with a full-width slash or a mark after it (`／new`, `/help?`) is that command, in a group too: it was sent to
+  the attached session as a message. A message that only starts with a command (`/stop the build`) goes to the assistant; one that
+  starts with a comment of pasted code (`// new approach: use a map`) goes to the session as it is.
+- A card button that arrives twice (a double tap, or a client that sends it twice) is handled once: one new card or message, no
+  copy of the old list left in the chat, one session. The same button pressed again more than 1.5 seconds after the first was
+  handled counts as a new press.
+- Connecting to a session the chat is already connected to keeps it, and one line says so (while it works on a message of the
+  chat: that it is still working), instead of opening a second one. In a 1:1 chat that is the agent's window, connecting to a
+  conversation that is open in a terminal is one message instead of three.
+- A message sent to a session in a terminal while the agent works there is answered at once, with one text that says where it is:
+  in the terminal, not in it yet and why, or not sent and why. The text changes in place when that changes. It was called queued
+  although the terminal had it, and after leaving the session and coming back it was met with silence. With connector 0.3.21 the text
+  of a message that had to wait says so once the terminal has it; with an older one it goes when the message is answered.
+- With sessions on two machines, a message is not said to be dropped any more because the message with the same number on the
+  other machine was.
+- Leaving a session, or a closed connection to it, no longer says that messages the terminal already has were interrupted, taken
+  back or failed.
+- The small text under a running answer says the step running now, or the one just done, in the chat's language (for a command,
+  the agent's own description of it). A second after each step it fell back to a count of tool names, and it could name a step of
+  an earlier message.
+- `/agents` and `/agent sessions` list what can be used now, each once and by its name: the conversations a terminal has open and
+  the sessions used in the last day. Conversations that have ended, runs of a single prompt (`claude -p`) and older sessions are
+  behind the new button "Earlier sessions". Of either kind a card lists the 15 newest (terminals that wait for you before the
+  others) and says how many more there are; with many sessions that wait for an approval it lists 15 of them and fewer terminals. A machine that is offline is one line that says since when, in the person's time
+  zone.
+- Disconnect works while the terminal is busy: the turn goes on there, and the list comes back and says so. It asked to stop the
+  turn first. "Back to ..." after leaving names the session and returns to that terminal, not to another one of the same agent.
+- Asking for another session while the attached one works says to leave that one first, which does not stop it, instead of to
+  stop it.
+- A message sent right after "Connect", before the machine has said that the session is open, no longer keeps the chat from being
+  told that it is connected, nor makes it take the terminal for a session of its own from then on.
+- Leaving a session while a message still waits for the terminal takes the message back and removes the text that said it would go
+  in. When closing the session then fails, the answer says that the message was taken back.
+- After leaving a session and coming back, the answers to the message from before and to the next one are a paragraph each. They ran
+  together, or the first was missing from the final message when the agent used a tool for the second.
+- An answer that is cut off while more of it is on its way to the chat ends with the line that says so. It could stay half written,
+  as if the agent was still writing.
+
 ## 0.16.5
 
 A patch release over [0.16.4](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.4). It carries one change, to the rating of the assistant's answers in a chat on a phone. No plugin port (core's `src/plugins/`) changed, the store is unchanged, and no newer Claw or connector is needed.

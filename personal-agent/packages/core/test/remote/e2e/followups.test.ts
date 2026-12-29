@@ -99,9 +99,9 @@ test("attaching to a session that goes on by itself opens no turn and messages r
     await w.say("are you there?");
     assert.deepEqual(prompts(w), ["are you there?"]);
     assert.equal(w.answer(), "Yes, I am here.", w.said().slice(-3).join(" | "));
-    // what the coding agent wrote carries Teams' AI label
+    // what the coding agent wrote carries Teams' AI label (an edit of the progress message is no answer)
     const sent = w.surface.outbox.filter(
-      (r) => "message" in r && JSON.stringify(r.message).includes("Yes, I am here."),
+      (r) => "message" in r && r.op !== "update" && JSON.stringify(r.message).includes("Yes, I am here."),
     );
     assert.ok(
       sent.length > 0 && sent.every((r) => "message" in r && r.message.aiGenerated === true),
@@ -130,7 +130,8 @@ test("stop right after such an attach cancels what the agent is doing and clears
     async (w) => {
       await sessionWithATail(w);
       await w.say("/agent attach 1");
-      await w.say("/stop");
+      await w.pressStop();
+      await w.idle();
       assert.ok(w.last().includes("Stopping the agent."), w.last());
       assert.equal(w.server.commandsOf("cancel").length, 1);
       assert.equal(turnOpen(w), false);
@@ -173,7 +174,7 @@ test("a prompt this worker sent and has not seen end is still an open turn when 
     assert.equal(turnOpen(w), false);
   }));
 
-// --- 1. /stop clears the turn whatever else happens ----------------------------------------------------------------------------
+// --- 1. Stop clears the turn whatever else happens ----------------------------------------------------------------------------
 
 test("a second stop clears the open turn and the next message reaches the agent", () =>
   remoteWorld(async (w) => {
@@ -184,9 +185,10 @@ test("a second stop clears the open turn and the next message reaches the agent"
     await attachedClaude(w, script);
     await w.send("long task");
     await w.until(() => w.progressTexts().some((t) => t.includes("busy")));
-    await w.send("/stop"); // (the agent does not end its turn: the turn is still being watched)
+    await w.pressStop(); // (the agent does not end its turn: the turn is still being watched)
     await w.until(() => w.server.commandsOf("cancel").length === 1);
-    await w.say("/stop");
+    await w.pressStop({ later: true });
+    await w.idle();
     assert.ok(w.last().includes("I stopped watching the agent"), w.last());
     assert.equal(turnOpen(w), false);
     assert.equal(w.remote.running(AAD), false);
@@ -203,7 +205,8 @@ test("stop for a turn the worker lost track of clears it", () =>
     w.remote.shutdown();
     w.settings.follow = false;
     w.test.store.remoteState.setRemoteTurn(AAD, sid, true); // the worker restarted: it had a turn open and no reader
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.equal(w.server.commandsOf("cancel").length, 1);
     assert.equal(turnOpen(w), false);
   }));
@@ -215,7 +218,8 @@ test("stop that cannot reach claw still clears the turn", () =>
     w.settings.follow = false;
     w.test.store.remoteState.setRemoteTurn(AAD, sid, true);
     w.server.failOn("POST", "/commands", 500);
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.ok(w.last().includes("could not take that"), w.last());
     assert.equal(turnOpen(w), false);
   }));
@@ -364,7 +368,7 @@ test("what a failed message leaves unsent is held without the parts that went ou
     assert.ok(!held.includes("PART0 ") && held.includes("PART1 ") && held.includes("PART2 "), held.slice(0, 200));
   }));
 
-// --- 7. /stop reaches a step that was already running when the chat attached --------------------------------------------------
+// --- 7. Stop reaches a step that was already running when the chat attached --------------------------------------------------
 
 /** A session whose agent has begun a long step and sent nothing since. */
 async function sessionInAStep(
@@ -383,14 +387,15 @@ async function sessionInAStep(
   return sid;
 }
 
-const NOTHING = "Nothing is running.";
+const NOTHING = "The session has nothing running.";
 
 test("stop after the quiet period still cancels a step that was running when the chat attached", () =>
   remoteWorld(async (w) => {
     await sessionInAStep(w);
     await w.say("/agent attach 1");
     await settle(800); // (longer than `quietMs`; the step sends no event meanwhile)
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.ok(w.last().includes("Stopping the agent."), w.said().slice(-3).join(" | "));
     assert.equal(w.server.commandsOf("cancel").length, 1);
     assert.equal(turnOpen(w), false);
@@ -407,7 +412,8 @@ test("stop after the quiet period still cancels when a permission request is wai
     await w.say("/agent attach 1");
     assert.equal(w.permissionCards().length, 1);
     await settle(800);
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.ok(w.last().includes("Stopping the agent."), w.said().slice(-3).join(" | "));
     assert.equal(w.server.commandsOf("cancel").length, 1);
   }));
@@ -418,7 +424,8 @@ test("a step that ends after the chat attached is no longer running for stop", (
     await w.say("/agent attach 1");
     await w.server.tool(sid, "t1", "Bash: make all", "completed"); // (the seeded step is ended by its own id, like any other)
     await settle(800);
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.equal(w.last(), NOTHING);
     assert.deepEqual(w.server.commandsOf("cancel"), []);
   }));
@@ -428,7 +435,8 @@ test("a step that had ended before the chat attached is not running", () =>
     await sessionInAStep(w, { stepEnds: true });
     await w.say("/agent attach 1");
     await settle(800);
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.equal(w.last(), NOTHING);
     assert.deepEqual(w.server.commandsOf("cancel"), []);
   }));
@@ -437,7 +445,8 @@ test("a step left open in a turn that has ended is not running", () =>
   remoteWorld(async (w) => {
     await sessionInAStep(w, { turnEnds: true });
     await w.say("/agent attach 1");
-    await w.say("/stop");
+    await w.pressStop();
+    await w.idle();
     assert.equal(w.last(), NOTHING);
     assert.deepEqual(w.server.commandsOf("cancel"), []);
   }));

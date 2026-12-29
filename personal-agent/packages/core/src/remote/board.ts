@@ -73,6 +73,7 @@ export class StatusBoard {
       phase,
       at: this.ctx.clock.epochMs() / 1000,
       lang,
+      zone: this.state.zone(chatKey),
       hasModes: state.modes.length > 0,
       unattended: unattendedNow,
       lead,
@@ -95,7 +96,6 @@ export class StatusBoard {
         ...input,
         view: this.state.view(chatKey, state),
         approvals,
-        zone: this.state.zone(chatKey),
         group: isGroupKey(chatKey),
       });
     }
@@ -365,9 +365,9 @@ export class StatusBoard {
   }
 
   /**
-   * A chat that is the agent's window itself has just attached or switched: one line says where its messages go now (with a
-   * warning when the session does not ask before it acts), and the way back is the suggested reply under it. The status card it
-   * may still have from before is forgotten, so nothing edits it any more.
+   * A chat that is the agent's window itself has just attached or switched: one message says where its messages go now (with a
+   * warning when the session does not ask before it acts: `warning`, or the general one), or that it only watches; the way back is
+   * the suggested reply under it. The status card it may still have from before is forgotten, so nothing edits it any more.
    */
   async sayEntered(
     chatKey: string,
@@ -375,36 +375,44 @@ export class StatusBoard {
     state: RemoteState,
     unattended?: boolean,
     lead = "",
+    warning = "",
   ): Promise<void> {
     const lang = this.state.lang(chatKey);
     const unattendedNow = unattended ?? state.unattended ?? this.state.chats.agentUnattended.get(chatKey) ?? false;
     this.ctx.remoteState.setRemoteStatusCard(chatKey, "");
-    const line = enteredLine({
-      label: state.agentLabel,
-      host: state.host,
-      cwd: state.cwd,
-      mode: state.mode,
-      lang,
-      bot: this.ctx.settings.botName,
-      unattended: unattendedNow,
-      lead,
-    });
+    const words = remoteAgentText.in(lang);
+    const watching = this.state.chats.oneShot.get(chatKey) ? words.watchingRun : words.watchingOnly;
+    const line = this.state.watches(chatKey, state)
+      ? watching({ label: neutral(state.agentLabel, 80), host: neutral(state.host, 80) })
+      : enteredLine({
+          label: state.agentLabel,
+          host: state.host,
+          cwd: state.cwd,
+          mode: state.mode,
+          lang,
+          bot: this.ctx.settings.botName,
+          unattended: unattendedNow,
+          warning,
+          lead,
+        });
     const [title, value] = backReply(lang, this.ctx.settings.botName);
+    this.state.chats.movedOn(chatKey); // (a message sent while the session was opened: its answer comes below this)
     await to.send({ ...textMessage(line), suggestions: [{ title, value }] });
   }
 
   /**
    * A chat that is the agent's window itself has just asked for a new session: one line says what starts where. Nothing says the
    * chat's messages go there yet: that is said once the agent has started (`sayEntered`), and a session that cannot start says
-   * that the messages still go to the bot ("now go to" said before a start that failed, then taken back).
+   * that the messages still go to the bot ("now go to" said before a start that failed, then taken back). `joins`: nothing is
+   * started, the conversation is open in a terminal.
    */
-  async sayStarting(chatKey: string, to: Conversation, state: RemoteState): Promise<void> {
+  async sayStarting(chatKey: string, to: Conversation, state: RemoteState, joins = false): Promise<void> {
     const words = remoteAgentText.in(this.state.lang(chatKey));
     this.ctx.remoteState.setRemoteStatusCard(chatKey, "");
     const folder = state.cwd ? `\`${neutral(state.cwd, 120)}\`` : "";
-    await to.send(
-      textMessage(words.starting({ label: neutral(state.agentLabel, 80), host: neutral(state.host, 80), folder })),
-    );
+    const what = { label: neutral(state.agentLabel, 80), host: neutral(state.host, 80), folder };
+    this.state.chats.movedOn(chatKey);
+    await to.send(textMessage(joins ? words.connecting(what) : words.starting(what)));
   }
 
   /**
@@ -416,9 +424,7 @@ export class StatusBoard {
     const reader = {
       remoteState: (key: string) => {
         const found = this.ctx.remoteState.getRemote(key);
-        return found
-          ? { sessionId: found.sessionId ?? "", agentLabel: found.agentLabel, host: found.host, agentId: found.agentId }
-          : undefined;
+        return found ? { ...found, sessionId: found.sessionId ?? "" } : undefined;
       },
     };
     return this.ctx.directChat

@@ -50,12 +50,42 @@ export const ACK_TIMEOUT_MS = 60_000;
 /** A publish slower than this is logged: it is time the person waits (a stale connection reopening). */
 export const SLOW_PUBLISH_MS = 1000;
 
+/** How many edited messages of a worker are kept to be redrawn: a second placeholder comes a second or two after the edit. */
+const EDITS_KEPT = 100;
+
+/** What each message edited last was edited to, for every conversation object of a surface (`TeamsConversation.redraw`). */
+export class LastEdits {
+  private readonly kept = new Map<string, JsonObject>();
+
+  private static key(ref: ConversationRef, id: MessageId): string {
+    return JSON.stringify([ref.id, id]);
+  }
+
+  keep(ref: ConversationRef, id: MessageId, activity: JsonObject): void {
+    this.forget(ref, id); // (the one edited last goes last)
+    this.kept.set(LastEdits.key(ref, id), activity);
+    for (const oldest of this.kept.keys()) {
+      if (this.kept.size <= EDITS_KEPT) break;
+      this.kept.delete(oldest);
+    }
+  }
+
+  forget(ref: ConversationRef, id: MessageId): void {
+    this.kept.delete(LastEdits.key(ref, id));
+  }
+
+  of(ref: ConversationRef, id: MessageId): JsonObject | undefined {
+    return this.kept.get(LastEdits.key(ref, id));
+  }
+}
+
 export interface ConversationParts {
   readonly ref: ConversationRef;
   /** The caps of the surface this conversation is on. */
   readonly caps: SurfaceCaps;
   readonly outbox: Outbox;
   readonly acks: AckRegistry;
+  readonly edits: LastEdits;
   readonly clock: Clock;
   readonly random: Random;
   readonly render: RenderContext;
@@ -192,12 +222,19 @@ export class TeamsConversation implements Conversation {
     this.edited.add(id);
     const activity = this.prepare(activityOf(message, this.parts.render));
     await this.publish(envelope("update", reference(this.ref), activity, { activityId: id }), options);
+    this.parts.edits.keep(this.ref, id, activity);
+  }
+
+  async redraw(id: MessageId): Promise<void> {
+    const activity = this.parts.edits.of(this.ref, id);
+    if (activity) await this.publish(envelope("update", reference(this.ref), activity, { activityId: id }));
   }
 
   /** Remove a message this bot posted; refused when it could not be removed (the queue cannot delete; Teams may refuse). */
   async delete(id: MessageId): Promise<Result<void, DeleteUnsupported>> {
     try {
       await this.publish(deleteEnvelope(reference(this.ref), id));
+      this.parts.edits.forget(this.ref, id);
       return ok(undefined);
     } catch (error) {
       if (error instanceof DeleteUnsupportedError) return err({ kind: "delete_unsupported", reason: error.message });

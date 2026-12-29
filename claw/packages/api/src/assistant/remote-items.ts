@@ -1721,11 +1721,14 @@ export const ERRAND_ASKS_PER_MINUTE = 5;
 /** The events an errand reads. */
 const ERRAND_EVENTS = [...MOVING, REMOTE_EVENT_PERMISSION_PARKED, "plan"];
 
-/** The fixed opening of every task sent to a seat, in the user's language, then the brief. */
-export function errandText(seq: number, brief: string, lang: RemoteLang): string {
+/**
+ * The fixed opening of every task sent to a seat, in the user's language, then the brief. The seat's alias is a name between the user and
+ * their assistant: the agent does not know it, and a brief that says it ("run this on <alias>") reads to it as another machine to find.
+ */
+export function errandText(seq: number, brief: string, lang: RemoteLang, alias: string | null): string {
   return lang === "zh"
-    ? `（你的助手 代你交代的任务，事项 #${seq}。完成时用一段话总结：结果、改了什么、还剩什么。）\n\n${brief}`
-    : `(A task your assistant hands over for you, item #${seq}. When you finish, sum up in one paragraph: the result, what you changed, what is left.)\n\n${brief}`;
+    ? `（你的助手 代你交代的任务，事项 #${seq}${alias ? `，就在当前这个会话里做：“${alias}”是它的别名` : ""}。完成时用一段话总结：结果、改了什么、还剩什么。）\n\n${brief}`
+    : `(A task your assistant hands over for you, item #${seq}${alias ? `, to do in this very session: "${alias}" is its alias` : ""}. When you finish, sum up in one paragraph: the result, what you changed, what is left.)\n\n${brief}`;
 }
 
 /** Who a seat's task is with, as the user knows it: the alias they confirmed, else machine/agent. */

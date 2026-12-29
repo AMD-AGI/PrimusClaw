@@ -93,8 +93,13 @@ that command finished), is streamed as any turn's updates are, and from connecto
 that names no prompt: `cmd_seq` and `cmd_id` `null`, `agent_initiated: true`, and `ended_by` (`result`: the usage the
 agent reports at the end of its model turn; `quiet`; `prompt`: a prompt started; `adapter_exited`). A `cancel` stops such
 a turn and posts its usual end naming no prompt instead; a prompt that starts while a permission request of that turn
-waits takes the turn over and no end of it is posted. Claw ends no prompt with it; for a seat's task it says that
-turn's answer once as a late word of the task whose turn ended before it. An older connector never ends such a turn:
+waits takes the turn over and no end of it is posted. In a conversation the connector types into its terminal the turn is
+read from the transcript: it opens with Claude Code's notification that background work is over, and ends with the end the
+transcript records (`result`, `stopReason: "cancelled"` when it was stopped there) or, when a failed turn left none, with
+the terminal idle (`quiet`). Only work started in the turn of a message sent from here counts: a turn that answers what the
+person at the terminal started has no end, as their own turns have none, and a message taken into such a turn has its one
+end (`whole_reply`). A `cancel` presses no key for such a turn there, and its end still comes. Claw ends no prompt with
+it; for a seat's task it says that turn's answer once as a late word of the task whose turn ended before it. An older connector never ends such a turn:
 Claw reads a session as working for at most five minutes after its last event (35 while a tool call of that turn is
 still running: started, and no update of it says `completed` or `failed`) when every prompt it sent there has a
 `turn_end` (or a refusal) naming its `cmd_seq`. The match is by number, not by order: Claw records a prompt when it
@@ -116,12 +121,14 @@ records in the audit trail. The connector decides what it means and refuses what
 closed with a `reason`); an agent that does not offer existing sessions closes the session with `resume_not_supported` rather
 than start a new conversation.
 
-The convention the connector in this repository uses for `resumable`, newest first and at most twelve entries:
+The convention the connector in this repository uses for `resumable`, at most twelve entries, those a terminal has open or the
+connector holds first, then the newest:
 `[{ref, title, cwd, updated_at, state}]` with `ref` the value to send back as `resume_ref`, `updated_at` in seconds since the
 epoch, and `state` one of `idle`, `live` (something else has it open: not offered for takeover; a session for it is opened
 read-only, see below), `attached` (this connector already holds it) or `unknown` (the connector cannot tell, for one a Claude Code whose registry row it cannot read may have open); a `live` entry may add `activity`
 (`working`, `waiting` for the person at that terminal, or `idle`) and, with `waiting`, `waiting_for` (a short phrase in the
-agent's words). `devenv_list` shows `activity` as `terminal_state` and `waiting_for` only with `detail: "activity"`.
+agent's words), and says `one_shot: true` when no terminal has it (a run of a single prompt, a background session; those come
+last). `devenv_list` shows `activity` as `terminal_state` and `waiting_for` only with `detail: "activity"`.
 
 An agent whose connector can do that says `watch_live: true` in its capabilities. A session the connector opens to
 watch a conversation that a terminal on that machine has open is read-only: its
@@ -710,7 +717,8 @@ of two sources:
   the user's own message sent signed in (as every acting tool), puts the seat it found and their words on a card (`seat_set`
   confirmation); pressing it keeps them. A role or alias that holds an address, code or a command is refused;
 - Claw guesses, and puts the guess on a card (`seat_role` confirmation, after a router turn that answered the user, one card at a time
-  and at most three a day): Right (or `批准 #<ref>`) confirms it, Deny (or `拒绝 #<ref>`) retires the seat (nothing is to be sent to
+  and at most three a day, and only for a conversation the machine reports as `live` (not a `one_shot` run) or `attached`, or that a chat used
+  within a day, unless the user asked for the guess): Right (or `批准 #<ref>`) confirms it, Deny (or `拒绝 #<ref>`) retires the seat (nothing is to be sent to
   it), and telling the assistant what it handles instead goes through `seat_set`. The guess is one model call with no tools, never in
   the router's prompt, whose answer is kept only if it fits the schema (a role that is a description, an alias that is a name, tags
   only from Claw's own slugs of the folder's git remote and branch). Its inputs are data: the folder, its git remote and branch, the
@@ -768,7 +776,8 @@ Seats are off unless `CLAW_DEVENV_SEATS=on` (every user of the assistant) or the
 For the users who have seats (and while `CLAW_DEVENV_SEAT_DISPATCH` is not `off`), `work_create` takes `target: "seat:<seat_id>"`
 (only a seat id from `seat_roster`; an alias or a machine name is refused as `seat_not_found`), or a list of 2 to 5 places
 (`"sandbox"` may be one) for a choice card. The task is a remote item of its own (`params.errand`, `worker_session_id`
-`errand:<item id>`), sent to the seat's agent as a prompt behind a fixed opening line, and its end is a report the router passes on.
+`errand:<item id>`), sent to the seat's agent as a prompt behind a fixed opening line (the item's number, that the work is to be done in that very session,
+and the seat's alias, which the agent does not know otherwise), and its end is a report the router passes on.
 
 What goes without a card is decided by Claw, not by the prompt: only a turn answering the user's own signed-in message that has read
 nothing a machine or an agent wrote, naming one seat whose role the user confirmed, after the user pressed a card for that seat once

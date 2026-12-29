@@ -103,7 +103,7 @@ test("an offline machine says when it was last seen", () => {
     SETUP,
     "zh",
   );
-  assert.ok(text.includes("**lab** (离线（最后在线 11-06 03:45Z）)"), text);
+  assert.ok(text.includes("**lab**（离线，最后在线 11-06 03:45）"), text);
 });
 
 test("sessions are numbered newest first with the attached one marked", () => {

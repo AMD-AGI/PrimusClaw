@@ -3,22 +3,35 @@
 
 /**
  * The agents card (`/agents`): per machine its agents, per online agent a "New session" form (a folder from the roots it reported,
- * a subfolder to type, one button) and the conversations it offers, then the user's sessions with Attach / Detach / Close. Every
- * button carries {"primusclaw": "remote", "op": ...}; the worker checks every click against Claw's own lists, never against the card.
+ * a subfolder to type, one button) and the conversations a terminal has open, then the user's sessions with Attach / Detach / Close
+ * (`listSessions` says which; the rest is behind "Earlier sessions"). Every button carries {"primusclaw": "remote", "op": ...}; the
+ * worker checks every click against Claw's own lists, never against the card.
  */
 import type { AgentsInput } from "../remote/ports.js";
 import type { Lang } from "../locales/lang.js";
 import { remoteText } from "../locales/remote.js";
 import { type RemoteButton, remoteButton } from "../remote/actions.js";
+import { stopOnRow } from "./stop-button.js";
 import { agentRoots, kindLabel, startsUnattended } from "../remote/agents.js";
 import { type ApprovalInput, approvalInput } from "./machine-views.js";
-import { type ConversationItem, conversationItems } from "./conversations-view.js";
+import { type ConversationItem, conversationItems, moreButtons } from "./conversations-view.js";
+import { resumableOf } from "../remote/conversations.js";
 import { healthLines } from "../remote/health.js";
 import { lit, neutral, plain } from "../remote/inert.js";
 import { AGENT_BLOCKS_MAX, ROOT_MAX, SUBFOLDER_MAX } from "../remote/limits.js";
-import { byConnector, offlineSince, sessionFacts, shownSessions } from "../remote/listing.js";
+import {
+  type ListedConversation,
+  type ListedSession,
+  type Listing,
+  activityMark,
+  byConnector,
+  lastUsed,
+  listSessions,
+  moreWaiting,
+  offlineSince,
+} from "../remote/listing.js";
 import { placeOf } from "../remote/lines.js";
-import type { Agent, Connector, Session } from "../remote/model.js";
+import { type Agent, type Connector, agentById } from "../remote/model.js";
 
 /** Where a new session starts: a choice of the roots the agent reported and a subfolder, or (none reported) the whole folder. */
 export type StartFolder =
@@ -50,7 +63,8 @@ export interface AgentBlock {
     readonly button: RemoteButton;
   } | null;
   readonly conversations: readonly ConversationItem[];
-  readonly nothingToTakeOver: string | null;
+  /** An agent of kind `attach` with no conversation to list: none is open (else), or it cannot be told now. */
+  readonly nothingOpen: string | null;
 }
 
 export interface SessionRow {
@@ -67,6 +81,8 @@ export type AgentsItem =
   | { readonly kind: "problems"; readonly lines: readonly string[] }
   | { readonly kind: "subtle"; readonly text: string }
   | AgentBlock
+  /** What of a machine is not listed: its earlier sessions, the hidden ones. */
+  | { readonly kind: "more"; readonly buttons: readonly RemoteButton[] }
   | { readonly kind: "heading"; readonly text: string }
   | SessionRow
   | { readonly kind: "plain"; readonly text: string }
@@ -105,17 +121,28 @@ function startOf(connector: Connector, agent: Agent, slot: number, lang: Lang): 
   return { folder, approval, button };
 }
 
-interface Joined {
-  /** Ref of a terminal conversation this chat is connected to -> (its number on the card, the session id). */
-  readonly connected: ReadonlyMap<string, { readonly number: number; readonly sessionId: string }>;
-  /** The machine's conversation ids of this chat's own sessions, listed under "Your sessions" instead. */
-  readonly mine: ReadonlySet<string>;
+/** Why an agent of kind `attach` lists no conversation. */
+function nothingOpen(agent: Agent, listing: Listing, lang: Lang): string {
+  const words = remoteText.in(lang);
+  const refs = resumableOf(agent);
+  if (listing.shown.some((s) => s.terminal && refs.some((e) => e.ref === s.entry?.ref)))
+    return words.noOtherTerminalOpen;
+  return refs.some((e) => e.state === "unknown") ? words.cannotTellOpen : words.noTerminalOpen;
 }
 
-function agentBlock(connector: Connector, agent: Agent, slot: number, input: AgentsInput, joined: Joined): AgentBlock {
+function agentBlock(
+  connector: Connector,
+  agent: Agent,
+  slot: number,
+  input: AgentsInput,
+  listing: Listing,
+): AgentBlock {
   const lang = input.lang ?? "en";
   const { icon, label } = kindLabel(agent.kind);
-  const conversations = conversationItems(connector, agent, input.now, lang, joined);
+  const ofAgent = (c: ListedConversation): boolean => c.connector === connector && c.agent === agent;
+  const conversations = conversationItems(listing.open.filter(ofAgent), input.now, lang);
+  const more = listing.openMore.filter(ofAgent).length;
+  if (more > 0) conversations.push({ kind: "more", text: remoteText.in(lang).moreTerminals({ n: more }) });
   return {
     kind: "agent",
     slot,
@@ -123,25 +150,17 @@ function agentBlock(connector: Connector, agent: Agent, slot: number, input: Age
     unattendedNote: startsUnattended(agent) ? remoteText.in(lang).unattendedNote : null,
     start: startOf(connector, agent, slot, lang),
     conversations,
-    nothingToTakeOver:
-      agent.kind === "attach" && conversations.length === 0 ? remoteText.in(lang).nothingToTakeOver : null,
+    nothingOpen: agent.kind === "attach" && conversations.length === 0 ? nothingOpen(agent, listing, lang) : null,
   };
-}
-
-function offlineAgent(agent: Agent, lang: Lang): AgentsItem {
-  const { icon, label } = kindLabel(agent.kind);
-  const name = `${icon} ${lit(agent.name, 60) || label}`;
-  const words = remoteText.in(lang);
-  const text = startsUnattended(agent) ? words.agentOfflineUnattended({ name }) : words.agentOffline({ name });
-  return { kind: "subtle", text };
 }
 
 /** What a machine's heading says: its name, online or since when it is offline, its connector's version and health. */
 function machineHeading(connector: Connector, input: AgentsInput, separator: boolean): AgentsItem[] {
   const lang = input.lang ?? "en";
   const words = remoteText.in(lang);
-  const state = connector.online ? words.online : offlineSince(connector, lang);
-  const items: AgentsItem[] = [{ kind: "machine", text: `**${lit(connector.name, 80)}** (${state})`, separator }];
+  const state = connector.online ? words.online : offlineSince(connector, lang, input.zone);
+  const text = words.machineLine({ name: lit(connector.name, 80), state });
+  const items: AgentsItem[] = [{ kind: "machine", text, separator }];
   const note = input.setup.versionNote(connector, lang);
   if (note) items.push({ kind: "versionNote", text: note });
   const problems = healthLines(connector, lang);
@@ -150,7 +169,8 @@ function machineHeading(connector: Connector, input: AgentsInput, separator: boo
   return items;
 }
 
-function machineItems(input: AgentsInput, joined: Joined): AgentsItem[] {
+/** The machines: an offline one says since when and lists nothing, as nothing on it can be used until it is back. */
+function machineItems(input: AgentsInput, listing: Listing): AgentsItem[] {
   const lang = input.lang ?? "en";
   const words = remoteText.in(lang);
   const items: AgentsItem[] = [];
@@ -158,65 +178,54 @@ function machineItems(input: AgentsInput, joined: Joined): AgentsItem[] {
   let more = 0;
   for (const connector of input.connectors) {
     items.push(...machineHeading(connector, input, slot > 0 || items.length > 0 || Boolean(input.lead)));
+    if (!connector.online) continue;
     for (const agent of connector.agents) {
-      if (connector.online && connector.connectorId && slot < AGENT_BLOCKS_MAX) {
-        items.push(agentBlock(connector, agent, slot, input, joined));
+      if (connector.connectorId && slot < AGENT_BLOCKS_MAX) {
+        items.push(agentBlock(connector, agent, slot, input, listing));
         slot += 1;
-      } else if (connector.online) more += 1;
-      else items.push(offlineAgent(agent, lang));
+      } else more += 1;
     }
+    const buttons = moreButtons(connector, listing, lang);
+    if (buttons.length > 0) items.push({ kind: "more", buttons });
   }
   if (more)
     items.push({ kind: "subtle", text: more === 1 ? words.moreAgent({ n: more }) : words.moreAgents({ n: more }) });
   return items;
 }
 
-function sessionButtons(sid: string, attached: string | null, ref: string, lang: Lang): RemoteButton[] {
+function sessionButtons({ session, terminal }: ListedSession, input: AgentsInput, lang: Lang): RemoteButton[] {
   const words = remoteText.in(lang);
-  const first =
-    sid === attached
-      ? remoteButton(words.detach, "detach", null, { session_id: sid, view: "agents" })
-      : remoteButton(words.attach, "attach", "positive", { session_id: sid });
-  // Leaving a conversation a terminal has open ends nothing there: it is a Disconnect. A session this chat made is closed.
-  const close = ref
+  const sid = session.sessionId;
+  // Leaving a conversation a terminal has open ends nothing there: one Disconnect. A session this chat made is left, or closed.
+  const close = terminal
     ? remoteButton(words.disconnectTerminal, "close", "default", { session_id: sid })
     : remoteButton(words.close, "close", "destructive", { session_id: sid });
-  return [first, close];
+  if (sid !== input.attached) return [remoteButton(words.attach, "attach", "positive", { session_id: sid }), close];
+  const stop = stopOnRow(sid, input.stop, "agents", lang);
+  if (terminal) return [...stop, close];
+  return [remoteButton(words.detach, "detach", null, { session_id: sid, view: "agents" }), ...stop, close];
 }
 
-function sessionRows(input: AgentsInput, shown: readonly Session[]): SessionRow[] {
+/** A session's row: its name first, then (one with no terminal) whose it is, its folder and machine, and when it was last used or
+ * that the chat is on it. */
+function sessionRows(input: AgentsInput, shown: readonly ListedSession[]): SessionRow[] {
   const lang = input.lang ?? "en";
   const words = remoteText.in(lang);
-  const index = byConnector(input.connectors);
-  return shown.map((session, i) => {
-    const sid = session.sessionId;
-    const { who, host, facts } = sessionFacts(session, index, input.attached, input.now, lang);
-    const { title, ref } = input.names?.get(sid) ?? { title: "", ref: "" };
-    const line = words.sessionLine({
-      n: i + 1,
-      name: lit(title, 40) || words.newConversation,
-      who: plain(who),
-      place: placeOf(session.cwd, lit),
-      host: plain(host),
-      facts,
-    });
-    return { kind: "session", number: i + 1, line, buttons: sessionButtons(sid, input.attached, ref, lang) };
+  const machines = byConnector(input.connectors);
+  return shown.map((listed, i) => {
+    const { session, name, entry, terminal } = listed;
+    const connector = machines.get(session.connectorId);
+    const agent = agentById(connector, session.agentId);
+    const what = [
+      `${activityMark(entry, lang)}**${lit(name, 60) || words.newConversation}**`,
+      terminal ? "" : plain(neutral(agent?.name, 60) || kindLabel(agent?.kind).label),
+      placeOf(session.cwd, lit),
+      plain(neutral(connector?.name, 40)),
+    ];
+    const facts = session.sessionId === input.attached ? words.attached : lastUsed(listed, input.now, lang);
+    const line = words.sessionLine({ n: i + 1, what: what.filter(Boolean).join(" · "), facts });
+    return { kind: "session", number: i + 1, line, buttons: sessionButtons(listed, input, lang) };
   });
-}
-
-function joinedOf(input: AgentsInput, shown: readonly Session[]): Joined {
-  const names = input.names ?? new Map<string, { title: string; ref: string }>();
-  const shownIds = shown.map((s) => s.sessionId);
-  const mine = new Set<string>();
-  for (const [sid, acp] of input.own ?? new Map<string, string>()) {
-    if (shownIds.includes(sid) && !names.get(sid)?.ref) mine.add(acp);
-  }
-  const connected = new Map<string, { number: number; sessionId: string }>();
-  shownIds.forEach((sid, i) => {
-    const ref = names.get(sid)?.ref;
-    if (ref) connected.set(ref, { number: i + 1, sessionId: sid });
-  });
-  return { connected, mine };
 }
 
 /** The agents card as a view: what it says and what each button does. */
@@ -224,11 +233,14 @@ export function agentsView(input: AgentsInput): AgentsView {
   const lang = input.lang ?? "en";
   const machines = input.machines ?? true;
   const words = remoteText.in(lang);
-  const shown = shownSessions(input.sessions);
+  const listing = listSessions(input);
+  const { shown } = listing;
   const items: AgentsItem[] = input.lead ? [{ kind: "lead", text: input.lead }] : [];
-  if (machines) items.push(...machineItems(input, joinedOf(input, shown)));
+  if (machines) items.push(...machineItems(input, listing));
   if (shown.length > 0 && machines) items.push({ kind: "heading", text: `**${words.yourSessions}**` });
   items.push(...sessionRows(input, shown));
+  const more = moreWaiting(listing, input).length;
+  if (more > 0) items.push({ kind: "subtle", text: words.moreWaiting({ n: more }) });
   if (shown.length === 0 && !machines) items.push({ kind: "plain", text: words.noActiveSessions });
   if (machines) items.push({ kind: "footer", text: words.typingWorks });
   const actions = [remoteButton(machines ? words.refresh : words.allAgents, "list")];
@@ -240,6 +252,6 @@ export function agentsView(input: AgentsInput): AgentsView {
     title: machines ? words.yourAgents : words.yourSessions,
     items,
     actions,
-    listing: shown.map((s) => s.sessionId),
+    listing: shown.map((s) => s.session.sessionId),
   };
 }

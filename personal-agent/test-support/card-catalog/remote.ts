@@ -8,6 +8,7 @@ import type { Agent, Connector, Session } from "../../packages/core/src/remote/m
 import { WindowView } from "../../packages/core/src/remote/window/view.js";
 import {
   agentsCard,
+  earlierCard,
   permissionCard,
   sessionsCard,
   statusCard,
@@ -189,6 +190,41 @@ export const REMOTE: readonly CatalogEntry[] = entriesWithEmoji(
         null,
         new Set(["rs-1"]),
       ),
+  ],
+  [
+    "remote_earlier", // (a session of the chat's from last week, conversations that ended, one that cannot be told, a run of one prompt)
+    () => {
+      const row = (ref: string, title: string, seconds: number, more: Record<string, unknown> = {}) => ({
+        ref,
+        title,
+        cwd: "/home/robin/work/docs",
+        updated_at: NOW - seconds,
+        state: "idle",
+        ...more,
+      });
+      const machine = CLAUDE_SESSIONS({
+        watch_live: true,
+        hidden_count: 2,
+        resumable: [
+          row("r-1", "修 flaky 测试", 7200),
+          row("r-2", "重构连接器", 90_000),
+          row("r-3", "写文档", 90_000, { state: "unknown" }),
+          row("r-4", "总结收件箱", 60, { state: "live", activity: "working", one_shot: true }),
+        ],
+      });
+      const agents = [...(CONNECTORS[0] as Connector).agents, ...machine.agents];
+      const earlier = remoteView.earlierView("c1", {
+        connectors: [{ ...machine, agents }],
+        sessions: SESSIONS.map((s) => ({ ...s, updatedAt: "2026-10-30T07:55:00Z" })),
+        attached: null,
+        now: NOW,
+        lang: "zh",
+        setup: SETUP,
+        names: new Map([["rs-1", { title: "修复解析器", ref: "" }]]),
+      });
+      if (earlier === null) throw new Error("the fixture lost its earlier sessions");
+      return earlierCard(earlier);
+    },
   ],
   [
     "remote_sessions_watch",

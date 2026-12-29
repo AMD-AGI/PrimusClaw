@@ -67,7 +67,8 @@ export interface AssistantChat {
   board(userId: string, credential: string, conversation: Conversation): Promise<void>;
   /**
    * What the assistant is doing this moment is stopped. `onlyMessage`: only while Claw's running turn answers that
-   * message; false, with nothing said or stopped, when it does not. What is said is in `lang` (the chat's).
+   * message; false, with nothing said or stopped, when it does not. What is said is in `lang` (the chat's). `attached`: the
+   * chat is attached to an agent's session, which goes on, and the answer says so.
    */
   stop(
     userId: string,
@@ -75,6 +76,7 @@ export interface AssistantChat {
     conversation: Conversation,
     onlyMessage?: string,
     lang?: Lang,
+    attached?: boolean,
   ): Promise<boolean>;
   /** The person wrote in their 1:1 chat; `ownThumbs`: from a client whose thumbs never reach the worker. */
   heardFrom?(conversation: string, ownThumbs: boolean): void;
@@ -96,11 +98,6 @@ export interface Attachment {
   readonly cwd: string;
   /** The line that says where the chat box goes while the session card is the window, in the language asked for. */
   readonly cardWindowLine: string;
-}
-
-/** One turn of an attached agent, as the remote-agent feature follows it: the work that reads it (null: none yet). */
-export interface RemoteTurn {
-  readonly task: { readonly done: Promise<void>; readonly running: boolean } | null;
 }
 
 export interface RemotePrompt {
@@ -146,16 +143,6 @@ export interface RemoteChat {
   chatContext(userId: string, credential: string): Promise<JsonObject | null>;
   attachment(chatKey: string, lang: Lang): Attachment | undefined;
   prompt(request: RemotePrompt): Promise<void>;
-  /**
-   * True when the attached agent was the one to stop. `only`: stop only while that turn (`currentTurn`) still runs; false,
-   * with nothing said or stopped, when it does not.
-   */
-  stop(chat: UserRef, credential: string, conversation: Conversation, only?: RemoteTurn): Promise<boolean>;
-  /**
-   * The attached agent's turn running for this chat now (undefined: none), compared by identity. Absent on a remote-agent
-   * feature that does not follow turns: a phone's message to an agent then gets no Stop card.
-   */
-  currentTurn?(chatKey: string): RemoteTurn | undefined;
   /** The chat's session card is the window (it has a Stop of its own). */
   windowed?(chatKey: string): boolean;
   agents(sender: UserRef, credential: string, conversation: Conversation): Promise<void>;

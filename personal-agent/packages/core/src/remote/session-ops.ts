@@ -9,6 +9,7 @@ import { remoteText } from "../locales/remote.js";
 import type { RemoteState } from "../ports/store/remote.js";
 import type { Conversation } from "../ports/surface.js";
 import { startsUnattended, withdraws } from "./agents.js";
+import { messageKey } from "./chats.js";
 import type { StatusPhase } from "./lines.js";
 import { neutral } from "../text/neutral.js";
 import type { Shown, StatusBoard } from "./board.js";
@@ -16,9 +17,10 @@ import type { RemoteContext } from "./context.js";
 import type { Provider } from "./ended.js";
 import type { AttachHooks } from "./sessions.js";
 import type { FollowControl } from "./follow/control.js";
+import { copiesOf } from "./listing.js";
 import { type Lists, RemoteOff } from "./lists.js";
-import { type Agent, agentById, connectorById } from "./model.js";
-import { saidIn } from "./refusals.js";
+import { type Agent, type Session, agentById, connectorById } from "./model.js";
+import { failureText, saidIn } from "./refusals.js";
 import { type ChatState, isTransport } from "./state.js";
 import type { TurnRunner } from "./turns/runner.js";
 import { MODE_ID_MAX } from "./watches.js";
@@ -71,10 +73,16 @@ export class SessionOps {
     const turn = this.state.chats.turns.get(chatKey);
     if (turn === undefined && !state.turnOpen) return "";
     const waiting = turn?.waitsForTerminal ?? false;
+    const sent = this.state.chats.messagesRead(chatKey);
     this.runner.cancel(chatKey); // (its reader stops; nothing more of the turn is shown here)
     if (state.sessionId) this.ctx.remoteState.setRemoteTurn(chatKey, state.sessionId, false);
     const words = remoteText.in(this.state.lang(chatKey));
-    if (waiting) return (await this.withdraw(key, state)) ? words.leftWithdrawn : words.leftQueued;
+    if (waiting) {
+      if (!(await this.withdraw(key, state))) return words.leftQueued;
+      // (what the chat was told of them, that they go in when they can, is not true any more)
+      for (const seq of sent) await this.runner.receipts.drop(chatKey, messageKey(state.sessionId, seq));
+      return words.leftWithdrawn;
+    }
     return this.state.typesIntoTerminal(chatKey, state) ? words.leftRunningTerminal : words.leftRunning;
   }
 
@@ -91,7 +99,7 @@ export class SessionOps {
     return true;
   }
 
-  /** The chat leaves its session for good (its machine went): nothing reads it any more. */
+  /** The chat leaves its session for good (it is closed, or its machine went): nothing reads it any more. */
   leave(chatKey: string): void {
     this.runner.cancel(chatKey);
     const watcher = this.state.chats.watchers.get(chatKey);
@@ -145,31 +153,79 @@ export class SessionOps {
   }
 
   /**
-   * Close session `target` (one of the person's): whether it was, and the sentence (`folder` is named in it when known, and
-   * `number`, the number the list showed it under). The session this chat is attached to is left behind with it.
+   * Close session `target` (one of the person's `sessions`): whether it was, and the sentence (from a list, a new session is named
+   * by its folder and `number`, the number the list showed it under). The session this chat is attached to is left behind with it. One on a
+   * terminal's conversation is only disconnected, with every other session on that conversation: the terminal goes on, whatever
+   * runs there, so nothing has to stop first.
    */
   async close(
     chatKey: string,
     key: string,
     target: string,
-    folder = "",
-    number = 0,
+    known: { readonly sessions: readonly Session[]; readonly number?: number },
   ): Promise<{ done: boolean; text: string }> {
     const lang = this.state.lang(chatKey);
-    const mine = this.state.attached(chatKey)?.sessionId === target;
-    if (mine && this.state.chats.turns.has(chatKey)) return { done: false, text: saidIn(lang, "stopFirst") };
-    await this.ctx.claw.command(key, target, { type: "close" });
+    const names = this.ctx.sessionNames.remoteSessionNames(chatKey);
+    const targets = [target, ...copiesOf(target, known.sessions, names)];
+    const state = this.state.attached(chatKey);
+    const mine = state !== null && targets.includes(state.sessionId ?? "");
+    const session = known.sessions.find((s) => s.sessionId === target);
+    const over = session !== undefined && session.status !== "active"; // (an old card's: closed already, there is only the chat to leave)
+    let left = "";
     if (mine) {
-      const watcher = this.state.chats.watchers.get(chatKey);
-      this.state.chats.watchers.delete(chatKey);
-      watcher?.cancel();
-      this.follow.detach(chatKey);
+      if (this.state.typesIntoTerminal(chatKey, state)) left = await this.letGoOfTurn(chatKey, key, state);
+      else if (this.state.chats.turns.has(chatKey)) return { done: false, text: saidIn(lang, "stopFirst") };
     }
+    try {
+      if (!over) await this.ctx.claw.command(key, target, { type: "close" });
+    } catch (error) {
+      return { done: false, text: this.notClosed(error, chatKey, left) };
+    }
+    if (mine) this.leave(chatKey); // (before the others are closed: its reader would tell of the end that was asked for here)
+    for (const copy of targets.slice(1)) await this.closeCopy(key, copy);
+    const said = this.closedText(lang, names.get(target), session, known.number);
+    if (!mine) return { done: true, text: said };
+    const back = remoteAgentText.in(lang).closedBack({ bot: this.ctx.settings.botName });
+    return { done: true, text: said + back + (left && lang === "en" ? " " : "") + left };
+  }
+
+  /**
+   * The session could not be closed, after its turn was let go of (`left` says what became of that). The error is thrown on, but
+   * where messages that waited were taken back: they are gone all the same, and that is said with why it failed.
+   */
+  private notClosed(error: unknown, chatKey: string, left: string): string {
+    const lang = this.state.lang(chatKey);
+    if (left) this.follow.ensure(chatKey, true); // (still attached: the turn that was let go of is heard again)
+    if (left !== remoteText.in(lang).leftWithdrawn) throw error;
+    if (error instanceof ClawError)
+      return `${failureText(error, this.ctx.errors, this.ctx.clock.epochMs() / 1000, lang)} ${left}`;
+    if (isTransport(error)) return `${saidIn(lang, "unreachable")} ${left}`;
+    throw error;
+  }
+
+  /** What {@link close} says it did: disconnected from the terminal's conversation the session had `joined`, or closed the session. */
+  private closedText(
+    lang: Lang,
+    joined: { readonly title: string; readonly conversationRef: string } | undefined,
+    session: Session | undefined,
+    number: number | undefined,
+  ): string {
     const words = remoteAgentText.in(lang);
+    if (joined?.conversationRef)
+      return words.disconnectedFrom({ name: neutral(joined.title, 80) || remoteText.in(lang).untitled });
+    if (session !== undefined && session.status !== "active") return words.closedAlready;
+    const folder = number === undefined ? "" : (session?.cwd ?? "");
     const where = folder ? words.closedIn({ folder: neutral(folder, 300) }) : "";
-    const text =
-      (number ? words.closedNumber({ number, where }) : words.closedSession({ where })) +
-      (mine ? words.closedBack({ bot: this.ctx.settings.botName }) : "");
-    return { done: true, text };
+    return number ? words.closedNumber({ number, where }) : words.closedSession({ where });
+  }
+
+  /** Close another session on a conversation that was just disconnected: one that cannot be closed is left. */
+  private async closeCopy(key: string, sessionId: string): Promise<void> {
+    try {
+      await this.ctx.claw.command(key, sessionId, { type: "close" });
+    } catch (error) {
+      if (!(error instanceof ClawError) && !isTransport(error)) throw error;
+      this.ctx.logger.info("another session on the same conversation could not be closed");
+    }
   }
 }
