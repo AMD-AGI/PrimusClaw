@@ -2576,8 +2576,11 @@ class AgentLoopRunner {
     try {
       answer = await this.streamTurnWithRetry(turn, Date.now(), session);
     } catch (err) {
-      // A stop or a drain cut the call: that is how the run ends, not a refusal.
-      if (this.signal?.aborted) throw err;
+      // A stop or a drain cut the call: that is how the run ends, not a refusal. The refused call was made all the same.
+      if (this.signal?.aborted) {
+        this.countCall(first);
+        throw err;
+      }
     }
     const outcome = !answer ? "failed" : answer.stopReason === "refusal" ? "refused" : hasOutput(answer) ? "answered" : "empty";
     metrics.onModelRefusalFallback(first.refusalCategory!, outcome);

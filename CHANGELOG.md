@@ -125,7 +125,7 @@ release version, and its `appVersion` stays `latest`.
   the run's own key, so that key must be allowed to use the model; it needs `LLM_API_STYLE=anthropic`. Set it with
   `EXTRA_ENV_BRAIN_MODEL_REFUSAL_FALLBACK_MODEL` in `values.<ns>.env` (`brain.extraEnv` of the chart).
   `claw_brain_model_refusal_fallback_total{category,outcome}` counts the second calls (`answered`, `refused`, `empty`, `failed`), and the
-  log lines of a refusal now carry its category.
+  log lines of a refusal now carry its category where the model endpoint gives one (`LLM_API_STYLE=anthropic`).
 - Claw: optional `MCP_TOOL_CATALOG_FILE` replaces the built-in MCP tool catalog with a full JSON file (ConfigMap), so a site can add tools such as SaFE `cluster_ops_read` / `node_ops_read` without rebuilding Claw. The file is re-read on mtime change; the API router allowlist follows the live catalog each turn. A file that weakens a built-in write is refused. Needs a SaFE build that exposes those tools.
 - Agent Sandbox: a `system-admin` reads, replaces and deletes the quota of one user
   (`GET`/`PUT`/`DELETE /v1/admin/owner-policy/owners/{userId}`) and reads or replaces the default quota

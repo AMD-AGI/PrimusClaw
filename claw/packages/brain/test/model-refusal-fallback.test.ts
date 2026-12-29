@@ -314,8 +314,10 @@ test("a stop while the fallback model answers ends the run as a stop, not as a r
     setImmediate(() => stop.abort(new Error("stopped")));
     return "hang";
   };
+  const tokens = await counted("claw_brain_llm_tokens_total", { kind: "input" });
   await assert.rejects(run({ signal: stop.signal }).result, (err: unknown) => !(err instanceof ModelRefusedError));
   assert.deepEqual(upstream.models(), [OWN, FALLBACK]);
+  assert.equal(await counted("claw_brain_llm_tokens_total", { kind: "input" }), tokens + CALL_USAGE.input_tokens, "the refused call is counted");
 });
 
 // --- 5. the request is one the other model takes ------------------------------------------------------------------------------------
