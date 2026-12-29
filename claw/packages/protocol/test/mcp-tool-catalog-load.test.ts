@@ -10,33 +10,76 @@ import test from "node:test";
 import {
   TOOL_CATALOG,
   catalogClassOf,
+  catalogWeakensBuiltIn,
   loadEffectiveToolCatalog,
-  mergeToolCatalog,
-  parseToolCatalogOverlay,
+  parseToolCatalogFile,
   resetToolCatalogLoadCacheForTest,
+  toolCatalogProblems,
 } from "../src/index.js";
 
-test("mergeToolCatalog adds overlay tools without dropping built-in ones", () => {
-  const merged = mergeToolCatalog(TOOL_CATALOG, {
-    safe: {
-      listedAt: "2026-12-29",
-      tools: {
-        cluster_ops_read: { readOnlyHint: true },
-        node_ops_read: { readOnlyHint: true },
-      },
-    },
-  });
-  assert.equal(catalogClassOf("safe", "cluster_ops_read", merged), "read");
-  assert.equal(catalogClassOf("safe", "node_ops_read", merged), "read");
-  assert.equal(catalogClassOf("safe", "workload_get", merged), "read");
-  assert.equal(catalogClassOf("safe", "workload_delete", merged), "write");
-  assert.equal(catalogClassOf("safe", "cluster_ops_read", TOOL_CATALOG), null);
+function serializeCatalog(catalog: typeof TOOL_CATALOG) {
+  const out: Record<string, unknown> = {};
+  for (const [server, entry] of Object.entries(catalog)) {
+    const next: Record<string, unknown> = {
+      listedAt: entry.listedAt,
+      tools: entry.tools,
+      reviewed: entry.reviewed,
+    };
+    if (entry.askFirst) next.askFirst = entry.askFirst;
+    if (entry.releasable) next.releasable = entry.releasable;
+    if (entry.notForRouter) next.notForRouter = entry.notForRouter;
+    out[server] = next;
+  }
+  return out;
+}
+
+function fullCatalogWithOpsRead() {
+  const raw = serializeCatalog(TOOL_CATALOG) as Record<string, {
+    listedAt: string;
+    tools: Record<string, { readOnlyHint?: boolean; destructiveHint?: boolean }>;
+    reviewed: Record<string, string>;
+    notForRouter?: Record<string, string>;
+  }>;
+  raw.safe.tools = {
+    ...raw.safe.tools,
+    cluster_ops_read: { readOnlyHint: true },
+    node_ops_read: { readOnlyHint: true },
+  };
+  raw.safe.notForRouter = {
+    ...(raw.safe.notForRouter ?? {}),
+    cluster_ops_read: "ops-agent worker read: not for the assistant router",
+    node_ops_read: "ops-agent worker read: not for the assistant router",
+  };
+  return raw;
+}
+
+test("parseToolCatalogFile accepts a full catalog and refuses a bad shape", () => {
+  const parsed = parseToolCatalogFile(fullCatalogWithOpsRead());
+  assert.equal(catalogClassOf("safe", "cluster_ops_read", parsed), "read");
+  assert.equal(catalogClassOf("safe", "workload_get", parsed), "read");
+  assert.throws(() => parseToolCatalogFile([]));
+  assert.throws(() => parseToolCatalogFile({ safe: { tools: {} } }));
+  assert.throws(() => parseToolCatalogFile({ safe: { listedAt: "x", tools: { a: "read" }, reviewed: {} } }));
 });
 
-test("parseToolCatalogOverlay refuses a bad shape", () => {
-  assert.throws(() => parseToolCatalogOverlay([]));
-  assert.throws(() => parseToolCatalogOverlay({ safe: { tools: { x: "read" } } }));
-  assert.throws(() => parseToolCatalogOverlay({ safe: { reviewed: { x: "maybe" } } }));
+test("catalogWeakensBuiltIn catches demoted writes and new releasable", () => {
+  const demoted = structuredClone(serializeCatalog(TOOL_CATALOG)) as ReturnType<typeof fullCatalogWithOpsRead>;
+  demoted.safe.tools.node_reboot = { readOnlyHint: true };
+  delete demoted.safe.reviewed.node_reboot;
+  const demotedParsed = parseToolCatalogFile(demoted);
+  assert.ok(catalogWeakensBuiltIn(demotedParsed).some((p) => p.tool === "node_reboot"));
+
+  const releasable = structuredClone(serializeCatalog(TOOL_CATALOG)) as ReturnType<typeof fullCatalogWithOpsRead>;
+  releasable.safe.releasable = { ...(releasable.safe as { releasable?: Record<string, string> }).releasable, node_reboot: "no" };
+  // parse needs releasable on the object - add via cast after serialize shape
+  const withRel = parseToolCatalogFile({
+    ...serializeCatalog(TOOL_CATALOG),
+    safe: {
+      ...serializeCatalog(TOOL_CATALOG).safe,
+      releasable: { node_reboot: "must not newly release a built-in write" },
+    },
+  });
+  assert.ok(catalogWeakensBuiltIn(withRel).some((p) => p.tool === "node_reboot" && p.problem.includes("releasable")));
 });
 
 test("loadEffectiveToolCatalog falls back when the file is absent or invalid", () => {
@@ -49,31 +92,39 @@ test("loadEffectiveToolCatalog falls back when the file is absent or invalid", (
   fs.writeFileSync(bad, "{not json");
   resetToolCatalogLoadCacheForTest();
   assert.equal(loadEffectiveToolCatalog(bad), TOOL_CATALOG);
-});
 
-test("loadEffectiveToolCatalog merges a valid overlay and re-reads on mtime change", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claw-catalog-"));
-  const file = path.join(dir, "overlay.json");
-  fs.writeFileSync(file, JSON.stringify({
-    safe: {
-      listedAt: "2026-12-29",
-      tools: { cluster_ops_read: { readOnlyHint: true }, node_ops_read: { readOnlyHint: true } },
-    },
+  const partial = path.join(dir, "partial.json");
+  fs.writeFileSync(partial, JSON.stringify({
+    safe: { listedAt: "2026-12-29", tools: { cluster_ops_read: { readOnlyHint: true } }, reviewed: {} },
   }));
   resetToolCatalogLoadCacheForTest();
+  assert.equal(loadEffectiveToolCatalog(partial), TOOL_CATALOG, "partial catalog weakens built-in writes");
+});
+
+test("loadEffectiveToolCatalog replaces with a full valid catalog and re-reads on mtime change", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claw-catalog-"));
+  const file = path.join(dir, "catalog.json");
+  fs.writeFileSync(file, JSON.stringify(fullCatalogWithOpsRead()));
+  resetToolCatalogLoadCacheForTest();
   const first = loadEffectiveToolCatalog(file);
+  assert.notEqual(first, TOOL_CATALOG);
   assert.equal(catalogClassOf("safe", "cluster_ops_read", first), "read");
   assert.equal(catalogClassOf("safe", "node_ops_read", first), "read");
+  assert.equal(catalogClassOf("safe", "workload_delete", first), "write");
+  assert.equal(toolCatalogProblems(first).length, 0);
 
   const cached = loadEffectiveToolCatalog(file);
   assert.equal(cached, first);
 
+  const next = fullCatalogWithOpsRead();
+  next.safe.tools.brand_new_read = { readOnlyHint: true };
+  next.safe.notForRouter = {
+    ...(next.safe.notForRouter ?? {}),
+    brand_new_read: "test-only",
+  };
   const later = new Date(Date.now() + 2000);
-  fs.writeFileSync(file, JSON.stringify({
-    safe: { tools: { cluster_ops_read: { readOnlyHint: true }, brand_new_read: { readOnlyHint: true } } },
-  }));
+  fs.writeFileSync(file, JSON.stringify(next));
   fs.utimesSync(file, later, later);
   const second = loadEffectiveToolCatalog(file);
   assert.equal(catalogClassOf("safe", "brand_new_read", second), "read");
-  assert.equal(catalogClassOf("safe", "node_ops_read", second), null);
 });

@@ -6,7 +6,7 @@
  * `tools/list`, its annotations, and a reviewed class for every tool the annotations leave open. Two lists are derived from it
  * and from nothing else:
  *
- *  - the reads a router turn may call (`routerReadsByServer`, which `read-tools.ts` serves as ROUTER_READ_TOOLS);
+ *  - the reads a router turn may call (`routerReadsByServer`, which `read-tools.ts` serves via `routerReadTools()`);
  *  - what an approval policy must hold (`approvalSpec`, `specProblems`): every write, released only where the catalog says a
  *    write is safe to run without a decision. Brain enforces the same at run time (`approval-policy.ts`): a catalogued write is
  *    held whatever the spec says, so a spec that fell behind is reported here and nightly, and still never lets a write run.

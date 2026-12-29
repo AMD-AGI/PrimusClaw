@@ -188,11 +188,11 @@ exist before the first session runs, or workspace sync has nowhere to write.
 | `MAX_TURNS`                    | Agent loop max turns                     | `2000`                                               |
 | `MAX_CONCURRENT`               | Max concurrent Brain sessions            | `3`                                                  |
 | `API_PORT`                     | API listen port                          | `8200`                                               |
-| `MCP_TOOL_CATALOG_FILE`        | Optional path to a JSON overlay merged into the built-in MCP tool catalog (`TOOL_CATALOG`). Unset, missing, unreadable or invalid keeps the built-in table. Re-read when the file's mtime changes (same pattern as `PLATFORM_DEFAULTS_FILE`). Set on **api and brain**. | unset |
+| `MCP_TOOL_CATALOG_FILE`        | Optional path to a **full** MCP tool catalog JSON that *replaces* the built-in `TOOL_CATALOG` (one place to configure for that deployment). Unset, missing, unreadable, invalid, or a file that weakens a built-in write keeps the built-in table. Re-read when the file's mtime changes (api and brain; the router's allowlist uses the live catalog each turn). Set on **api and brain**. | unset |
 
-#### MCP tool catalog overlay (optional ConfigMap)
+#### MCP tool catalog file (optional ConfigMap)
 
-To add SaFE (or other catalogued MCP) tools without rebuilding Claw, mount a ConfigMap and point both pods at the file. Example overlay for ops-read tools: [`examples/mcp-tool-catalog.ops-read.json`](examples/mcp-tool-catalog.ops-read.json).
+To change catalogued MCP tools without rebuilding Claw, mount a ConfigMap that holds the **complete** catalog (every server Claw needs, not a partial overlay) and point both pods at the file. Example with built-in tools plus SaFE ops-read: [`examples/mcp-tool-catalog.ops-read.json`](examples/mcp-tool-catalog.ops-read.json).
 
 In `values.<ns>.env` (consumed by `upgrade.sh` / `deploy.sh`). The whole ConfigMap is mounted as a directory; point the env at the key file inside it:
 
@@ -203,14 +203,15 @@ EXTRA_ENV_API_MCP_TOOL_CATALOG_FILE=/etc/claw/mcp-tool-catalog/mcp-tool-catalog.
 EXTRA_ENV_BRAIN_MCP_TOOL_CATALOG_FILE=/etc/claw/mcp-tool-catalog/mcp-tool-catalog.json
 ```
 
-Create the ConfigMap from the example:
+Create or replace the ConfigMap from the example:
 
 ```bash
 kubectl -n <ns> create configmap claw-mcp-tool-catalog \
-  --from-file=mcp-tool-catalog.json=claw/deploy/examples/mcp-tool-catalog.ops-read.json
+  --from-file=mcp-tool-catalog.json=claw/deploy/examples/mcp-tool-catalog.ops-read.json \
+  --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-The overlay deep-merges per server (`tools`, `reviewed`, `askFirst`, `releasable`, `notForRouter`); built-in entries stay unless overwritten.
+A file that demotes a built-in write to a read, or newly marks a built-in write as `releasable`, is rejected and the built-in catalog stays in effect (logged on api/brain).
 
 ### Secret (`primus-claw-secrets`)
 
