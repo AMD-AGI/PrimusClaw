@@ -503,22 +503,30 @@ export function prGrounded(text: string, pr: PrRef): boolean {
   return full.length === 0 || full.includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase());
 }
 
+/** What may follow a pull request's number in a sentence that asks of it. A word that is not here may be what the number counts. */
+const AFTER_NUMBER = "(?:and|then|in|as|by|for|with|without|please|pls|now|again|first|only|but|if|when|before|after|today|tomorrow|asap|thanks)\\b"
+  + "|[和与及并或再先后就只不没通可能请帮麻谢如然给用让由在的了吧呢吗啊这两看审合是有]";
+
 /**
  * Whether a message asks of this pull request, and not only has its number somewhere (in a date, a count): it writes it in full, or the
  * number comes after its repository's name or a word for a review, a merge or a pull request (`审 304 和 305`, `PR 304`), or before one
- * (`304 可以合`); a number with a unit after it is a count or a date (`看 29 号的`). What a follow-up that names no pull request takes from the
- * message before it is held to this. Every gap is bounded, so a long message is read once.
+ * (`304 可以合`). A number with neither `#` nor `PR` before it may only be followed by the end, a sign or a word of `AFTER_NUMBER`: any other
+ * word may be what it counts (`review 304 merge commits`), so it asks of nothing. What a follow-up that names no pull request takes from
+ * the message before it is held to this. Every gap is bounded, so a long message is read once.
  */
 export function asksOfPull(text: string, pr: PrRef): boolean {
   if (fullRefsIn(text).includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase())) return true;
-  const gap = "(?:[\\s#:：]|一下|下|的){0,8}";
-  const others = "(?:[0-9]{1,9}(?:[\\s,，、&#]|和|and){1,4}){0,30}";
+  const gap = "(?:[\\s:：]|一下|下|的){0,8}";
+  const joint = "(?:[\\s,，、&]|和|and){1,4}";
+  const others = `(?:#?[0-9]{1,9}${joint}){0,30}`;
   const repo = `(?<![a-z0-9_./-])(?:${escapeRe(pr.owner)}/)?${escapeRe(pr.repo)}`;
-  const ask = "(?:\\bprs?|\\bpull requests?|\\breview|\\bmerge|拉取请求|合并请求|审查?|合[并入]?|看{1,2})";
-  const counted = "\\s{0,3}(?:[年月日号点个天台次条行%]|(?:prs|pull requests|commits?|comments?|reviews|issues?|days?|hours?|minutes?|nodes?|lines?|files?|times)\\b)";
-  const after = `(?:${repo}|${ask}${gap}(?:${repo})?)${gap}${others}${pr.number}(?![0-9]|[-./:][0-9]|${counted})`;
-  const before = `(?<![0-9]|[0-9][-./:])${pr.number}\\s{0,3}(?:可以|能|请|直接)?\\s{0,3}(?:审|合|(?:review|merge)\\b(?!\\s{1,3}(?:prs|comments?|requests?|threads?)\\b))`;
-  return new RegExp(`${after}|${before}`, "i").test(text);
+  const ask = "(?:\\bprs?|\\bpull requests?|\\breview|\\bmerge|拉取请求|合并请求|审[查完]?|合[并入]?|看{1,2})";
+  const whole = "(?![0-9]|[-./:][0-9]|\\s{0,3}合并(?:提交|请求))";
+  // The last number of a list is what a word after the list counts (`304 and 305 files`).
+  const alone = `${whole}(?=(?:${joint}#?[0-9]{1,9}(?![0-9])){0,30}[^\\S\\n]{0,8}(?:$|\\n|(?:[^\\p{L}\\p{N}\\s%-]|${AFTER_NUMBER})(?!\\s{0,3}#?[0-9])))`;
+  const after = `(?:${repo}|${ask}${gap}(?:${repo})?)${gap}${others}(?:#${pr.number}${whole}|${pr.number}${alone})|(?:\\bpr|\\bpull request|拉取请求|合并请求)${gap}${pr.number}${whole}(?![a-z%])`;
+  const before = `(?<![0-9]|[0-9][-./:])${pr.number}${whole}\\s{0,3}(?:可以|能|请|直接)?\\s{0,3}[审合]|#${pr.number}\\s{0,3}(?:review|merge)\\b`;
+  return new RegExp(`${after}|${before}`, "iu").test(text);
 }
 
 /** The pull requests a call names, parsed, or the refusal for the first that is not one. */

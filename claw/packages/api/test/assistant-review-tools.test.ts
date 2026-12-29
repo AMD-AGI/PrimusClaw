@@ -564,14 +564,16 @@ describe("assistant review tools", { skip }, () => {
     const pr = { owner: "AMD-AGI", repo: "PrimusClaw", number: 304 };
     for (const text of ["AMD-AGI/PrimusClaw#304", "https://github.com/AMD-AGI/PrimusClaw/pull/304 审一下", "PrimusClaw#304 怎么样了", "PrimusClaw 304", "primusclaw的304",
       "审 304", "审一下 304", "审查 #304", "审 303、304 和 305", "审 PrimusClaw 303, 304", "看看 304", "合并 304", "review 304", "review and merge #304", "review PRs 303 and 304", "PR 304", "my PR: 304",
-      "304 可以合入", "把304合了", "#304 review"]) assert.equal(rt.asksOfPull(text, pr), true, text);
+      "304 可以合入", "把304合了", "#304 review", "review 304 and merge it", "review 304, then merge", "please review 304.", "review 304\nthanks", "review 304 in PrimusClaw",
+      "review 304 with opus", "审 304 没问题就合", "审完304再合", "审 303 和 304 两个", "审304，不要合", "review #304 merge commits", "PR 304 现在能合吗", "is PR 304 ready to merge?"]) assert.equal(rt.asksOfPull(text, pr), true, text);
     for (const text of ["due on 2026-12-29 at 3:04", "304 nodes", "we have 304", "审 1304", "审 3040", "审 304-12", "review 3.304", "v0.304 review", "review it in 304 days", "PrimusClaw-fork 304", "other/PrimusClaw 304",
       "看 304 号的", "看看 304 个节点", "review 304 files", "PrimusClaw 304 次运行",
-      "review 304 PRs in PrimusClaw", "merge 304 pull requests", "PrimusClaw 304 commits", "it has 304 review comments", "304 merge requests", "304 reviews",
+      "review 304 PRs in PrimusClaw", "merge 304 pull requests", "PrimusClaw 304 commits", "it has 304 review comments", "304 merge requests", "304 reviews", "review 304 merge commits", "304 merge commits", "review 304-node runs",
+      "审 304 份", "合并 304 多处改动", "review 304k rows", "review 304% more", "review 304 and 305 files", "审 303、304 和 305 个节点", "审 304 合并提交", "有 304 合并请求",
       "how is #304 going?"]) assert.equal(rt.asksOfPull(text, pr), false, text);
-    const long = `${"review ".repeat(1200)}${"304".repeat(30)}${" ".repeat(4000)}${"1 ".repeat(2000)}x`;
+    const long = [`${"review ".repeat(1200)}${"304".repeat(30)}${" ".repeat(4000)}${"1 ".repeat(2000)}x`, `review ${"304 ".repeat(3000)}files`];
     const t0 = performance.now();
-    assert.equal(rt.asksOfPull(long, pr), false);
+    for (const text of long) assert.equal(rt.asksOfPull(text, pr), false);
     assert.ok(performance.now() - t0 < 200, "a long message is read in bounded time");
   });
 
