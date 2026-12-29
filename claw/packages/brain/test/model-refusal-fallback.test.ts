@@ -173,6 +173,11 @@ test("a run resumed from its checkpoint stays on the fallback model and does not
   script({ fallback: [cyber] });
   await assert.rejects(run({ resumeFrom: { ...JSON.parse(JSON.stringify(moved)), refusal_fallback_model: "claude-earlier-setting" } }).result, refused);
   assert.deepEqual(upstream.models(), ["claude-earlier-setting"]);
+  // Also when the run's own model has become that one in between.
+  upstream.requests.length = 0;
+  script({ fallback: [cyber] });
+  await assert.rejects(run({ model: "claude-earlier-setting", resumeFrom: { ...JSON.parse(JSON.stringify(moved)), refusal_fallback_model: "claude-earlier-setting" } }).result, refused);
+  assert.deepEqual(upstream.models(), ["claude-earlier-setting"]);
 
   // From a checkpoint of before the move (or of a Brain that knows no such field) the run's own model is asked, refuses, and the one
   // retry follows, as in the attempt that was interrupted.

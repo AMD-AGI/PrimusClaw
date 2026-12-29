@@ -1252,6 +1252,8 @@ class AgentLoopRunner {
   private effectiveTools: ToolSchema[];
 
   // maxTurns <= 0 disables the cap (unlimited). Caller must accept runaway risk.
+  /** The run's model refused and the run went on with MODEL_REFUSAL_FALLBACK_MODEL, here or before the checkpoint it resumed from. */
+  private movedToFallback: boolean;
   // We track loop turns independently of usage.turns: some LLM gateways omit
   // `usage` (especially for streamed errors), in which case usage.turns stays
   // 0 and any reporting / quota driven by it would be wrong.
@@ -1262,6 +1264,7 @@ class AgentLoopRunner {
     this.tools = tools;
     const { model, apiUrl, apiKey, maxTurns, router, onEvent, signal, userId, sessionId } = opts;
     this.model = opts.resumeFrom?.refusal_fallback_model ?? model;
+    this.movedToFallback = opts.resumeFrom?.refusal_fallback_model !== undefined;
     this.apiUrl = apiUrl;
     this.apiKey = apiKey;
     this.maxTurns = maxTurns;
@@ -1799,7 +1802,7 @@ class AgentLoopRunner {
       todo_state: [...this.todoState],
       rebuilds_used: this.rebuildsUsed,
       recoveries_used: this.recoveriesUsed,
-      ...(this.model !== this.opts.model ? { refusal_fallback_model: this.model } : {}),
+      ...(this.movedToFallback ? { refusal_fallback_model: this.model } : {}),
       ...(this.sandboxServers.length ? { sandbox_servers: this.sandboxServers } : {}),
       ...(this.mcpServers.length ? { mcp_servers: this.mcpServers } : {}),
     };
@@ -2567,7 +2570,7 @@ class AgentLoopRunner {
     const first = await this.streamTurnWithRetry(turn, turnStart);
     const fallbackModel = MODEL_REFUSAL_FALLBACK_MODEL;
     // One move a run: a run that moved, under this setting or an earlier one, ends when its model refuses.
-    if (!fallbackModel || fallbackModel === this.model || this.model !== this.opts.model || !refusedBeforeOutput(first)
+    if (!fallbackModel || fallbackModel === this.model || this.movedToFallback || !refusedBeforeOutput(first)
       || (this.opts.turnPool && !takePooledTurn(this.opts.turnPool))) return first;
 
     // White space the refused turn wrote is no output, and does not stay on the screen beside the answer.
@@ -2598,6 +2601,7 @@ class AgentLoopRunner {
     }
     this.countCall(first);
     this.model = fallbackModel;
+    this.movedToFallback = true;
     this.session = session;
     // A prompt cache belongs to the model that wrote it, so the first call on this one had no entry to lose.
     this.lastCacheUseAt = undefined;
