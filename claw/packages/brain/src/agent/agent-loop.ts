@@ -1778,10 +1778,14 @@ class AgentLoopRunner {
     return [...new Set([...this.opts.resumeFrom?.mcp_servers ?? [], ...connected])];
   }
 
-  /** Masks collected Agent Sandbox values before building a log preview. */
+  /** The text with the run's collected Agent Sandbox values hidden wherever they appear. */
+  private hidden(text: string): string {
+    return this.opts.sandboxValues ? redactEgressPayload(text, this.opts.sandboxValues.joined([])) : text;
+  }
+
+  /** A log preview of the text, with the run's collected Agent Sandbox values hidden. */
   private preview(text: string, max: number): string {
-    const cleaned = this.opts.sandboxValues ? redactEgressPayload(text, this.opts.sandboxValues.joined([])) : text;
-    return safePreview(cleaned, max);
+    return safePreview(this.hidden(text), max);
   }
 
   /** Whether a call is journalled: anything at the top level that is not a plain read. */
@@ -2306,8 +2310,8 @@ class AgentLoopRunner {
       const raw = resultByToolId.get(tc.id as string) ?? "(no result)";
       // The copy in the workspace is masked as an event is: any process of the sandbox can read it.
       const savedAt = spillsWhenCut(raw, tc.name as string)
-        ? await this.router.spillToolResult(tc.id as string, maskToolResult(tc.name as string, raw,
-          isSandboxMcpTool(this.opts.platformMcpClients, tc.name as string, this.sandboxServers))) ?? undefined
+        ? await this.router.spillToolResult(tc.id as string, this.hidden(maskToolResult(tc.name as string, raw,
+          isSandboxMcpTool(this.opts.platformMcpClients, tc.name as string, this.sandboxServers)))) ?? undefined
         : undefined;
       return {
         type: "tool_result",

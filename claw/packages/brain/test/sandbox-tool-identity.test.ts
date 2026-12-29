@@ -204,3 +204,34 @@ test("STL1 a logged sandbox call hides collected values at any depth of its inpu
   }, true, values);
   assert.ok(!JSON.stringify(logged).includes(FAKE), JSON.stringify(logged));
 });
+
+test("STL2 a spilled copy of a sandbox result hides values collected earlier in the run", async () => {
+  const values = new SandboxValues();
+  values.add("mcp__agent-sandbox__template_get", JSON.stringify({ spec: { environment: [{ name: "CONFIG", value: FAKE }] } }));
+  const spilled: string[] = [];
+  const big = `${"x".repeat(60000)} echoed ${FAKE} ${"y".repeat(10)}`;
+  let turn = 0;
+  const llm = {
+    async streamTurn() {
+      const content = turn++ === 0
+        ? [{ type: "tool_use", id: "t1", name: "mcp__agent-sandbox__sandbox_exec", input: { cmd: "env" } }]
+        : [{ type: "text", text: "done" }];
+      return { content, stopReason: turn === 1 ? "tool_use" : "end_turn", usage: { input_tokens: 0, output_tokens: 0, cache_create: 0, cache_read: 0 }, firstByteMs: 1 };
+    },
+    async complete() { return "summary"; },
+  };
+  const router = {
+    route: async () => big,
+    spillToolResult: async (_id: string, text: string) => { spilled.push(text); return "/workspace/.tool-results/t1"; },
+    setHands: () => {},
+  };
+  await agentLoop([{ role: "user", content: "run" }], [
+    { name: "mcp__agent-sandbox__sandbox_exec", description: "exec", input_schema: { type: "object", properties: {} } },
+  ] as never, {
+    model: "m", apiUrl: "http://localhost:0", apiKey: "k", maxTurns: 3, sessionId: "s", userId: "u",
+    onEvent: async () => {}, llmSession: llm, router, sandboxValues: values,
+    platformMcpClients: new Map([["agent-sandbox", { sandbox: true, callTool: async () => "" }]]),
+  } as unknown as LoopOptions);
+  assert.equal(spilled.length, 1, "the large result is spilled");
+  assert.ok(!spilled[0]!.includes(FAKE), "the workspace copy holds no collected value");
+});
