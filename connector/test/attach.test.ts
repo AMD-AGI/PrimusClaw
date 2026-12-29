@@ -1831,6 +1831,36 @@ describe("attach end to end", () => {
     });
   }
 
+  test("a command under way when the pause comes, for a chat not brought back yet, follows nothing during the pause", async (t) => {
+    const w = await watchedTerminal(t);
+    // As after a start at which the folder's disk did not answer: the chat is on record alone, and the next command for it brings it back.
+    const m = w.h.connector.manager as unknown as { sessions: Map<string, { stopTail(): void }>; where: (...a: unknown[]) => Promise<unknown> };
+    m.sessions.get(w.sid)!.stopTail();
+    m.sessions.delete(w.sid);
+    const where = m.where.bind(m);
+    let release = (): void => undefined;
+    const held = new Promise<void>((r) => { release = r; });
+    let looking = false;
+    m.where = async (...a) => { looking = true; await held; return where(...a); };
+    w.h.prompt(w.sid, "say hello");
+    await w.h.claw.until("the look at the folder", () => looking);
+    const paused = path.join(w.h.dirs.state, "paused");
+    fs.writeFileSync(paused, "");
+    await w.h.claw.until("the pause", () => w.h.audit().some((a) => a.kind === "paused"));
+    await new Promise((r) => setTimeout(r, 100));
+    release();
+    await w.h.claw.until("the refusal", () => w.h.audit().some((a) => a.kind === "command_rejected"));
+    w.writes("one");
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(paused);
+    await w.h.claw.until("the resume", () => w.h.audit().some((a) => a.kind === "resumed"));
+    await new Promise((r) => setTimeout(r, 200));
+    w.writes("two");
+    await w.told("two");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(w.h.messages(w.sid), ["two"]);
+  });
+
   test("nothing read from the record on is sent before the disk has it that the record was used", async (t) => {
     const w = await watchedTerminal(t);
     await w.h.stop();

@@ -549,6 +549,7 @@ export class Session {
       }).finally(() => { this.terminalRestoring = null; });
       for (const id of this.env.store.get(this.id)?.own_tasks ?? []) this.ownTasks.add(id);
     }
+    if (this.unfollowed) return;
     this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
     const mark = this.env.store.get(this.id)?.tail;
     this.tail.fromEnd(mark);
