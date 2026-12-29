@@ -72,7 +72,7 @@ import { chatSurface } from "./chat-surface.js";
  * wrote in English and named neither Chinese nor Japanese (failing nightly cases).
  * router-v24: v23 with the brief length given as 60 words and three points, with one example, instead of 100 words and five points, which
  * together are about 900 characters and so were answered at 700-1000 (2026-12-29: general advice and "what is X" ran past their limit
- * every night). The model keeps the words and points it is given, not the characters.
+ * every night). The model runs over the words it is given by about half and does not keep to the characters, so the words are fewer.
  */
 export const ROUTER_PROMPT_VERSION = "router-v24";
 /**
@@ -301,7 +301,8 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * told as all there is, and a list of what exists told as what the user may see (2026-12-29, nightly cases: the 297 tracked upstream pull
  * requests split by state from the newest 50; "3 workspaces on the platform" from a list that leaves out those the user has no access
  * to); whether there is anything unread answered with how many and the newest three; and what is new on the agent board read with
- * notification_read (since v22 it was read board by board: 3 of 24 boards, and one of them told as where the activity is). It has the
+ * notification_read, for the unread and for the read ones (since v22 it was read board by board: 3 of 24 boards, and one of them told as
+ * where the activity is; the unread alone would say "nothing new" to a user who reads their notifications). It has the
  * rules on counting of router-self-v5.
  */
 export const ROUTER_READ_PROMPT_VERSION = "router-read-v23";
@@ -358,7 +359,7 @@ export const ROUTER_PARTIAL_READ_RULE = "- A lookup that is not all of what the 
   + "most recent). A total, \"all\", \"only N left\", a share (19 of 20) or a count of one kind (open, merged, per board) is said only from a count a "
   + "result gives for the whole (total_count, matched, in_result, by, by_repo, the state's total), for one kind the total of a read with that filter, "
   + "made now, never offered; without one, leave it out. Never count a part's items, nor call a count uncertain because its list was cut. "
-  + "What exists (workspaces, boards) is listed only as far as the user may see, even by a tool said to list all: never say there are only these "
+  + "A list of what exists or runs (workspaces, boards, workloads) and its total have only what the user may see, even from a tool said to list all: never call them the whole platform's, never say there are only these "
   + "(平台上只有 3 个), or that one not listed is gone. A release-gate fixture pull request (left out by default: fixtures_excluded) is never counted "
   + "as anyone's work.";
 
@@ -413,14 +414,14 @@ export function renderRunStateRule(servers: readonly string[]): string {
 }
 
 /**
- * What a router turn does on the agent board, only where its reads are offered (router-read-v22): what is new read with one call
- * (router-read-v23), every repository asked for who mentioned the user, and an unfamiliar name looked for before it is said not to be found.
+ * What a router turn does on the agent board, only where its reads are offered (router-read-v22): what is new read from
+ * the user's notifications, read and unread (router-read-v23), every repository asked for who mentioned the user, and an unfamiliar name looked for before it is said not to be found.
  */
-export const ROUTER_BOARD_RULE = "- What is new on the agent board (最近动态) is notification_read first: one call covers every board the user follows. "
+export const ROUTER_BOARD_RULE = "- What is new on the agent board (最近动态) is notification_read first, one call with status unread and one with status read, side by side (without a status it gives the unread alone): together they cover every board the user follows. "
   + "Say them newest first, a full page as the newest of more (最新 30 条), never as a total (共 30 条) or as which board is busiest. "
-  + "list_issues is for a board they name, or when that call is empty.\n"
+  + "list_issues is for a board they name, or when both are empty.\n"
   + "- \"Who mentioned me\" (谁 @ 我) there is list_issues with mentioned_by set to their login (get_me) in every repository of the board "
-  + "(list_org_repos), side by side.\n"
+  + "(list_org_repos), side by side; when you did not search them all, the first line says which you searched.\n"
   + "- A project or a piece of work the user names that you do not know is looked for, on the board and in their work items, before you say it is not found; "
   + "then say where you looked.";
 

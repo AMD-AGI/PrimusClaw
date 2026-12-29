@@ -676,7 +676,7 @@ release version, and its `appVersion` stays `latest`.
 ### Changed
 
 - Assistant: advice, an explanation or what a page says is answered shorter: an opening line, at most three points and an offer of
-  more. What the user asks to have in full is still said whole.
+  more. A list, a table or a document the user asks for is still given whole.
 - Claw: a code change's artifacts are read and released by the task id of the attempt's run, through routes every task
   that keeps artifacts shares: `GET /v1/tasks/{id}/artifacts` (the manifest, its digest and the retention),
   `GET /v1/tasks/{id}/artifacts/{name}` (with `x-claw-artifact-sha256`) and `POST /v1/tasks/{id}/artifacts/release`
@@ -1104,8 +1104,8 @@ release version, and its `appVersion` stays `latest`.
   has: the reply says that it sees only what they may see.
 - Assistant: "which projects do we have" is answered with the platform's systems, not with the user's own work items (where
   `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` names a skill that lists them).
-- Assistant: what is new on the agent board is read in one call across the boards the user follows. It was read board by board, so the
-  answer could cover a few boards only.
+- Assistant: what is new on the agent board is read from the user's notifications, read and unread, which cover every board they follow.
+  It was read board by board, so the answer could cover a few boards only.
 - `POST /v1/sessions` (API): `config.primus_anthropic_compat` is refused with `400 config.primus_anthropic_compat is server-managed`. Only
   the Anthropic-compatible routes write it. The MCP servers a session already holds there are checked at each of its turns as those of a
   message are.

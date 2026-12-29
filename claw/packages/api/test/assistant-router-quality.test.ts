@@ -570,7 +570,7 @@ describe("router quality, the prompt", () => {
       // router-read-v23: 297 tracked pull requests were split by state from the newest 50, with an offer to look the real count up.
       ["a count of one kind from a read with that filter", /for one kind the total of a read with that filter, made now, never offered; without one, leave it out\. Never count a part's items, nor call a count uncertain because its list was cut\./],
       // "平台上现有的 workspace 只有 3 个", from a list of the workspaces the user may use.
-      ["a list of what exists is what the user may see", /What exists \(workspaces, boards\) is listed only as far as the user may see, even by a tool said to list all: never say there are only these \(平台上只有 3 个\), or that one not listed is gone\./],
+      ["a list of what exists is what the user may see", /A list of what exists or runs \(workspaces, boards, workloads\) and its total have only what the user may see, even from a tool said to list all: never call them the whole platform's, never say there are only these \(平台上只有 3 个\), or that one not listed is gone\./],
       ["whether there is any: how many and the newest", /Whether there is any \(anything unread\?\) is answered with how many \(at least 30 after a full page\), the three newest and an offer of the rest\./],
       ["a fixture is nobody's work", /A release-gate fixture pull request \(left out by default: fixtures_excluded\) is never counted as anyone's work/],
       ["progress is read live", /When the user asks how far an item got, what it is doing now, or when it will finish, look now: call work_recall\(item, "live"\)/],
@@ -617,9 +617,10 @@ describe("router quality, the prompt", () => {
       ["a fixed form is all there is", /When the user fixes the form of the answer \(only the number, yes or no, one line\), text is that and nothing else/],
       ["only the number is allowed for how many", /When the user fixes the form of the answer \(only the number, [^\n]*whatever is said below about listing/],
       ["a resolve or release is asked about", /which allocation to resolve or release and whether they checked that nothing on it still runs/],
-      ["who mentioned me, in every repository", /"Who mentioned me" \(谁 @ 我\) there is list_issues with mentioned_by set to their login \(get_me\) in every repository of the board \(list_org_repos\), side by side\./],
+      ["who mentioned me, in every repository", /"Who mentioned me" \(谁 @ 我\) there is list_issues with mentioned_by set to their login \(get_me\) in every repository of the board \(list_org_repos\), side by side; when you did not search them all, the first line says which you searched\./],
       // 3 of 24 boards read one by one, and one of them told as where the week's activity is.
-      ["what is new on the board is one read", /What is new on the agent board \(最近动态\) is notification_read first: one call covers every board the user follows\. Say them newest first, a full page as the newest of more \(最新 30 条\), never as a total \(共 30 条\) or as which board is busiest\. list_issues is for a board they name, or when that call is empty\./],
+      // Without a status the tool gives the unread alone: nothing, to a user who has read them.
+      ["what is new on the board is the user's notifications, read and unread", /What is new on the agent board \(最近动态\) is notification_read first, one call with status unread and one with status read, side by side \(without a status it gives the unread alone\): together they cover every board the user follows\. Say them newest first, a full page as the newest of more \(最新 30 条\), never as a total \(共 30 条\) or as which board is busiest\. list_issues is for a board they name, or when both are empty\./],
       ["an unknown name is looked for", /A project or a piece of work the user names that you do not know is looked for, on the board and in their work items, before you say it is not found; then say where you looked\./],
       ["my pull requests are by author", /"My pull requests" are only those the user wrote: search with author:@me, or pass their own login as author to pr_list[^\n]*A repository's whole list is never theirs\./],
     ];
