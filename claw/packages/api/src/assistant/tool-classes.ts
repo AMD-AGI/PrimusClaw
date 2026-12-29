@@ -19,7 +19,7 @@
  * Annotations decide where they say something: `readOnlyHint: true` is a read; `readOnlyHint: false` or `destructiveHint: true`
  * is a write (and so is a tool that claims both). A reviewed class may only fill what they leave open, never contradict them.
  */
-import { TOOL_CATALOG, catalogClassOf, hintedClass, type ServerCatalog, type ToolCatalog, type ToolClass, type ToolHints } from "@claw/protocol";
+import { catalogClassOf, hintedClass, loadEffectiveToolCatalog, type ServerCatalog, type ToolCatalog, type ToolClass, type ToolHints } from "@claw/protocol";
 
 export { hintedClass };
 export type { ServerCatalog, ToolClass, ToolHints };
@@ -30,10 +30,10 @@ export interface ToolProblem { server: string; tool: string; problem: string }
 const own = <T>(o: Readonly<Record<string, T>> | undefined, k: string): T | undefined => (o && Object.hasOwn(o, k) ? o[k] : undefined);
 
 /** A listed tool's class, or null when it is not listed or nothing classifies it. */
-export const classOf = (server: string, tool: string, catalog: Catalog = TOOL_CATALOG): ToolClass | null => catalogClassOf(server, tool, catalog);
+export const classOf = (server: string, tool: string, catalog: Catalog = loadEffectiveToolCatalog()): ToolClass | null => catalogClassOf(server, tool, catalog);
 
 /** Everything wrong with the catalog itself: [] when every tool has exactly one class and every decision names a tool it fits. */
-export function catalogProblems(catalog: Catalog = TOOL_CATALOG): ToolProblem[] {
+export function catalogProblems(catalog: Catalog = loadEffectiveToolCatalog()): ToolProblem[] {
   const out: ToolProblem[] = [];
   for (const [server, c] of Object.entries(catalog)) {
     const p = (tool: string, problem: string): void => { out.push({ server, tool, problem }); };
@@ -58,13 +58,13 @@ export function catalogProblems(catalog: Catalog = TOOL_CATALOG): ToolProblem[] 
 }
 
 /** A server's tools of one class, sorted. */
-export function toolsOfClass(server: string, cls: ToolClass, catalog: Catalog = TOOL_CATALOG): string[] {
+export function toolsOfClass(server: string, cls: ToolClass, catalog: Catalog = loadEffectiveToolCatalog()): string[] {
   const c = own(catalog, server);
   return c ? Object.keys(c.tools).filter((t) => classOf(server, t, catalog) === cls).sort() : [];
 }
 
 /** Per server, the reads a router turn may call: every read the catalog does not keep from it. Servers with none are left out. */
-export function routerReadsByServer(catalog: Catalog = TOOL_CATALOG): Record<string, string[]> {
+export function routerReadsByServer(catalog: Catalog = loadEffectiveToolCatalog()): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [server, c] of Object.entries(catalog)) {
     const reads = toolsOfClass(server, "read", catalog).filter((t) => own(c.notForRouter, t) === undefined);
@@ -77,7 +77,7 @@ export function routerReadsByServer(catalog: Catalog = TOOL_CATALOG): Record<str
  * Per server, the reads the catalog keeps from a router turn (`notForRouter`), sorted: they are read by a worker, and the router is
  * told so (`renderRouterAbilities`), because a read it has no tool for was answered "I cannot read it". Servers with none are left out.
  */
-export function routerExcludedReads(catalog: Catalog = TOOL_CATALOG): Record<string, string[]> {
+export function routerExcludedReads(catalog: Catalog = loadEffectiveToolCatalog()): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [server, c] of Object.entries(catalog)) {
     const kept = Object.keys(c.notForRouter ?? {}).filter((t) => classOf(server, t, catalog) === "read").sort();
@@ -91,7 +91,7 @@ export function routerExcludedReads(catalog: Catalog = TOOL_CATALOG): Record<str
  * releasable writes. A tool the server adds later is held until the catalog classifies it, so a write can never run unheld
  * because a list fell behind.
  */
-export function approvalSpec(server: string, catalog: Catalog = TOOL_CATALOG): { requires_approval: true; auto_approve: string[] } {
+export function approvalSpec(server: string, catalog: Catalog = loadEffectiveToolCatalog()): { requires_approval: true; auto_approve: string[] } {
   const c = own(catalog, server);
   if (!c) throw new Error(`no catalog for MCP server ${server}`);
   const reads = toolsOfClass(server, "read", catalog).filter((t) => own(c.askFirst, t) === undefined);
@@ -128,7 +128,7 @@ function autoEntries(value: unknown): string[] | null {
  * not call releasable. `held` says whether the spec holds a tool, as Brain decides it (`approvalPolicyFromMcp`), given the
  * server's own tool name.
  */
-export function specProblems(server: string, spec: Record<string, unknown>, held: (tool: string) => boolean, catalog: Catalog = TOOL_CATALOG): ToolProblem[] {
+export function specProblems(server: string, spec: Record<string, unknown>, held: (tool: string) => boolean, catalog: Catalog = loadEffectiveToolCatalog()): ToolProblem[] {
   const c = own(catalog, server);
   if (!c) return [{ server, tool: "*", problem: "the catalog does not know this server: none of its tools is classified" }];
   const out: ToolProblem[] = [];
@@ -140,7 +140,7 @@ export function specProblems(server: string, spec: Record<string, unknown>, held
 }
 
 /** What a server's live `tools/list` says that the catalog does not: a tool it does not list, one it no longer has, a changed class. */
-export function listProblems(server: string, listed: ReadonlyArray<{ name: string; annotations?: ToolHints | null }>, catalog: Catalog = TOOL_CATALOG): ToolProblem[] {
+export function listProblems(server: string, listed: ReadonlyArray<{ name: string; annotations?: ToolHints | null }>, catalog: Catalog = loadEffectiveToolCatalog()): ToolProblem[] {
   const c = own(catalog, server);
   if (!c) return [{ server, tool: "*", problem: "the catalog does not know this server: none of its tools is classified" }];
   const out: ToolProblem[] = [];

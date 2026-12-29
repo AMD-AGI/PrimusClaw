@@ -131,6 +131,9 @@ export function resolveCorsOrigin(raw: string | undefined): string[] | false {
   return origins.length > 0 ? origins : false;
 }
 export const SAFE_API_URL = env("SAFE_API_URL");
+// Optional JSON overlay merged into the built-in MCP tool catalog (ConfigMap).
+// Unset, missing or invalid keeps the built-in table; re-read on mtime change.
+export const MCP_TOOL_CATALOG_FILE = env("MCP_TOOL_CATALOG_FILE");
 /** Sandbox E2B control plane base (`${E2B_API_URL}/sandboxes`); defaults to the SaFE host. */
 export const E2B_API_URL = env("E2B_API_URL", SAFE_API_URL).replace(/\/+$/, "");
 /**

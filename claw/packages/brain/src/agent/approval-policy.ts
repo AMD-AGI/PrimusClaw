@@ -54,7 +54,7 @@
  * those tools and turns nothing else on (`operatorActive`).
  */
 import pino from "pino";
-import { TOOL_CATALOG, catalogClassOf, isCataloguedServer, isPlatformMcpServer, isReleasableWrite, isSandboxMcpServer, SANDBOX_MCP_SERVER, type ToolCatalog } from "@claw/protocol";
+import { catalogClassOf, isCataloguedServer, isPlatformMcpServer, isReleasableWrite, isSandboxMcpServer, loadEffectiveToolCatalog, SANDBOX_MCP_SERVER, type ToolCatalog } from "@claw/protocol";
 
 const logger = pino({ name: "approval-policy" });
 
@@ -179,7 +179,7 @@ function heldByCatalog(server: string, bare: string, tools: ToolCatalog): boolea
 
 export function approvalPolicyFromMcp(
   servers: Record<string, Record<string, unknown>>,
-  { catalog: tools = TOOL_CATALOG }: { catalog?: ToolCatalog | null } = {},
+  { catalog: tools = loadEffectiveToolCatalog() }: { catalog?: ToolCatalog | null } = {},
 ): ApprovalPolicy {
   const rules: ServerRule[] = [];
   for (const [name, spec] of Object.entries(servers)) {

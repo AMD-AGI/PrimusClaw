@@ -1,0 +1,9 @@
+{
+  "safe": {
+    "listedAt": "2026-12-29",
+    "tools": {
+      "cluster_ops_read": { "readOnlyHint": true },
+      "node_ops_read": { "readOnlyHint": true }
+    }
+  }
+}
