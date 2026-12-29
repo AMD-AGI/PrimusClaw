@@ -10,7 +10,7 @@ import { createHmac } from "node:crypto";
 import test from "node:test";
 
 import { SIGNATURE_TOLERANCE_SECONDS, signPayload, verifySignature } from "../src/notifications/signing.js";
-import { guardLinkUrl, guardWebhookUrl, isPrivateAddress } from "../src/notifications/url-guard.js";
+import { guardLinkUrl, guardWebhookUrl, isPrivateAddress, parseAllowedHosts } from "../src/notifications/url-guard.js";
 
 const SECRET = "s3cret-for-tests";
 const BODY = JSON.stringify({ event_id: "e1", type: "run.completed" });
@@ -92,6 +92,9 @@ test("only https to a public address passes; the operator's allow-list is the on
   const allowed = new Set(["worker.svc.cluster.local"]);
   const r = await guardWebhookUrl("http://worker.svc.cluster.local:8080/hook", allowed, priv);
   assert.equal(r.ok, true);
+  // It is a list of host names: an origin in it admits nothing.
+  const origin = parseAllowedHosts("https://hooks.example.com");
+  assert.deepEqual(await guardWebhookUrl("https://hooks.example.com/x", origin, priv), { ok: false, reason: "private_address" });
 });
 
 test("a link a notice carries is parsed only: https, no credentials, and its host is never resolved", () => {

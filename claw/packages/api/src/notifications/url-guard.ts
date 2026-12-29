@@ -75,10 +75,16 @@ export function guardLinkUrl(raw: string): { ok: true; url: string } | { ok: fal
   return { ok: true, url: url.toString() };
 }
 
+/**
+ * `allowedHosts` is the operator's exception for a host on any port; `allowedOrigins` (as `URL.origin` writes them) is the one for
+ * a single scheme, host and port. The origin compared is that of the URL as parsed here, so another spelling of the same address
+ * (upper case, a stated default port) matches, and another port or scheme does not.
+ */
 export async function guardWebhookUrl(
   raw: string,
   allowedHosts: Set<string>,
   resolve: Resolver = defaultResolver,
+  allowedOrigins: ReadonlySet<string> = new Set(),
 ): Promise<GuardResult> {
   let url: URL;
   try {
@@ -88,7 +94,7 @@ export async function guardWebhookUrl(
   }
   if (url.username || url.password) return { ok: false, reason: "credentials_in_url" };
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  const allowed = allowedHosts.has(host);
+  const allowed = allowedHosts.has(host) || allowedOrigins.has(url.origin);
   if (url.protocol !== "https:" && !(allowed && url.protocol === "http:")) {
     return { ok: false, reason: "https_required" };
   }

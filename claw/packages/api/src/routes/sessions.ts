@@ -1167,6 +1167,9 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       "code_change",
       // Set below from the verified caller.
       READ_ONLY_SERVICE_KEY,
+      // Written only by the Anthropic-compatible routes, whose turns take their workspace, resources and mounts from it as it stands: given
+      // here, it would carry them past the checks a message makes.
+      "primus_anthropic_compat",
     ];
     const suppliedReservedKey = reservedConfigKeys.find((key) =>
       Object.prototype.hasOwnProperty.call(sessionConfig, key)

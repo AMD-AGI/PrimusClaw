@@ -575,9 +575,11 @@ export const CLAW_NOTIFICATIONS_ENABLED = envBool("CLAW_NOTIFICATIONS_ENABLED", 
 // Comma-separated hosts a subscription may name even though they resolve to a
 // private address (an in-cluster receiver). The only hosts where http is accepted.
 export const NOTIFY_WEBHOOK_ALLOWED_HOSTS = env("NOTIFY_WEBHOOK_ALLOWED_HOSTS");
-// Comma-separated hosts an MCP server in a request's `mcp_servers` may name
-// even though they resolve to a private address. The only hosts where http is
-// accepted.
+// Comma-separated hosts (any port) or origins (`https://host:port`, that one only;
+// one allowed as `http://host` may redirect to `https://host`)
+// an MCP server in a request's `mcp_servers` may name even though they resolve to
+// a private address. The only ones where http is accepted.
+// `sessions/request-mcp-servers.ts` reads the entries.
 export const MCP_SERVER_ALLOWED_HOSTS = env("MCP_SERVER_ALLOWED_HOSTS");
 // The entry through which a platform service notifies named people (`routes/notifications.ts`). Needs
 // CLAW_NOTIFICATIONS_ENABLED and the identity client as well; off, the routes do not exist.
