@@ -4,7 +4,7 @@
 /** The Agent Sandbox masks follow the connected server, not the tool's name, in events, approval cards, calls and v3 checkpoints. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentLoop, type LoopOptions } from "../src/agent/agent-loop.js";
+import { agentLoop, loggedToolInput, type LoopOptions } from "../src/agent/agent-loop.js";
 import type { CheckpointState } from "../src/agent/index.js";
 import { HitlController } from "../src/agent/hitl.js";
 import { maskSandboxState, redactPersistedEvent } from "../src/events/redaction.js";
@@ -192,4 +192,15 @@ test("STI11 a non-sandbox server whose name extends a sandbox server's name is n
   const values = new SandboxValues();
   values.addState(state);
   assert.ok(!values.joined([]).nominated.includes(FAKE), "box__prod values are not collected as sandbox values");
+});
+
+test("STL1 a logged sandbox call hides collected values at any depth of its input", () => {
+  const values = new SandboxValues();
+  values.add("mcp__agent-sandbox__sandbox_create", { envVars: { CONFIG: FAKE } });
+  const logged = loggedToolInput("mcp__agent-sandbox__sandbox_create", {
+    name: "box",
+    envVars: { CONFIG: FAKE },
+    metadata: { note: `set to ${FAKE}`, nested: [`again ${FAKE}`] },
+  }, true, values);
+  assert.ok(!JSON.stringify(logged).includes(FAKE), JSON.stringify(logged));
 });

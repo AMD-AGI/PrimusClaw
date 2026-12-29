@@ -306,6 +306,21 @@ export class EmptyAgentTurnError extends Error {
 }
 
 /**
+ * The copy of a tool call's input that may be logged: masked, with the run's collected Agent Sandbox values hidden at any
+ * depth, and each string cut short.
+ */
+export function loggedToolInput(
+  toolName: string,
+  input: Record<string, unknown>,
+  sandbox: boolean,
+  values?: SandboxValues,
+): Record<string, unknown> {
+  const masked = (maskToolInput(toolName, input, sandbox) as Record<string, unknown> | undefined) ?? {};
+  const shown = values ? redactEgressPayload(masked, values.joined([])) : masked;
+  return Object.fromEntries(Object.entries(shown).map(([k, v]) => [k, typeof v === "string" ? safePreview(v, 300) : v]));
+}
+
+/**
  * A run whose model declined: the upstream ended a turn with stop_reason "refusal" and either gave nothing to show or run in a
  * top-level run that had said nothing, or was calling a tool (`LlmTurnResult.refusedToolCalls`), whatever had been said before:
  * the work that call was for is not done, so the run is not a success. A sub-agent's run fails on the second only.
@@ -2098,6 +2113,8 @@ class AgentLoopRunner {
     this.turnText = content.filter((b: any) => b.type === "text").map((b: any) => String(b.text ?? "")).join(" ");
     // A replayed turn's text was published, and kept, by the attempt that
     // received it.
+    // Short names are renamed first, so the pre-collection below and the text published after it see the full names.
+    this.nameOfferedTools(content.filter((b: any) => b.type === "tool_use"));
     // Pre-collect Agent Sandbox tool-call arguments before publishing turn text or tool-start events.
     if (this.opts.sandboxValues) {
       for (const b of content) {
@@ -2143,9 +2160,6 @@ class AgentLoopRunner {
     }
 
     const toolUses = content.filter((b: any) => b.type === "tool_use");
-    // A short name for an offered MCP tool (`say` for `mcp__assistant__say`) is that tool: renamed in place, before anything
-    // reads the call, so the checks below, the router and the history all see the name the model was given (`offered-name.ts`).
-    this.nameOfferedTools(toolUses);
     const saidSomething = content.some(
       (b: any) => b.type === "text" && typeof b.text === "string" && b.text.trim() !== "",
     );
@@ -2637,10 +2651,7 @@ class AgentLoopRunner {
       // Log the tool call input, redacted and truncated to keep logs readable.
       // Inputs routinely carry credentials: a `write` of a config file, or a
       // `bash` command with a token on its argument list.
-      const logInput: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(maskToolInput(toolName, toolInput, sandbox) as Record<string, unknown> ?? {})) {
-        logInput[k] = typeof v === "string" ? this.preview(v, 300) : v;
-      }
+      const logInput = loggedToolInput(toolName, toolInput, sandbox, this.opts.sandboxValues);
     logger.info({ turn, sessionId: this.sessionId, toolName, input: logInput }, "tool.call");
 
       // Outside the run's tool allowlist: answered here, before a hook, an

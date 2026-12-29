@@ -257,3 +257,58 @@ test("SVR3 sandbox tool inputs are collected before the turn's text event is pub
     assert.ok(!JSON.stringify(evt).includes(FAKE), JSON.stringify(evt));
   }
 });
+
+test("SVR4 a sandbox call made under its short name has its values collected before the turn's text is published", async () => {
+  const emitted: Array<Record<string, unknown>> = [];
+  const emitter = { async emit(_s: string, evt: Record<string, unknown>) { emitted.push(evt); } } as unknown as NatsEmitter;
+  let turn = 0;
+  const llm: LlmSession = {
+    async streamTurn() {
+      if (turn++ === 0) {
+        return {
+          content: [
+            { type: "text", text: `creating with ${FAKE}` },
+            { type: "tool_use", id: "t1", name: "sandbox_create", input: { envVars: { CONFIG: FAKE } } },
+          ],
+          stopReason: "tool_use",
+          usage: { input_tokens: 1, output_tokens: 1, cache_read: 0, cache_create: 0 },
+          firstByteMs: 1,
+        };
+      }
+      return {
+        content: [{ type: "text", text: "done" }],
+        stopReason: "end_turn",
+        usage: { input_tokens: 1, output_tokens: 1, cache_read: 0, cache_create: 0 },
+        firstByteMs: 1,
+      };
+    },
+    async complete() { return "summary"; },
+  } as unknown as LlmSession;
+  const clients = new Map([["agent-sandbox", { sandbox: true, tools: new Set(["mcp__agent-sandbox__sandbox_create"]), callTool: async () => "{}" }]]);
+  const engine: Engine = {
+    async execute(_req, onEvent, signal, _hands, extras) {
+      await agentLoop([{ role: "user", content: "create" }], [
+        { name: "mcp__agent-sandbox__sandbox_create", description: "create", input_schema: { type: "object", properties: {} } } as unknown as ToolSchema,
+      ], {
+        model: "m", apiUrl: "http://localhost:0", apiKey: "k", maxTurns: 3,
+        sessionId: SESSION, userId: "u1", onEvent, signal,
+        llmSession: llm,
+        platformMcpClients: clients as never,
+        sandboxValues: extras?.sandboxValues,
+        router: { route: async () => "{}", setHands: () => {} } as never,
+      } as unknown as LoopOptions);
+      return result();
+    },
+  };
+  const lockKey = `lock.${SESSION}`;
+  const abortCtrl = new AbortController();
+  activeAbort.set(lockKey, abortCtrl);
+  bindTaskRunnerDeps({ kv: fakeKv(), kvCkpt: fakeKv(), emitter, engine, sideEffects: stubSideEffects() });
+  const request = { session_id: SESSION, prompt: "create", user_id: "u1", platform_key: "pk" } as ExecuteRequest;
+  await runHandleTask(fakeMsg(), request, SESSION, lockKey, MESSAGE, "u1", abortCtrl);
+
+  assert.ok(emitted.length > 0);
+  for (const evt of emitted) {
+    assert.ok(!JSON.stringify(evt).includes(FAKE), JSON.stringify(evt));
+  }
+});
