@@ -320,6 +320,20 @@ describe("state files written off the event loop", () => {
     assert.equal(await within<boolean | null>(store.written(), 3_000, null), true, "written() settles once the disk answers");
     assert.deepEqual(JSON.parse(fs.readFileSync(`${file}.pending`, "utf8")), [{ session_id: SID, action_id: "a1" }]);
   });
+  test("recordsWritten() answers for the session records alone: a pending list that cannot be written does not make it false", async () => {
+    const dir = tmp();
+    const file = path.join(dir, "sessions.json");
+    fs.mkdirSync(`${file}.pending.tmp`);
+    const store = new SessionStore(file);
+    store.addPending(SID, "a1");
+    store.put(SID, { agent_id: "fake", acp_session_id: null, cwd: dir, status: "active", mode: null, created_at: "" });
+    assert.equal(await within<boolean | null>(store.recordsWritten(), 3_000, null), true);
+    assert.equal(await within<boolean | null>(store.written(), 3_000, null), false);
+    fs.rmdirSync(`${file}.pending.tmp`);
+    fs.mkdirSync(`${file}.tmp`);
+    store.patch(SID, { mode: "x" });
+    assert.equal(await within<boolean | null>(store.recordsWritten(), 3_000, null), false);
+  });
   test("an outbox event that waits on a record whose write failed is still written and handed out", async () => {
     const dir = tmp();
     const file = path.join(dir, "sessions.json");

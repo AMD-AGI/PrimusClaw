@@ -523,6 +523,13 @@ client offers the watch only where the connector can do it. When the terminal no
 watch ends (`session_closed`, reason `terminal_closed`), and taking it over is then a new session, through every check
 above. A watched session stays read-only across a restart of the connector.
 
+A connector that stops (an upgrade, `service restart`, a stop signal) records how far it has read each conversation it follows in a
+terminal, one typed into (below) as well, and the next start reads on from there, once: what the terminal wrote in between is sent as
+anything new is, each line once. It starts from the transcript's end instead, and what was written in between is not sent, when
+there is no record (the connector was killed or crashed, or stopped following because it was paused or revoked) or the disk refuses to
+have it taken off (it is used once, so that nothing is told twice), when it was away for more
+than 10 minutes or more than 4 MiB was written meanwhile, or when the transcript is another file or was rewritten.
+
 A person's prompt is sent with the id of its transcript entry (`update.messageId`). A person who presses Esc before anything has
 come back gets the prompt put back into the terminal's box by Claude Code, and the transcript keeps it (measured on Claude Code
 2.1.334 and 2.1.335: with nothing under it but attachments, and no mark that it was put back); the prompt they then send is written as a
@@ -531,7 +538,7 @@ last attachment of the first). When that happens the connector sends `user_messa
 (`update.messageId`: the first prompt's id) just before the prompt that took its place, so a client shows what the terminal shows, one
 prompt; both prompts in one look of the transcript are never sent. A prompt with anything under it but attachments (an answer, a tool's
 result, the note `[Request interrupted by user]`) is never retracted: Esc after part of the answer came back leaves the prompt on the
-terminal's screen too, and a conversation rewound over turns that were answered is not touched either. A watch that starts when a prompt was already put back (its history has both prompts) leaves the first out of the history and tells it as taken back, not marked as history, for a chat that showed it in an earlier watch of the conversation. A watch that starts again after a restart of the connector reads the last 4 MiB of the transcript to know which prompts wait, and tells the prompts it finds taken back (again, for one told before, which a client takes no notice of), so the first prompt is taken back whether the second was written before or after the restart; the rest of what is written while the connector is down is not sent, as for every event.
+terminal's screen too, and a conversation rewound over turns that were answered is not touched either. A watch that starts when a prompt was already put back (its history has both prompts) leaves the first out of the history and tells it as taken back, not marked as history, for a chat that showed it in an earlier watch of the conversation. A watch that starts again after a restart of the connector reads the 4 MiB of the transcript before the point it starts from to know which prompts wait, so the first prompt is taken back whether the second was written before or after the restart. One that starts from the transcript's end tells the prompts it finds taken back there (again, for one told before, which a client takes no notice of).
 
 When the terminal that has the conversation open is a **tmux pane**, the phone can talk to it without taking it over: what
 is sent is typed into that terminal, as the person at it would type it, and the replies are read from the transcript as for a
@@ -1092,7 +1099,9 @@ A prompt counts as handled only when it reaches the agent (or is dropped by a ca
 dies, or is stopped or restarted by its supervisor, with a prompt still queued is sent that prompt again by Claw instead of
 losing it. A permission request waiting for an answer lives in the adapter, which dies with the connector: the next run
 closes such a card (`cancelled`, by `connector_restart`), so a phone is not left with a button that does nothing. Session
-state, unacknowledged events and their sequence numbers are on disk; a session resumes in a fresh adapter on its next prompt
+state, unacknowledged events and their sequence numbers are on disk; what a conversation followed in a terminal wrote during a restart
+is read and sent afterwards (see [Taking over an existing conversation](#taking-over-an-existing-conversation), which also says when it
+is not); a session resumes in a fresh adapter on its next prompt
 (Claude Code's `session/resume`, the conversation intact).
 
 The turn an agent is running is on disk too, from the moment its prompt reaches the agent until its `turn_end`. The next run
