@@ -403,7 +403,7 @@ async function scanPulls(
       ...(known ? [] : [
         `read the ${read} most recently ${ordered ? "updated" : "created"} ${what}pull requests, not all of them: how many there are in all is not known`
           // Reading stopped once the page asked for was settled; with a window that covers them all, it reads on and counts them.
-          + (settled ? `; to count them all, call pr_list again with the same filters, since "${COUNT_ALL_SINCE}" and per_page 1: total_count is then the whole, unless more than ${MAX_DEEP_PAGES * 100} are closed` : "")
+          + (settled ? `; to count them all, call pr_list again with the same filters, since "${COUNT_ALL_SINCE}" and per_page 1: total_count is then the whole, unless ${MAX_DEEP_PAGES * 100} or more are closed` : "")
           + (ordered && !settled ? `, and older ones may have ${state === "merged" ? "merged" : "closed"} later than some shown` : "")
           + (all.length <= want
             ? `; pr_list reads no further`

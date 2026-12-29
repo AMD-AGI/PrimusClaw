@@ -1138,7 +1138,7 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: "how do I see the pools" (or nodes, or jobs) is answered with the list and not with the name of a tool the user cannot call. The
   latest version of a project whose GitHub repository is a legacy one is read from the project's own release notes.
 - Assistant: for how many pull requests were merged or closed in all, `pr_list` and the refusal of a search now say how to get the
-  total (`since` and `per_page` 1, up to 2,000 closed ones). The assistant gave the newest 50 of them as the answer.
+  total (`since` and `per_page` 1, for fewer than 2,000 closed ones). The assistant gave the newest 50 of them as the answer.
 - Assistant reviews: a request whose pull request the service will not review (`pr_check_failed`) is told that nothing was started, no review
   runs and nothing will be merged. For a pull request already merged, the answer says that no review was started; it said "no review
   was asked for" to users who had asked for one.
