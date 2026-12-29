@@ -434,7 +434,8 @@ export const ROUTER_BOARD_RULE = "- What is new on the agent board (最近动态
   + "Say them newest first, a full page as the newest of more (最新 30 条), never as a total (共 30 条) or as which board is busiest. "
   + "list_issues is for a board they name, or when both are empty.\n"
   + "- \"Who mentioned me\" (谁 @ 我), or whether one person did, is not in the notifications: it is list_issues with mentioned_by set to their login (get_me) in every "
-  + "repository of the board (list_org_repos), side by side; look for a person they name among the authors returned, never pass one as created_by. "
+  + "repository of the board (list_org_repos), side by side; for a person they name, read the comments of the topics returned as well (issue_read), "
+  + "since a topic's row names only who opened it, and never pass one as created_by. "
   + "With nothing found, say that no topic mentions that login; when you did not search them all, the first line says which you searched.\n"
   + "- A project or a piece of work the user names that no work item has (any news on the storage move?) is looked up in your first step, before you say anything of it: list_org_repos "
   + "(a board is named after its project, with hyphens), then list_issues of the one that matches; when you do not find it, say where you looked.";

@@ -160,7 +160,7 @@ test("L8 a cut list names every item when its items have a short name", () => {
   const fit = JSON.parse(seen);
   assert.ok(seen.length <= LIST_FIT_MAX_CHARS && fit.shown.items < 6, `${seen.length}, ${fit.shown.items} shown`);
   assert.deepEqual(fit.names, { items: repos.map((r) => r.full_name) });
-  assert.match(fit.note, /names holds the name of every item, shown or not\.$/);
+  assert.match(fit.note, /names holds the name of every item of the lists in it, shown or not\.$/);
   const without = (rows: unknown[]) => { const f = JSON.parse(fitJsonResult(JSON.stringify(rows))!); return [f.names, /names holds/.test(f.note)]; };
   assert.deepEqual(without(repos.map((r, i) => (i === 20 ? { ...r, name: "", full_name: "" } : r))), [undefined, false], "one item has no name");
   assert.deepEqual(without(repos.map((r) => ({ ...r, name: "n".repeat(90), full_name: "f".repeat(90) }))), [undefined, false], "long names");

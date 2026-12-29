@@ -153,7 +153,7 @@ export function fitJsonResult(text: string, max: number = LIST_FIT_MAX_CHARS, sa
     if (!long.length) return compact;
     const counted = JSON.stringify({
       in_result: Object.fromEntries(long.map((l) => [label(l), l.items.length])),
-      note: "in_result is how many items each list of result holds, counted: it may be one page of more.",
+      note: "in_result is how many items each long list of result holds, counted: it may be one page of more.",
       result: value,
     });
     return counted.length <= max ? counted : compact;
@@ -183,7 +183,7 @@ export function fitJsonResult(text: string, max: number = LIST_FIT_MAX_CHARS, sa
   const envelope = (shown: Record<string, number>) => {
     const named = Object.keys(names).length > 0;
     return {
-      note: named ? `${note} names holds the name of every item, shown or not.` : note,
+      note: named ? `${note} names holds the name of every item of the lists in it, shown or not.` : note,
       complete: false, in_result: total, shown, by, ...(named ? { names } : {}), result: withLists(value, kept),
     };
   };

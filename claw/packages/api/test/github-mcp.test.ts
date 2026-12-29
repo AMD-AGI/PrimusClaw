@@ -461,7 +461,7 @@ describe("B lists a turn sees whole", () => {
     assert.equal(found.total_count, null, "not read to the end: the count is not known");
     assert.match(found.note, /not all of them/);
     // How to get the count is said where it is missing, and the call it names gives it.
-    assert.match(found.note, /to count them all, call pr_list again with the same filters, since "2008-01-01" and per_page 1: total_count is then the whole$/);
+    assert.match(found.note, /to count them all, call pr_list again with the same filters, since "2008-01-01" and per_page 1: total_count is then the whole, unless more than 2000 are closed$/);
     respond = (url) => (url.pathname === "/repos/o/r/pulls" ? json(page(Number(url.searchParams.get("page")) - 1).slice(0, url.searchParams.get("page") === "4" ? 30 : 100)) : json({}, 404));
     const counted = JSON.parse((await call(await connect(token()), "pr_list", { repo: "o/r", state: "merged", since: "2008-01-01", per_page: 1 })).text);
     assert.deepEqual([counted.total_count, counted.items.length, counted.note], [330, 1, undefined]);
