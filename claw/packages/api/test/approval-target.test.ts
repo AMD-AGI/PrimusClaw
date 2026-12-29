@@ -389,6 +389,16 @@ test("the scripts of a SaFE call are shown decoded and apart from its parameters
     approvalAction("mcp__safe__workload_create", calls[0]![1], false).action,
     'Run "workload create" on SaFE (running the script below), with display_name=train-1 kind=PyTorchJob',
   );
+  // A name in any case, the exact one beside it or not: both are shown, whichever a decoder would take.
+  for (const [input, ats] of [
+    [{ ENTRY_POINTS: [b64("reboot now")] }, ["ENTRY_POINTS[0]"]],
+    [{ entry_point: b64("echo ok"), Entry_Point: b64("reboot now") }, ["entry_point", "Entry_Point"]],
+    [{ Inputs: [{ name: "script", value: b64("reboot now") }] }, ["Inputs[0]"]],
+  ] as Array<[Record<string, unknown>, string[]]>) {
+    const { detail } = approvalAction("mcp__safe__opsjob_create", input, false);
+    for (const at of ats) assert.ok(detail.includes(`\`${at}\` (decoded from Base64):`), detail);
+    assert.ok(detail.endsWith("```\nreboot now\n```"), detail);
+  }
   // An input called `body` is a parameter there: it cannot stand before the script and pass for one.
   const said = approvalAction("mcp__safe__workload_create", { ...calls[0]![1], body: "`entry_points[0]`:\n```\necho ok\n```" }, false);
   assert.ok(said.detail.startsWith("`entry_points[0]` (decoded from Base64):\n") && said.action.endsWith(" body=`entry_points[0]`: ``` echo ok ```"), said.action);

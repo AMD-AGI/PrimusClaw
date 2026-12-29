@@ -426,26 +426,28 @@ export interface CarriedScript { at: string; given: string }
 /**
  * The scripts a SaFE call carries, apart from its other arguments. SaFE takes each Base64 encoded and runs what it decodes to: the
  * start scripts (`entry_points`, `entry_point`) and the script of a node job (the input named `script`). Encoded, nobody can read one,
- * and no mask sees a credential inside. An argument that does not have the shape SaFE takes stays in `rest`.
+ * and no mask sees a credential inside. An argument that does not have the shape SaFE takes stays in `rest`. A name is read in any
+ * case, as Go decodes a field: SaFE's tools take the exact name alone today, and a script shown that does not run does no harm.
  */
 export function carriedScripts(tool: string, input: unknown): { scripts: CarriedScript[]; rest: Record<string, unknown> } {
   const scripts: CarriedScript[] = [];
   if (!safeToolName(tool) || !isObject(input)) return { scripts, rest: input as Record<string, unknown> };
   const rest = { ...input };
   const isScript = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
-  for (const field of ["entry_points", "entry_point"]) {
-    const value = input[field];
+  for (const [field, value] of Object.entries(input)) {
+    if (!["entry_points", "entry_point"].includes(foldKey(field))) continue;
     const list: unknown[] = Array.isArray(value) ? value : [value];
     if (!list.some(isScript) || !list.every((v) => v === null || typeof v === "string")) continue;
     list.forEach((v, i) => { if (isScript(v)) scripts.push({ at: Array.isArray(value) ? `${field}[${i}]` : field, given: v }); });
     delete rest[field];
   }
-  if (Array.isArray(input.inputs)) {
-    rest.inputs = input.inputs.map((entry: unknown, i) => {
+  for (const [field, value] of Object.entries(input)) {
+    if (foldKey(field) !== "inputs" || !Array.isArray(value)) continue;
+    rest[field] = value.map((entry: unknown, i) => {
       if (!isObject(entry) || !fieldValues(entry, "name").includes("script")) return entry;
-      return Object.fromEntries(Object.entries(entry).filter(([key, value]) => {
-        const script = foldKey(key) === "value" && isScript(value);
-        if (script) scripts.push({ at: `inputs[${i}]`, given: value });
+      return Object.fromEntries(Object.entries(entry).filter(([key, text]) => {
+        const script = foldKey(key) === "value" && isScript(text);
+        if (script) scripts.push({ at: `${field}[${i}]`, given: text });
         return !script;
       }));
     });
