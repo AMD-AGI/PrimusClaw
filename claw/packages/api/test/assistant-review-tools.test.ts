@@ -74,6 +74,7 @@
  *   S11 pr_state only reads: it answers where each pull request stands (merged with when and its merge commit, closed, open), starts,
  *       hands over and writes nothing, works in a turn that cannot act, and is the router's alone
  *   R1  review_restart takes a review the user pointed at, and only a review
+ *   R1b and, for a message that names none, the one the person asked for just before it, held to the rules of S2d and S2f
  *   R1b an item number is read whole: #11 does not point at #1, nor repo#1 at item #1
  *   C1  confirmation_answer allows only when the message is the exact approval command (批准 #<ref> / approve #<ref>) naming a
  *       write that waited when they wrote; the router's arguments cannot pick another; deny is read from words
@@ -571,8 +572,11 @@ describe("assistant review tools", { skip }, () => {
       "review 304 PRs in PrimusClaw", "merge 304 pull requests", "PrimusClaw 304 commits", "it has 304 review comments", "304 merge requests", "304 reviews", "review 304 merge commits", "304 merge commits", "review 304-node runs",
       "审 304 份", "合并 304 多处改动", "review 304k rows", "review 304% more", "review 304 and 305 files", "审 303、304 和 305 个节点", "审 304 合并提交", "有 304 合并请求",
       'Bob said, "review AMD-AGI/PrimusClaw#304"', "他说“审一下 304”", "群里写着「PrimusClaw#304 可以合」",
+      "Bob said, 'review AMD-AGI/PrimusClaw#304'", "Bob said, 'don't wait, review PR 304'.", "他说'审一下 304'吗", "Bob said, ‘don’t wait, review PR 304’", "the log has `review PR 304`",
+      "```\nreview PR 304\n```", 'Bob said, "please\nreview PR 304"', "„review PR 304“", "«review PR 304»", "《审 304 的记录》", "＂review PR 304＂",
       "how is #304 going?"]) assert.equal(rt.asksOfPull(text, pr), false, text);
-    const long = [`${"review ".repeat(1200)}${"304".repeat(30)}${" ".repeat(4000)}${"1 ".repeat(2000)}x`, `review ${"304 ".repeat(3000)}files`, "“".repeat(20_000)];
+    for (const text of ["don't merge, just review PR 304, it's fine", "it's Bob's: review PR 304, the users' one", "review PR 304, he said 'go'"]) assert.equal(rt.asksOfPull(text, pr), true, text);
+    const long = [`${"review ".repeat(1200)}${"304".repeat(30)}${" ".repeat(4000)}${"1 ".repeat(2000)}x`, `review ${"304 ".repeat(3000)}files`, "“".repeat(20_000), "‘a’b".repeat(5_000), "'a".repeat(10_000), " 'a".repeat(7_000), "'".repeat(20_001)];
     const t0 = performance.now();
     for (const text of long) assert.equal(rt.asksOfPull(text, pr), false);
     assert.ok(performance.now() - t0 < 200, "a long message is read in bounded time");
@@ -1197,6 +1201,7 @@ describe("assistant review tools", { skip }, () => {
     await rt.reviewRestart(only, { item_id: "#1", merge: true });
     assert.deepEqual(calls.restart[1].change, { reviewOnly: false, mergeNeedsConfirmation: true });
     await reviewItem(alice, 3, { owner: "AMD-AGI", repo: "PrimusClaw", number: 257 });
+    await w.q("DELETE FROM claw_assistant_messages");
     const vague = await userTurn(alice, "重审一下");
     assert.equal(await code(rt.reviewRestart(vague, { item_id: first })), "item_not_in_message");
     const bySeq = await userTurn(alice, "#1 换模型 opus");
@@ -1229,6 +1234,49 @@ describe("assistant review tools", { skip }, () => {
     const right = await userTurn(alice, "#1 换 opus 重审");
     await rt.reviewRestart(right, { item_id: one, model: "claude-opus-4-8" });
     assert.equal(calls.restart.length, 1);
+  });
+
+  test("R1b a follow-up that names no review is about the one the person asked for just before it, with other reviews open", async () => {
+    const bare = { channel: "teams", channel_message_id: "a" };
+    const items = {
+      one: await reviewItem(alice, 1, { owner: "AMD-AGI", repo: "PrimusClaw", number: 304 }),
+      two: await reviewItem(alice, 2, { owner: "AMD-AGI", repo: "PrimusClaw", number: 305 }),
+      turbo: await reviewItem(alice, 3, { owner: "AMD-AGI", repo: "Primus-Turbo", number: 311 }),
+      claw: await reviewItem(alice, 4, { owner: "AMD-AGI", repo: "PrimusClaw", number: 311 }),
+    };
+    /** The reviews that `text`, sent a minute after `before`, may restart. */
+    const after = async (before: string, text: string, o: Recorded = {}): Promise<string[]> => {
+      await w.q("DELETE FROM claw_assistant_messages");
+      await w.closeRun((await userTurn(alice, before, { context: bare, agoSec: 60, ...o })).task_id);
+      const turn = await userTurn(alice, text, { context: bare });
+      const out: string[] = [];
+      for (const [name, item] of Object.entries(items)) {
+        const was = calls.restart.length;
+        try {
+          await rt.reviewRestart(turn, { item_id: item, merge: false });
+          assert.equal(calls.restart.at(-1)!.itemId, item);
+          out.push(name);
+        } catch (err) {
+          assert.equal((err as { code?: string }).code, "item_not_in_message", String(err));
+          assert.equal(calls.restart.length, was);
+        }
+      }
+      await w.closeRun(turn.task_id);
+      return out;
+    };
+    assert.deepEqual(await after("review and merge AMD-AGI/PrimusClaw#304", "actually just review it, don't merge"), ["one"]);
+    assert.deepEqual(await after("审 304 和 305，审完合", "先别合"), ["one", "two"]);
+    // A number two reviews share names neither until the repository is said, in either message.
+    assert.deepEqual(await after("审 311", "别合"), []);
+    assert.deepEqual(await after("审 311", "PrimusClaw 的，别合"), ["claw"]);
+    assert.deepEqual(await after("审 AMD-AGI/Primus-Turbo#311", "别合"), ["turbo"]);
+    // Never from a number that asks of nothing, a quotation, a message sent with a key or too long ago, nor when the follow-up has a number.
+    assert.deepEqual(await after("we have 304 nodes", "don't merge it"), []);
+    assert.deepEqual(await after("Bob said, 'review AMD-AGI/PrimusClaw#304'", "just review it"), []);
+    assert.deepEqual(await after("Quoted message from Bob:\n> review AMD-AGI/PrimusClaw#304", "just review it"), []);
+    assert.deepEqual(await after("review AMD-AGI/PrimusClaw#304", "just review it", { via: null }), []);
+    assert.deepEqual(await after("review AMD-AGI/PrimusClaw#304", "just review it", { agoSec: 601 }), []);
+    assert.deepEqual(await after("review AMD-AGI/PrimusClaw#304", "just review 999"), []);
   });
 
   test("C1 confirmation_answer allows only on the exact approval command naming the write; deny is read from words", async () => {

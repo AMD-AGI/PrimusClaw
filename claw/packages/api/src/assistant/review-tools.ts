@@ -503,8 +503,14 @@ export function prGrounded(text: string, pr: PrRef): boolean {
   return full.length === 0 || full.includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase());
 }
 
-/** Words in quotation marks: the person tells what someone wrote, or a title. */
-const QUOTED_WORDS = /"[^"\n]*"|“[^“”\n]*”|「[^「」\n]*」|『[^『』\n]*』|‘[^‘’\n]*’/g;
+/**
+ * Words in quotation marks, over lines too: the person tells what someone wrote, or a title. An apostrophe inside a word (`don't`) is no
+ * mark. Backticks count as marks: what stands in them is copied from somewhere.
+ */
+const QUOTED_WORDS = new RegExp([
+  "\"[^\"]*\"", "＂[^＂]*＂", "`[^`]*`", "“[^“”]*”", "„[^„“”]*[“”]", "‘[^‘’]*(?:’(?=\\p{Script=Latin})[^‘’]*)*’", "«[^«»]*»", "「[^「」]*」", "『[^『』]*』", "《[^《》]*》",
+  "(?<![\\p{Script=Latin}\\p{N}])'(?:[^']|(?<=\\p{Script=Latin})'(?=\\p{Script=Latin}))*'(?![\\p{Script=Latin}\\p{N}])",
+].join("|"), "gu");
 /** What may follow a pull request's number in a sentence that asks of it. A word that is not here may be what the number counts. */
 const AFTER_NUMBER = "(?:and|then|in|as|by|for|with|without|please|pls|now|again|first|only|but|if|when|before|after|today|tomorrow|asap|thanks)\\b"
   + "|[和与及并或再先后就只不没通可能请帮麻谢如然给用让由在的了吧呢吗啊这两看审合是有]";
@@ -954,6 +960,17 @@ function pointsAtReview(message: TurnMessage, reviews: ReviewRow[], item: Review
 }
 
 /**
+ * Whether a message that names nothing itself follows up a request about this review ("don't merge it" just after "审 304"): the same
+ * earlier message, under the same rules, as for a review that has not started (`requestFollowedUp`, `asksOfPull`).
+ */
+async function followsUpReview(q: Querier, sessionId: string, userId: string, message: TurnMessage, reviews: ReviewRow[], item: ReviewRow): Promise<boolean> {
+  const pr = item.params?.pr as PrRef | undefined;
+  const before = pr ? await requestFollowedUp(q, sessionId, userId, message, message.content) : null;
+  if (!pr || !before || !asksOfPull(before.content, pr)) return false;
+  return pointsAtReview({ ...message, content: `${before.content}\n${message.content}`, context: before.context }, reviews, item);
+}
+
+/**
  * Whether the text names a pull request or an item other than this review's: a `#N`, a `PR N` / `pull request N`, or an
  * `owner/repo#N` / URL that is neither its pull request nor its item number.
  */
@@ -993,7 +1010,9 @@ export async function reviewRestart(
     const reviews = await reviewItemsOf(q, userId);
     const item = reviews.find((r) => r.item_id === named.item.item_id);
     if (!item) throw new ToolRefused("not_a_review_item", "that item is not a review: only a review can be restarted");
-    if (!pointsAtReview(message, reviews, item)) refuseUngrounded("item_not_in_message", "the user did not say which review: ask them (the pull request number is enough)");
+    if (!pointsAtReview(message, reviews, item) && !(await followsUpReview(q, claims.sid, userId, message, reviews, item))) {
+      refuseUngrounded("item_not_in_message", "the user did not say which review: ask them (the pull request number is enough)");
+    }
     if (args.model && !modelChoiceOn() && !modelGrounded(message.content, args.model)) {
       refuseUngrounded("model_not_in_message", "the user did not ask for that model: leave model out to keep the one it had");
     }
