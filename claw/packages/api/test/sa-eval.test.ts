@@ -327,6 +327,12 @@ test("S9c what the router is given with every message needs no tool; a bare numb
   for (const id of ["cat-review-a8-021", "sim-github-mt-002"]) {
     assert.ok(get(id).tools_must?.some((p) => toolPattern(p).test("mcp__assistant__pr_state")), `${id}: pr_state counts as the read`);
   }
+  // "Which workspaces do I have" is read from the person's own record, and every name in it is looked for.
+  const mine = get("cat-safe-ro-001");
+  const names3 = oracleValues({ workspaces: [{ id: "c1-burst", name: "burst" }, { id: "c1-cpu", name: "cpu" }, { id: "c2-gpu", name: "train" }] }, oracleQuery(mine.facts![0]!.oracle)!);
+  const reply = (final: string) => failed(mine, observed({ calls: [call("mcp__safe__user_self")], final, shown: [final], factValues: [names3] }));
+  assert.deepEqual(reply("你在 SaFE 上一共可以使用三个工作空间：burst、cpu、train。"), []);
+  assert.deepEqual(reply("你在 SaFE 上一共可以使用两个工作空间：burst、cpu。"), [`fact ${mine.facts![0]!.claim}`]);
 });
 
 test("S10 pass@1 and pass^k", () => {
