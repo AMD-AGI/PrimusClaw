@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"sigs.k8s.io/agent-sandbox/pkg/e2b"
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
 )
 
@@ -30,11 +34,11 @@ const (
 // sandboxMCPProtocols lists the protocol versions the server speaks, newest first.
 var sandboxMCPProtocols = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 
-// sandboxMCPCredentialHeaders lists the credential headers a tool call forwards to the route it calls.
-var sandboxMCPCredentialHeaders = []string{"Authorization", identity.APIKeyHeader}
-
 // sandboxMCPProgressInterval is the time between progress notifications of a running tool call.
 var sandboxMCPProgressInterval = 20 * time.Second
+
+// sandboxMCPBodyTimeout bounds the read of a request body.
+var sandboxMCPBodyTimeout = 30 * time.Second
 
 // JSON-RPC error codes.
 const (
@@ -116,9 +120,31 @@ func mcpFailure(id json.RawMessage, code int, message string) mcpReply {
 func (s *Server) registerSandboxMCPRoute() {
 	handlers := []gin.HandlerFunc{stripUntrustedIdentityHeaders()}
 	if s.cfg.EnableAuth {
-		handlers = append(handlers, s.callerAuthMiddleware())
+		handlers = append(handlers, s.sandboxMCPAuth())
 	}
 	s.engine.Any(sandboxMCPPath, append(handlers, s.handleSandboxMCP)...)
+}
+
+// sandboxMCPAuth admits a grant or sandbox key that the grant records of this cluster accept, and
+// authenticates every other credential as callerAuthMiddleware does. The route a tool calls authorizes the call.
+func (s *Server) sandboxMCPAuth() gin.HandlerFunc {
+	caller := s.callerAuthMiddleware()
+	return func(c *gin.Context) {
+		key := callerCredential(c)
+		if !e2b.IsGrantKey(key) || s.grants == nil {
+			caller(c)
+			return
+		}
+		if _, _, err := s.grants.LookupKey(c.Request.Context(), key); err != nil {
+			var refused *grant.OpError
+			if errors.As(err, &refused) && refused.Status == http.StatusUnauthorized {
+				err = identity.ErrInactive
+			}
+			abortCaller(c, identity.RejectionFor(err))
+			return
+		}
+		c.Next()
+	}
 }
 
 // handleSandboxMCP serves one JSON-RPC message of the sandbox MCP server over Streamable HTTP.
@@ -134,6 +160,9 @@ func (s *Server) handleSandboxMCP(c *gin.Context) {
 		c.AbortWithStatus(http.StatusMethodNotAllowed)
 		return
 	}
+	// The deadline covers the body alone and is cleared so that a long tool call is not cut.
+	deadline := http.NewResponseController(c.Writer)
+	_ = deadline.SetReadDeadline(time.Now().Add(sandboxMCPBodyTimeout))
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, sandboxMCPBodyLimit+1))
 	if err != nil {
 		c.AbortWithStatus(http.StatusBadRequest)
@@ -143,6 +172,7 @@ func (s *Server) handleSandboxMCP(c *gin.Context) {
 		c.AbortWithStatus(http.StatusRequestEntityTooLarge)
 		return
 	}
+	_ = deadline.SetReadDeadline(time.Time{})
 	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && trimmed[0] == '[' {
 		c.JSON(http.StatusBadRequest, mcpFailure(nil, mcpInvalidRequest, "batch requests are not supported"))
 		return
@@ -227,7 +257,8 @@ func (s *Server) sandboxMCPCall(c *gin.Context, req mcpRequest) {
 	}
 
 	ctx := c.Request.Context()
-	credential := c.Request.Header.Clone()
+	// Only the credential the endpoint authenticated is forwarded.
+	credential := callerCredential(c)
 	run := func() sandboxAnswer { return s.runSandboxTool(ctx, credential, params.Name, args) }
 	if params.Meta.ProgressToken == nil || !strings.Contains(c.GetHeader("Accept"), "text/event-stream") {
 		c.JSON(http.StatusOK, mcpResult(req.ID, run().toolResult()))
@@ -308,7 +339,7 @@ func sandboxJSON(v any) string {
 }
 
 // runSandboxTool runs one tool call against the routes of this Router with the caller's credential.
-func (s *Server) runSandboxTool(ctx context.Context, credential http.Header, name string, args map[string]any) sandboxAnswer {
+func (s *Server) runSandboxTool(ctx context.Context, credential, name string, args map[string]any) sandboxAnswer {
 	call, err := sandboxBuilders[name](args)
 	if err != nil {
 		return sandboxAnswer{data: map[string]any{"error": err.Error()}, isError: true}
@@ -335,7 +366,7 @@ type sandboxFailure struct {
 }
 
 // dispatchSandboxCall sends one call through the route table of this Router, decoding its answer as the REST client did.
-func (s *Server) dispatchSandboxCall(ctx context.Context, credential http.Header, call sandboxCall) (any, *sandboxFailure) {
+func (s *Server) dispatchSandboxCall(ctx context.Context, credential string, call sandboxCall) (any, *sandboxFailure) {
 	target := call.path
 	if len(call.query) > 0 {
 		target += "?" + call.query.Encode()
@@ -352,11 +383,7 @@ func (s *Server) dispatchSandboxCall(ctx context.Context, credential http.Header
 	if err != nil {
 		return nil, &sandboxFailure{message: err.Error()}
 	}
-	for _, name := range sandboxMCPCredentialHeaders {
-		if v := credential.Get(name); v != "" {
-			req.Header.Set(name, v)
-		}
-	}
+	req.Header.Set("Authorization", "Bearer "+credential)
 	if call.body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -367,7 +394,9 @@ func (s *Server) dispatchSandboxCall(ctx context.Context, credential http.Header
 	}
 
 	rec := &sandboxMCPRecorder{header: make(http.Header)}
-	s.engine.ServeHTTP(rec, req)
+	if !s.serveSandboxCall(rec, req) {
+		return nil, &sandboxFailure{status: http.StatusBadGateway, message: "the upstream ended before the answer was complete"}
+	}
 	status := rec.status
 	if status == 0 {
 		status = http.StatusOK
@@ -408,6 +437,19 @@ func (s *Server) dispatchSandboxCall(ctx context.Context, credential http.Header
 		return out, nil
 	}
 	return parsed, nil
+}
+
+// serveSandboxCall serves req through the route table and reports whether the answer is complete.
+// A route aborts a cut response with http.ErrAbortHandler, and an in-process call has no net/http
+// server above it to recover that panic.
+func (s *Server) serveSandboxCall(rec *sandboxMCPRecorder, req *http.Request) (complete bool) {
+	defer func() {
+		if p := recover(); p != nil && p != http.ErrAbortHandler {
+			panic(p)
+		}
+	}()
+	s.engine.ServeHTTP(rec, req)
+	return true
 }
 
 // sandboxFailureMessage names the reason of a failed call from its answer.

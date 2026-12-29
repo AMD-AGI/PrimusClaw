@@ -224,7 +224,10 @@ func buildSandboxCreate(args map[string]any) (sandboxCall, error) {
 
 // buildSandboxList builds a paged list of sandboxes, filtered by state and metadata.
 func buildSandboxList(args map[string]any) (sandboxCall, error) {
-	filter, _ := url.ParseQuery(argString(args, "metadata"))
+	filter, err := url.ParseQuery(argString(args, "metadata"))
+	if err != nil {
+		return sandboxCall{}, errors.New("invalid_metadata_query: metadata query is not encoded")
+	}
 	if all, ok := args["allUsers"].(bool); ok && all {
 		filter.Set("agent-sandbox.io/scope", "all")
 	}

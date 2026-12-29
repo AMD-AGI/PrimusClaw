@@ -4,7 +4,11 @@
 package router
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -15,7 +19,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	runtimev1alpha1 "sigs.k8s.io/agent-sandbox/pkg/apis/runtime/v1alpha1"
 	"sigs.k8s.io/agent-sandbox/pkg/authz"
+	"sigs.k8s.io/agent-sandbox/pkg/grant"
 	"sigs.k8s.io/agent-sandbox/pkg/identity"
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
@@ -201,6 +211,168 @@ func TestSandboxMCPCreateRejectsBadIdempotencyKey(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"isError":true`)
 	assert.Contains(t, rec.Body.String(), "idempotency key")
+}
+
+// TestSandboxMCPReportsTruncatedUpstreamAsFailure checks that a cut upstream body is a failed call, with and without progress.
+func TestSandboxMCPReportsTruncatedUpstreamAsFailure(t *testing.T) {
+	s := sandboxMCPRouter(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"maxSandboxes":`))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	})
+
+	for name, meta := range map[string]string{"plain": "", "progress": `,"_meta":{"progressToken":"p-1"}`} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"admin_default_quota_get","arguments":{}` + meta + `}}`
+			rec := sandboxMCPPost(t, s, body, map[string]string{"Authorization": sandboxMCPToken})
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Contains(t, rec.Body.String(), `"isError":true`)
+			assert.Contains(t, rec.Body.String(), "the upstream ended before the answer was complete")
+		})
+	}
+}
+
+// TestProxyRequestAbortsOnTruncatedUpstream checks that a cut sandbox body aborts the response.
+func TestProxyRequestAbortsOnTruncatedUpstream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":`))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer upstream.Close()
+
+	mgr, err := NewJWTManager(nil)
+	require.NoError(t, err)
+	s := &Server{jwt: mgr, store: store.NewMemoryStore()}
+	engine := gin.New()
+	engine.GET("/proxy", func(c *gin.Context) { s.proxyRequest(c, upstream.URL, "session-1") })
+
+	assert.PanicsWithValue(t, http.ErrAbortHandler, func() {
+		engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/proxy", nil))
+	})
+}
+
+// TestSandboxMCPForwardsOnlyTheCheckedCredential checks that a tool call carries the authenticated credential alone.
+func TestSandboxMCPForwardsOnlyTheCheckedCredential(t *testing.T) {
+	type seen struct{ auth, apiKey string }
+	calls := make(chan seen, 1)
+	s := sandboxMCPRouter(t, func(w http.ResponseWriter, r *http.Request) {
+		calls <- seen{r.Header.Get("Authorization"), r.Header.Get(identity.APIKeyHeader)}
+		_, _ = w.Write([]byte(`[]`))
+	})
+	body := `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"sandbox_list","arguments":{}}}`
+
+	for name, headers := range map[string]map[string]string{
+		"both headers": {"Authorization": sandboxMCPToken, identity.APIKeyHeader: "ak-other"},
+		"api key only": {identity.APIKeyHeader: "ak-admin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := sandboxMCPPost(t, s, body, headers)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.NotContains(t, rec.Body.String(), `"isError":true`)
+			assert.Equal(t, seen{auth: sandboxMCPToken}, <-calls)
+		})
+	}
+}
+
+// sandboxMCPGrants returns a grant service holding one active key and one revoked key.
+func sandboxMCPGrants(t *testing.T, activeKey, revokedKey string) *grant.Service {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, runtimev1alpha1.AddToScheme(scheme))
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&runtimev1alpha1.SandboxGrant{}).Build()
+	for name, g := range map[string]struct{ key, state string }{
+		"gr-active":  {activeKey, runtimev1alpha1.GrantStateActive},
+		"gr-revoked": {revokedKey, runtimev1alpha1.GrantStateRevoked},
+	} {
+		obj := &runtimev1alpha1.SandboxGrant{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"}}
+		require.NoError(t, cl.Create(context.Background(), obj))
+		obj.Status.State = g.state
+		obj.Status.KeyHashes = map[string]string{"measurement": grant.HashKey(g.key)}
+		require.NoError(t, cl.Status().Update(context.Background(), obj))
+	}
+	return grant.New(grant.Options{Client: cl, Namespace: "ns", Now: time.Now})
+}
+
+// TestSandboxMCPAcceptsSandboxKeys checks that a live sandbox key connects and that each route still authorizes it.
+func TestSandboxMCPAcceptsSandboxKeys(t *testing.T) {
+	calls := make(chan string, 1)
+	s := sandboxMCPRouter(t, func(w http.ResponseWriter, r *http.Request) {
+		calls <- r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`[]`))
+	})
+	s.WithGrants(sandboxMCPGrants(t, "e2b_live", "e2b_gone"))
+
+	for _, headers := range []map[string]string{
+		{"Authorization": "Bearer e2b_live"},
+		{identity.APIKeyHeader: "e2b_live"},
+	} {
+		rec := sandboxMCPPost(t, s, sandboxMCPInitBody, headers)
+		require.Equal(t, http.StatusOK, rec.Code, headers)
+	}
+	for _, key := range []string{"e2b_unknown", "e2b_gone"} {
+		rec := sandboxMCPPost(t, s, sandboxMCPInitBody, map[string]string{identity.APIKeyHeader: key})
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, key)
+	}
+
+	list := `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"sandbox_list","arguments":{}}}`
+	rec := sandboxMCPPost(t, s, list, map[string]string{identity.APIKeyHeader: "e2b_live"})
+	require.NotContains(t, rec.Body.String(), `"isError":true`)
+	assert.Equal(t, "Bearer e2b_live", <-calls)
+
+	admin := `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"admin_default_quota_get","arguments":{}}}`
+	rec = sandboxMCPPost(t, s, admin, map[string]string{identity.APIKeyHeader: "e2b_live"})
+	assert.Contains(t, rec.Body.String(), `"isError":true`)
+	assert.Contains(t, rec.Body.String(), `\"status\": 401`)
+}
+
+// TestSandboxMCPRejectsMalformedMetadataFilter checks that an unreadable filter fails instead of listing everything.
+func TestSandboxMCPRejectsMalformedMetadataFilter(t *testing.T) {
+	s := sandboxMCPRouter(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("a malformed filter must not reach the Workload Manager")
+	})
+
+	body := `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"sandbox_list","arguments":{"metadata":"team=%ZZ"}}}`
+	rec := sandboxMCPPost(t, s, body, map[string]string{"Authorization": sandboxMCPToken})
+	assert.Contains(t, rec.Body.String(), `"isError":true`)
+	assert.Contains(t, rec.Body.String(), "invalid_metadata_query")
+}
+
+// TestSandboxMCPBoundsTheBodyRead checks that a stalled body is cut off while a long call with a full body completes.
+func TestSandboxMCPBoundsTheBodyRead(t *testing.T) {
+	prev := sandboxMCPBodyTimeout
+	sandboxMCPBodyTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { sandboxMCPBodyTimeout = prev })
+
+	s := sandboxMCPRouter(t, func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"maxSandboxes":4}`))
+	})
+	front := httptest.NewServer(s.engine)
+	t.Cleanup(front.Close)
+
+	conn, err := net.Dial("tcp", front.Listener.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = io.WriteString(conn, "POST /sandbox/mcp HTTP/1.1\r\nHost: router\r\nAuthorization: "+sandboxMCPToken+
+		"\r\nContent-Length: 100\r\n\r\n{")
+	require.NoError(t, err)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	status, err := bufio.NewReader(conn).ReadString('\n')
+	require.NoError(t, err)
+	assert.Contains(t, status, "400")
+
+	body := `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"admin_default_quota_get","arguments":{}}}`
+	req, err := http.NewRequest(http.MethodPost, front.URL+"/sandbox/mcp", strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", sandboxMCPToken)
+	resp, err := front.Client().Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), `\"maxSandboxes\": 4`)
 }
 
 // TestSandboxMCPStreamsProgressWhileACallRuns checks that progress is streamed while a call runs.

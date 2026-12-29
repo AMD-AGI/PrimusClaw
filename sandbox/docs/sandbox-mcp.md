@@ -16,19 +16,27 @@ A `tools/call` whose `params._meta.progressToken` is set and whose `Accept` head
 
 The Router must run with `--enable-auth`. Without it the endpoint answers `503` with the code `sandbox_mcp_unavailable`.
 
-The request carries a platform API key (`ak-...`) or a sandbox key (`e2b_...`), in `Authorization: Bearer` or in `X-API-KEY`, as the Router's other routes accept it. A request without a credential the identity provider accepts is answered `401`.
+The request carries a platform API key (`ak-...`) or access token, or a sandbox key (`e2b_...`), in `Authorization: Bearer` or in `X-API-KEY`. When both headers are set, the bearer token is used. The identity provider checks a platform credential. The grant records of the Router's cluster check an `e2b_` key. A request without an accepted credential is answered `401`.
 
-A tool call runs the route it names inside the Router with the credential of the request. The route applies its own access rules, so a tool allows exactly what its REST route allows. The Router does not take identity headers from the MCP client.
+A tool call runs the route it names inside the Router and forwards only the credential that was checked, as a bearer token. The route applies its own access rules, so a tool allows exactly what its REST route allows. The Router does not take identity headers from the MCP client.
+
+A call whose upstream answer ends before it is complete returns an error result.
 
 ## Clients
 
-Connect an MCP client to the Router's URL with the path `/sandbox/mcp`. In-cluster that is the Router Service, for example `http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080/sandbox/mcp`; through an Ingress it is the same path under the Ingress host.
+Connect an MCP client to the Router's URL with the path `/sandbox/mcp`. In-cluster that is the Router Service, for example `http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080/sandbox/mcp`. From outside the cluster, port-forward the Service:
+
+```bash
+kubectl -n agent-sandbox-system port-forward svc/agent-sandbox-router 8080:8080
+```
+
+The Ingresses of the Helm chart do not route `/sandbox/mcp`. Access through an Ingress needs a separately configured rule for that path. Such a rule exposes every tool, including the policy and quota tools.
 
 Read tools carry `readOnlyHint: true`. Tools that remove or replace something carry `destructiveHint: true`. The MCP client asks the user for confirmation; the server does not.
 
 Clients that hold writes for approval may identify this server by the URL path `/sandbox/mcp`, under any prefix, or by the name `agent-sandbox`.
 
-The policy, quota and diagnostics tools use `/v1` and sandbox data-plane routes, which the public Ingress does not always serve. They need the in-cluster Router Service.
+Tool calls run inside the Router, so the routes a tool uses need no Ingress path of their own.
 
 ## Tools
 
