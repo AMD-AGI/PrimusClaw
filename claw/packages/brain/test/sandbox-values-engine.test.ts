@@ -49,7 +49,7 @@ test("SVE1 the engine records the values of the Agent Sandbox server's answers o
         { attachHands: async () => fakeHands() as never, sandboxValues: values } as never,
       );
       assert.equal(asked, 1, path);
-      assert.equal(values.joined([]).nominated.includes(FAKE), recorded, path);
+      assert.equal(values.joined([]).sandbox?.includes(FAKE), recorded, path);
     }
   } finally {
     await new Promise<void>((r) => srv.close(() => r()));
@@ -133,7 +133,7 @@ test("SVE3 a server named as the Agent Sandbox is recorded on any path", async (
       (async () => {}) as never, undefined, null as never,
       { attachHands: async () => fakeHands() as never, sandboxValues: values } as never,
     );
-    assert.equal(values.joined([]).nominated.includes(FAKE), true);
+    assert.equal(values.joined([]).sandbox?.includes(FAKE), true);
   } finally {
     await new Promise<void>((r) => srv.close(() => r()));
   }

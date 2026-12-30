@@ -217,6 +217,8 @@ export interface RuntimeSecrets {
   readonly certain: readonly string[];
   /** Picked out of an environment by name or by shape. Guesses. */
   readonly nominated: readonly string[];
+  /** Values of an Agent Sandbox's environment. Guesses too, and hunted whole only: a template's variable is often a script, with ordinary lines. */
+  readonly sandbox?: readonly string[];
   /** What takes the place of a whole string: a request's scripts (`requestScripts`), since a shape can match inside their Base64. */
   readonly scripts?: ReadonlyMap<string, string>;
 }
@@ -242,6 +244,37 @@ function isHuntableCertainSecret(secret: string): boolean {
   return secret.length >= 8 && !BOOLEANISH.has(secret.toLowerCase());
 }
 
+/** The host of an address, with what stands before its `@` (the group), and a name with a dot on its own. */
+const ADDRESS_HOST_RE = /:\/\/([^\s"'/?#@]*@)?[^\s"'/?#@]+/g;
+const HOST_NAME_RE = /(?<![A-Za-z0-9+/_.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![A-Za-z0-9+/_.-])/gi;
+
+/**
+ * The generated parts of a secret of several lines: a key file, a credential file in JSON or YAML.
+ *
+ * Such a secret is seldom printed as it was given. `head`, a listing with line numbers and `env | cut -d= -f1` all show its
+ * lines without the whole, and the whole is what is hunted. Its lines cannot be hunted as they are: `"type": "account"` is one
+ * of them, and would be cut out of every transcript that has it. Hunted are hex of 32 or more, and the runs of either Base64
+ * alphabet in it, 24 characters or more, that have a capital, a small letter and a digit, and between their `/`, `_` and `-` a piece of
+ * 6 or more that is no word (letters, or letters and then digits). A path or a name made of words, `/data/MyProject2/train`, has no
+ * such piece; of random runs of 24, two or three in a hundred have none, of 43 and more hardly any. A host name can look like one (a
+ * cluster's id is its first label), so the hosts of addresses, and names with a dot, are left out first; what stands before the `@` of an address
+ * is kept. The padding is left off, because the text may not have it. A line break may also be written as a backslash and an n, as in a
+ * key inside JSON.
+ *
+ * An id in the same file that has this form (a key's id, a certificate's fingerprint) is hunted too, and so is such a part of a path:
+ * nothing in their form tells them from a credential, and the names in such files are too many to go by. Of the two errors, an id of a
+ * credential file missing from the history is the smaller one.
+ */
+function partsOfLines(secret: string): string[] {
+  const lines = secret.split(/\r?\n|\\n/);
+  if (lines.length < 2) return [];
+  const withoutHosts = lines.map((line) => line.replace(ADDRESS_HOST_RE, " $1 ").replace(HOST_NAME_RE, " "));
+  return withoutHosts.flatMap((line) => line.match(/[A-Za-z0-9+/_-]{24,}/g) ?? []).filter((run) => (
+    /^[0-9a-f]{32,}$/i.test(run)
+    || (/[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run)
+      && run.split(/[/_-]/).some((piece) => piece.length >= 6 && !/^[A-Za-z]*[0-9]*$/.test(piece)))));
+}
+
 /**
  * Every secret worth hunting, deduped, longest first.
  *
@@ -265,7 +298,7 @@ function isHuntableCertainSecret(secret: string): boolean {
  * value named in both is treated as certain: the run was told it is a key, and
  * a shape rule has nothing to add to that.
  */
-function huntableSecrets(secrets: RuntimeSecrets): string[] {
+function findHuntable(secrets: RuntimeSecrets): readonly string[] {
   const byOrigin = new Map<string, boolean>();
   for (const secret of secrets.certain) {
     if (!byOrigin.has(secret)) byOrigin.set(secret, true);
@@ -276,17 +309,27 @@ function huntableSecrets(secrets: RuntimeSecrets): string[] {
   const hunt: string[] = [];
   for (const [secret, certain] of byOrigin) {
     if (certain ? isHuntableCertainSecret(secret) : isDistinctiveSecret(secret)) {
-      hunt.push(secret);
+      hunt.push(secret, ...partsOfLines(secret));
     }
   }
-  return hunt.sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+  hunt.push(...(secrets.sandbox ?? []).filter(isDistinctiveSecret));
+  return [...new Set(hunt)].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+const huntable = new WeakMap<RuntimeSecrets, readonly string[]>();
+
+/** {@link findHuntable}, once per object: every string of a payload asks for the same secrets, and a key file has many parts. */
+function huntableSecrets(secrets: RuntimeSecrets): readonly string[] {
+  let hunt = huntable.get(secrets);
+  if (!hunt) huntable.set(secrets, hunt = findHuntable(secrets));
+  return hunt;
 }
 
 /** The text with every huntable secret replaced where it appears exactly, and nothing else changed. */
 export function redactExactSecrets(text: string, runtimeSecrets: RuntimeSecretsInput): string {
   let out = text;
   for (const secret of huntableSecrets(asRuntimeSecrets(runtimeSecrets))) {
-    out = out.split(secret).join("<redacted>");
+    if (secret.length <= out.length && out.includes(secret)) out = out.split(secret).join("<redacted>");
   }
   return out;
 }
@@ -400,7 +443,7 @@ function maskLeaves(value: unknown, seen: WeakSet<object>): unknown {
 function requestScripts(evt: Record<string, unknown>, secrets: RuntimeSecrets): Map<string, string> {
   if (evt.type !== "permissionRequest" || typeof evt.tool !== "string") return new Map();
   const latin1 = (text: string): string => Buffer.from(text).toString("latin1");
-  const exact = { certain: secrets.certain.map(latin1), nominated: secrets.nominated.map(latin1) };
+  const exact = { certain: secrets.certain.map(latin1), nominated: secrets.nominated.map(latin1), sandbox: (secrets.sandbox ?? []).map(latin1) };
   return new Map(carriedScripts(evt.tool, evt.input).scripts.flatMap(({ given }) => {
     const bytes = scriptBytes(given);
     if (!bytes) return [];

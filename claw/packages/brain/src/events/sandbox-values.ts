@@ -62,10 +62,10 @@ export class SandboxValues {
     };
   }
 
-  /** The run's secrets with these values among the nominated ones, which are replaced only where they are distinctive. */
+  /** The run's secrets with these values beside them, which are replaced only where they are distinctive, and only whole. */
   joined(secrets: RuntimeSecretsInput): RuntimeSecrets {
     const own: RuntimeSecrets = "certain" in secrets ? secrets : { certain: [], nominated: secrets };
-    return { certain: own.certain, nominated: [...own.nominated, ...this.values] };
+    return { ...own, sandbox: [...(own.sandbox ?? []), ...this.values] };
   }
 }
 

@@ -1972,6 +1972,13 @@ release version, and its `appVersion` stays `latest`.
 - Claw: `redactSecrets` masks the exact values it is given before its patterns run. A pattern that matched part of such
   a value (a hex token inside a JSON value, a URL's `user:pass@`) used to leave the rest of it, such as a password beside
   the token or the URL's host and database, unmasked.
+- Claw: a credential of several lines in a run's environment (a key file, a credential file in JSON or YAML) is masked in events and
+  transcripts also when a command prints only some of its lines, or numbers them (`head`, `cat -n`, `env | cut -d= -f1`). Only the whole
+  value was looked for. Masked now are its parts that look generated: hex of 32 digits or more, and runs of 24 characters or
+  more of the Base64 alphabets with a capital, a small letter and a digit that are not made of words. An id of that form in the same value
+  (a key's id, a fingerprint) is masked too. Its other lines, the hosts of its addresses and names with a dot are not, nor is any other part of letters only: a few in a hundred
+  random parts of 24 characters are missed, of 43 and more hardly any. The values of an Agent Sandbox's environment are looked for whole, as
+  before. Masking a long conversation takes less time than it did for a run that holds a key file.
 - Claw API: a queued message that can never be sent no longer holds every later message on its session behind it. A
   message sent while the session is busy waits in that session's queue, and a drain sends only the oldest one; a
   message whose dispatch failed every time (for example, one larger than NATS's `max_payload`) was retried on every
