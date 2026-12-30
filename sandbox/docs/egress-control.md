@@ -27,7 +27,7 @@ The sidecar looks up the listed hosts at the nameservers of the Pod, with its se
 ## Requirements
 
 - A SaFE API key (`ak-...`), sent as `X-API-Key`.
-- A workspace that accepts Sandbox workloads. On virtual-kubelet nodes, the nodes have to admit a container that adds `NET_ADMIN` and `NET_RAW`, which the egress sidecar needs.
+- A workspace that accepts Sandbox workloads. On virtual-kubelet nodes, the nodes have to admit a container that adds `NET_ADMIN` and `NET_RAW`, which the egress sidecar needs. The [`sandbox-pod-guardrails`](../deploy/k8s/admission/sandbox-pod-guardrails.yaml) policy refuses it in the namespaces listed under `virtual-kubelet.namespaces`.
 - A control plane with `SANDBOX_EGRESS_LLM_HOSTS` set. Without it the control plane refuses `llm-only`.
 - A sandbox Pod template of the cluster whose envd-injector image contains the egress sidecar.
 

@@ -167,13 +167,8 @@ func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string,
 		return err
 	}
 	if !filled {
-		if err := ipt.ClearChain(table, chain); err != nil {
-			return fmt.Errorf("clear chain %s: %w", chain, err)
-		}
-		for _, rule := range rules {
-			if err := ipt.Append(table, chain, rule...); err != nil {
-				return fmt.Errorf("%s rule %v: %w", chain, rule, err)
-			}
+		if err := replaceRules(ipt, table, chain, rules); err != nil {
+			return err
 		}
 	}
 	exists, err := ipt.Exists(table, outputChain, jump...)
@@ -183,6 +178,34 @@ func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string,
 	if !exists {
 		if err := ipt.Insert(table, outputChain, 1, jump...); err != nil {
 			return fmt.Errorf("output jump: %w", err)
+		}
+	}
+	return nil
+}
+
+// ruleEditor is what replaceRules needs of iptables.
+type ruleEditor interface {
+	List(table, chain string) ([]string, error)
+	Insert(table, chain string, pos int, rule ...string) error
+	DeleteById(table, chain string, id int) error
+}
+
+// replaceRules puts rules in front of the ones chain in table holds, then
+// removes those. The chain is in force at each step, also when one fails.
+func replaceRules(ipt ruleEditor, table, chain string, rules [][]string) error {
+	for i, rule := range rules {
+		if err := ipt.Insert(table, chain, i+1, rule...); err != nil {
+			return fmt.Errorf("%s rule %v: %w", chain, rule, err)
+		}
+	}
+	listed, err := ipt.List(table, chain)
+	if err != nil {
+		return fmt.Errorf("list chain %s: %w", chain, err)
+	}
+	// The first line of the list is the chain itself.
+	for id := len(listed) - 1; id > len(rules); id-- {
+		if err := ipt.DeleteById(table, chain, id); err != nil {
+			return fmt.Errorf("remove %s rule %d: %w", chain, id, err)
 		}
 	}
 	return nil
@@ -216,11 +239,12 @@ func holdsRules(ipt ruleLister, table, chain string, rules [][]string) (bool, er
 	return true, nil
 }
 
-// ownRules let packets to the sandbox's own addresses through.
+// ownRules let packets to the sandbox's own addresses through, each as long as
+// this network namespace has it.
 func ownRules(own []string) [][]string {
 	rules := make([][]string, 0, len(own))
 	for _, ip := range own {
-		rules = append(rules, []string{"-d", ip, "-j", "RETURN"})
+		rules = append(rules, []string{"-d", ip, "-m", "addrtype", "--dst-type", "LOCAL", "-j", "RETURN"})
 	}
 	return rules
 }
