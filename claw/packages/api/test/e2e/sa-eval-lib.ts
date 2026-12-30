@@ -1066,7 +1066,7 @@ export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly numbe
     const plans = /^mcp__dispatron__(get_plans(?:_plan_id\w*)?)?/.exec(c.name);
     const issues = /^mcp__(?:github|agent-board)__/.test(c.name);
     if (!memory && !plans && !issues) continue;
-    const { text, elements } = resultStructure(c.result);
+    const { text, elements, cut } = resultStructure(c.result);
     const take = (key: string): void => { for (const m of text.matchAll(new RegExp(`"${key}"\\s*:\\s*(\\d+)(?=\\s*[,}\\]])`, "g"))) out.add(m[1]!); };
     if (plans) take("plan_id");
     // Of Dispatron only the plan list's `id`s are plan numbers: a run or a release has an `id` of its own.
@@ -1078,6 +1078,11 @@ export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly numbe
       // A search lists its matches as "#12", by repository, before the matches themselves.
       for (const e of elements) if (/^#\d+$/.test(e)) out.add(e.slice(1));
       for (const n of [c.input.number, c.input.issue_number]) if (n !== undefined) out.add(String(n));
+      // A board numbers its topics from 1: of a list the event cut, those up to the highest one shown are topics too.
+      if (cut && c.name === "mcp__agent-board__list_issues") {
+        const last = Math.max(0, ...[...text.matchAll(/"number"\s*:\s*(\d+)(?=\s*[,}\]])/g)].map((m) => Number(m[1])));
+        for (let n = 1; n < last; n++) out.add(String(n));
+      }
     }
     if (plans?.[1]?.startsWith("get_plans_plan_id") && c.input.plan_id !== undefined) out.add(String(c.input.plan_id));
   }
@@ -1087,9 +1092,9 @@ export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly numbe
 /**
  * A tool's JSON result without what its strings say (a memory entry's body may hold any text, JSON too): `text` with every string but
  * the keys emptied, and `elements`, the strings that are an array's elements. Read by its tokens and not parsed, since the event that
- * carries a result cuts it at about 2,000 characters. An MCP text part is read as the result it wraps.
+ * carries a result cuts it at about 2,000 characters (`cut`: it ends with a bracket open). An MCP text part is read as the result it wraps.
  */
-export function resultStructure(result: string): { text: string; elements: string[] } {
+export function resultStructure(result: string): { text: string; elements: string[]; cut: boolean } {
   const wrapped = /^\s*\[\s*\{\s*"type"\s*:\s*"text"\s*,\s*"text"\s*:\s*("(?:[^"\\]|\\.)*)/.exec(result)?.[1];
   let json = result;
   if (wrapped) try { json = JSON.parse(`${wrapped}"`) as string; } catch { /* cut inside an escape: read as it is */ }
@@ -1099,7 +1104,7 @@ export function resultStructure(result: string): { text: string; elements: strin
     if (/[[,]\s*$/.test(json.slice(Math.max(0, at - 10), at))) elements.push(s.slice(1, -1));
     return '""';
   });
-  return { text, elements };
+  return { text, elements, cut: (text.match(/[[{]/g)?.length ?? 0) > (text.match(/[\]}]/g)?.length ?? 0) };
 }
 
 /**

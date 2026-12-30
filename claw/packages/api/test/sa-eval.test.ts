@@ -1885,6 +1885,12 @@ test("S25g a pull request's, an issue's and a topic's number, read by a turn of 
   const news = "近 7 天有 2 条更新：\n- 「release progress」（#21）：今天新建\n- #18：昨天更新\n正文见 #5。";
   assert.deepEqual(named(news, [topics]), ["items named by title"], "#5 was not read");
   assert.deepEqual(named(news, [topics, topic]), []);
+  // The event cut the list after #18: a board numbers its topics from 1, so #5 is one of those it left out, and #22 is not.
+  const cutTopics = { ...topics, result: topics.result.slice(0, -1) + ',{"id":700,"number":17,"title":"[das] deci' };
+  assert.deepEqual(named(news, [cutTopics]), []);
+  assert.deepEqual(named("已完成：#22。", [cutTopics]), ["items named by title"], "above the highest one shown");
+  assert.deepEqual(named("完成的是事项 #5。", [cutTopics]), ["items named by title"]);
+  assert.deepEqual(named("还剩 #75。", [{ ...search, result: search.result.slice(0, 60) }]), ["items named by title"], "of a board's list alone");
   // Read in an earlier turn, whose messages are looked at too.
   assert.deepEqual(named(news, [topic], { earlierNumbers: ["21", "18"] }), []);
   // An item's number is still one: not among those read, said to be an item's, the case's own item's, or read by a call that failed.
