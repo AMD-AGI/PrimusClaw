@@ -6,6 +6,7 @@ package egress
 import (
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 
 	"github.com/coreos/go-iptables/iptables"
@@ -28,72 +29,82 @@ const (
 // inbound connections. Connections already open are cut. Over IPv6 nothing is
 // redirected, so DNS to an IPv6 nameserver is rejected.
 func RestrictEgress() error {
+	own4, own6, err := ownAddresses()
+	if err != nil {
+		return err
+	}
 	ipt, err := newIPTables(iptables.ProtocolIPv4)
 	if err != nil {
 		return fmt.Errorf("init iptables: %w", err)
 	}
-	if err := installChain(ipt, natTable, restrictNatChain, restrictNatRules(), "-j", restrictNatChain); err != nil {
+	if err := installChain(ipt, natTable, restrictNatChain, restrictNatRules(own4), "-j", restrictNatChain); err != nil {
 		return err
 	}
-	if err := installChain(ipt, filterTable, restrictChain, restrictRules("127.0.0.0/8"), "-j", restrictChain); err != nil {
+	if err := installChain(ipt, filterTable, restrictChain, restrictRules(own4), "-j", restrictChain); err != nil {
 		return err
 	}
-	if err := restrictIPv6(); err != nil {
+	if err := restrictIPv6(own6); err != nil {
 		return err
 	}
 	log.Info("egress: outbound traffic restricted")
 	return nil
 }
 
-// restrictIPv6 installs the IPv6 filter chain. A Pod with a global IPv6 address
-// fails when ip6tables cannot be initialised or the chain cannot be installed;
-// otherwise the error is logged and the IPv4 restriction stands alone.
-func restrictIPv6() error {
+// restrictIPv6 installs the IPv6 filter chain, with own the sandbox's own IPv6
+// addresses. A Pod with a global IPv6 address fails when ip6tables cannot be
+// initialised or the chain cannot be installed; otherwise the error is logged
+// and the IPv4 restriction stands alone.
+func restrictIPv6(own []string) error {
 	ipt6, err := newIPTables(iptables.ProtocolIPv6)
 	if err == nil {
-		err = installChain(ipt6, filterTable, restrictChain, restrictRules("::1/128"), "-j", restrictChain)
+		err = installChain(ipt6, filterTable, restrictChain, restrictRules(own), "-j", restrictChain)
 	}
 	if err == nil {
 		return nil
 	}
-	if hasGlobalIPv6() {
+	if len(own) > 1 {
 		return fmt.Errorf("restrict IPv6 egress: %w", err)
 	}
 	log.Warn("egress: ip6tables restrict failed (non-fatal, IPv6 may not be available)", "error", err)
 	return nil
 }
 
-// hasGlobalIPv6 reports whether this network namespace has a global unicast IPv6 address.
-func hasGlobalIPv6() bool {
-	ifaces, err := net.Interfaces()
+// ownAddresses returns the addresses whose traffic stays in the sandbox: 127.0.0.1
+// or ::1, then the global unicast addresses of this network namespace, the pod IP
+// among them. Other loopback and link-local addresses can be those of services
+// of the node, so they do not count.
+func ownAddresses() (v4, v6 []string, err error) {
+	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return false
+		return nil, nil, fmt.Errorf("list addresses: %w", err)
 	}
-	var ips []net.IP
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
+	ips := make([]net.IP, 0, len(addrs))
+	for _, a := range addrs {
+		if ipNet, ok := a.(*net.IPNet); ok {
 			ips = append(ips, ipNet.IP)
 		}
 	}
-	return hasGlobalIPv6Among(ips)
+	v4, v6 = ownAddressesAmong(ips)
+	return v4, v6, nil
 }
 
-// hasGlobalIPv6Among reports whether any of ips is a global unicast IPv6 address.
-func hasGlobalIPv6Among(ips []net.IP) bool {
+// ownAddressesAmong returns 127.0.0.1 and ::1, each followed by the global
+// unicast addresses of its family among ips.
+func ownAddressesAmong(ips []net.IP) (v4, v6 []string) {
+	v4, v6 = []string{"127.0.0.1"}, []string{"::1"}
 	for _, ip := range ips {
-		if ip != nil && ip.To4() == nil && ip.IsGlobalUnicast() {
-			return true
+		if ip == nil || !ip.IsGlobalUnicast() {
+			continue
+		}
+		own := &v6
+		if ip.To4() != nil {
+			own = &v4
+		}
+		if !slices.Contains(*own, ip.String()) {
+			*own = append(*own, ip.String())
 		}
 	}
-	return false
+	return v4, v6
 }
 
 // OpenEgress removes the rules RestrictEgress installed.
@@ -205,10 +216,13 @@ func holdsRules(ipt ruleLister, table, chain string, rules [][]string) (bool, er
 	return true, nil
 }
 
-// localRule matches packets to an address of the sandbox's own network
-// namespace, its pod IP among them; they never leave the sandbox.
-func localRule() []string {
-	return []string{"-m", "addrtype", "--dst-type", "LOCAL"}
+// ownRules let packets to the sandbox's own addresses through.
+func ownRules(own []string) [][]string {
+	rules := make([][]string, 0, len(own))
+	for _, ip := range own {
+		rules = append(rules, []string{"-d", ip, "-j", "RETURN"})
+	}
+	return rules
 }
 
 // markRule matches packets of sockets that carry ProxyMark.
@@ -217,26 +231,23 @@ func markRule() []string {
 }
 
 // restrictNatRules returns the nat rules that redirect unmarked DNS to the
-// filter and other unmarked TCP to the proxy.
-func restrictNatRules() [][]string {
-	return [][]string{
-		{"-d", "127.0.0.0/8", "-j", "RETURN"},
-		append(localRule(), "-j", "RETURN"),
+// filter and other unmarked TCP to the proxy, except to the addresses own.
+func restrictNatRules(own []string) [][]string {
+	return append(ownRules(own), [][]string{
 		append(markRule(), "-j", "RETURN"),
 		{"-p", "udp", "--dport", "53", "-j", "REDIRECT", "--to-ports", strconv.Itoa(dnsPort)},
 		{"-p", "tcp", "--dport", "53", "-j", "REDIRECT", "--to-ports", strconv.Itoa(dnsPort)},
 		{"-p", "tcp", "-j", "REDIRECT", "--to-ports", strconv.Itoa(proxyPort)},
-	}
+	}...)
 }
 
-// restrictRules returns the filter rules for one address family.
-func restrictRules(loopback string) [][]string {
-	return [][]string{
-		{"-d", loopback, "-j", "RETURN"},
-		append(localRule(), "-j", "RETURN"),
+// restrictRules returns the filter rules for one address family, with own the
+// sandbox's own addresses of it.
+func restrictRules(own []string) [][]string {
+	return append(ownRules(own), [][]string{
 		append(markRule(), "-j", "RETURN"),
 		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
 		{"-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"},
 		{"-j", "REJECT"},
-	}
+	}...)
 }
