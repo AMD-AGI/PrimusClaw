@@ -244,8 +244,11 @@ function isHuntableCertainSecret(secret: string): boolean {
   return secret.length >= 8 && !BOOLEANISH.has(secret.toLowerCase());
 }
 
-/** The host of an address, with what stands before its `@` (the group), and a name with a dot on its own. */
-const ADDRESS_HOST_RE = /:\/\/([^\s"'/?#@]*@)?[^\s"'/?#@]+/g;
+/**
+ * The host of an address, with what stands before its last `@` (the group: a password may hold one), and a name with a dot on
+ * its own.
+ */
+const ADDRESS_HOST_RE = /:\/\/([^\s"'/?#]*@)?[^\s"'/?#@]+/g;
 const HOST_NAME_RE = /(?<![A-Za-z0-9+/_.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![A-Za-z0-9+/_.-])/gi;
 
 /**
@@ -253,13 +256,13 @@ const HOST_NAME_RE = /(?<![A-Za-z0-9+/_.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![A-Za-
  *
  * Such a secret is seldom printed as it was given. `head`, a listing with line numbers and `env | cut -d= -f1` all show its
  * lines without the whole, and the whole is what is hunted. Its lines cannot be hunted as they are: `"type": "account"` is one
- * of them, and would be cut out of every transcript that has it. Hunted are hex of 32 or more, and the runs of either Base64
- * alphabet in it, 24 characters or more, that have a capital, a small letter and a digit, and between their `/`, `_` and `-` a piece of
- * 6 or more that is no word (letters, or letters and then digits). A path or a name made of words, `/data/MyProject2/train`, has no
- * such piece; of random runs of 24, two or three in a hundred have none, of 43 and more hardly any. A host name can look like one (a
- * cluster's id is its first label), so the hosts of addresses, and names with a dot, are left out first; what stands before the `@` of an address
- * is kept. The padding is left off, because the text may not have it. A line break may also be written as a backslash and an n, as in a
- * key inside JSON.
+ * of them, and would be cut out of every transcript that has it. Hunted are hex of 32 or more, also behind a prefix, and the
+ * runs of either Base64 alphabet in it, 24 characters or more, that have a capital, a small letter and a digit, and between
+ * their `/`, `_` and `-` a piece of 6 or more that is no word (letters, or letters and then digits). A path or a name made of
+ * words, `/data/MyProject2/train`, has no such piece; of random runs of 24, two or three in a hundred have none, of 43 and
+ * more hardly any. A host name can look like one (a cluster's id is its first label), so the hosts of addresses, and names
+ * with a dot, are left out first; what stands before the last `@` of an address is kept. The padding is left off, because the
+ * text may not have it. A line break may also be written as a backslash and an n, as in a key inside JSON.
  *
  * An id in the same file that has this form (a key's id, a certificate's fingerprint) is hunted too, and so is such a part of a path:
  * nothing in their form tells them from a credential, and the names in such files are too many to go by. Of the two errors, an id of a
@@ -269,10 +272,12 @@ function partsOfLines(secret: string): string[] {
   const lines = secret.split(/\r?\n|\\n/);
   if (lines.length < 2) return [];
   const withoutHosts = lines.map((line) => line.replace(ADDRESS_HOST_RE, " $1 ").replace(HOST_NAME_RE, " "));
-  return withoutHosts.flatMap((line) => line.match(/[A-Za-z0-9+/_-]{24,}/g) ?? []).filter((run) => (
-    /^[0-9a-f]{32,}$/i.test(run)
-    || (/[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run)
-      && run.split(/[/_-]/).some((piece) => piece.length >= 6 && !/^[A-Za-z]*[0-9]*$/.test(piece)))));
+  return withoutHosts.flatMap((line) => [
+    ...line.match(/[0-9a-f]{32,}/gi) ?? [],
+    ...(line.match(/[A-Za-z0-9+/_-]{24,}/g) ?? []).filter((run) => (
+      /[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run)
+      && run.split(/[/_-]/).some((piece) => piece.length >= 6 && !/^[A-Za-z]*[0-9]*$/.test(piece)))),
+  ]);
 }
 
 /**

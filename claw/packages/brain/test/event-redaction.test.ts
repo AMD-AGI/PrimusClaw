@@ -346,6 +346,11 @@ test("a secret of several lines is masked also when only some of its lines are p
   // Hex may happen to have no letter.
   const digits = "31415926535897932384626433832795";
   assert.equal(masked(`2\t${digits}`, `user: robot\npin: ${digits}`), "2\t<redacted>");
+  // Nor need it stand alone: a prefix stays, the hex does not.
+  assert.equal(masked(`token = pat${hex}`, `[DEFAULT]\ntoken = pat${hex}`), "token = pat<redacted>");
+  // A password in an address may hold an `@` of its own.
+  const [first, second] = [digest("first", "hex").slice(0, 32), digest("second", "hex").slice(0, 32)];
+  assert.equal(masked(`url postgres://admin:${first}@${second}@db.example.invalid/prod`, `a=1\nDB=postgres://admin:${first}@${second}@db.example.invalid/prod`), "url postgres://<redacted>@<redacted>@db.example.invalid/prod");
   // A token of the other Base64 alphabet is broken by `-` and `_` into short pieces, and is masked whole. Paths and names of words are not.
   const token = "x7Kq2mVb-R4tLz9Wc_h8Np3sYd";
   const paths = "/workspace/projects/MyProject2/data and my-Service-Account-2024-production-key";

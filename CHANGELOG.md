@@ -1979,6 +1979,9 @@ release version, and its `appVersion` stays `latest`.
   (a key's id, a fingerprint) is masked too. Its other lines, the hosts of its addresses and names with a dot are not, nor is any other part of letters only: a few in a hundred
   random parts of 24 characters are missed, of 43 and more hardly any. The values of an Agent Sandbox's environment are looked for whole, as
   before. Masking a long conversation takes less time than it did for a run that holds a key file.
+- Claw: in a credential of several lines, hex of 32 digits or more is masked in a line printed on its own also when it stands right behind
+  a prefix (`pat0123…`), and so are the parts that look generated of a password in an address that holds an `@`. The hex was looked for
+  only with nothing beside it, and what followed the first `@` was left out as the address's host.
 - Claw API: a queued message that can never be sent no longer holds every later message on its session behind it. A
   message sent while the session is busy waits in that session's queue, and a drain sends only the oldest one; a
   message whose dispatch failed every time (for example, one larger than NATS's `max_payload`) was retried on every
