@@ -89,7 +89,9 @@
  *                     is an error
  *   EVAL_SAY_GRACE_S  how long, after a turn ended, its first say is waited for (default 5): a router that says nothing gets the
  *                     server's own reply a moment after its turn ends, and that reply is what the person is shown. The server's
- *                     "on it" line said while the turn worked is not that reply: the wait goes on until another say of the turn
+ *                     "on it" line said while the turn worked is not that reply, nor is a line of the router's own from before its
+ *                     lookups: the wait goes on until another say of the turn. The files a worker delivered are waited for as long
+ *                     after its report
  *   EVAL_GAP_S        seconds between the end of one case and the start of the next (default 0)
  *   EVAL_SKILL_SETTLE_S
  *                     seconds a skills case waits from the end of the run's last turns before it clears the identity's skill drafts
@@ -180,7 +182,7 @@ import {
   BUILTIN_TOOLS, assistantInUse, capRefusedSays, pacedPerHour, caseHash, caseSays, cardsOf, cleanupOf, countedSays, countedSaysOf, deleteSessionConfirmed,
   mergeSays, parseSayLog, endedTurns, storedTurnEnds, streamMissed, filledCase, filesFrom, finalSays, grade, forRecording, identityRefusal, itemsStartedBy,
   judgePrompt, loadCases, messagesOf, clockValues, oracleMcpTarget, missingVars, oracleMayRun, oracleQuery, parseRecordings, planOf, renderTable, routeOf,
-  ownNumbers, ownSays, sayWaitMs, saysOf, shownBefore, staticFindings, turnsAnswered, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnCardsOf, turnEnded, heldCallRan, heldRequest,
+  ownNumbers, ownSays, sayWaitMs, saysOf, shownBefore, staticFindings, turnsAnswered, filesHanded, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnCardsOf, turnEnded, heldCallRan, heldRequest,
   holdAnswers, toolPattern, judgeVerdict, JUDGE_RETRY_NOTE, oracleValues, withToolFailures, flatVars, storedTurnCalls,
   freshSessionEvery, waitingCards, cardsLeftError, cardsShownBy, clearsSkillDrafts, foreignDraftAnswers, skillDraftCards, skillDraftIds, setupTriggerBody, tokenRequestRefusal, turnMessageBody,
   memoryRows, memoriesMatching, newMemoryIds, type MemoryEntrySeen,
@@ -551,7 +553,11 @@ async function workerCalls(itemId: string): Promise<ToolCall[]> {
  * one is the run's error (after its cleanup), never graded on what is missing.
  */
 const reading = (unread: string[]) => async <T>(what: string, p: Promise<T>, fallback: T): Promise<T> => {
-  try { return await p; } catch (err) { unread.push(`${what} (${err instanceof Error ? err.message : String(err)})`); return fallback; }
+  try { return await p; } catch (err) {
+    const line = `${what} (${err instanceof Error ? err.message : String(err)})`;
+    if (!unread.includes(line)) unread.push(line); // a read asked for twice is said once
+    return fallback;
+  }
 };
 
 /** The board, read again for a while when a read fails (the cleanup's reads); null when it could not be read in that time. */
@@ -840,9 +846,11 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   if (late.length) throw new Error(`no end of the turn of ${late.join(",")} within ${turnWaitMs(true) / 1000} s of its message: not graded`);
   // A turn whose router said nothing gets the server's own reply (a fallback say) a moment after its end: each turn's first say is
   // waited for a little (EVAL_SAY_GRACE_S), so that reply is graded and timed rather than taken for no answer.
-  // The server's "on it" line said while the turn worked is not that reply: the answer said after the turn's end takes its place.
+  // The server's "on it" line said while the turn worked is not that reply, nor is a line of the router's own before its lookups: the
+  // answer said after the turn's end takes its place.
   if (SAY_GRACE_MS) {
-    await waitFor(() => (turnsAnswered(saysOf(stream.events), messageIds, ME_USER_ID) ? true : undefined), Date.now() + SAY_GRACE_MS, 200);
+    await waitFor(() => (turnsAnswered(saysOf(stream.events), messageIds, ME_USER_ID, { events: stream.events, isLookup: readTools.isLookup }) ? true : undefined),
+      Date.now() + SAY_GRACE_MS, 200);
   }
   // A card the server shows after the turn's end (a skill it drafted from the turn): waited for, up to the case's card_wait_s.
   if (c.card_wait_s && (c.cards === "confirm" || c.cards === "accept")) {
@@ -882,6 +890,11 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
     if (boardError) unread.push(`the board (${boardError})`);
     await waitFor(() => (items.every((i) => i.board_state === "in_progress"
       || saysOf(stream.events).some((s) => s.itemId === i.item_id && s.itemState !== "in_progress")) ? true : undefined), Date.now() + 30_000, 1_000);
+    // The files a worker handed over follow its report, each in a message of its own: as many as it delivered are waited for a little.
+    for (const i of items) {
+      const handed = filesHanded(await read(`item ${i.seq}'s worker calls`, workerCalls(i.item_id), []));
+      if (handed) await waitFor(() => (filesFrom(saysOf(stream.events), [i.item_id]).length >= handed ? true : undefined), Date.now() + SAY_GRACE_MS, 200);
+    }
   }
   // What is graded is what the stream showed, so only when it showed every stored event of the case's turns and of what was
   // said about its items (a stream stalled without dropping would hide a leak, a card or a work_create). A gap opens the stream

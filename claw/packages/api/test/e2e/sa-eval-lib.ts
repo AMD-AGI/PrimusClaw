@@ -1541,13 +1541,29 @@ export function turnAckSayId(userId: string, messageId: string): string {
  * plain text has its words said by the server a moment after its end, often after that line (a memory-chain run,
  * one case: the line at 3.5 s, the answer at 4.2 s, and the grade read "收到，我看一下。" as the whole reply). Without the
  * person's id every say counts, as before.
+ *
+ * With the session's events and which tools read: nor is a line the router said itself before it looked anything up ("查一下 X 的状态。").
+ * The server says the text such a turn ended with in its place (`saidOnlyBeforeLookups`), 0.2 s after the end in one case, and the grade
+ * read the line as the whole reply.
  */
-export function turnsAnswered(says: readonly Say[], messageIds: readonly string[], userId: string | null): boolean {
+export function turnsAnswered(says: readonly Say[], messageIds: readonly string[], userId: string | null,
+  seen?: { events: readonly LiveEvent[]; isLookup: (tool: string) => boolean }): boolean {
   return messageIds.every((id) => {
     const ack = userId ? turnAckSayId(userId, id) : null;
-    return says.some((s) => s.turn === id && s.sayId !== ack);
+    if (!says.some((s) => s.turn === id && s.sayId !== ack)) return false;
+    if (!seen) return true;
+    const last = (hit: (d: LiveEvent["data"]) => boolean): number => seen.events.map((e) => hit(e.data ?? {})).lastIndexOf(true);
+    const lastSay = last((d) => d.type === "AssistantSay" && d.turn_message_id === id && d.say_id !== ack);
+    const lastLookup = last((d) => d.type === "toolUsed" && d.message_id === id && d.status !== "start" && seen.isLookup(String(d.tool ?? "")));
+    return lastSay > lastLookup;
   });
 }
+
+/**
+ * How many files a worker handed over, by its own calls that succeeded: a path handed over twice is two files, each with its own message.
+ * They go out right after its report.
+ */
+export const filesHanded = (calls: readonly ToolCall[]): number => calls.filter((c) => c.name === "deliver_file" && c.ok === true).length;
 
 /**
  * What the server says in its own words when the turn answering the person ended without an answer: that the turn failed, that it was
