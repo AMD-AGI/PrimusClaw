@@ -90,10 +90,11 @@ describe("devenv_list", { skip }, () => {
       await client.close();
     }
   }
-  async function names(claims: Record<string, unknown>, devenv?: boolean) {
+  async function offered(claims: Record<string, unknown>, devenv?: boolean) {
     const client = await connect(claims, devenv);
-    try { return (await client.listTools()).tools.map((t) => t.name); } finally { await client.close(); }
+    try { return (await client.listTools()).tools; } finally { await client.close(); }
   }
+  const names = async (claims: Record<string, unknown>, devenv?: boolean) => (await offered(claims, devenv)).map((t) => t.name);
   type Agent = { id: string; kind: string; name: string; resumable?: Recorded[]; roots?: string[]; watch?: boolean; typed?: boolean; health?: Recorded };
   async function machine(owner: string, name: string, opts: { online?: boolean; agents?: Agent[] } = {}) {
     const row = await store.registerConnector(owner, name, "0.1.2", null, 10);
@@ -550,7 +551,9 @@ describe("devenv_list", { skip }, () => {
   test("D5 only a router is offered it, only where remote agents are on, and an ended turn is refused", async () => {
     const alice = await w.user("alice");
     const router = await w.routerTurn(alice);
-    assert.ok((await names(router)).includes("devenv_list"));
+    const list = (await offered(router)).find((t) => t.name === "devenv_list");
+    // It says when to call it: a request to restart a pod's connector was answered with no read.
+    assert.match(list?.description ?? "", /their own machines, a pod too, running the Claw connector\. Call it before you answer anything about one, its connector or its sessions, a complaint or a request to reconnect it included\./);
     assert.ok(!(await names(router)).includes("connector_list"), "devenv_list replaces it");
     assert.ok(!(await names(router, false)).includes("devenv_list"), "off without remote agents");
     const worker = { sid: "s", role: "worker", item_id: "i", gen: 1, mid: "m", task_id: "t", exp: router.exp };

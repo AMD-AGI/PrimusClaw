@@ -10,19 +10,29 @@
  * is cut: each list's length (`in_result`), and per list how its items fall by the fields that group them (`by`: a pool, a
  * repository, a status), and then each list keeps only its first items, as many as fit, side by side (`shown`). A page that says
  * how many there are in all (SaFE's `totalCount`, Pulse's `matched`) keeps that number, and the note says the counts are of the page. The note says which
- * numbers are whole and how to read the rest. A result that is not JSON, or holds no list, is left to the generic cap.
+ * numbers are whole and how to read the rest. A list cut short also gives the names of all its items (`names`), when they are short: a
+ * board the user named was said not to exist, since only the first 4 of 24 long repository records were shown.
+ * A result that fits is given whole, with the count of a list of ten or more beside it (a page of 30 was told as 27), and never as
+ * complete: whether a page is all there is, this file cannot know. That count comes on top of the size the result is fitted to.
+ * A result that is not JSON, or holds no list, is left to the generic cap.
  */
 
-/** The size a fitted result is cut to, counts and note included. */
+/** The size a fitted result is cut to, counts and note included; one that fits whole has its count on top. */
 export const LIST_FIT_MAX_CHARS = 12_000;
 
 /** At most this many fields are counted per list, each with at most this many values. */
 const BY_MAX_FIELDS = 6;
 const BY_MAX_VALUES = 20;
+/** A list this long is counted for the model also when it fits. */
+const COUNTED_FROM = 10;
+/** The field a list's items are named by, the first that each of them has; and how long one name, and all names of a result, may be. */
+const NAME_FIELDS = ["full_name", "name", "displayName"];
+const NAME_MAX_CHARS = 80;
+const NAMES_MAX_CHARS = 1_500;
 /** Words in a field's name that say what an item belongs to or how it stands: such fields are counted first. */
 const GROUPING_WORDS = new Set([
   "pool", "repo", "repository", "status", "state", "phase", "cluster", "workspace", "namespace", "kind", "type", "owner", "author", "qos",
-  "partition", "node", "host", "health", "ready", "user",
+  "partition", "node", "host", "health", "ready", "user", "level",
 ]);
 /** Fields that are never a grouping: when, and what links, describes or authenticates one item. */
 const NOT_GROUPING = /(_at$|time|date|url|title|description|message|body|summary|token|secret|password|api_?key)/i;
@@ -97,6 +107,15 @@ export function countBy(items: readonly unknown[]): Record<string, Record<string
   return out;
 }
 
+/** The name of each item of a list, or null when one has none that is short, or `by` counts them already. */
+function namesOf(items: readonly unknown[], by: Record<string, unknown>): string[] | null {
+  const key = NAME_FIELDS.find((k) => items.every((o) => {
+    const v = isObj(o) ? o[k] : undefined;
+    return typeof v === "string" && v.length > 0 && v.length <= NAME_MAX_CHARS;
+  }));
+  return key === undefined || Object.hasOwn(by, key) ? null : items.map((o) => (o as Obj)[key] as string);
+}
+
 /**
  * The count of every match a paged answer gives beside its page (SaFE's totalCount, Pulse's matched), if it gives one. Pulse's
  * upstream_prs answers {matched, shown, items} with the latest `limit` items: without its matched named here, the note called the 50
@@ -113,8 +132,8 @@ function ownTotal(value: unknown): { key: string; value: number } | null {
 
 /**
  * The result fitted to `max`, or null when it is not JSON with a list in it (the generic cap applies), or when even its counts do
- * not fit. A result that fits once its JSON is written compactly is returned whole, compact. `savedAt` is where the whole result
- * was kept, when it was.
+ * not fit. A result that fits once its JSON is written compactly is returned whole, compact, with the count of its long lists on top.
+ * `savedAt` is where the whole result was kept, when it was.
  */
 export function fitJsonResult(text: string, max: number = LIST_FIT_MAX_CHARS, savedAt?: string): string | null {
   const start = text.trimStart()[0];
@@ -127,16 +146,27 @@ export function fitJsonResult(text: string, max: number = LIST_FIT_MAX_CHARS, sa
   }
   const lists = listsOf(value).filter((l) => l.items.length > 0);
   if (!lists.length) return null;
-  const compact = JSON.stringify(value);
-  if (compact.length <= max) return compact;
-
   const label = (l: ListAt) => l.path || "items";
+  const compact = JSON.stringify(value);
+  if (compact.length <= max) {
+    const long = lists.filter((l) => l.items.length >= COUNTED_FROM);
+    if (!long.length) return compact;
+    return JSON.stringify({
+      in_result: Object.fromEntries(long.map((l) => [label(l), l.items.length])),
+      note: "in_result is how many items each long list of result holds, counted: it may be one page of more.",
+      result: value,
+    });
+  }
+
   const total: Record<string, number> = {};
   const by: Record<string, Record<string, Record<string, number>>> = {};
+  let names: Record<string, string[]> = {};
   for (const l of lists) {
     total[label(l)] = l.items.length;
     const counted = countBy(l.items);
     if (Object.keys(counted).length) by[label(l)] = counted;
+    const named = namesOf(l.items, counted);
+    if (named && JSON.stringify({ ...names, [label(l)]: named }).length <= NAMES_MAX_CHARS) names[label(l)] = named;
   }
   const own = ownTotal(value);
   const pageTotal = own !== null && own.value > Math.max(...lists.map((l) => l.items.length)) ? own : null;
@@ -149,10 +179,19 @@ export function fitJsonResult(text: string, max: number = LIST_FIT_MAX_CHARS, sa
     + ". For the items not shown, call the tool again narrowed (a pool, a repository, a status) or with its own paging (offset and limit, or page) "
     + `where it has one${savedAt ? `; the whole result is saved at ${savedAt}` : ""}.`;
   const kept = new Map<string, unknown[]>(lists.map((l) => [l.path, []]));
-  const envelope = (shown: Record<string, number>) => ({ note, complete: false, in_result: total, shown, by, result: withLists(value, kept) });
+  const envelope = (shown: Record<string, number>) => {
+    const named = Object.keys(names).length > 0;
+    return {
+      note: named ? `${note} names holds the name of every item of the lists in it, shown or not.` : note,
+      complete: false, in_result: total, shown, by, ...(named ? { names } : {}), result: withLists(value, kept),
+    };
+  };
   const shownOf = () => Object.fromEntries(lists.map((l) => [label(l), kept.get(l.path)!.length]));
   // Room for the shown counts to grow by a digit or two.
-  let size = JSON.stringify(envelope(shownOf())).length + 8 * lists.length;
+  const sizeNow = () => JSON.stringify(envelope(shownOf())).length + 8 * lists.length;
+  // The counts come before the names.
+  if (sizeNow() > max) names = {};
+  let size = sizeNow();
   if (size > max) return null;
   // Side by side: the next item of each list in turn, while it fits, so no list is left empty for another's sake.
   const open = new Set(lists.map((l) => l.path));

@@ -170,6 +170,17 @@ function stillActing(claims: AssistantTokenClaims, userId: string): (q: Querier)
   };
 }
 
+/**
+ * A pull request the service will not review, said with what that leaves: the check comes before any review is made. Not for a restart,
+ * whose refusal leaves the old review running.
+ */
+function nothingStarted(err: unknown): never {
+  if (err instanceof ReviewItemRefused && err.code === "pr_check_failed") {
+    throw new ReviewItemRefused(err.status, err.code, `${err.message}. Nothing was started: no review runs for this request and nothing will be merged`, err.data);
+  }
+  throw err;
+}
+
 /** The review service's answer, as the tool's: its code, words and data, so the router reads what the interface said. */
 async function asTool<T>(run: () => Promise<T>): Promise<T> {
   try {
@@ -680,7 +691,7 @@ async function refuseMerged(userId: string, sessionId: string, prs: readonly PrR
   throw new ToolRefused(
     merged.length ? "already_merged" : closed.length ? "already_closed" : "not_found",
     `${said.join("; ")}, so nothing was started or handed over. `
-      + "Tell the user each one is already merged, with merged_at and the short merge commit, closed, with when, or does not exist, with its number, and that no review was asked for; ask nothing about the reviewer. "
+      + "Tell the user each one is already merged, with merged_at and the short merge commit, closed, with when, or does not exist, with its number, and that no review was started; ask nothing about the reviewer. "
       + (open ? `The other ${open} ${are(open)} open: say that only those would be reviewed, and call review_start with only them if the user's message still asks for it.` : "Offer the next step: nothing more is needed, or a review after the merge if they want one."),
     { ...(merged.length ? { merged } : {}), ...(closed.length ? { closed } : {}), ...(missing.length ? { not_found: missing } : {}) },
   );
@@ -801,7 +812,7 @@ export async function reviewStart(
     }),
     mergeNeedsConfirmation,
     requestMessageId: requestKey(claims),
-  }, stillActing(claims, ready.userId))));
+  }, stillActing(claims, ready.userId)).catch(nothingStarted)));
   return { ok: true, items: items.map(withMergeRule), ...(args.merge ? { merge: mergeNote(mergeNeedsConfirmation) } : {}) };
 }
 

@@ -71,6 +71,7 @@
  *       not asked about, and the refusal carries when it merged and its merge commit
  *   S9c one GitHub says is closed without a merge is refused the same way (already_closed), with when it was closed
  *   S9d one whose repository has no pull request of that number is refused as not_found, and pr_state says it does not exist
+ *   S9e one the review service will not take is refused with what that leaves: no review runs for this request and nothing will be merged
  *   S11 pr_state only reads: it answers where each pull request stands (merged with when and its merge commit, closed, open), starts,
  *       hands over and writes nothing, works in a turn that cannot act, and is the router's alone
  *   R1  review_restart takes a review the user pointed at, and only a review
@@ -1001,6 +1002,21 @@ describe("assistant review tools", { skip }, () => {
     }
   });
 
+  test("S9e a pull request the service will not review is refused with what that leaves: no review, and nothing merged", async () => {
+    const { ReviewItemRefused } = await import("../src/assistant/review-items.js");
+    const turn = await userTurn(alice, "just review AMD-AGI/PrimusClaw#306, don't merge");
+    const why = { pr: { owner: "AMD-AGI", repo: "PrimusClaw", number: 306 }, reason: "owner_not_allowed" };
+    const refusal = async (code: string): Promise<Recorded> => {
+      startAnswer = async () => { throw new ReviewItemRefused(422, code, "AMD-AGI/PrimusClaw#306: not a repository reviews may read", why); };
+      return rt.reviewStart(turn, { prs: ["AMD-AGI/PrimusClaw#306"], merge: false }).then(() => assert.fail("started"), (err: Recorded) => err);
+    };
+    const checked = await refusal("pr_check_failed");
+    assert.deepEqual([checked.code, checked.data], ["pr_check_failed", why]);
+    assert.equal(checked.message, "AMD-AGI/PrimusClaw#306: not a repository reviews may read. Nothing was started: no review runs for this request and nothing will be merged");
+    // A refusal of another kind may leave a review running, so it is said as it came.
+    assert.equal((await refusal("review_in_progress")).message, "AMD-AGI/PrimusClaw#306: not a repository reviews may read");
+  });
+
   test("S9 a pull request already merged is said so first: nothing starts, nothing is handed over, nobody is asked about", async () => {
     mergedOnGithub = {
       "AMD-AGI/PrimusClaw#306": { merged_at: "2026-11-05T09:12:44Z", merge_commit: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0" },
@@ -1014,6 +1030,7 @@ describe("assistant review tools", { skip }, () => {
     let refusal: any;
     await assert.rejects(rt.reviewStart(turn, { prs, merge: true, reviewer: "eval-reviewer" }), (err: any) => { refusal = err; return true; });
     assert.equal(refusal.code, "already_merged", "the merge is said before any question about who reviews");
+    assert.match(refusal.message, /and that no review was started; ask nothing about the reviewer/, "never that none was asked for: the user asked");
     assert.deepEqual(refusal.data.merged.map((m: Recorded) => [m.pr, m.merged_at, m.merge_commit]), [
       ["AMD-AGI/PrimusClaw#306", "2026-11-05T09:12:44Z", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"],
       ["AMD-AGI/PrimusClaw#308", "2026-11-05T10:01:02Z", "0f9e8d7c6b5a40f9e8d7c6b5a40f9e8d7c6b5a40"],
