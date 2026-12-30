@@ -5,13 +5,14 @@ package egress
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
-	"io"
 	"net"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,11 +45,24 @@ func (r *recordedLookup) names() []string {
 // filterUnder starts a DNS filter with the policy cfg on a free port and returns its address.
 func filterUnder(t *testing.T, cfg *policy.PolicyConfig, r *recordedLookup) string {
 	t.Helper()
-	f, err := NewDNSFilter("127.0.0.1:0", NewPolicyEngineAdapter(policy.New(cfg)), 0)
+	f := newFilter(t, policy.New(cfg), &NameResolver{})
+	f.lookup = r.lookup
+	return start(t, f)
+}
+
+// newFilter returns a DNS filter on a free port, not yet running.
+func newFilter(t *testing.T, engine *policy.Engine, r *NameResolver) *DNSFilter {
+	t.Helper()
+	f, err := NewDNSFilter("127.0.0.1:0", NewPolicyEngineAdapter(engine), r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.lookup = r.lookup
+	return f
+}
+
+// start runs f until the test ends and returns its address.
+func start(t *testing.T, f *DNSFilter) string {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- f.Run(ctx) }()
@@ -64,6 +78,18 @@ func filterUnder(t *testing.T, cfg *policy.PolicyConfig, r *recordedLookup) stri
 // ask sends one question over network and returns the answer.
 func ask(t *testing.T, network, addr, name string, typ dnsmessage.Type) dnsmessage.Message {
 	t.Helper()
+	conn, err := net.Dial(network, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	return askOn(t, conn, name, typ)
+}
+
+// askOn sends one question over conn and returns the answer.
+func askOn(t *testing.T, conn net.Conn, name string, typ dnsmessage.Type) dnsmessage.Message {
+	t.Helper()
+	network := conn.LocalAddr().Network()
 	q := dnsmessage.Message{
 		Header:    dnsmessage.Header{ID: 4711, RecursionDesired: true},
 		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET}},
@@ -72,29 +98,25 @@ func ask(t *testing.T, network, addr, name string, typ dnsmessage.Type) dnsmessa
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := net.Dial(network, addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	buf := make([]byte, 65535)
-	var n int
+	var answer []byte
 	if network == "tcp" {
-		_, _ = conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packed))), packed...))
-		var size [2]byte
-		if _, err = io.ReadFull(conn, size[:]); err == nil {
-			n, err = io.ReadFull(conn, buf[:binary.BigEndian.Uint16(size[:])])
+		if err = writeTCPMessage(conn, packed); err == nil {
+			answer, err = readTCPMessage(conn)
 		}
 	} else {
-		_, _ = conn.Write(packed)
-		n, err = conn.Read(buf)
+		answer = make([]byte, 65535)
+		if _, err = conn.Write(packed); err == nil {
+			var n int
+			n, err = conn.Read(answer)
+			answer = answer[:n]
+		}
 	}
 	if err != nil {
 		t.Fatalf("%s %s: no answer: %v", network, name, err)
 	}
 	var m dnsmessage.Message
-	if err := m.Unpack(buf[:n]); err != nil {
+	if err := m.Unpack(answer); err != nil {
 		t.Fatal(err)
 	}
 	if m.ID != 4711 || !m.Response || len(m.Questions) != 1 || m.Questions[0].Name.String() != name {
@@ -128,7 +150,7 @@ func TestDNSFilterResolvesOnlyListedHosts(t *testing.T) {
 			}
 		}
 	}
-	if got, want := r.names(), []string{"llm.example.com.", "llm.example.com."}; !reflect.DeepEqual(got, want) {
+	if got, want := r.names(), []string{"llm.example.com", "llm.example.com"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("looked up %v, want %v", got, want)
 	}
 }
@@ -199,5 +221,88 @@ func TestDNSFilterSurvivesAMessageThatIsNoQuestion(t *testing.T) {
 	}
 	if m := ask(t, "udp", addr, "llm.example.com.", dnsmessage.TypeA); len(m.Answers) != 1 {
 		t.Fatalf("after junk: %+v", m)
+	}
+}
+
+// failingListener fails its first accepts, as a process without a free file descriptor does.
+type failingListener struct {
+	net.Listener
+	failures atomic.Int32
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	if l.failures.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
+	}
+	return l.Listener.Accept()
+}
+
+// TestDNSFilterGoesOnAfterAFailedAccept checks a connection that cannot be accepted now does not end the filter,
+// whose end would end the sidecar with it.
+func TestDNSFilterGoesOnAfterAFailedAccept(t *testing.T) {
+	f := newFilter(t, policy.New(llmOnly("llm.example.com")), &NameResolver{})
+	f.lookup = (&recordedLookup{addrs: []net.IPAddr{{IP: net.ParseIP("10.0.0.7")}}}).lookup
+	l := &failingListener{Listener: f.tcp}
+	l.failures.Store(3)
+	f.tcp = l
+	if m := ask(t, "tcp", start(t, f), "llm.example.com.", dnsmessage.TypeA); len(m.Answers) != 1 {
+		t.Fatalf("after failed accepts: %+v", m)
+	}
+}
+
+// TestDNSFilterLimitsConnections checks connections beyond the limit wait, and are served when others end.
+func TestDNSFilterLimitsConnections(t *testing.T) {
+	addr := filterUnder(t, llmOnly("llm.example.com"), &recordedLookup{addrs: []net.IPAddr{{IP: net.ParseIP("10.0.0.7")}}})
+	var idle []net.Conn
+	for range dnsMaxConns {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		askOn(t, conn, "llm.example.com.", dnsmessage.TypeA)
+		idle = append(idle, conn)
+	}
+	next, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if err := writeTCPMessage(next, make([]byte, 12)); err != nil {
+		t.Fatal(err)
+	}
+	_ = next.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := next.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("a connection beyond the limit was served: %v", err)
+	}
+	_ = idle[0].Close()
+	if m := ask(t, "tcp", addr, "llm.example.com.", dnsmessage.TypeA); len(m.Answers) != 1 {
+		t.Fatalf("after a connection ended: %+v", m)
+	}
+}
+
+// TestDNSFilterServesOpenSocketsAfterTheSwitchToDefault checks a socket that was opened under llm-only gets the
+// answers of the nameserver, for every name and type, once the policy is default.
+func TestDNSFilterServesOpenSocketsAfterTheSwitchToDefault(t *testing.T) {
+	server := startNameserver(t, map[string][]string{"other.example.": {"192.0.2.8"}})
+	engine := policy.New(llmOnly("llm.example.com"))
+	addr := start(t, newFilter(t, engine, server.resolver()))
+	for _, network := range []string{"udp", "tcp"} {
+		engine.UpdateConfig(llmOnly("llm.example.com"))
+		conn, err := net.Dial(network, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if m := askOn(t, conn, "other.example.", dnsmessage.TypeTXT); m.RCode != dnsmessage.RCodeNameError {
+			t.Fatalf("%s: llm-only: %+v", network, m)
+		}
+		engine.UpdateConfig(&policy.PolicyConfig{RuntimePolicy: "agent-default", Mode: "enforce"})
+		if m := askOn(t, conn, "other.example.", dnsmessage.TypeA); len(m.Answers) != 1 {
+			t.Fatalf("%s: default, A: %+v", network, m)
+		}
+		if m := askOn(t, conn, "other.example.", dnsmessage.TypeTXT); len(m.Answers) != 1 {
+			t.Fatalf("%s: default, TXT: %+v", network, m)
+		}
 	}
 }

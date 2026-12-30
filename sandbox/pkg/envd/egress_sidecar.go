@@ -90,8 +90,13 @@ func runEgressSidecar(addr string) error {
 		log.Warn("egress sidecar: kept the restriction of a previous run; all egress is denied until a policy is applied")
 	}
 
+	resolver, err := egress.NewNameResolver(egress.ProxyMark)
+	if err != nil {
+		return err
+	}
 	proxyCfg := egress.DefaultProxyConfig()
 	proxyCfg.Mark = egress.ProxyMark
+	proxyCfg.Resolver = resolver
 	if extra := os.Getenv("EGRESS_EXTRA_BLOCKED_CIDRS"); extra != "" {
 		proxyCfg.ExtraBlockCIDRs = strings.Split(extra, ",")
 	}
@@ -100,7 +105,7 @@ func runEgressSidecar(addr string) error {
 	if err != nil {
 		return err
 	}
-	dns, err := egress.NewDNSFilter(egress.DNSFilterAddr(), rules, egress.ProxyMark)
+	dns, err := egress.NewDNSFilter(egress.DNSFilterAddr(), rules, resolver)
 	if err != nil {
 		return err
 	}

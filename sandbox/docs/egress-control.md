@@ -20,7 +20,9 @@ This page uses these placeholders:
 
 Every path of a listed host is reachable under `llm-only`. Traffic to any other host is rejected, whether it addresses the host by name or by IP, over HTTP or HTTPS.
 
-Under `llm-only` the egress sidecar answers the DNS queries of the sandbox. It resolves the IPv4 and IPv6 addresses of the listed hosts, gives an empty answer for other record types of these hosts, and answers `NXDOMAIN` for every other name, names of cluster services among them. No query for another name leaves the sandbox. A query to an IPv6 nameserver is rejected.
+Under `llm-only` the egress sidecar answers the DNS queries of the sandbox. It resolves the IPv4 and IPv6 addresses of the listed hosts, gives an empty answer for other record types of these hosts, and answers `NXDOMAIN` for every other name, names of cluster services among them. No query for another name leaves the sandbox. A query to an IPv6 nameserver is rejected. A DNS socket that was open before the switch to `llm-only` can be cut, like the other open connections; a new one works.
+
+The sidecar looks up the listed hosts at the nameservers of the Pod, with its search domains, so `SANDBOX_EGRESS_LLM_HOSTS` may also hold the short name of a cluster service. It takes both from `/etc/resolv.conf` before the sandbox container starts, keeps them when it restarts, and reads no `/etc/hosts`.
 
 ## Requirements
 

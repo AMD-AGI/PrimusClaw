@@ -44,6 +44,11 @@ func (a *PolicyEngineAdapter) TrustsDomain(domain string) bool {
 	return a.engine.TrustsDomain(domain)
 }
 
+// RestrictsNames reports whether the engine refuses to look up any name.
+func (a *PolicyEngineAdapter) RestrictsNames() bool {
+	return a.engine.RestrictsNames()
+}
+
 // MayResolve reports whether the engine lets domain be looked up.
 func (a *PolicyEngineAdapter) MayResolve(domain string) bool {
 	return a.engine.MayResolve(domain)

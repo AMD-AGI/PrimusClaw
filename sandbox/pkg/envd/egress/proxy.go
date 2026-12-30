@@ -57,7 +57,8 @@ type ProxyConfig struct {
 	DialTimeout     time.Duration // TCP connect timeout to upstream
 	IdleTimeout     time.Duration // close connection after no data in either direction
 	ExtraBlockCIDRs []string      // extra CIDRs to block (from Helm values)
-	Mark            int           // SO_MARK set on upstream and DNS sockets; 0 sets none
+	Mark            int           // SO_MARK set on upstream sockets; 0 sets none
+	Resolver        *NameResolver // looks up the hosts; nil uses the resolver of the system
 }
 
 // DefaultProxyConfig returns sensible defaults.
@@ -101,7 +102,9 @@ func NewTransparentProxy(cfg ProxyConfig, policy PolicyEvaluator) (*TransparentP
 	resolver := NewSafeResolver(ssrf)
 	if cfg.Mark != 0 {
 		dial = markedDial(cfg.Mark)
-		resolver.lookup = markedResolver(cfg.Mark).LookupIPAddr
+	}
+	if cfg.Resolver != nil {
+		resolver.lookup = cfg.Resolver.LookupIPAddr
 	}
 	return &TransparentProxy{
 		cfg:      cfg,
@@ -200,10 +203,24 @@ func (p *TransparentProxy) handleConn(ctx context.Context, clientConn net.Conn) 
 	// Step 4: If we have a domain, resolve it and validate the resolved IP
 	// to prevent DNS rebinding. Then use the verified IP for dialing. A
 	// trusted domain may resolve to a private address. A domain the policy
-	// does not let through is not looked up: the client chose it, and the
-	// query would carry it outside. Step 5 denies it.
+	// does not let through ends here, before a lookup: the client chose it,
+	// and the query would carry it outside.
+	if domain != "" && !p.mayResolve(domain) {
+		reason := fmt.Sprintf("domain %q may not be resolved", domain)
+		log.Warn("egress: denied by policy", "domain", domain, "ip", origIP, "reason", reason)
+		p.reportDecision(DecisionEvent{
+			Action:     "deny",
+			Reason:     reason,
+			Stage:      "policy",
+			Domain:     domain,
+			OriginalIP: origIP.String(),
+			Port:       origPort,
+			IsTLS:      peek.IsTLS,
+		})
+		return
+	}
 	var resolvedIP net.IP
-	if domain != "" && p.mayResolve(domain) {
+	if domain != "" {
 		resolve := p.resolver.ResolveAndDial
 		if trusted {
 			resolve = p.resolver.ResolveTrustedAndDial

@@ -116,3 +116,20 @@ func TestUnlistedHostIsNotLookedUp(t *testing.T) {
 		t.Fatalf("looked up %v, want no lookup", got)
 	}
 }
+
+// changingPolicy refuses to resolve a name and then allows the connection, as a policy does that gets its hosts
+// between the two questions.
+type changingPolicy struct{ DefaultPolicyEvaluator }
+
+func (changingPolicy) MayResolve(string) bool { return false }
+func (changingPolicy) RestrictsNames() bool   { return true }
+
+// TestARefusedNameEndsTheConnection checks a connection whose name is not resolved is never dialed at the address
+// that the client chose, whatever the policy says a moment later.
+func TestARefusedNameEndsTheConnection(t *testing.T) {
+	p, dialed := proxyDialing(t, llmOnly("llm.example.com"), net.ParseIP("203.0.113.9"), nil)
+	p.policy = &changingPolicy{}
+	if got := connectWithSNI(t, p, dialed, "llm.example.com"); got != "" {
+		t.Fatalf("dialed %q, want no dial", got)
+	}
+}

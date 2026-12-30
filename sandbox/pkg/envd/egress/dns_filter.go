@@ -5,10 +5,8 @@ package egress
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strings"
 	"time"
@@ -24,15 +22,22 @@ const (
 	dnsUDPSize = 512
 	// dnsAnswerTTL is how long a client may keep an address, in seconds.
 	dnsAnswerTTL = 30
-	// dnsMaxQuestions is how many questions over UDP are answered at a time.
+	// dnsMaxQuestions is how many questions over UDP are answered at a time, and
+	// dnsMaxConns how many connections over TCP are open.
 	dnsMaxQuestions = 64
+	dnsMaxConns     = 64
 	dnsConnTimeout  = 10 * time.Second
+	// dnsRetryDelay is the pause after a listener failed, doubled up to dnsMaxRetryDelay.
+	dnsRetryDelay    = 5 * time.Millisecond
+	dnsMaxRetryDelay = time.Second
 )
 
-// NameFilter is an optional PolicyEvaluator method: a name it refuses is not
+// NameFilter are optional PolicyEvaluator methods: a name it refuses is not
 // looked up, since a query carries its name out of the sandbox.
 type NameFilter interface {
 	MayResolve(domain string) bool
+	// RestrictsNames reports whether MayResolve refuses any name.
+	RestrictsNames() bool
 }
 
 // DNSFilterAddr is the address the restrict rules redirect DNS to.
@@ -42,16 +47,19 @@ func DNSFilterAddr() string {
 
 // DNSFilter answers the DNS questions of a restricted sandbox. It looks up the
 // addresses of the names its NameFilter lets through, and answers NXDOMAIN for
-// every other name. It forwards no byte of a question but such a name.
+// every other name. It forwards no byte of a question but such a name. While
+// the policy restricts no name it forwards every question as it is, for the
+// sockets that the sandbox opened under a policy that did.
 type DNSFilter struct {
-	names  NameFilter
-	lookup func(ctx context.Context, host string) ([]net.IPAddr, error)
-	udp    net.PacketConn
-	tcp    net.Listener
+	names   NameFilter
+	lookup  func(ctx context.Context, host string) ([]net.IPAddr, error)
+	forward func(ctx context.Context, network string, message []byte) ([]byte, error)
+	udp     net.PacketConn
+	tcp     net.Listener
 }
 
-// NewDNSFilter listens on addr over UDP and TCP. Its own queries carry mark; 0 sets none.
-func NewDNSFilter(addr string, names NameFilter, mark int) (*DNSFilter, error) {
+// NewDNSFilter listens on addr over UDP and TCP and asks resolver.
+func NewDNSFilter(addr string, names NameFilter, resolver *NameResolver) (*DNSFilter, error) {
 	tcp, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("dns filter: %w", err)
@@ -61,7 +69,7 @@ func NewDNSFilter(addr string, names NameFilter, mark int) (*DNSFilter, error) {
 		_ = tcp.Close()
 		return nil, fmt.Errorf("dns filter: %w", err)
 	}
-	return &DNSFilter{names: names, lookup: markedResolver(mark).LookupIPAddr, udp: udp, tcp: tcp}, nil
+	return &DNSFilter{names: names, lookup: resolver.LookupIPAddr, forward: resolver.Forward, udp: udp, tcp: tcp}, nil
 }
 
 // Addr returns the address the filter listens on.
@@ -69,7 +77,7 @@ func (f *DNSFilter) Addr() string {
 	return f.tcp.Addr().String()
 }
 
-// Run answers questions until ctx is cancelled or a listener fails.
+// Run answers questions until ctx is cancelled or a listener is closed.
 func (f *DNSFilter) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -94,31 +102,63 @@ func (f *DNSFilter) Run(ctx context.Context) error {
 func (f *DNSFilter) serveUDP(ctx context.Context) error {
 	slots := make(chan struct{}, dnsMaxQuestions)
 	buf := make([]byte, 65535)
+	var delay time.Duration
 	for {
 		n, client, err := f.udp.ReadFrom(buf)
 		if err != nil {
-			return err
+			if delay, err = pause(ctx, delay, err); err != nil {
+				return err
+			}
+			continue
 		}
+		delay = 0
 		question := append([]byte(nil), buf[:n]...)
 		slots <- struct{}{}
 		go func() {
 			defer func() { <-slots }()
-			if answer := f.answer(ctx, question, dnsUDPSize); answer != nil {
+			if answer := f.answer(ctx, "udp", question); answer != nil {
 				_, _ = f.udp.WriteTo(answer, client)
 			}
 		}()
 	}
 }
 
-// serveTCP answers the questions of each connection in turn.
+// serveTCP answers the questions of each connection in turn. It accepts no
+// connection beyond dnsMaxConns until one ends.
 func (f *DNSFilter) serveTCP(ctx context.Context) error {
+	slots := make(chan struct{}, dnsMaxConns)
+	var delay time.Duration
 	for {
+		slots <- struct{}{}
 		conn, err := f.tcp.Accept()
 		if err != nil {
-			return err
+			<-slots
+			if delay, err = pause(ctx, delay, err); err != nil {
+				return err
+			}
+			continue
 		}
-		go f.serveConn(ctx, conn)
+		delay = 0
+		go func() {
+			defer func() { <-slots }()
+			f.serveConn(ctx, conn)
+		}()
 	}
+}
+
+// pause waits after a listener failed with err, longer than the last delay, and
+// returns the wait. It returns err when the listener is closed.
+func pause(ctx context.Context, last time.Duration, err error) (time.Duration, error) {
+	if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+		return 0, err
+	}
+	delay := min(max(2*last, dnsRetryDelay), dnsMaxRetryDelay)
+	log.Warn("egress: dns filter listener failed, trying again", "error", err, "delay", delay)
+	select {
+	case <-ctx.Done():
+	case <-time.After(delay):
+	}
+	return delay, nil
 }
 
 // serveConn answers the questions of one connection, each with its length in front.
@@ -126,27 +166,28 @@ func (f *DNSFilter) serveConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 	for {
 		_ = conn.SetDeadline(time.Now().Add(dnsConnTimeout))
-		var size [2]byte
-		if _, err := io.ReadFull(conn, size[:]); err != nil {
+		question, err := readTCPMessage(conn)
+		if err != nil {
 			return
 		}
-		question := make([]byte, binary.BigEndian.Uint16(size[:]))
-		if _, err := io.ReadFull(conn, question); err != nil {
-			return
-		}
-		answer := f.answer(ctx, question, 65535)
-		if answer == nil {
-			return
-		}
-		if _, err := conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(answer))), answer...)); err != nil {
+		answer := f.answer(ctx, "tcp", question)
+		if answer == nil || writeTCPMessage(conn, answer) != nil {
 			return
 		}
 	}
 }
 
-// answer returns the packed answer to a packed question, cut to its header and
-// question when it is longer than size, or nil for bytes that are no question.
-func (f *DNSFilter) answer(ctx context.Context, packed []byte, size int) []byte {
+// answer returns the packed answer to a packed question that came over network,
+// or nil for bytes that are no question. An answer over UDP longer than
+// dnsUDPSize is cut to its header and question.
+func (f *DNSFilter) answer(ctx context.Context, network string, packed []byte) []byte {
+	if !f.names.RestrictsNames() {
+		answer, err := f.forward(ctx, network, packed)
+		if err != nil {
+			log.Warn("egress: dns question not forwarded", "error", err)
+		}
+		return answer
+	}
 	var p dnsmessage.Parser
 	h, err := p.Start(packed)
 	if err != nil || h.Response {
@@ -168,7 +209,7 @@ func (f *DNSFilter) answer(ctx context.Context, packed []byte, size int) []byte 
 		m.RCode, m.Answers = f.resolve(ctx, q)
 	}
 	out, err := m.Pack()
-	if err == nil && len(out) > size {
+	if err == nil && network == "udp" && len(out) > dnsUDPSize {
 		m.Truncated, m.Answers = true, nil
 		out, err = m.Pack()
 	}
@@ -180,8 +221,8 @@ func (f *DNSFilter) answer(ctx context.Context, packed []byte, size int) []byte 
 
 // resolve returns the code and the records that answer q.
 func (f *DNSFilter) resolve(ctx context.Context, q dnsmessage.Question) (dnsmessage.RCode, []dnsmessage.Resource) {
-	name := strings.ToLower(q.Name.String())
-	if !f.names.MayResolve(strings.TrimSuffix(name, ".")) {
+	name := strings.ToLower(strings.TrimSuffix(q.Name.String(), "."))
+	if !f.names.MayResolve(name) {
 		log.Debug("egress: name not resolved", "domain", name)
 		return dnsmessage.RCodeNameError, nil
 	}
@@ -211,13 +252,4 @@ func (f *DNSFilter) resolve(ctx context.Context, q dnsmessage.Question) (dnsmess
 		}
 	}
 	return dnsmessage.RCodeSuccess, records
-}
-
-// markedResolver returns a resolver whose queries carry mark, so the restrict
-// rules let them reach the nameservers; 0 returns the default resolver.
-func markedResolver(mark int) *net.Resolver {
-	if mark == 0 {
-		return net.DefaultResolver
-	}
-	return &net.Resolver{PreferGo: true, Dial: markedDialContext(mark)}
 }
