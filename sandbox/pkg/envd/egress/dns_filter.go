@@ -46,13 +46,14 @@ func DNSFilterAddr() string {
 }
 
 // DNSFilter answers the DNS questions of a restricted sandbox. It looks up the
-// addresses of the names its NameFilter lets through, and answers NXDOMAIN for
-// every other name. It forwards no byte of a question but such a name. While
-// the policy restricts no name it forwards every question as it is, for the
-// sockets that the sandbox opened under a policy that did.
+// addresses of the names its resolver allows, and answers NXDOMAIN for every
+// other name. It forwards no byte of a question but such a name. While the
+// policy restricts no name it forwards every question as it is, for the sockets
+// that the sandbox opened under a policy that did.
 type DNSFilter struct {
 	names   NameFilter
-	lookup  func(ctx context.Context, host string, typ dnsmessage.Type) ([]net.IPAddr, error)
+	allows  func(name string) bool
+	lookup  func(ctx context.Context, name string, typ dnsmessage.Type) ([]net.IPAddr, error)
 	forward func(ctx context.Context, network string, message []byte) ([]byte, error)
 	udp     net.PacketConn
 	tcp     net.Listener
@@ -69,7 +70,9 @@ func NewDNSFilter(addr string, names NameFilter, resolver *NameResolver) (*DNSFi
 		_ = tcp.Close()
 		return nil, fmt.Errorf("dns filter: %w", err)
 	}
-	return &DNSFilter{names: names, lookup: resolver.LookupType, forward: resolver.Forward, udp: udp, tcp: tcp}, nil
+	return &DNSFilter{
+		names: names, allows: resolver.Allows, lookup: resolver.LookupName, forward: resolver.Forward, udp: udp, tcp: tcp,
+	}, nil
 }
 
 // Addr returns the address the filter listens on.
@@ -221,13 +224,10 @@ func (f *DNSFilter) answer(ctx context.Context, network string, packed []byte) [
 
 // resolve returns the code and the records that answer q.
 func (f *DNSFilter) resolve(ctx context.Context, q dnsmessage.Question) (dnsmessage.RCode, []dnsmessage.Resource) {
-	// A host may be listed as an absolute name, with the dot at its end.
 	name := strings.ToLower(q.Name.String())
-	if !f.names.MayResolve(name) {
-		if name = strings.TrimSuffix(name, "."); !f.names.MayResolve(name) {
-			log.Debug("egress: name not resolved", "domain", name)
-			return dnsmessage.RCodeNameError, nil
-		}
+	if !f.allows(name) {
+		log.Debug("egress: name not resolved", "domain", name)
+		return dnsmessage.RCodeNameError, nil
 	}
 	if q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA {
 		return dnsmessage.RCodeSuccess, nil
@@ -238,7 +238,7 @@ func (f *DNSFilter) resolve(ctx context.Context, q dnsmessage.Question) (dnsmess
 	if err != nil {
 		var dnsErr *net.DNSError
 		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
-			return dnsmessage.RCodeSuccess, nil
+			return dnsmessage.RCodeNameError, nil
 		}
 		log.Warn("egress: dns lookup failed", "domain", name, "error", err)
 		return dnsmessage.RCodeServerFailure, nil

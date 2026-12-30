@@ -180,14 +180,15 @@ func lookup(t *testing.T, r *NameResolver, host string) ([]string, error) {
 	return out, err
 }
 
-// TestResolverAppliesTheSearchDomains checks a short name of a cluster service is found through the search domains,
-// and no search domain is added to a name that exists, also when it has no address of the type.
+// TestResolverAppliesTheSearchDomains checks a host is looked up in the order of the C library: the search domains
+// come first for a host with fewer dots than ndots, also when the host exists outside of the cluster, and last for
+// one with more.
 func TestResolverAppliesTheSearchDomains(t *testing.T) {
 	s := startNameserver(t, map[string][]string{
-		"litellm.gateway.svc.cluster.local.": {"10.0.0.9"}, "a.b.example.": {"192.0.2.1"},
+		"litellm.dev.svc.cluster.local.": {"10.0.0.9"}, "litellm.dev.": {"192.0.2.66"}, "a.b.example.": {"192.0.2.1"},
 	})
-	r := s.resolver("search=default.svc.cluster.local", "search=svc.cluster.local")
-	if got, err := lookup(t, r, "litellm.gateway"); err != nil || !reflect.DeepEqual(got, []string{"10.0.0.9"}) {
+	r := s.resolver("search=default.svc.cluster.local", "search=svc.cluster.local", "ndots=2")
+	if got, err := lookup(t, r, "litellm.dev"); err != nil || !reflect.DeepEqual(got, []string{"10.0.0.9"}) {
 		t.Fatalf("short name: %v, %v", got, err)
 	}
 	s.mu.Lock()
@@ -199,13 +200,48 @@ func TestResolverAppliesTheSearchDomains(t *testing.T) {
 	if got := s.names(); !reflect.DeepEqual(got, []string{"a.b.example."}) {
 		t.Fatalf("asked %v, want the name alone", got)
 	}
-	addrs, err := r.LookupType(context.Background(), "a.b.example", dnsmessage.TypeAAAA)
 	var notFound *net.DNSError
-	if len(addrs) != 0 || !errors.As(err, &notFound) || !reflect.DeepEqual(s.names(), []string{"a.b.example."}) {
-		t.Fatalf("no address of the type: %v, %v, asked %v", addrs, err, s.names())
-	}
 	if _, err := lookup(t, r, "nothing.here.example."); !errors.As(err, &notFound) || !notFound.IsNotFound {
 		t.Fatalf("missing name: %v", err)
+	}
+}
+
+// TestLookupNameAsksForOneName checks an absolute name is looked up as it is, for one type, and that a name without
+// such an address is told from one that does not exist.
+func TestLookupNameAsksForOneName(t *testing.T) {
+	s := startNameserver(t, map[string][]string{"a.example.": {"192.0.2.1"}})
+	r := s.resolver("search=svc.cluster.local", "ndots=5")
+	addrs, err := r.LookupName(context.Background(), "a.example.", dnsmessage.TypeA)
+	if err != nil || len(addrs) != 1 || addrs[0].String() != "192.0.2.1" {
+		t.Fatalf("%v, %v", addrs, err)
+	}
+	s.mu.Lock()
+	if !reflect.DeepEqual(s.types, []dnsmessage.Type{dnsmessage.TypeA}) || !reflect.DeepEqual(s.asked, []string{"a.example."}) {
+		t.Errorf("asked for %v of %v", s.types, s.asked)
+	}
+	s.mu.Unlock()
+	if addrs, err := r.LookupName(context.Background(), "a.example.", dnsmessage.TypeAAAA); err != nil || len(addrs) != 0 {
+		t.Fatalf("no address of the type: %v, %v", addrs, err)
+	}
+	var notFound *net.DNSError
+	if _, err := r.LookupName(context.Background(), "b.example.", dnsmessage.TypeA); !errors.As(err, &notFound) || !notFound.IsNotFound {
+		t.Fatalf("missing name: %v", err)
+	}
+}
+
+// TestAllows checks which absolute names a listed host lets through.
+func TestAllows(t *testing.T) {
+	names := NewPolicyEngineAdapter(policy.New(llmOnly("litellm.gateway", "llm.example.com.", "*.models.example")))
+	r := newNameResolver([]string{"nameserver=192.0.2.53", "search=svc.cluster.local", "search=cluster.local"}, names, nil)
+	for name, want := range map[string]bool{
+		"litellm.gateway.": true, "litellm.gateway.svc.cluster.local.": true, "litellm.gateway.cluster.local.": true,
+		"llm.example.com.": true, "a.models.example.": true,
+		"litellm.gateway.evil.example.": false, "x.litellm.gateway.svc.cluster.local.": false, "svc.cluster.local.": false,
+		"other.gateway.svc.cluster.local.": false, "a.b.models.example.": false, "evil.example.": false, ".": false,
+	} {
+		if got := r.Allows(name); got != want {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
 	}
 }
 
@@ -254,9 +290,9 @@ func TestResolverAsksTheNextNameserver(t *testing.T) {
 func TestSettingsOfResolvConf(t *testing.T) {
 	conf := strings.Join([]string{
 		"# nameserver 1.1.1.1", "domain old.example", "search svc.cluster.local cluster.local. bad;name",
-		"nameserver 10.96.0.10", "nameserver not-an-ip", "nameserver fd00::a", "options timeout:2 ndots:5",
+		"nameserver 10.96.0.10", "nameserver not-an-ip", "nameserver fd00::a", "options timeout:2 ndots:99",
 	}, "\n")
-	want := []string{"nameserver=10.96.0.10", "nameserver=fd00::a", "search=svc.cluster.local", "search=cluster.local"}
+	want := []string{"nameserver=10.96.0.10", "nameserver=fd00::a", "search=svc.cluster.local", "search=cluster.local", "ndots=15"}
 	settings := readSettings(conf)
 	if !reflect.DeepEqual(settings, want) {
 		t.Fatalf("settings %q, want %q", settings, want)
@@ -272,7 +308,7 @@ func TestSettingsOfResolvConf(t *testing.T) {
 		t.Fatalf("record %q, want %q", got, want)
 	}
 	r := newNameResolver(want, openPolicy(), nil)
-	if !reflect.DeepEqual(r.servers, []string{"10.96.0.10:53", "[fd00::a]:53"}) || len(r.search) != 2 {
+	if !reflect.DeepEqual(r.servers, []string{"10.96.0.10:53", "[fd00::a]:53"}) || len(r.search) != 2 || r.ndots != 15 {
 		t.Fatalf("resolver %+v", r)
 	}
 }
@@ -316,7 +352,7 @@ func TestAPolicyChangeStopsWhatIsOnItsWay(t *testing.T) {
 func TestASilentNameserverIsPassedOverOnce(t *testing.T) {
 	silent, _ := startSilentNameserver(t)
 	good := startNameserver(t, map[string][]string{"llm.gateway.cluster.local.": {"192.0.2.1"}})
-	r := good.resolver("search=a.svc.cluster.local", "search=svc.cluster.local", "search=cluster.local")
+	r := good.resolver("search=a.svc.cluster.local", "search=svc.cluster.local", "search=cluster.local", "ndots=5")
 	r.servers, r.timeout = []string{silent, good.addr}, 400*time.Millisecond
 	begin := time.Now()
 	if got, err := lookup(t, r, "llm.gateway"); err != nil || len(got) != 1 {
@@ -335,20 +371,6 @@ func TestTheSpellingOfAHostStaysInside(t *testing.T) {
 	}
 	if got := s.names(); !reflect.DeepEqual(got, []string{"llm.example.com."}) {
 		t.Fatalf("asked %v", got)
-	}
-}
-
-// TestLookupTypeAsksForOneType checks the lookup for a question over IPv4 does not wait for IPv6.
-func TestLookupTypeAsksForOneType(t *testing.T) {
-	s := startNameserver(t, map[string][]string{"a.example.": {"192.0.2.1", "2001:db8::1"}})
-	addrs, err := s.resolver().LookupType(context.Background(), "a.example", dnsmessage.TypeA)
-	if err != nil || len(addrs) != 1 || addrs[0].String() != "192.0.2.1" {
-		t.Fatalf("%v, %v", addrs, err)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !reflect.DeepEqual(s.types, []dnsmessage.Type{dnsmessage.TypeA}) {
-		t.Fatalf("asked for %v", s.types)
 	}
 }
 

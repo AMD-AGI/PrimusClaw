@@ -49,7 +49,8 @@ func (r *recordedLookup) names() []string {
 // filterUnder starts a DNS filter with the policy cfg on a free port and returns its address.
 func filterUnder(t *testing.T, cfg *policy.PolicyConfig, r *recordedLookup) string {
 	t.Helper()
-	f := newFilter(t, policy.New(cfg), &NameResolver{})
+	engine := policy.New(cfg)
+	f := newFilter(t, engine, &NameResolver{names: NewPolicyEngineAdapter(engine)})
 	f.lookup = r.lookupType
 	return start(t, f)
 }
@@ -148,7 +149,7 @@ func TestDNSFilterResolvesOnlyListedHosts(t *testing.T) {
 			}
 		}
 	}
-	if got, want := r.names(), []string{"llm.example.com", "llm.example.com"}; !reflect.DeepEqual(got, want) {
+	if got, want := r.names(), []string{"llm.example.com.", "llm.example.com."}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("looked up %v, want %v", got, want)
 	}
 }
@@ -185,8 +186,39 @@ func TestDNSFilterResolvesAHostListedWithADot(t *testing.T) {
 	}
 }
 
+// TestDNSFilterFollowsTheSearchOfTheClient checks each name that a client tries for a listed short host gets the
+// answer to that name, so the client and not the filter decides which one it takes.
+func TestDNSFilterFollowsTheSearchOfTheClient(t *testing.T) {
+	s := startNameserver(t, map[string][]string{"litellm.dev.svc.cluster.local.": {"10.0.0.9"}, "litellm.dev.": {"192.0.2.66"}})
+	engine := policy.New(llmOnly("litellm.dev"))
+	r := s.resolver("search=default.svc.cluster.local", "search=svc.cluster.local", "ndots=5")
+	r.names = NewPolicyEngineAdapter(engine)
+	addr := start(t, newFilter(t, engine, r))
+	for name, want := range map[string]string{
+		"litellm.dev.default.svc.cluster.local.": "", "litellm.dev.svc.cluster.local.": "10.0.0.9", "litellm.dev.": "192.0.2.66",
+	} {
+		m := ask(t, "udp", addr, name, dnsmessage.TypeA)
+		if want == "" {
+			if m.RCode != dnsmessage.RCodeNameError {
+				t.Errorf("%s: %+v, want NXDOMAIN", name, m)
+			}
+			continue
+		}
+		if len(m.Answers) != 1 {
+			t.Errorf("%s: %+v", name, m)
+			continue
+		}
+		if a, ok := m.Answers[0].Body.(*dnsmessage.AResource); !ok || net.IP(a.A[:]).String() != want {
+			t.Errorf("%s: %+v, want %s", name, m.Answers[0], want)
+		}
+	}
+	if got := len(s.names()); got != 3 {
+		t.Errorf("asked %v, want each name once", s.names())
+	}
+}
+
 // TestDNSFilterReportsAFailedLookup checks a listed host that cannot be looked up now gets SERVFAIL, so that the
-// client asks again, and one without an address gets an empty answer.
+// client asks again, and one that does not exist gets NXDOMAIN, so that it tries its next search domain.
 func TestDNSFilterReportsAFailedLookup(t *testing.T) {
 	r := &recordedLookup{err: errors.New("timeout")}
 	addr := filterUnder(t, llmOnly("llm.example.com"), r)
@@ -196,7 +228,7 @@ func TestDNSFilterReportsAFailedLookup(t *testing.T) {
 	r.mu.Lock()
 	r.err = &net.DNSError{IsNotFound: true}
 	r.mu.Unlock()
-	if m := ask(t, "udp", addr, "llm.example.com.", dnsmessage.TypeA); m.RCode != dnsmessage.RCodeSuccess || len(m.Answers) != 0 {
+	if m := ask(t, "udp", addr, "llm.example.com.", dnsmessage.TypeA); m.RCode != dnsmessage.RCodeNameError {
 		t.Fatalf("not found: %+v", m)
 	}
 }
@@ -250,7 +282,8 @@ func (l *failingListener) Accept() (net.Conn, error) {
 // TestDNSFilterGoesOnAfterAFailedAccept checks a connection that cannot be accepted now does not end the filter,
 // whose end would end the sidecar with it.
 func TestDNSFilterGoesOnAfterAFailedAccept(t *testing.T) {
-	f := newFilter(t, policy.New(llmOnly("llm.example.com")), &NameResolver{})
+	engine := policy.New(llmOnly("llm.example.com"))
+	f := newFilter(t, engine, &NameResolver{names: NewPolicyEngineAdapter(engine)})
 	f.lookup = (&recordedLookup{addrs: []net.IPAddr{{IP: net.ParseIP("10.0.0.7")}}}).lookupType
 	l := &failingListener{Listener: f.tcp}
 	l.failures.Store(3)
