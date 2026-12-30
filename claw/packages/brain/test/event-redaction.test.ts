@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SandboxValues } from "../src/events/sandbox-values.js";
 import {
   redactEgressPayload,
   redactPersistedEvent,
@@ -355,4 +356,26 @@ test("a secret of several lines is masked also when only some of its lines are p
   assert.equal(masked(plain, file), plain);
   // A secret of one line is hunted whole, as before: a part of it is not.
   assert.equal(masked(`part ${body[0]}`, `${body[0]}.${body[1]}`), `part ${body[0]}`);
+});
+
+test("a payload works out the parts of a secret once, not for each of its strings", () => {
+  let reads = 0;
+  const key = ["first", "second"].map((seed) => createHash("sha384").update(seed).digest("base64"));
+  const secrets = { certain: [], get nominated() { reads += 1; return [key.join("\n")]; } };
+  const out = redactEgressPayload({ messages: Array.from({ length: 200 }, (_, i) => `${i}\t${key[i % 2]}`) }, secrets);
+  assert.deepEqual(out.messages.slice(0, 2), ["0\t<redacted>", "1\t<redacted>"]);
+  assert.equal(reads, 1);
+});
+
+test("a script in an Agent Sandbox's environment is hidden whole, and its lines stay ordinary text", () => {
+  const commit = createHash("sha1").update("a commit").digest("hex");
+  const script = `#!/bin/sh\nset -e\ngit checkout ${commit}\n`;
+  const values = new SandboxValues();
+  values.add("mcp__sandbox__template_create", { spec: { environment: [{ name: "SETUP", value: script }] } });
+  const masked = (text: string) => redactEgressPayload({ text }, values.joined([])).text;
+  assert.equal(masked(`runs ${script}`), "runs <redacted>");
+  assert.equal(masked(`HEAD is now at ${commit}`), `HEAD is now at ${commit}`);
+  // The run's own credential of several lines is still looked for in parts beside it.
+  const key = createHash("sha384").update("own").digest("base64");
+  assert.equal(redactEgressPayload(`2\t${key}`, values.joined({ certain: [], nominated: [`user: robot\n${key}`] })), "2\t<redacted>");
 });

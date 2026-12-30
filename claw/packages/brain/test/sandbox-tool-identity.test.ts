@@ -191,7 +191,7 @@ test("STI11 a non-sandbox server whose name extends a sandbox server's name is n
   assert.ok(JSON.stringify(masked).includes(FAKE), "box__prod is not a sandbox server");
   const values = new SandboxValues();
   values.addState(state);
-  assert.ok(!values.joined([]).nominated.includes(FAKE), "box__prod values are not collected as sandbox values");
+  assert.ok(values.joined([]).sandbox?.includes(FAKE) === false, "box__prod values are not collected as sandbox values");
 });
 
 test("STL1 a logged sandbox call hides collected values at any depth of its input", () => {

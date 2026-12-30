@@ -217,6 +217,8 @@ export interface RuntimeSecrets {
   readonly certain: readonly string[];
   /** Picked out of an environment by name or by shape. Guesses. */
   readonly nominated: readonly string[];
+  /** Values of an Agent Sandbox's environment. Guesses too, and hunted whole only: a template's variable is often a script, with ordinary lines. */
+  readonly sandbox?: readonly string[];
   /** What takes the place of a whole string: a request's scripts (`requestScripts`), since a shape can match inside their Base64. */
   readonly scripts?: ReadonlyMap<string, string>;
 }
@@ -296,7 +298,7 @@ function partsOfLines(secret: string): string[] {
  * value named in both is treated as certain: the run was told it is a key, and
  * a shape rule has nothing to add to that.
  */
-function huntableSecrets(secrets: RuntimeSecrets): string[] {
+function findHuntable(secrets: RuntimeSecrets): readonly string[] {
   const byOrigin = new Map<string, boolean>();
   for (const secret of secrets.certain) {
     if (!byOrigin.has(secret)) byOrigin.set(secret, true);
@@ -310,14 +312,24 @@ function huntableSecrets(secrets: RuntimeSecrets): string[] {
       hunt.push(secret, ...partsOfLines(secret));
     }
   }
+  hunt.push(...(secrets.sandbox ?? []).filter(isDistinctiveSecret));
   return [...new Set(hunt)].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+const huntable = new WeakMap<RuntimeSecrets, readonly string[]>();
+
+/** {@link findHuntable}, once per object: every string of a payload asks for the same secrets, and a key file has many parts. */
+function huntableSecrets(secrets: RuntimeSecrets): readonly string[] {
+  let hunt = huntable.get(secrets);
+  if (!hunt) huntable.set(secrets, hunt = findHuntable(secrets));
+  return hunt;
 }
 
 /** The text with every huntable secret replaced where it appears exactly, and nothing else changed. */
 export function redactExactSecrets(text: string, runtimeSecrets: RuntimeSecretsInput): string {
   let out = text;
   for (const secret of huntableSecrets(asRuntimeSecrets(runtimeSecrets))) {
-    out = out.split(secret).join("<redacted>");
+    if (secret.length <= out.length && out.includes(secret)) out = out.split(secret).join("<redacted>");
   }
   return out;
 }
@@ -431,7 +443,7 @@ function maskLeaves(value: unknown, seen: WeakSet<object>): unknown {
 function requestScripts(evt: Record<string, unknown>, secrets: RuntimeSecrets): Map<string, string> {
   if (evt.type !== "permissionRequest" || typeof evt.tool !== "string") return new Map();
   const latin1 = (text: string): string => Buffer.from(text).toString("latin1");
-  const exact = { certain: secrets.certain.map(latin1), nominated: secrets.nominated.map(latin1) };
+  const exact = { certain: secrets.certain.map(latin1), nominated: secrets.nominated.map(latin1), sandbox: (secrets.sandbox ?? []).map(latin1) };
   return new Map(carriedScripts(evt.tool, evt.input).scripts.flatMap(({ given }) => {
     const bytes = scriptBytes(given);
     if (!bytes) return [];
