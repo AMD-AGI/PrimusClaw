@@ -342,6 +342,9 @@ test("a secret of several lines is masked also when only some of its lines are p
   const hosts = `connect to https://${cluster}.k8s.example.invalid:6443/healthz, then ${cluster}.auth.example.invalid`;
   assert.equal(masked(hosts, config), hosts);
   assert.equal(masked(`login robot ${password} key ${hex}`, config), "login robot <redacted> key <redacted>");
+  // Hex may happen to have no letter.
+  const digits = "31415926535897932384626433832795";
+  assert.equal(masked(`2\t${digits}`, `user: robot\npin: ${digits}`), "2\t<redacted>");
   // A token of the other Base64 alphabet is broken by `-` and `_` into short pieces, and is masked whole. Paths and names of words are not.
   const token = "x7Kq2mVb-R4tLz9Wc_h8Np3sYd";
   const paths = "/workspace/projects/MyProject2/data and my-Service-Account-2024-production-key";

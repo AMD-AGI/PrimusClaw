@@ -268,7 +268,7 @@ function partsOfLines(secret: string): string[] {
   if (lines.length < 2) return [];
   const withoutHosts = lines.map((line) => line.replace(ADDRESS_HOST_RE, " $1 ").replace(HOST_NAME_RE, " "));
   return withoutHosts.flatMap((line) => line.match(/[A-Za-z0-9+/_-]{24,}/g) ?? []).filter((run) => (
-    (/^[0-9a-f]{32,}$/i.test(run) && /[0-9]/.test(run) && /[a-f]/i.test(run))
+    /^[0-9a-f]{32,}$/i.test(run)
     || (/[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run)
       && run.split(/[/_-]/).some((piece) => piece.length >= 6 && !/^[A-Za-z]*[0-9]*$/.test(piece)))));
 }
