@@ -89,6 +89,7 @@ test("D4 an answer that names a file directly in the workspace is found; other p
   };
   assert.deepEqual(named("✅ 已写好 /workspace/random100.py 并运行成功。"), ["/workspace/random100.py"]);
   assert.deepEqual(named("**脚本** `/workspace/random100.py`：每次结果不同"), ["/workspace/random100.py"]);
+  assert.deepEqual(named("Saved /workspace/model.safetensors and /workspace/logs.7z."), ["/workspace/model.safetensors", "/workspace/logs.7z"]);
   assert.deepEqual(named("Wrote the summary to /workspace/报告.md."), ["/workspace/报告.md"]);
   assert.deepEqual(named('File "/workspace/train.py", line 412; the parser is /workspace/parse.py'), ["/workspace/train.py", "/workspace/parse.py"]);
   for (const summary of [

@@ -84,7 +84,7 @@ export function readyWithoutRefs(report: WorkReport): string | null {
  * A file directly in the workspace, as an answer names it (/workspace/random100.py): where a worker writes what it was asked for. A file
  * further down is not taken for one: that is a repository's, or one the user sent (/workspace/.uploads/).
  */
-const WORKSPACE_FILE = /(?<![\w./-])\/workspace\/[^\s/`'"*<>|:,;，。；：、（）()]+\.[a-z][a-z0-9]{0,7}(?![\w/])/gi;
+const WORKSPACE_FILE = /(?<![\w./-])\/workspace\/[^\s/`'"*<>|:,;，。；：、（）()]+\.[0-9]*[a-z][a-z0-9]*(?![\w/])/gi;
 
 /**
  * The workspace files an answer names. A job's container and an image keep theirs under /workspace too, so one is refused only when the
