@@ -1097,6 +1097,10 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Sandbox: under `llm-only` a sandbox resolves the names of the LLM hosts only. The egress sidecar answers its DNS over UDP and TCP
+  and gives `NXDOMAIN` for every other name, and the transparent proxy looks up no host that the policy refuses. Takes effect for
+  sandboxes created after the envd-injector image is updated. The sidecar listens on 127.0.0.1:18053. See
+  `sandbox/docs/egress-control.md`.
 - Assistant: "start a sandbox" is answered with what should run in it, also when an earlier work item only started one. With such
   an item in the list the assistant did the same again and said that the sandbox was ready, while it was gone when the item ended.
   The same holds when the user then asks to keep one open with nothing in it.

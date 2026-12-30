@@ -64,8 +64,8 @@ func MaybeRunEgressSidecar() bool {
 	return true
 }
 
-// runEgressSidecar runs the transparent proxy and serves the egress API on
-// addr. Rules a previous run installed stay in place, with every destination
+// runEgressSidecar runs the transparent proxy and the DNS filter, and serves
+// the egress API on addr. Rules a previous run installed stay in place, with every destination
 // denied, until a Router policy is applied.
 func runEgressSidecar(addr string) error {
 	am := newAuthManager()
@@ -95,7 +95,12 @@ func runEgressSidecar(addr string) error {
 	if extra := os.Getenv("EGRESS_EXTRA_BLOCKED_CIDRS"); extra != "" {
 		proxyCfg.ExtraBlockCIDRs = strings.Split(extra, ",")
 	}
-	proxy, err := egress.NewTransparentProxy(proxyCfg, egress.NewPolicyEngineAdapter(engine))
+	rules := egress.NewPolicyEngineAdapter(engine)
+	proxy, err := egress.NewTransparentProxy(proxyCfg, rules)
+	if err != nil {
+		return err
+	}
+	dns, err := egress.NewDNSFilter(egress.DNSFilterAddr(), rules, egress.ProxyMark)
 	if err != nil {
 		return err
 	}
@@ -103,8 +108,9 @@ func runEgressSidecar(addr string) error {
 	if err != nil {
 		return err
 	}
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	go func() { errCh <- proxy.Run(context.Background()) }()
+	go func() { errCh <- dns.Run(context.Background()) }()
 	srv := &http.Server{Handler: (&egressSidecar{auth: am, sw: sw}).handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { errCh <- srv.Serve(ln) }()
 	log.Info("egress sidecar listening", "addr", addr, "restricted", restricted)

@@ -57,7 +57,7 @@ type ProxyConfig struct {
 	DialTimeout     time.Duration // TCP connect timeout to upstream
 	IdleTimeout     time.Duration // close connection after no data in either direction
 	ExtraBlockCIDRs []string      // extra CIDRs to block (from Helm values)
-	Mark            int           // SO_MARK set on upstream sockets; 0 sets none
+	Mark            int           // SO_MARK set on upstream and DNS sockets; 0 sets none
 }
 
 // DefaultProxyConfig returns sensible defaults.
@@ -98,13 +98,15 @@ func NewTransparentProxy(cfg ProxyConfig, policy PolicyEvaluator) (*TransparentP
 	}
 
 	dial := net.DialTimeout
+	resolver := NewSafeResolver(ssrf)
 	if cfg.Mark != 0 {
 		dial = markedDial(cfg.Mark)
+		resolver.lookup = markedResolver(cfg.Mark).LookupIPAddr
 	}
 	return &TransparentProxy{
 		cfg:      cfg,
 		ssrf:     ssrf,
-		resolver: NewSafeResolver(ssrf),
+		resolver: resolver,
 		policy:   policy,
 		origDst:  GetOriginalDst,
 		dial:     dial,
@@ -115,6 +117,12 @@ func NewTransparentProxy(cfg ProxyConfig, policy PolicyEvaluator) (*TransparentP
 func (p *TransparentProxy) trustsDomain(domain string) bool {
 	truster, ok := p.policy.(DomainTruster)
 	return ok && domain != "" && truster.TrustsDomain(domain)
+}
+
+// mayResolve reports whether the policy lets domain be looked up.
+func (p *TransparentProxy) mayResolve(domain string) bool {
+	filter, ok := p.policy.(NameFilter)
+	return !ok || filter.MayResolve(domain)
 }
 
 // SSRFChecker returns the underlying SSRF checker for allow-list updates.
@@ -191,9 +199,11 @@ func (p *TransparentProxy) handleConn(ctx context.Context, clientConn net.Conn) 
 
 	// Step 4: If we have a domain, resolve it and validate the resolved IP
 	// to prevent DNS rebinding. Then use the verified IP for dialing. A
-	// trusted domain may resolve to a private address.
+	// trusted domain may resolve to a private address. A domain the policy
+	// does not let through is not looked up: the client chose it, and the
+	// query would carry it outside. Step 5 denies it.
 	var resolvedIP net.IP
-	if domain != "" {
+	if domain != "" && p.mayResolve(domain) {
 		resolve := p.resolver.ResolveAndDial
 		if trusted {
 			resolve = p.resolver.ResolveTrustedAndDial
