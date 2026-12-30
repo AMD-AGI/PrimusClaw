@@ -1127,7 +1127,8 @@ release version, and its `appVersion` stays `latest`.
   the person before the approval of its next write, not only with its next report. A file store that does not answer holds an approval up for
   five seconds at most; the approval then goes first, and the file follows.
 - Assistant: a file a worker was asked to make is handed over also when its task names a path for it in the workspace, or only asks for its
-  content, and a folder of files as one archive. "Write a file that prints 100 random numbers" was answered with a path the user cannot
+  content. A folder of files is to be handed over as one archive; a worker still leaves that out in about half of the tasks that make
+  several files. "Write a file that prints 100 random numbers" was answered with a path the user cannot
   open. Where the routing and result discipline is on (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`), an answer that names a file directly under
   `/workspace` which the worker wrote there, in a call of its file tools or a shell redirect that succeeded, is refused while the worker has delivered no file: it
   hands the file over, or leaves the path out when the file is not for the user. A path of a job's container or an image is not refused.
