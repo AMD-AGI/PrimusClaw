@@ -655,8 +655,10 @@ export interface ExecuteRequest {
    * How long, in milliseconds, this run waits for a person's decision on a held tool call or for the answer to an
    * `ask_user_question`, in place of Brain's `HITL_DECISION_TIMEOUT_MS` and `ASK_USER_QUESTION_TIMEOUT_MS`; the
    * `timeout_ms` of the request it announces says the same. The API sets it on the turns of an assistant's work item,
-   * whose person is told on a channel and may not be looking. Absent, or not a whole number from 1000 to 86400000:
-   * Brain's own settings, as before the field existed.
+   * whose person is told on a channel and may not be looking. 0: nobody is asked in this run. A held call is refused
+   * at once and no question is put; the API sets it on a read-only turn, whose credential makes no write even when a
+   * person approves it. Absent, or any other value that is not a whole number from 1000 to 86400000: Brain's own
+   * settings, as before the field existed.
    */
   decision_wait_ms?: number;
   /** Pass-through MCP server configs (resolved at admission time). */
@@ -881,6 +883,9 @@ export const ASSISTANT_MCP_PATH = "/v1/internal/assistant-mcp";
  */
 export const GITHUB_LIST_TOOLS: readonly string[] = ["issue_search", "pr_list", "issue_list", "repo_list", "code_search"];
 export const GITHUB_LIST_MAX_CHARS = 20_000;
+/** The Agent Sandbox MCP server (`sandbox/pkg/router/mcp.go`): its name in the tool catalog and the path it is served on. */
+export const SANDBOX_MCP_SERVER = "agent-sandbox";
+export const SANDBOX_MCP_PATH = "/sandbox/mcp";
 const PLATFORM_MCP_PATHS: Readonly<Record<string, string>> = {
   [TRIGGER_MCP_SERVER]: TRIGGER_MCP_PATH,
   [GITHUB_MCP_SERVER]: GITHUB_MCP_PATH,
@@ -893,6 +898,21 @@ function serverAt(path: string | undefined, spec: Record<string, unknown> | unde
   } catch {
     return false;
   }
+}
+
+/** Whether an MCP server entry points at the Agent Sandbox MCP server, whatever the entry is called and whatever prefix its URL has. */
+export function isSandboxMcpServer(spec: Record<string, unknown> | undefined): boolean {
+  if (typeof spec?.url !== "string") return false;
+  try {
+    return decodeURIComponent(new URL(spec.url).pathname).endsWith(SANDBOX_MCP_PATH);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether an MCP server entry is the Agent Sandbox's, by its configured name or by its URL path. */
+export function isAgentSandboxServer(name: string, spec: Record<string, unknown> | undefined): boolean {
+  return name === SANDBOX_MCP_SERVER || isSandboxMcpServer(spec);
 }
 
 /** Whether an MCP server entry is one the API adds itself (the trigger tools, the GitHub tools). */

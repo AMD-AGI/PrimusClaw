@@ -120,6 +120,14 @@ export const ANTHROPIC_API_KEY = env("ANTHROPIC_AUTH_TOKEN") || env("ANTHROPIC_A
 export const OPENAI_BASE_URL = env("OPENAI_BASE_URL") || env("ANTHROPIC_BASE_URL");
 export const OPENAI_API_KEY = env("OPENAI_API_KEY") || env("ANTHROPIC_AUTH_TOKEN");
 export const DEFAULT_MODEL = env("DEFAULT_MODEL", "claude-sonnet-4-20250514");
+/**
+ * The model that is asked when a run's own model refuses a turn it has written nothing for, in a category the
+ * vendor's own fallback retries (`askModel` in agent/agent-loop.ts); the run then stays on it. Empty (the default):
+ * a refused turn is not asked again. The call goes to the run's gateway with the run's key, and compaction still
+ * triggers at COMPACTION_TRIGGER_INPUT_TOKENS, so name a model those keys may call with a context window of at least
+ * the run's own (for Claude Sonnet 5.5 the vendor names Claude Sonnet 5).
+ */
+export const MODEL_REFUSAL_FALLBACK_MODEL = env("MODEL_REFUSAL_FALLBACK_MODEL");
 
 // --- Decision models (@claw/utils, decision/) ---
 // DECISION_MODEL (blank: off) and DECISION_LIVE (the scenarios whose decision is used; the others shadow), read the same
@@ -1947,6 +1955,9 @@ export const RULES_DIR = env("RULES_DIR", "/app/rules");
 // JSON ({"skills":[{"tool_id":N,"name"?:"x"}],"mcp_servers":{...}}); unset or
 // unreadable means the feature is off and chats are built exactly as before.
 export const PLATFORM_DEFAULTS_FILE = env("PLATFORM_DEFAULTS_FILE");
+// Optional full MCP tool catalog JSON that replaces the built-in TOOL_CATALOG (ConfigMap).
+// Unset, missing or invalid keeps the last accepted / built-in table; Brain and the API re-read on mtime change.
+export const MCP_TOOL_CATALOG_FILE = env("MCP_TOOL_CATALOG_FILE");
 // Comma-separated hosts a marketplace tool's or a plugin's MCP server must name
 // for its `<SAFE_API_KEY>` to expand to the caller's platform key, besides the
 // origins the defaults file's own servers send `<SAFE_API_KEY>` to. Those servers

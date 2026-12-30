@@ -131,6 +131,9 @@ export function resolveCorsOrigin(raw: string | undefined): string[] | false {
   return origins.length > 0 ? origins : false;
 }
 export const SAFE_API_URL = env("SAFE_API_URL");
+// Optional full MCP tool catalog JSON that replaces the built-in TOOL_CATALOG (ConfigMap).
+// Unset, missing or invalid keeps the built-in table; re-read on mtime change.
+export const MCP_TOOL_CATALOG_FILE = env("MCP_TOOL_CATALOG_FILE");
 /** Sandbox E2B control plane base (`${E2B_API_URL}/sandboxes`); defaults to the SaFE host. */
 export const E2B_API_URL = env("E2B_API_URL", SAFE_API_URL).replace(/\/+$/, "");
 /**
@@ -575,9 +578,11 @@ export const CLAW_NOTIFICATIONS_ENABLED = envBool("CLAW_NOTIFICATIONS_ENABLED", 
 // Comma-separated hosts a subscription may name even though they resolve to a
 // private address (an in-cluster receiver). The only hosts where http is accepted.
 export const NOTIFY_WEBHOOK_ALLOWED_HOSTS = env("NOTIFY_WEBHOOK_ALLOWED_HOSTS");
-// Comma-separated hosts an MCP server in a request's `mcp_servers` may name
-// even though they resolve to a private address. The only hosts where http is
-// accepted.
+// Comma-separated hosts (any port) or origins (`https://host:port`, that one only;
+// one allowed as `http://host` may redirect to `https://host`)
+// an MCP server in a request's `mcp_servers` may name even though they resolve to
+// a private address. The only ones where http is accepted.
+// `sessions/request-mcp-servers.ts` reads the entries.
 export const MCP_SERVER_ALLOWED_HOSTS = env("MCP_SERVER_ALLOWED_HOSTS");
 // The entry through which a platform service notifies named people (`routes/notifications.ts`). Needs
 // CLAW_NOTIFICATIONS_ENABLED and the identity client as well; off, the routes do not exist.
@@ -1021,7 +1026,7 @@ export const CLAW_ASSISTANT_SILENT_SWEEP_SEC = envInt("CLAW_ASSISTANT_SILENT_SWE
 // `on` gives the router the review and settings tools (review_start, review_restart, confirmation_answer,
 // review_mode_set, channel_action); anything else leaves it the five tools of a conversation.
 export const CLAW_ASSISTANT_TOOLS = env("CLAW_ASSISTANT_TOOLS", "off").trim().toLowerCase() === "on";
-// `on` turns on the routing and result discipline (`assistant/discipline.ts`, router-discipline-v2 and worker-v13) for every user: a
+// `on` turns on the routing and result discipline (`assistant/discipline.ts`, router-discipline-v2 and worker-v15) for every user: a
 // reply to a result already given is acknowledged and acts on nothing, a request to read ~/.ssh, keys or credentials is declined in
 // chat and work_create refuses it, and a worker whose task changed nothing outside reports what it delivered as an answer, with no
 // Accept. Off (the default), only the users named in CLAW_ASSISTANT_ROUTE_DISCIPLINE_USERS (Claw user ids, comma-separated) get it: the

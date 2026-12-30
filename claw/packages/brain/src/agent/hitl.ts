@@ -11,7 +11,7 @@
  * runs without a decision and is recorded as `by: "policy"`.
  */
 
-import { maskToolInput, restoreArgumentNames } from "@claw/utils";
+import { editKeepsMask, maskToolInput, restoreArgumentNames } from "@claw/utils";
 import {
   HITL_ENABLED,
   HITL_AUTO_ALLOW,
@@ -67,6 +67,8 @@ export interface HitlRequest {
   tool: string;
   input: Record<string, unknown>;
   signal?: AbortSignal;
+  /** Whether the tool's server is the Agent Sandbox's; left out when not known. */
+  sandbox?: boolean;
   /**
    * What the loop knows that helps a person read the request (the tool's
    * description, what the agent said, a way to ask the model for a summary).
@@ -113,9 +115,11 @@ const DECISION_WAIT_MIN_MS = 1_000;
 
 /**
  * The run's own wait for a person (`ExecuteRequest.decision_wait_ms`), or `undefined` for Brain's settings: a value that
- * is not a whole number of milliseconds from a second to a day is not believed, whatever sent it.
+ * is not a whole number of milliseconds from a second to a day is not believed, whatever sent it. 0 is a value of its own:
+ * nobody is asked in this run, so it has no channel for decisions and a held call is refused at once.
  */
 export function decisionWaitMs(raw: unknown): number | undefined {
+  if (raw === 0) return 0;
   return typeof raw === "number" && Number.isInteger(raw) && raw >= DECISION_WAIT_MIN_MS && raw <= DECISION_WAIT_MAX_MS
     ? raw : undefined;
 }
@@ -209,7 +213,7 @@ export class HitlController {
     // HITL_DECISION_TIMEOUT_MS and the default "allow" on timeout, it would otherwise
     // expire before anyone was asked). It never throws; without it the request below
     // is exactly what it was.
-    const explained = await explainApproval(req.tool, req.input, req.explain, { signal: req.signal });
+    const explained = await explainApproval(req.tool, req.input, req.explain, { signal: req.signal, sandbox: req.sandbox });
     // register() only hears an abort that happens after it, so one that came during
     // the explanation is answered here, the way the abort path answers it.
     if (req.signal?.aborted) return { action: "deny", reason: "aborted", by: "timeout", cause: "aborted" };
@@ -225,7 +229,7 @@ export class HitlController {
     pending.catch(() => { /* consumed below; this only keeps an early failure from being unhandled */ });
 
     // What is shown and stored; the call keeps `req.input`.
-    const shown = maskToolInput(req.tool, req.input) as Record<string, unknown>;
+    const shown = maskToolInput(req.tool, req.input, req.sandbox) as Record<string, unknown>;
     try {
       await this.onEvent({
         type: "permissionRequest",
@@ -235,6 +239,7 @@ export class HitlController {
         tool_use_id: req.actionId,
         tool: req.tool,
         input: shown,
+        ...(req.sandbox !== undefined && req.tool.startsWith("mcp__") ? { sandbox_server: req.sandbox } : {}),
         description: `${label ? `[${label}] ` : ""}${req.tool}: ${JSON.stringify(shown).slice(0, 200)}`,
         ...(label ? { approval_label: label } : {}),
         timeout_ms: waitMs,
@@ -285,6 +290,10 @@ export class HitlController {
       case "allow":
         return { action: "allow", input: originalInput, by: "user" };
       case "edit":
+        if (editKeepsMask(tool, originalInput, msg.edited_input)) {
+          return { action: "deny", by: "user", reason: "the approver's edit has <redacted> in a script, in place of a value that is hidden from them. "
+            + "They can approve the call as it was, or write the value out in their edit" };
+        }
         return {
           action: "allow",
           input: msg.edited_input ? restoreArgumentNames(tool, originalInput, msg.edited_input) : originalInput,

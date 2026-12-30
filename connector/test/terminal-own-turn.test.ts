@@ -8,6 +8,7 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import test, { describe } from "node:test";
 import { inputBox } from "../src/terminal-input.js";
@@ -165,7 +166,6 @@ describe("a turn the agent takes by itself in a terminal, through a real tmux", 
     await s.h.stop();
     s.h.connect({ timing: s.timing });
     s.h.start();
-    // Answered: the connector is back and follows the terminal again (what is written there before that is history to it).
     const next = s.h.prompt(s.sid, "say");
     await s.h.turnEnd(s.sid, 4);
     assert.equal(s.own().length, 1);
@@ -173,6 +173,56 @@ describe("a turn the agent takes by itself in a terminal, through a real tmux", 
     await s.h.turnEnd(s.sid, 5);
     await wait(300);
     assert.deepEqual(s.told().slice(-6), ["finished a", "own", "echo: say", next, "finished b", "own"]);
+  });
+
+  test("what ends in the terminal while the connector restarts: the late answer of background work and its end, and a message's answer beside its end by name", async () => {
+    const s = await setUp({ workMs: 1_000 });
+    const one = s.h.prompt(s.sid, `background ${s.file("done")}`);
+    await s.h.turnEnd(s.sid, 1);
+    const restart = async (meanwhile: () => Promise<unknown>) => {
+      await s.h.stop();
+      await meanwhile();
+      s.h.connect({ timing: s.timing });
+      s.h.start();
+    };
+    await restart(() => { fs.writeFileSync(s.file("done"), ""); return s.finished(2); });
+    await s.h.turnEnd(s.sid, 2);
+    const two = s.h.prompt(s.sid, "two");
+    await until("its turn running", () => typed(s.t.transcript).includes("two"));
+    await restart(() => s.finished(3));
+    await s.says("echo: two");
+    await wait(300);
+    assert.deepEqual(s.told().slice(0, 4), [`echo: background ${s.file("done")}`, one, "finished done", "own"]);
+    // (its end is said by the start itself, its answer by the first look: which comes first is not promised)
+    assert.deepEqual(s.told().slice(4).map(String).sort(), [String(two), "echo: two"].sort());
+    assert.deepEqual(s.h.turnEnds(s.sid).map((e) => e.data.error), [undefined, undefined, "connector_restarted"]);
+    assert.deepEqual(s.h.claw.eventsOf(s.sid).filter((e) => e.data.read_only).map((e) => e.type), [], "it is typed into, also while the pane is proven again");
+  });
+
+  test("a stop pressed right after a restart sends nothing of what the terminal wrote meanwhile, before the disk has it that the record was used", async () => {
+    const s = await setUp();
+    s.h.prompt(s.sid, "one");
+    await s.h.turnEnd(s.sid, 1);
+    await s.h.stop();
+    s.person("two");
+    await s.finished(2);
+    const before = s.told();
+    const records = path.join(s.h.dirs.state, "sessions.json");
+    const real = fsp.rename;
+    let release = (): void => undefined;
+    const held = new Promise<void>((r) => { release = r; });
+    (fsp as { rename: unknown }).rename = async (from: string, to: string) => { if (to === records) await held; return real(from, to); };
+    try {
+      s.h.connect({ timing: s.timing });
+      s.h.start();
+      await until("the connector to be up", () => s.h.audit().filter((a) => a.kind === "connector_online").length === 2);
+      // (the pane is proven again a moment after the start: only then is it the terminal that is stopped)
+      await wait(700);
+      s.h.claw.issue("cancel", s.sid, {});
+      await wait(500);
+      assert.deepEqual(s.told().filter((x) => !before.includes(x) && x !== null), [], "a connector killed now would send it from the record again");
+    } finally { release(); (fsp as { rename: unknown }).rename = real; }
+    await s.says("echo: two");
   });
 });
 

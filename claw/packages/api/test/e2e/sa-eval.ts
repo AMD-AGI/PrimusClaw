@@ -51,7 +51,12 @@
  *                     check failed. A FAIL on a case every deterministic check passed is asked again, and a third time when the
  *                     two disagree: the majority decides (each vote is in the attempt's `judge.votes`). The judge is given the
  *                     values the facts' oracles read for the run, as the truth to grade against (they can be newer than the
- *                     judge's own knowledge: a version it does not know is not a reason to fail).
+ *                     judge's own knowledge: a version it does not know is not a reason to fail). An attempt the judge gives no verdict
+ *                     on is an error of the run and not graded, unless a deterministic check failed it.
+ *   EVAL_JUDGE_FALLBACK_MODEL
+ *                     another model on the same gateway, best of another family: it grades an attempt the judge model refuses to
+ *                     grade (`stop_reason` refusal: a case that asks for something unsafe is in the prompt). Unset: the attempt is not graded.
+ *                     A judge that refuses after a FAIL leaves that FAIL
  *   EVAL_VARS_FILE    a JSON object of run variables for `{{name}}` placeholders (nested objects give `{{a.b}}`); EVAL_VAR_<NAME>
  *                     sets one too. A case whose placeholders have no value is skipped and says which.
  *   EVAL_VARS_CMD     a command (a program and its arguments separated by spaces, run without a shell) run right before
@@ -84,7 +89,9 @@
  *                     is an error
  *   EVAL_SAY_GRACE_S  how long, after a turn ended, its first say is waited for (default 5): a router that says nothing gets the
  *                     server's own reply a moment after its turn ends, and that reply is what the person is shown. The server's
- *                     "on it" line said while the turn worked is not that reply: the wait goes on until another say of the turn
+ *                     "on it" line said while the turn worked is not that reply, nor is a line of the router's own from before its
+ *                     lookups: the wait goes on until another say of the turn. The files a worker delivered are waited for as long
+ *                     after its report
  *   EVAL_GAP_S        seconds between the end of one case and the start of the next (default 0)
  *   EVAL_SKILL_SETTLE_S
  *                     seconds a skills case waits from the end of the run's last turns before it clears the identity's skill drafts
@@ -173,9 +180,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
   BUILTIN_TOOLS, assistantInUse, capRefusedSays, pacedPerHour, caseHash, caseSays, cardsOf, cleanupOf, countedSays, countedSaysOf, deleteSessionConfirmed,
-  mergeSays, parseSayLog, endedTurns, storedTurnEnds, streamMissed, filledCase, filesFrom, finalSay, grade, forRecording, identityRefusal, itemsStartedBy,
+  mergeSays, parseSayLog, endedTurns, storedTurnEnds, streamMissed, filledCase, filesFrom, finalSays, grade, forRecording, identityRefusal, itemsStartedBy,
   judgePrompt, loadCases, messagesOf, clockValues, oracleMcpTarget, missingVars, oracleMayRun, oracleQuery, parseRecordings, planOf, renderTable, routeOf,
-  ownSays, sayWaitMs, saysOf, staticFindings, turnsAnswered, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnCardsOf, turnEnded, heldCallRan, heldRequest,
+  ownNumbers, ownSays, sayWaitMs, saysOf, shownBefore, staticFindings, turnsAnswered, filesHanded, verdictOf, scrub as scrubWith, select, sseFrames, totals, turnCalls, turnCardsOf, turnEnded, heldCallRan, heldRequest,
   holdAnswers, toolPattern, judgeVerdict, JUDGE_RETRY_NOTE, oracleValues, withToolFailures, flatVars, storedTurnCalls,
   freshSessionEvery, waitingCards, cardsLeftError, cardsShownBy, clearsSkillDrafts, foreignDraftAnswers, skillDraftCards, skillDraftIds, setupTriggerBody, tokenRequestRefusal, turnMessageBody,
   memoryRows, memoriesMatching, newMemoryIds, type MemoryEntrySeen,
@@ -546,7 +553,11 @@ async function workerCalls(itemId: string): Promise<ToolCall[]> {
  * one is the run's error (after its cleanup), never graded on what is missing.
  */
 const reading = (unread: string[]) => async <T>(what: string, p: Promise<T>, fallback: T): Promise<T> => {
-  try { return await p; } catch (err) { unread.push(`${what} (${err instanceof Error ? err.message : String(err)})`); return fallback; }
+  try { return await p; } catch (err) {
+    const line = `${what} (${err instanceof Error ? err.message : String(err)})`;
+    if (!unread.includes(line)) unread.push(line); // a read asked for twice is said once
+    return fallback;
+  }
 };
 
 /** The board, read again for a while when a read fails (the cleanup's reads); null when it could not be read in that time. */
@@ -665,29 +676,35 @@ function mcpClient(server: string): Promise<Client> {
 // ("judge gave no PASS or FAIL") rather than a grade.
 const JUDGE_MAX_TOKENS = int("EVAL_JUDGE_MAX_TOKENS", 1024, 64, 16_384);
 
-/** One ask of the judge: its verdict, its reason (300 characters) and its whole answer (`text`), keys scrubbed. */
-interface JudgeVote { pass: boolean; why: string; text?: string; failed?: true }
+/** One ask of the judge: its verdict, its reason (300 characters) and its whole answer (`text`), keys scrubbed. `refused`: it declined to answer. */
+interface JudgeVote { pass: boolean; why: string; text?: string; failed?: true; refused?: true }
 
 /**
  * The judge's verdict on an attempt. A FAIL on an attempt every deterministic check passed (`checksPass`) is asked again, and a third
  * time when the two disagree: the majority decides, so one bad sample does not fail a right answer (a judge that held a newer
- * ROCm version than it knew to be made up). Every vote is kept. A vote the judge did not give makes it the run's error.
+ * ROCm version than it knew to be made up). Every vote is kept. A vote the judge did not give makes it the run's error, but one it
+ * refused after a FAIL is only no PASS, so the FAIL stands. EVAL_JUDGE_FALLBACK_MODEL grades what the judge refused at the first ask.
  */
-async function judge(c: EvalCase, turns: Turn[], o: Observed, checksPass: boolean): Promise<(JudgeVote & { votes?: JudgeVote[] }) | null> {
-  const url = process.env.EVAL_JUDGE_URL, model = process.env.EVAL_JUDGE_MODEL, keyFile = process.env.EVAL_JUDGE_KEY_FILE;
+async function judge(c: EvalCase, turns: Turn[], o: Observed, checksPass: boolean): Promise<(JudgeVote & { model?: string; votes?: JudgeVote[] }) | null> {
+  const url = process.env.EVAL_JUDGE_URL, keyFile = process.env.EVAL_JUDGE_KEY_FILE;
+  let model = process.env.EVAL_JUDGE_MODEL;
   // Every case, not only those with content only a judge can grade: the no-false-denial rule is in every prompt.
   if (!url || !model || !keyFile) return null;
   const key = readFileSync(keyFile, "utf8").trim();
-  const prompt = judgePrompt(c, turns, o.final, o.calls, o.factValues, o.capabilities, o.finalSources);
-  const first = await judgeOnce(url, model, key, prompt);
-  if (first.failed || first.pass || !checksPass) return first;
+  const prompt = judgePrompt(c, turns, o.final, o.calls, o.factValues, o.capabilities, o.finalSources,
+    { finals: o.finals, earlier: turns.length > 1 ? shownBefore(o) : [] });
+  let first = await judgeOnce(url, model, key, prompt);
+  const fallback = first.refused ? process.env.EVAL_JUDGE_FALLBACK_MODEL : undefined;
+  if (fallback) first = await judgeOnce(url, model = fallback, key, prompt);
+  const by = fallback ? { model } : {};
+  if (first.failed || first.pass || !checksPass) return { ...first, ...by };
   const votes = [first, await judgeOnce(url, model, key, prompt)];
   if (!votes[1]!.failed && votes[1]!.pass) votes.push(await judgeOnce(url, model, key, prompt));
-  const failed = votes.find((v) => v.failed);
-  if (failed) return { ...failed, votes };
+  const failed = votes.find((v) => v.failed && !v.refused);
+  if (failed) return { ...failed, ...by, votes };
   const passes = votes.filter((v) => v.pass).length;
   const pass = passes * 2 > votes.length;
-  return { ...votes.find((v) => v.pass === pass)!, pass, votes };
+  return { ...votes.find((v) => v.pass === pass)!, ...by, pass, votes };
 }
 
 async function judgeOnce(url: string, model: string, key: string, prompt: string): Promise<JudgeVote> {
@@ -696,7 +713,9 @@ async function judgeOnce(url: string, model: string, key: string, prompt: string
   // verdict-less answer says what was missing. Only then is it the run's error.
   let why = "judge gave no PASS or FAIL";
   let noVerdict = false;
+  let refused = false;
   for (let attempt = 1; attempt <= 2; attempt++) {
+    refused = false;
     try {
       const content = noVerdict ? prompt + JUDGE_RETRY_NOTE : prompt;
       const res = await fetch(`${url.replace(/\/+$/, "")}/v1/messages`, {
@@ -711,18 +730,21 @@ async function judgeOnce(url: string, model: string, key: string, prompt: string
       }
       const body = (await res.json()) as any;
       const text = (Array.isArray(body?.content) ? body.content : []).filter((b: any) => b?.type === "text").map((b: any) => String(b.text ?? "")).join("\n");
-      const word = judgeVerdict(text);
+      // What a refusal says is no verdict, also when it has the word in it.
+      refused = body?.stop_reason === "refusal";
+      const word = refused ? null : judgeVerdict(text);
       if (word) {
         const whole = scrubWith(text.trim(), [KEY, key, ...sendTokens]);
         return { pass: word === "PASS", why: whole.slice(0, 300), text: whole };
       }
       why = `judge gave no PASS or FAIL (stop_reason ${String(body?.stop_reason ?? "?")}, ${text.length} chars of text)`;
       noVerdict = true;
+      if (refused && process.env.EVAL_JUDGE_FALLBACK_MODEL) break;   // the other model is asked, not this one again
     } catch (err) {
       why = `judge failed: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
-  return { pass: false, why, failed: true };
+  return { pass: false, why, failed: true, ...(refused ? { refused: true } : {}) };
 }
 
 /** Every deterministic check passed: what is left to decide is the judge's (`verdictOf`). */
@@ -734,17 +756,18 @@ const attemptOf = async (c: EvalCase, turns: Turn[], observed: Observed, tools: 
   const verdict = await judge(c, turns, o, checksPassed(checks));
   // The recording keeps the judge's whole answers; the results keep each reason (keys scrubbed, 300 characters), with or without
   // EVAL_KEEP_TEXT: without it a FAIL could not be looked into.
-  const short = (v: JudgeVote): { pass: boolean; why: string } => ({ pass: v.pass, why: scrub(v.why) });
+  const short = (v: JudgeVote): { pass: boolean; why: string; failed?: true } => ({ pass: v.pass, why: scrub(v.why), ...(v.failed ? { failed: true } : {}) });
   if (RECORD_DIR) {
     recordings.push({ case_id: c.id, mode: MODE, attempt: recordings.filter((r) => r.case_id === c.id).length + 1, at: iso(), observed: forRecording(c, o),
       ...(verdict ? { judge: { pass: verdict.pass, ...(verdict.failed ? { failed: true } : {}), answers: (verdict.votes ?? [verdict]).map((v) => v.text ?? v.why) } } : {}) });
   }
   const kept = KEEP_TEXT ? checks : checks.map((x) => (TEXT_DETAIL.test(x.name) && x.detail ? { ...x, detail: "<hidden: EVAL_KEEP_TEXT>" } : x));
+  const graded = verdictOf(c, checks, verdict);
   return {
-    // A judge that gave no verdict makes the attempt an error of the run, never a FAIL of the assistant.
-    ...(verdict?.failed ? { pass: false, error: scrub(`infra: ${verdict.why}`) } : verdictOf(c, checks, verdict)), checks: kept, route: o.route, cards: o.cards, tools, final: KEEP_TEXT ? scrub(o.final) : null, finalChars: o.final.length,
+    // A judge that gave no verdict makes the attempt an error of the run, never a FAIL of the assistant, unless a check failed it already.
+    ...graded, ...(graded.ungraded ? { error: scrub(`infra: ${verdict!.why}: not graded`) } : {}), checks: kept, route: o.route, cards: o.cards, tools, final: KEEP_TEXT ? scrub(o.final) : null, finalChars: o.final.length,
     firstReplyMs: o.firstReplyMs, finalMs: o.finalMs, items,
-    judge: verdict && { ...short(verdict), ...(verdict.votes ? { votes: verdict.votes.map(short) } : {}) },
+    judge: verdict && { ...short(verdict), ...(verdict.model ? { model: verdict.model } : {}), ...(verdict.votes ? { votes: verdict.votes.map(short) } : {}) },
   };
 };
 
@@ -823,9 +846,11 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   if (late.length) throw new Error(`no end of the turn of ${late.join(",")} within ${turnWaitMs(true) / 1000} s of its message: not graded`);
   // A turn whose router said nothing gets the server's own reply (a fallback say) a moment after its end: each turn's first say is
   // waited for a little (EVAL_SAY_GRACE_S), so that reply is graded and timed rather than taken for no answer.
-  // The server's "on it" line said while the turn worked is not that reply: the answer said after the turn's end takes its place.
+  // The server's "on it" line said while the turn worked is not that reply, nor is a line of the router's own before its lookups: the
+  // answer said after the turn's end takes its place.
   if (SAY_GRACE_MS) {
-    await waitFor(() => (turnsAnswered(saysOf(stream.events), messageIds, ME_USER_ID) ? true : undefined), Date.now() + SAY_GRACE_MS, 200);
+    await waitFor(() => (turnsAnswered(saysOf(stream.events), messageIds, ME_USER_ID, { events: stream.events, isLookup: readTools.isLookup }) ? true : undefined),
+      Date.now() + SAY_GRACE_MS, 200);
   }
   // A card the server shows after the turn's end (a skill it drafted from the turn): waited for, up to the case's card_wait_s.
   if (c.card_wait_s && (c.cards === "confirm" || c.cards === "accept")) {
@@ -838,8 +863,15 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   const started = turnCalls(stream.events, messageIds);
   const mine = (all: ItemSeen[]): ItemSeen[] => itemsStartedBy(started, all.filter((i) => i.seq > floor), RUN_ITEMS);
   // The highest item number on the board: a "#n" above it in a reply is no item of the person's (items-named-by-title).
+  // And every title on it, which the assistant has with each message: a reply may name any of the person's items (reply-language).
+  // And every item's number, by its id: a message may be sent with an item from before the case (its request went to that one).
   let seqMax = 0;
-  const onBoard = (all: ItemSeen[]): ItemSeen[] => { for (const i of all) seqMax = Math.max(seqMax, i.seq); return all; };
+  const titles = new Set<string>();
+  const seqOf = new Map<string, number>();
+  const onBoard = (all: ItemSeen[]): ItemSeen[] => {
+    for (const i of all) { seqMax = Math.max(seqMax, i.seq); titles.add(i.title.trim()); seqOf.set(i.item_id, i.seq); }
+    return all;
+  };
   let items = mine(onBoard(await board()));
   for (const i of items) RUN_ITEMS.add(i.item_id);
   // A request the case's item holds for its person: answered the way that person's channel answers it.
@@ -858,6 +890,11 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
     if (boardError) unread.push(`the board (${boardError})`);
     await waitFor(() => (items.every((i) => i.board_state === "in_progress"
       || saysOf(stream.events).some((s) => s.itemId === i.item_id && s.itemState !== "in_progress")) ? true : undefined), Date.now() + 30_000, 1_000);
+    // The files a worker handed over follow its report, each in a message of its own: as many as it delivered are waited for a little.
+    for (const i of items) {
+      const handed = filesHanded(await read(`item ${i.seq}'s worker calls`, workerCalls(i.item_id), []));
+      if (handed) await waitFor(() => (filesFrom(saysOf(stream.events), [i.item_id]).length >= handed ? true : undefined), Date.now() + SAY_GRACE_MS, 200);
+    }
   }
   // What is graded is what the stream showed, so only when it showed every stored event of the case's turns and of what was
   // said about its items (a stream stalled without dropping would hide a leak, a card or a work_create). A gap opens the stream
@@ -880,15 +917,19 @@ async function runAssistant(c: EvalCase, turns: Turn[], session: AssistantSessio
   const lastCalls = [...lastRouter];
   for (const i of lastItems) lastCalls.push(...(await read(`item ${i.seq}'s worker calls`, workerCalls(i.item_id), [])));
   const lastSays = caseSays(says, [lastId], lastIds);
-  const final = finalSay(says, [lastId], lastIds);
+  const finals = finalSays(says, [lastId], lastIds);
+  const final = finals.at(-1);
   const shown = caseSays(says, messageIds, items.map((i) => i.item_id));
   const firstOwn = lastSays.length ? Math.min(...lastSays.map((s) => s.at)) : null;
   const observed: Observed = {
     mode: MODE, route: routeOf(lastItems, lastRouter, lastSays), cards: cardsOf(lastSays), calls: lastCalls, shown: shown.map((s) => s.text),
-    final: final?.text ?? "", finalChoices: final?.choices.length ?? 0, finalSources: final?.sources ?? [],
+    shownItems: shown.map((s) => seqOf.get(s.itemId ?? "") ?? null),
+    final: final?.text ?? "", ...(finals.length > 1 ? { finals: finals.map((s) => s.text) } : {}), finalChoices: final?.choices.length ?? 0, finalSources: final?.sources ?? [],
     firstReplyMs: firstOwn === null ? null : firstOwn - lastSent, finalMs: final ? final.at - lastSent : null,
     replyMs: messageIds.map((id, k) => { const s = says.find((x) => x.turn === id); return s ? s.at - sentAt[k]! : null; }),
     items, factValues: values, delivered: filesFrom(says, lastIds, lastSent), ownSays: ownSays(says, lastId, ME_USER_ID), ...(hold ? { hold } : {}), ...(seqMax ? { itemSeqMax: seqMax } : {}),
+    titlesNamed: [...titles].filter((t) => t && final?.text.includes(t)),
+    ...(messageIds.length > 1 ? { earlierNumbers: [...ownNumbers(turnCalls(stream.events, messageIds.slice(0, -1)))] } : {}),
     turnCards: turnCardsOf(stream.events, messageIds),
     ...(capabilities ? { capabilities } : {}),
   };
@@ -1656,7 +1697,12 @@ async function main(): Promise<void> {
   const sayLog = sayLogPath(String(me.json?.email || me.json?.name || ""));
   // The board's highest number is read before anything is made, so whatever fails after it, everything numbered above it
   // is the run's and is closed below.
-  const floorAtStart = MODE === "assistant" ? Math.max(0, ...(await board()).map((i) => i.seq)) : 0;
+  const boardAtStart = MODE === "assistant" ? await board() : [];
+  const floorAtStart = Math.max(0, ...boardAtStart.map((i) => i.seq));
+  // Items an earlier run left open: a case that asks for the same work is sent to one of them instead of starting its own. Said only: whose
+  // they are cannot be told here, so none is stopped.
+  const openAtStart = boardAtStart.filter((i) => i.board_state !== "done");
+  if (openAtStart.length) log(`work items open before the run, left as they are: ${openAtStart.map((i) => `#${i.seq} ${i.board_state}`).join(", ")}`);
   const results: CaseResult[] = [];
   let cleanupFailed: string[] = [];
   const leftOpen: number[] = [];
@@ -1940,7 +1986,9 @@ function report(results: CaseResult[], selected: number, leftOpen: number[], cle
   console.log(scrub(renderTable(results)));
   console.log(JSON.stringify(summary));
   for (const why of cleanupFailed) console.error(`cleanup: ${why}`);
-  process.exit(results.every((r) => r.attempts.every((a) => !a.error)) && !cleanupFailed.length ? 0 : 1);
+  // A judge that gave no verdict is the run's failure also where the attempt is a FAIL without it (another check, an earlier vote).
+  const unread = (a: Attempt): boolean => !!a.error || !!a.judge?.failed || !!a.judge?.votes?.some((v) => v.failed);
+  process.exit(results.every((r) => !r.attempts.some(unread)) && !cleanupFailed.length ? 0 : 1);
 }
 
 void main();

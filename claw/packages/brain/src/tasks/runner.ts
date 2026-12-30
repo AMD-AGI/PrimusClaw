@@ -105,6 +105,7 @@ import { lockPastSelfFence, pickRunScope, pickShellRun, refreshTaskLock, release
 import {
   redactEgressPayload, redactPersistedEvent, type RuntimeSecrets,
 } from "../events/redaction.js";
+import { SandboxValues, redactPlainCheckpoint } from "../events/sandbox-values.js";
 import {
   encodeCheckpoint, decodeCheckpoint, type CheckpointEnvelope,
 } from "./checkpoint-codec.js";
@@ -1794,7 +1795,7 @@ class TaskRunner {
   ): Promise<void> => {
     const safeEvent = redactPersistedEvent(
       evt,
-      runtimeSecrets(this.request, this.platformKey),
+      this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey)),
     );
     if (this.messageId) safeEvent.message_id = this.messageId;
     if (evt.type === "ResultMessage" && !evt.subagent_id) this.turnEndAnnounced = true;
@@ -1940,6 +1941,9 @@ class TaskRunner {
       this.scriptProgressAt = now;
     }
   };
+
+  /** The environment values of this run's Agent Sandbox calls, hidden in its plain-text checkpoints. */
+  private readonly sandboxValues = new SandboxValues();
 
   /**
    * Persist a turn caught part-way through its tool calls (`PendingTurn`).
@@ -2653,7 +2657,7 @@ class TaskRunner {
     const encoded = encodeCheckpoint(state, envelope, {
       writeVersion: CHECKPOINT_WRITE_VERSION === 4 ? 4 : 3,
       key: CHECKPOINT_SEAL_KEY,
-      redactV3: (s) => redactEgressPayload(s, runtimeSecrets(this.request, this.platformKey)),
+      redactV3: (s) => redactPlainCheckpoint(s, runtimeSecrets(this.request, this.platformKey), this.sandboxValues),
     });
     const serializeSec = (Date.now() - sSerialize) / 1000;
     if (CHECKPOINT_WRITE_VERSION === 4) metrics.onCheckpointSeal(serializeSec);
@@ -3773,6 +3777,7 @@ class TaskRunner {
           recreateHands: this.recreateHands,
           onCheckpoint: this.onCheckpoint,
           onTurnJournal: this.onTurnJournal,
+          sandboxValues: this.sandboxValues,
           onCacheUse: this.onCacheUse,
           resumeCheckpoint: this.resumeCheckpoint,
           attachHands: this.attachHands,
@@ -4022,7 +4027,7 @@ class TaskRunner {
       ...(saveId ? { [WORKSPACE_SAVE_PENDING_FIELD]: WORKSPACE_SAVE_PENDING, [WORKSPACE_SAVE_ID_FIELD]: saveId } : {}),
       ...runIdentity(this.request, this.claimed ? this.attempt.claimCount : undefined),
     };
-    const secrets = runtimeSecrets(this.request, this.platformKey);
+    const secrets = this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey));
     const handoff = redactEgressPayload<ExecuteResult>(
       this.withPlatformFacts(result),
       secrets,
@@ -4580,7 +4585,7 @@ class TaskRunner {
     const partialSummary = ckptState?.text_parts?.length
       ? redactEgressPayload(
         ckptState.text_parts.join("\n\n"),
-        runtimeSecrets(this.request, this.platformKey),
+        this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey)),
       ).slice(-4000)
       : "";
     const interruptMarker = `[Interrupted by user${turnsCompleted ? ` after ${turnsCompleted} turns` : " before any turn completed"}]`;
@@ -4677,7 +4682,7 @@ class TaskRunner {
           abortReason: "cancelled",
           failureReason: "cancelled by user",
         }),
-        runtimeSecrets(this.request, this.platformKey),
+        this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey)),
       ),
       this.coverageReport()?.runTime,
     );
@@ -4978,7 +4983,7 @@ class TaskRunner {
           ...(failureMessage ? { failureMessage } : {}),
           ...(err instanceof AppRunFailedError && err.captures ? { captures: err.captures } : {}),
         }),
-        runtimeSecrets(this.request, this.platformKey),
+        this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey)),
       ),
       this.coverageReport()?.runTime,
     );
@@ -5444,6 +5449,7 @@ class TaskRunner {
     await this.resolvePlatformKey();
 
     this.pendingResumeCkpt = await this.readKvCheckpoint();
+    if (this.pendingResumeCkpt) this.sandboxValues.addState(this.pendingResumeCkpt);
     // Armed only here, after the checkpoint read directly above, and not when
     // the run was set up. A deadline that is already past on arrival -- a
     // redelivery of a run whose budget expired while it was queued, which is

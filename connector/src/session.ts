@@ -329,6 +329,8 @@ export class Session {
    */
   private answerOnlySpan: { mode: string | null; deferred: { modeId: string; cmdId: string | null } | null; userPresent: boolean } | null = null;
   private launching: Promise<void> | null = null;
+  /** Settled once the last agent that went away is gone, with all it had started (see {@link clearDead}). */
+  private leaving: Promise<void> = Promise.resolve();
   private idle: NodeJS.Timeout | undefined;
   /**
    * The conversation is open in a terminal: this session only reads its transcript and shows it (see {@link spectate}).
@@ -360,6 +362,9 @@ export class Session {
   /** Whether this session recorded once that its terminal's Claude Code version is not one measured for `busy` (it waits as before). */
   private terminalRestoring: Promise<void> | null = null;
   private tail: TranscriptTail | null = null;
+  private tailHeld = false;
+  /** {@link stopTail} was called: this object follows nothing (any more). */
+  unfollowed = false;
   private tailTimer: NodeJS.Timeout | undefined;
   private lastTerminalCheck = 0;
   private checkingTerminal = false;
@@ -402,6 +407,14 @@ export class Session {
   get busy(): boolean {
     return this.turnRunning || this.queue.length > 0 || this.book.size > 0 || this.terminalTurns.length > 0 || this.terminalQueue.length > 0
       || this.agentTurn !== null;
+  }
+
+  /**
+   * Whether its chat shows what the conversation does now: it is open (on record since `session_started`, so no attach that may
+   * still be refused), and one that watches a terminal does read what the terminal writes (not paused or stopped).
+   */
+  get showing(): boolean {
+    return !this.closed && !(this.readOnly && this.tail === null) && this.env.store.get(this.id)?.status === "active";
   }
 
   /** Whether what is sent to this session is typed into the terminal that has it open. */
@@ -499,8 +512,10 @@ export class Session {
     let terminalMode: string | null = null;
     if (this.terminal) { try { const r = await this.terminal.readiness(); terminalMode = r.ready ? r.mode : null; } catch { /* unread */ } }
     if (this.closed) return;
-    this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
-    const backlog = this.tail.backlog();
+    // Stopped or paused while this was looked up: the chat is recorded and said to be open, and nothing of the terminal is read
+    // (`SessionManager.attachNew` has it followed later).
+    if (!this.unfollowed) this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
+    const backlog = this.tail?.backlog() ?? [];
     this.env.store.put(this.id, {
       agent_id: this.agent.id, acp_session_id: this.acpId, cwd: this.cwd, status: "active", mode: null, read_only: true,
       ...(pane.ok ? { terminal_input: true } : {}), created_at: new Date().toISOString(),
@@ -525,10 +540,13 @@ export class Session {
     }
     this.announced = true;
     for (const u of backlog) this.emitTranscript(u, true);
-    this.followTail(support);
+    if (this.tail) this.followTail(support);
   }
 
-  /** After a restart: a session that was read-only is again, from the transcript's end (what was sent before is not sent twice). */
+  /**
+   * After a restart: a session that was read-only is again, from where the last run stopped reading the transcript when it said so
+   * ({@link shutdown}; used once), else from the transcript's end (what was sent before is not sent twice).
+   */
   restoreSpectate(typed = false): void {
     this.readOnly = true;
     const support = this.env.attach.get(this.agent.id);
@@ -541,9 +559,21 @@ export class Session {
       }).finally(() => { this.terminalRestoring = null; });
       for (const id of this.env.store.get(this.id)?.own_tasks ?? []) this.ownTasks.add(id);
     }
+    if (this.unfollowed) return;
     this.tail = new TranscriptTail(() => (this.acpId ? support.transcriptPath(this.acpId) : null));
-    this.tail.fromEnd();
-    this.followTail(support);
+    const mark = this.env.store.get(this.id)?.tail;
+    this.tail.fromEnd(mark);
+    if (!mark) { this.followTail(support); return; }
+    // Used once: nothing is read from the mark on before the disk has it that the mark was taken, so a connector killed meanwhile never
+    // leaves both it and what was read, and the next run does not tell that again. If the disk refuses it, the watch starts from the end.
+    this.tailHeld = true;
+    this.env.store.patch(this.id, { tail: undefined });
+    void this.env.store.recordsWritten().then((taken) => {
+      if (!this.tail) return;   // stopped or closed meanwhile (a stop recorded the same place again)
+      if (!taken) this.tail.fromEnd();
+      this.tailHeld = false;
+      this.followTail(support);
+    });
   }
 
   private followTail(support: AttachSupport): void {
@@ -566,8 +596,9 @@ export class Session {
       this.lastTerminalCheck = Date.now();
       if (support.peek(this.acpId, null)?.twin) return;
       const verdict = await support.check(this.acpId, { transcript: false });
-      // Only a clear "nobody has it" ends the watch: a check that could not be made is not one.
-      if (verdict.ok && !this.closed) {
+      // Only a clear "nobody has it" ends the watch: a check that could not be made is not one. (Stopping: nothing is read any more, so the
+      // next run ends it, once it has told what the terminal wrote last.)
+      if (verdict.ok && !this.closed && !this.stopping) {
         for (const u of this.tail?.poll() ?? []) this.emitTranscript(u, false);
         await this.close("terminal_closed");
       }
@@ -663,8 +694,9 @@ export class Session {
     const text = u.type === "agent_message_chunk" ? String((u.update.content as { text?: unknown } | undefined)?.text ?? "") : "";
     if (text && this.env.config.dropMessagePatterns.some((re) => re.test(text))) return;
     const data = limitStrings(redactDeep({ sessionId: this.acpId, update: u.update }) as Record<string, unknown>, MAX_TOOL_OUTPUT_BYTES);
-    // (what a retraction tells is not history, whenever it was written: a chat that showed the prompt earlier takes it away)
-    this.emit(u.type, { ...data, ...(this.terminal ? {} : { read_only: true }), ...(replay && u.type !== "user_message_retracted" ? { replay: true } : {}) }, undefined, entryTime(u.at));
+    // (what a retraction tells is not history, whenever it was written: a chat that showed the prompt earlier takes it away; a session typed
+    // into is not read-only while its pane is still being proven again after a restart, when what was written in between is sent)
+    this.emit(u.type, { ...data, ...(this.terminal || this.terminalRestoring ? {} : { read_only: true }), ...(replay && u.type !== "user_message_retracted" ? { replay: true } : {}) }, undefined, entryTime(u.at));
   }
 
   /**
@@ -1112,8 +1144,9 @@ export class Session {
     for (const item of q) { item.started(); this.rejectCommand("prompt", item.cmdId, reason, item.cmdSeq); }
   }
 
-  /** The process is stopping: the transcript is no longer followed (the session itself stays recorded, read-only). */
+  /** The process is stopping, or paused: the transcript is no longer followed (the session itself stays recorded, read-only). */
   stopTail(): void {
+    this.unfollowed = true;
     clearInterval(this.tailTimer);
     this.tailTimer = undefined;
     this.tail = null;
@@ -1127,6 +1160,7 @@ export class Session {
 
   /** For an attach agent, nothing is started until no other process holds the session open. */
   private async guardedLaunch(how: "new" | "resume"): Promise<void> {
+    await this.clearDead();
     if (!this.agent.attach) return this.doLaunch(how);
     const support = this.env.attach.get(this.agent.id);
     if (!support) throw new SessionRefusal("attach_unavailable", "this agent has no takeover support");
@@ -1174,7 +1208,9 @@ export class Session {
    */
   private watchTwins(support: AttachSupport, ref: string): { finish(): Promise<boolean>; stop(): void } {
     let seen = false;
-    const own = () => (this.adapter && !this.adapter.exited ? this.adapter.pid : null);
+    // (the agent of this work also once it has died: what it had started can take a moment to go, still in its process group)
+    let group = this.adapter?.pid ?? null;
+    const own = () => (group = this.adapter?.pid ?? group);
     const look = () => {
       if (seen) return;
       const r = support.peek(ref, own());
@@ -1404,7 +1440,7 @@ export class Session {
   /** `set_mode` once no turn that may only answer holds the mode: set, read back, else back to the mode the session had. */
   private async setModeNow(modeId: string, cmdId: string | null): Promise<void> {
     if (this.closed) return this.rejectCommand("set_mode", cmdId, "session_closed");
-    if (!this.adapter) await this.ensureAdapter();
+    if (!this.adapter?.alive) await this.ensureAdapter();
     if (!this.modeAllowed(modeId)) return this.rejectCommand("set_mode", cmdId, "mode_not_allowed");
     if (this.modes.length && !this.modes.some((m) => m.id === modeId)) return this.rejectCommand("set_mode", cmdId, "mode_unavailable");
     const previous = this.targetMode;
@@ -1429,7 +1465,7 @@ export class Session {
       onExtension: (method, params) => this.onExtension(method, params),
       onNotification: (method, params) => this.onNotification(method, params),
       onStderr: (line) => { if (PERMISSION_WARNING_RE.test(line)) this.onUnsafeWarning(line); },
-      onExit: (info) => this.onExit(info),
+      onExit: (info, adapter) => this.onExit(info, adapter),
     };
   }
 
@@ -1451,8 +1487,14 @@ export class Session {
     if (this.announced && !this.closed) this.emit("mode_update", { currentMode: this.currentMode, unattended: true });
   }
 
-  private onExit(info: { code: number | null; signal: NodeJS.Signals | null }): void {
+  private onExit(info: { code: number | null; signal: NodeJS.Signals | null }, adapter: AdapterProcess): void {
+    // One already replaced (its connection closed first, and it was slow to go): the turn and the cards are its successor's.
+    if (this.adapter && this.adapter !== adapter) {
+      this.audit("adapter_exited", { code: info.code, signal: info.signal, during_turn: false, replaced: true });
+      return;
+    }
     this.adapter = null;
+    this.leaving = adapter.reaped;
     const hadTurn = this.turnRunning;
     // A turn the agent took by itself ends with it (before the cards close, as a prompt's turn ends with its own error).
     if (this.agentTurn) this.endAgentTurn("adapter_exited", { stopReason: "error", error: "adapter_exited" });
@@ -1740,6 +1782,11 @@ export class Session {
     this.dropQueued(true);
     // Not counted as handled: Claw delivers the messages that were waiting for the terminal again after the restart.
     this.terminalQueue = [];
+    // What a look at the transcript gives is in the outbox before anything else runs, so all before this mark has been sent or is sent by
+    // the next run, which reads on from it. Nothing is read after it: `SessionManager.killAll` calls `stopTail` in the same go. (Not kept
+    // while running: that would be a disk write per look.)
+    const tail = this.tail?.mark();
+    if (tail) this.env.store.patch(this.id, { tail });
   }
 
   private async pump(): Promise<void> {
@@ -1848,7 +1895,8 @@ export class Session {
           });
           continue;
         }
-        if (restore === null || this.closed || !this.adapter) break;
+        // (an agent that is gone has no mode to put back: the next one starts in the session's own)
+        if (restore === null || this.closed || !this.adapter?.alive) break;
         const to = restore;
         restore = null;
         try {
@@ -1991,7 +2039,8 @@ export class Session {
     const support = this.env.attach.get(this.agent.id);
     const ref = this.acpId;
     if (!support || !ref) return { reason: "twin_check_failed", detail: "no takeover support" };
-    let live = this.adapter && !this.adapter.exited ? this.adapter : null;
+    if (!this.adapter?.alive) await this.clearDead();
+    let live = this.adapter;
     if (live && this.twinSeen) {
       // A terminal opened the conversation while the turn ran and may be gone now: what it wrote is in the transcript
       // (the mark below took it for the agent's own) and not in this agent's memory.
@@ -1999,8 +2048,10 @@ export class Session {
       await this.dropAdapter();
       live = null;
     }
-    // Without an adapter of its own the session is about to be started: that is the full check, transcript included.
-    const verdict = await support.check(ref, { ownPgid: live?.pid ?? null, transcript: live === null });
+    // Without an adapter of its own the session is about to be started: that is the full check, transcript included. Not when this
+    // connector's own agent wrote it last (it died a moment ago): that is no reason to send the prompt back, and the start waits for
+    // the transcript's quiet itself.
+    const verdict = await support.check(ref, { ownPgid: live?.pid ?? null, transcript: live === null && !(await this.wroteLast(support, ref)) });
     if (!verdict.ok) {
       if (live) await this.dropAdapter();
       return { reason: verdict.reason, detail: verdict.detail, ...(verdict.reason === "recently_written" ? { waitS: waitSeconds(verdict.waitMs) } : {}) };
@@ -2023,6 +2074,13 @@ export class Session {
       }
     }
     return null;
+  }
+
+  /** Whether nobody but this connector's own agent, gone now, has written to the transcript since its last turn ended. */
+  private async wroteLast(support: AttachSupport, ref: string): Promise<boolean> {
+    if (this.twinSeen || this.transcriptMark === null) return false;
+    const now = support.transcriptSize(ref);
+    return now !== null && (now === this.transcriptMark || (await this.ownGrowth(support, ref, this.transcriptMark)).by === "self");
   }
 
   /**
@@ -2064,8 +2122,7 @@ export class Session {
 
   /** A recycled (or crashed) adapter comes back on demand. */
   private async ensureAdapter(): Promise<void> {
-    if (this.adapter && !this.adapter.exited) return;
-    this.adapter = null;
+    if (this.adapter?.alive) return;
     await this.launch("resume");
     this.audit("session_resumed", { mode: this.currentMode });
   }
@@ -2083,7 +2140,7 @@ export class Session {
     try {
       // (in a turn that may only answer, its read-only mode is the one re-asserted: never the session's own in the middle of that turn)
       const span = this.answerOnlySpan?.mode;
-      if (this.adapter && !this.adapter.exited) await (span ? this.enforceMode(span, true) : this.enforceMode(this.targetMode));
+      if (this.adapter?.alive) await (span ? this.enforceMode(span, true) : this.enforceMode(this.targetMode));
       else await this.launch("resume");
     } catch (e) {
       // Not signed in (yet): the resume is refused with the fix and the session stays, as for a prompt.
@@ -2151,8 +2208,9 @@ export class Session {
     if (!wasRunning) this.emit("turn_end", { stopReason: "cancelled", cmd_id: null, cmd_seq: null });
   }
 
-  /** What the terminal recorded since the last look, read now. */
+  /** What the terminal recorded since the last look, read now (not while {@link restoreSpectate} still waits for the disk). */
   private readTail(): void {
+    if (this.tailHeld) return;
     for (const u of this.tail?.poll() ?? []) this.emitTranscript(u, false);
   }
 
@@ -2228,7 +2286,21 @@ export class Session {
     this.adapter = null;
     this.ownWriter = null;
     this.ownTasks.clear();
-    if (a) await a.kill();
+    if (a) await (this.leaving = a.kill());
+  }
+
+  /**
+   * Nothing of an earlier agent is left when this returns: what remains of one whose connection closed is stopped, and one that
+   * exited is waited for with what it had started. Beside a new agent it would be a second writer, and the look at who holds the
+   * conversation open would take it for a terminal.
+   */
+  private async clearDead(): Promise<void> {
+    const a = this.adapter;
+    if (a && !a.alive) {
+      this.adapter = null;
+      this.leaving = a.kill();
+    }
+    await this.leaving;
   }
 
   /** `close`, and the common end of every refusal. */

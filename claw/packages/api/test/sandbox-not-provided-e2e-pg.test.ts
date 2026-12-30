@@ -621,7 +621,7 @@ test("E5 queued past the capacity wait: sandbox_pending_timeout", { skip, timeou
   mode = "queued";
   const { sessionId, runId } = await runOnce();
   const s = await seen(sessionId, runId);
-  assertFailedEverywhere(s, "sandbox_pending_timeout", /still queued \(Pending\) after 2\.0s/, "killed");
+  assertFailedEverywhere(s, "sandbox_pending_timeout", /still queued \(Pending\) after 2\.\ds/, "killed");
   assert.equal(s.run.terminal.kill_reason, "deadline");
 });
 

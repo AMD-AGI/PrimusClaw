@@ -258,7 +258,7 @@ PG_SSL_NO_VERIFY
 EXTRA_CA_CERTS_CONFIGMAP EXTRA_CA_CERTS_KEY
 GRANT_SIGNING_KEY_ENABLED
 E2B_HANDS_TEMPLATE E2B_REVIEW_TEMPLATE E2B_CLUSTER_TEMPLATES E2B_HANDS_ENV_NAMES
-E2B_API_URL E2B_SANDBOX_URL"
+E2B_API_URL E2B_SANDBOX_URL SANDBOX_NAMESPACE SANDBOX_ROUTER_URL SANDBOX_ADMIN_URL"
 for _recorded_key in $CLAW_RECORDED_KEYS; do
   eval "_SHELL_${_recorded_key}=\${${_recorded_key}:-}"
 done
@@ -341,8 +341,20 @@ for _recorded_key in $CLAW_RECORDED_KEYS; do
   fi
   # Exported: deploy.sh builds its values JSON from the environment, and a
   # field the file left blank was never exported by sourcing it.
-  eval "[ -n \"\${${_recorded_key}:-}\" ] || ${_recorded_key}=\"\${_SHELL_${_recorded_key}}\"
-        export ${_recorded_key}"
+  case " SANDBOX_NAMESPACE SANDBOX_ROUTER_URL SANDBOX_ADMIN_URL " in
+    *" $_recorded_key "*)
+      # A blank namespace or endpoint stays unset, so the default in deploy.sh applies.
+      eval "_recorded_value=\${_SHELL_${_recorded_key}}"
+      if [ -z "${!_recorded_key:-}" ] && [ -n "$_recorded_value" ]; then
+        printf -v "$_recorded_key" '%s' "$_recorded_value"
+      fi
+      if [ -n "${!_recorded_key:-}" ]; then export "$_recorded_key"; else unset "$_recorded_key"; fi
+      ;;
+    *)
+      eval "[ -n \"\${${_recorded_key}:-}\" ] || ${_recorded_key}=\"\${_SHELL_${_recorded_key}}\""
+      eval "export ${_recorded_key}"
+      ;;
+  esac
 done
 
 # Write the shell's choice back, so the run that turns a knob on is the only
@@ -369,6 +381,11 @@ if [ "${DRY_RUN:-false}" != "true" ]; then
     fi
   done
   unset _recorded_val
+fi
+# A blank management Router in the values file is the default of the Sandbox namespace, which an upgrade writes over the
+# Secret's. A file that does not name it leaves the Secret's own.
+if [ -z "${SANDBOX_ADMIN_URL:-}" ] && grep -q '^SANDBOX_ADMIN_URL=' "$_VALUES_FILE"; then
+  export SANDBOX_ADMIN_URL="http://agent-sandbox-router.${SANDBOX_NAMESPACE:-agent-sandbox-system}.svc.cluster.local:8080"
 fi
 unset _SHELL_DOMAIN _SHELL_AUTH_INTERNAL_TOKEN _SHELL_S3_ENDPOINT \
       _SHELL_S3_API_ENDPOINT _SHELL_S3_ACCESS_KEY _SHELL_S3_SECRET_KEY
@@ -940,6 +957,7 @@ PY
     ${ADMIT_HARD_GPU_NODES:+--set-string api.admitHardGpuNodes="$ADMIT_HARD_GPU_NODES"} \
     ${ADMIT_TREE_MAX_NODES:+--set-string api.admitTreeMaxNodes="$ADMIT_TREE_MAX_NODES"} \
     ${ADMIT_TREE_MAX_DEPTH:+--set-string api.admitTreeMaxDepth="$ADMIT_TREE_MAX_DEPTH"} \
+    ${SANDBOX_ADMIN_URL:+--set-string secret.sandboxAdminUrl="$SANDBOX_ADMIN_URL"} \
     ${BG_SHELL_ENABLED:+--set-string features.backgroundShell="$BG_SHELL_ENABLED"} \
     ${BASH_MAX_TIMEOUT_SEC:+--set-string brain.bashMaxTimeoutSec="$BASH_MAX_TIMEOUT_SEC"} \
     ${SANDBOX_KEEPALIVE_TARGET_CEILING:+--set-string features.keepaliveTargetCeiling="$SANDBOX_KEEPALIVE_TARGET_CEILING"} \
@@ -1005,7 +1023,9 @@ keys = {
     "ADMIT_TREE_MAX_NODES", "ADMIT_TREE_MAX_DEPTH",
 }
 ceilings = {k: (os.environ.get(k) or "0") for k in sorted(keys)}
-print(json.dumps({"stringData": ceilings}))
+# The management Router is patched only when it is configured; otherwise the Secret keeps its own.
+admin_url = os.environ.get("SANDBOX_ADMIN_URL")
+print(json.dumps({"stringData": {**ceilings, **({"SANDBOX_ADMIN_URL": admin_url} if admin_url else {})}}))
 PY
 )"
   [ -n "$payload" ] || fail "could not build the admission Secret patch"

@@ -2255,6 +2255,16 @@ export const TAIL_BACKLOG_UPDATES = 20;
  * conversation has several), so the prompt can lie that far from the end by the time the prompt that replaces it is written.
  */
 const TAIL_SEED_BYTES = 4 * 1024 * 1024;
+/**
+ * How much may have been written since a watch stopped, and how long ago it may have stopped, for the next one to read on from there
+ * ({@link TailMark}): a restart takes seconds, an upgrade whose new version fails its trials a few minutes. What is more or older than
+ * that is not poured into the chat as if it had just been said.
+ */
+const TAIL_GAP_BYTES = 4 * 1024 * 1024;
+const TAIL_GAP_MS = 10 * 60_000;
+
+/** Where a watch stopped reading its transcript: the end of the last whole line whose updates `poll()` gave out, and when (ms). */
+export interface TailMark { file: string; offset: number; at: number }
 
 /**
  * Follows a transcript another process is writing, from its end, by reading it: the file is opened read-only and nothing
@@ -2264,6 +2274,9 @@ const TAIL_SEED_BYTES = 4 * 1024 * 1024;
  */
 export class TranscriptTail {
   private offset: number | null = null;
+  /** The file last read, and where the last whole line read of it ends (`offset` can be inside the next one): what {@link mark} tells. */
+  private file: string | null = null;
+  private lineEnd = 0;
   private partial = "";
   private skipping = false;
   /** Of a line being skipped (too long to hold), its start and its end so far. */
@@ -2334,6 +2347,8 @@ export class TranscriptTail {
       const buf = Buffer.alloc(size - start);
       const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, start) : 0;
       this.offset = start + n;
+      this.file = file;
+      this.lineEnd = start + buf.subarray(0, n).lastIndexOf(0x0a) + 1;
       this.decoder = new StringDecoder("utf8");
       this.rewinds.reset();
       this.calls.clear();
@@ -2358,15 +2373,28 @@ export class TranscriptTail {
   }
 
   /**
-   * Start from the end (the end of the last whole line: one still being written is read whole by the next look) without telling what is
-   * there (a watcher that was already following, after a restart: what was written while
-   * the connector was down is not sent, as for every event). What is there is read all the same, up to the very point the watch starts
-   * from, to know which prompts nothing has come of yet, and the prompts taken back in it are told with the next look: a prompt shown
-   * before the restart that a prompt written while the connector was down took back goes from the chat all the same (told twice for
-   * one that was told before, which a chat takes no notice of), and one a prompt written after it takes back is still known. A call
-   * that started in it is known too: its other line, written after, does not tell it again.
+   * Where the next watch of this transcript reads on ({@link fromEnd}); null when nothing of it could be read, or when what this one
+   * found taken back was not told yet (stopped before its first look): the next one finds it again.
    */
-  fromEnd(): void {
+  mark(): TailMark | null {
+    if (this.file === null || this.offset === null || this.carried.length > 0) return null;
+    return { file: this.file, offset: this.lineEnd, at: Date.now() };
+  }
+
+  /**
+   * For a watcher that was already following, after a restart: start where the watch before it stopped (`mark`), so that what was written
+   * while the connector was down comes with the next look, as anything new does. Without a mark (the connector was killed), when the mark is
+   * no longer the end of a line of this file (another file, a shorter or rewritten one), or when more or older than a restart leaves was
+   * written since ({@link TAIL_GAP_BYTES}, {@link TAIL_GAP_MS}), start from the end (the end of the last whole line: one still being
+   * written is read whole by the next look) without telling what is there.
+   *
+   * What lies before the start is read all the same, up to that very point, to know which prompts nothing has come of yet: one that a
+   * prompt written after it takes back is still known. A call that started in it is known too: its other line, written after, does not
+   * tell it again. From the end, the prompts taken back in what is read are told with the next look: a prompt shown before the restart that
+   * a prompt written while the connector was down took back goes from the chat all the same (told twice for one that was told before,
+   * which a chat takes no notice of). From a mark none is: each was told before the mark was made.
+   */
+  fromEnd(mark?: TailMark): void {
     const file = this.locate();
     this.partial = "";
     this.skipping = false;
@@ -2375,18 +2403,29 @@ export class TranscriptTail {
     this.calls.clear();
     this.carried = [];
     this.offset = null;
+    this.file = file;
+    this.lineEnd = 0;
     if (!file) return;
     let fd: number | null = null;
     try {
       fd = fs.openSync(file, "r");
       const size = fs.fstatSync(fd).size;
-      this.offset = size;
-      this.offset = this.seed(fd, size);
+      this.offset = this.lineEnd = size;
+      const on = mark !== undefined && this.readsOn(mark, fd, file, size);
+      this.offset = this.lineEnd = this.seed(fd, on ? mark.offset : size);
+      if (on) this.carried = [];
     } catch {
       /* not there (or unread): from its start when it comes; a prompt shown before is then not taken back, as before */
     } finally {
       if (fd !== null) try { fs.closeSync(fd); } catch { /* closed */ }
     }
+  }
+
+  /** Whether `mark` is still the end of a line of `file`, with no more or older written since than a restart leaves. */
+  private readsOn(mark: TailMark, fd: number, file: string, size: number): boolean {
+    if (mark.file !== file || mark.offset > size || size - mark.offset > TAIL_GAP_BYTES || Date.now() - mark.at > TAIL_GAP_MS) return false;
+    const last = Buffer.alloc(1);
+    return mark.offset === 0 || (fs.readSync(fd, last, 0, 1, mark.offset - 1) === 1 && last[0] === 0x0a);
   }
 
   /**
@@ -2422,8 +2461,9 @@ export class TranscriptTail {
     try {
       fd = fs.openSync(file, "r");
       const size = fs.fstatSync(fd).size;
+      this.file = file;
       if (this.offset === null) this.offset = 0;   // it did not exist when the watch began: all of it is new
-      if (size < this.offset) { this.offset = size; this.partial = ""; this.skipping = false; this.decoder = new StringDecoder("utf8"); this.rewinds.reset(); return []; }
+      if (size < this.offset) { this.offset = this.lineEnd = size; this.partial = ""; this.skipping = false; this.decoder = new StringDecoder("utf8"); this.rewinds.reset(); return []; }
       if (size === this.offset) return [];
       const out: TranscriptUpdate[] = [];
       const until = Math.min(size, this.offset + TAIL_LOOK_BYTES);
@@ -2433,6 +2473,9 @@ export class TranscriptTail {
         // (a read that fails after others went through: what they gave is returned, and the next look reads on from there)
         try { n = fs.readSync(fd, buf, 0, Math.min(buf.length, until - this.offset), this.offset); } catch { break; }
         if (n <= 0) break;
+        // (told in bytes: no byte of a character longer than one is a line end, and the end of a line being skipped is one as well)
+        const end = buf.lastIndexOf(0x0a, n - 1);
+        if (end >= 0) this.lineEnd = this.offset + end + 1;
         this.offset += n;
         this.take(this.decoder.write(buf.subarray(0, n)), out);
       }

@@ -192,7 +192,7 @@ async function streamingTurn(
           ...(effort ? { output_config: { effort } } : {}),
           stream: true,
         },
-        { signal: ctrl.signal },
+        { signal: ctrl.signal, ...(options?.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }) },
       );
     } finally {
       clearTimeout(timer);
@@ -278,6 +278,7 @@ async function streamingTurn(
   // Per tool call, the `text` last handed to `toolText.onText`: a fragment that adds nothing to it is not reported again.
   const toolTextSent: Map<string, string> = new Map();
   let stopReason: string | null = null;
+  let refusalCategory: string | undefined;
   const usage = { input_tokens: 0, output_tokens: 0, cache_create: 0, cache_read: 0 };
   let sawUsage = false;
   // Which cache numbers this response actually spoke to. Declared beside
@@ -364,6 +365,8 @@ async function streamingTurn(
         }
         case "message_delta": {
           if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
+          // The category alone: the explanation beside it can quote the user, and what is returned here reaches the log.
+          refusalCategory = evt.delta?.stop_details?.category ?? refusalCategory;
           if (evt.usage?.output_tokens != null) usage.output_tokens = evt.usage.output_tokens;
           break;
         }
@@ -435,6 +438,7 @@ async function streamingTurn(
     content: finalBlocks as unknown as LlmContentBlock[],
     stopReason,
     ...(refusedToolCalls ? { refusedToolCalls } : {}),
+    ...(refusalCategory ? { refusalCategory } : {}),
     usage,
     firstByteMs,
     routedModel: resolveRoutedModel({

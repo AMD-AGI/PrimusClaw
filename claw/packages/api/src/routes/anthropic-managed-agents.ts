@@ -29,6 +29,7 @@ import { getUser } from "../auth/middleware.js";
 import { anthropicErrorPayload } from "../auth/middleware.js";
 import { isAdmin } from "../auth/models.js";
 import { asJsonObject, dispatchTaskToBrain, newChatMessageId } from "../sessions/dispatch.js";
+import { vetRequestMcpServers } from "../sessions/request-mcp-servers.js";
 import { resolveUserLlmKey } from "../llm/key-source.js";
 import { RUN_DOORBELL_DISPATCH, SSE_HISTORY_TAIL } from "../config.js";
 import { pendingSecretColumns } from "../tasks/run-secrets.js";
@@ -1400,7 +1401,11 @@ function registerAnthropicEventRoutes(app: FastifyInstance): void {
     // A turn in a session that acts as a user is the person's say (github-review/acting-turns.ts), whichever route it comes in by.
     const unattended = actingTurnRefusal(req, asJsonObject(sessionRow.config)?.acting_as);
     if (unattended) return sendError(reply, 403, "permission_error", unattended);
-    const { pluginId, workspaceId, mcpServers, resources, sessionEnv, mcpToolPrefixes: existingMcpPrefixes } = readPrimusClawConfig(sessionRow.config);
+    const { pluginId, workspaceId, mcpServers: storedMcpServers, resources, sessionEnv, mcpToolPrefixes: existingMcpPrefixes } = readPrimusClawConfig(sessionRow.config);
+    // Checked for every turn: a session made before `POST /v1/sessions` refused this part of `config` may hold servers its client wrote.
+    const vettedMcp = await vetRequestMcpServers(storedMcpServers);
+    if (!vettedMcp.ok) return sendError(reply, 400, "invalid_request_error", `the session's ${vettedMcp.error}`);
+    const mcpServers = vettedMcp.servers;
 
     // Resolve+persist real MCP server name prefixes once per session (design
     // doc §7.1.1) so agent.tool_use vs agent.mcp_tool_use classification in

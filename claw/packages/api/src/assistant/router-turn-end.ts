@@ -37,7 +37,7 @@ import {
 import { citedNumbers } from "./citations.js";
 import { internalTextIn, userWordsOf, withoutInternalIds } from "./internal-text.js";
 import { answerEventItemOf, TOOL_NAME_PREFIX, WORK_EVENT_PREFIX } from "./prompts.js";
-import { ROUTER_ASSISTANT_READS, ROUTER_SPEAK_TOOL } from "./read-tools.js";
+import { isLookup, ROUTER_SPEAK_TOOL } from "./read-tools.js";
 import { releaseHeldSays } from "./say-hold.js";
 import { voidStreamedSay } from "./router-speed.js";
 import { TEXT_SHOWN_SQL } from "./lookup-ack.js";
@@ -123,10 +123,12 @@ export function turnLostNotice(prompts: readonly string[], why: TurnLostWhy = "f
       ? "这条回答里带了系统内部的信息（工具名或内部编号），按规则没有发给你。进行中的事项不受影响。"
       : "The answer to this contained internal details (a tool name or an internal id), so it was not sent to you. Your work items are not affected.";
   }
+  // Why the model declined is not known here, so no reason is given. A harmless question is declined too: the provider checks the message
+  // alone (measured: the same with no system prompt at all), and the question put another way is answered.
   if (why === "declined") {
     return chinese
-      ? "这个请求我不能处理：它可能涉及访问内部地址、凭据或其他不安全的操作，所以我没有执行。换个问题或说明你想达到的目的，我可以继续帮你。进行中的事项不受影响。"
-      : "I can't help with that request: it may involve reaching internal addresses, credentials or something else unsafe, so I did not do it. Ask something else or tell me what you want to achieve, and I'll help. Your work items are not affected.";
+      ? "模型没有回答这条消息。它有时会拒绝回答，正常的问题也可能遇到。请换一种说法，或说明你想达到的目的。进行中的事项不受影响。"
+      : "The model gave no answer to this message. It sometimes declines a message, even a harmless one. Please put it another way, or tell me what you want to achieve. Your work items are not affected.";
   }
   // The gateway refused the user's own key and the turn could not be run again on the fallback (`model-fallback.ts`): saying it again
   // meets the same refusal, so they are told what to fix and where.
@@ -258,13 +260,6 @@ export async function routerTurnTiming(end: Pick<RouterTurnEnd, "sessionId" | "r
     first_reply_ms: ms(says[0]?.created_at), final_reply_ms: ms(says.at(-1)?.created_at), replies: says.length,
     system_replies: says.filter((x) => x.fallback).length, items_started: items, failed: end.failed, interrupted: end.interrupted,
   };
-}
-
-/** The tools of a router turn that read (its lookups, the assistant's own reads): what a say written before cannot have answered from. */
-function isLookup(tool: string): boolean {
-  if (tool === "web_search" || tool === "web_fetch") return true;
-  if (tool.startsWith(TOOL_NAME_PREFIX)) return ROUTER_ASSISTANT_READS.includes(tool.slice(TOOL_NAME_PREFIX.length));
-  return tool.startsWith("mcp__");
 }
 
 /**
@@ -465,7 +460,7 @@ async function deliverUnsaid(end: RouterTurnEnd, deps: SayDeps): Promise<"said" 
     // Once per turn: a redelivered completion finds the notice it stored.
     const stored = await recordSystemNotice({
       userId: router.user_id, sessionId: end.sessionId, text, key: `turn_lost:${[...end.runIds].sort().join(",")}`,
-      ...(turnId ? { sourceTurn: turnId } : {}),
+      ...(turnId ? { sourceTurn: turnId, inPlaceOfAnswerTo: turnId } : {}),
     }, deps);
     if (stored) {
       logger.warn({ sessionId: end.sessionId, runIds: end.runIds, why: lost ? why : "leaked" }, "assistant.turn_lost_notice_delivered");

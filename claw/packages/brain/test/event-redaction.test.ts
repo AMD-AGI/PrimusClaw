@@ -1,8 +1,10 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SandboxValues } from "../src/events/sandbox-values.js";
 import {
   redactEgressPayload,
   redactPersistedEvent,
@@ -285,4 +287,100 @@ test("a tool named ..._secret_by_id still masks every argument", () => {
     argumentsDetail: { mcp__vault__read_secret_by_id: { id: "6a1c2f3e-0b4d-4e5f-8a9b-0c1d2e3f4a5b" } },
   });
   assert.ok(!JSON.stringify(event).includes("6a1c2f3e"), JSON.stringify(event));
+});
+
+test("a request for approval has the run's own credentials masked inside the Base64 scripts of its call", () => {
+  const key = "ak-Xk9mzPl2vQr7Tn4Zz81";
+  const b64 = (text: string) => Buffer.from(text).toString("base64");
+  const decoded = (given: unknown) => Buffer.from(given as string, "base64").toString();
+  const script = `curl -H 'X-Key: ${key}' https://x.example.invalid\necho 中文`;
+  const request = (tool: string, input: Record<string, unknown>) => redactPersistedEvent({ type: "permissionRequest", tool, input }, { certain: [key], nominated: [] }).input as any;
+  const masked = script.replace(key, "<redacted>");
+
+  const create = request("mcp__safe__workload_create", { display_name: "t", entry_points: [b64(script), b64("echo ok"), null] });
+  assert.equal(decoded(create.entry_points[0]), masked);
+  assert.deepEqual(create, { display_name: "t", entry_points: [b64(masked), b64("echo ok"), null] }, "the rest is as it was");
+  assert.equal(decoded(request("mcp__safe__opsjob_create", { entry_point: b64(script) }).entry_point), masked);
+  assert.equal(decoded(request("mcp__safe__opsjob_create", { inputs: [{ name: "script", value: b64(script) }] }).inputs[0].value), masked);
+  assert.equal(decoded(request("mcp__safe__opsjob_create", { inputs: [{ Name: "script", VALUE: b64(script) }] }).inputs[0].VALUE), masked);
+  // One that is not UTF-8 is masked too, and keeps its bytes: the person is shown them written out.
+  const bytes = Buffer.concat([Buffer.from(script), Buffer.from([0xd6, 0xd0]), Buffer.alloc(14, 0xff)]);
+  const kept = Buffer.from(request("mcp__safe__opsjob_create", { entry_point: bytes.toString("base64") }).entry_point, "base64");
+  assert.deepEqual(kept, Buffer.concat([Buffer.from(masked), Buffer.from([0xd6, 0xd0]), Buffer.alloc(14, 0xff)]));
+  // Base64 can have the shape of a credential in it: masked there, the script could not be decoded any more.
+  const shaped = `${Buffer.from("echo ok\nrm -rf /data   #").toString("base64")}${"/AKIAABCDEFGHIJKLMNOP".padEnd(24, "A")}`;
+  assert.equal(request("mcp__safe__opsjob_create", { entry_point: shaped }).entry_point, shaped);
+  // What is no script, or is the credential itself, is masked as in any event.
+  assert.equal(request("mcp__safe__opsjob_create", { entry_point: `run ${key}` }).entry_point, "run <redacted>");
+  const hex = "0123456789abcdef".repeat(2);
+  const raw = redactPersistedEvent({ type: "permissionRequest", tool: "mcp__safe__opsjob_create", input: { entry_point: hex } }, { certain: [hex], nominated: [] });
+  assert.ok(!JSON.stringify(raw).includes(hex), JSON.stringify(raw));
+  // The call in the run's history is as it was made, or a model that copies it would send the masked script.
+  const input = { entry_point: b64(script) };
+  assert.deepEqual(redactPersistedEvent({ type: "toolUsed", argumentsDetail: { mcp__safe__opsjob_create: input } }, [key]).argumentsDetail, { mcp__safe__opsjob_create: input });
+});
+
+test("a secret of several lines is masked also when only some of its lines are printed", () => {
+  // Made here, so that no text in this file has the form of a key.
+  const digest = (seed: string, form: "base64" | "hex") => createHash("sha384").update(seed).digest(form);
+  const body = [digest("line 1", "base64"), digest("line 2", "base64"), `${digest("line 3", "base64").slice(0, 30)}==`];
+  const label = (edge: string) => `-----${edge} KEY FILE-----`;
+  const pem = [label("BEGIN"), ...body, label("END")].join("\n");
+  const hex = digest("id", "hex").slice(0, 32);
+  const file = JSON.stringify({ type: "account", token_uri: "https://oauth2.example.invalid/token", home: "/workspace/projects/internationalization", key_id: hex, private_key: pem }, null, 2);
+  const masked = (text: string, secret: string) => (redactPersistedEvent({ type: "toolResult", output: text }, { certain: [], nominated: [secret] }) as { output: string }).output;
+  const numbered = (text: string) => text.split("\n").map((line, i) => `${i + 1}\t${line}`).join("\n");
+  const cut = (text: string) => `KEY=${text}`.split("\n").map((line) => line.split("=")[0]).join("\n");
+  for (const secret of [pem, file]) {
+    for (const text of [secret, numbered(secret), cut(secret), secret.split("\n").slice(0, 6).join("\n"), secret.split("\n").slice(2).join("\n"), numbered(pem)]) {
+      const out = masked(text, secret);
+      for (const part of [...body.map((line) => line.replace(/=+$/, "")), hex]) assert.ok(!out.includes(part), `${part} is left in ${out}`);
+    }
+  }
+  // A host name may have the form of a generated part, with a scheme or without. A password in the address is still one.
+  const [cluster, password] = [digest("cluster", "hex").slice(0, 32), digest("password", "hex").slice(0, 32)];
+  const config = `server: https://${cluster}.k8s.example.invalid:6443\nissuer: ${cluster}.auth.example.invalid\nproxy: http://robot:${password}@proxy.example.invalid/x\nkey: ${hex}`;
+  const hosts = `connect to https://${cluster}.k8s.example.invalid:6443/healthz, then ${cluster}.auth.example.invalid`;
+  assert.equal(masked(hosts, config), hosts);
+  assert.equal(masked(`login robot ${password} key ${hex}`, config), "login robot <redacted> key <redacted>");
+  // Hex may happen to have no letter.
+  const digits = "31415926535897932384626433832795";
+  assert.equal(masked(`2\t${digits}`, `user: robot\npin: ${digits}`), "2\t<redacted>");
+  // Nor need it stand alone: a prefix stays, the hex does not.
+  assert.equal(masked(`token = pat${hex}`, `[DEFAULT]\ntoken = pat${hex}`), "token = pat<redacted>");
+  // A password in an address may hold an `@` of its own.
+  const [first, second] = [digest("first", "hex").slice(0, 32), digest("second", "hex").slice(0, 32)];
+  assert.equal(masked(`url postgres://admin:${first}@${second}@db.example.invalid/prod`, `a=1\nDB=postgres://admin:${first}@${second}@db.example.invalid/prod`), "url postgres://<redacted>@<redacted>@db.example.invalid/prod");
+  // A token of the other Base64 alphabet is broken by `-` and `_` into short pieces, and is masked whole. Paths and names of words are not.
+  const token = "x7Kq2mVb-R4tLz9Wc_h8Np3sYd";
+  const paths = "/workspace/projects/MyProject2/data and my-Service-Account-2024-production-key";
+  const settings = `data: /workspace/projects/MyProject2/data\nname: my-Service-Account-2024-production-key\ntoken: ${token}`;
+  assert.equal(masked(`2\t${token}\n${paths}`, settings), `2\t<redacted>\n${paths}`);
+  // The ordinary lines of such a file are ordinary text elsewhere, and stay.
+  const plain = `"type": "account" at https://oauth2.example.invalid/token in /workspace/projects/internationalization\n${label("BEGIN")} marks a key`;
+  assert.equal(masked(plain, file), plain);
+  // A secret of one line is hunted whole, as before: a part of it is not.
+  assert.equal(masked(`part ${body[0]}`, `${body[0]}.${body[1]}`), `part ${body[0]}`);
+});
+
+test("a payload works out the parts of a secret once, not for each of its strings", () => {
+  let reads = 0;
+  const key = ["first", "second"].map((seed) => createHash("sha384").update(seed).digest("base64"));
+  const secrets = { certain: [], get nominated() { reads += 1; return [key.join("\n")]; } };
+  const out = redactEgressPayload({ messages: Array.from({ length: 200 }, (_, i) => `${i}\t${key[i % 2]}`) }, secrets);
+  assert.deepEqual(out.messages.slice(0, 2), ["0\t<redacted>", "1\t<redacted>"]);
+  assert.equal(reads, 1);
+});
+
+test("a script in an Agent Sandbox's environment is hidden whole, and its lines stay ordinary text", () => {
+  const commit = createHash("sha1").update("a commit").digest("hex");
+  const script = `#!/bin/sh\nset -e\ngit checkout ${commit}\n`;
+  const values = new SandboxValues();
+  values.add("mcp__sandbox__template_create", { spec: { environment: [{ name: "SETUP", value: script }] } });
+  const masked = (text: string) => redactEgressPayload({ text }, values.joined([])).text;
+  assert.equal(masked(`runs ${script}`), "runs <redacted>");
+  assert.equal(masked(`HEAD is now at ${commit}`), `HEAD is now at ${commit}`);
+  // The run's own credential of several lines is still looked for in parts beside it.
+  const key = createHash("sha384").update("own").digest("base64");
+  assert.equal(redactEgressPayload(`2\t${key}`, values.joined({ certain: [], nominated: [`user: robot\n${key}`] })), "2\t<redacted>");
 });

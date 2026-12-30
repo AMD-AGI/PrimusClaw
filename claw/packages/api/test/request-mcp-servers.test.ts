@@ -5,16 +5,32 @@
  * Where a request's own `mcp_servers` may point, against the real session routes and a real PostgreSQL engine (PGlite).
  *
  * Brain connects to every server a turn carries, from inside the cluster, so a server named in a request is a URL fetched
- * on the requester's behalf. Both routes that take one -- a message, and a new session's first message -- refuse a server
- * that is not https or that resolves to a loopback, link-local or private address, unless the operator allowed its host;
- * and a refused request leaves nothing behind. Hosts are IP literals or `localhost`, so no row depends on outside DNS.
+ * on the requester's behalf. Every route that takes one -- a message, a new session's first message, and an Anthropic-compatible
+ * turn, which reads the servers from the session's config -- refuses a server that is not https or that resolves to a loopback,
+ * link-local or private address, unless the operator allowed its host or its origin; and a refused request leaves nothing
+ * behind. Hosts are IP literals or `localhost`, so no row depends on outside DNS; the table of what an entry of the operator's
+ * list opens resolves its names itself.
  */
 import assert from "node:assert/strict";
 import test, { after, before, beforeEach } from "node:test";
 import type { FastifyInstance } from "fastify";
 
+/** None of these entries is a host name or an origin. */
+const NEITHER = [
+  "https://bad.example.com/mcp", "https://bad.example.com?key=EXAMPLE", "https://bad.example.com#a",
+  "https://user:EXAMPLE@bad.example.com", "ftp://bad.example.com", "https:bad.example.com", "https://bad.example.com:port",
+  "https://", "bad.example.com:8443", "bad.example.com/mcp", "bad.example.com other.example.com", "https://bad.example.com\\mcp",
+  "https://bad.example.com%2fmcp", "[fd00::9]",
+  // Two entries to the list, which is split at the comma in the password.
+  "https://user:EXAM,PLE@bad.example.com",
+];
 // Before anything reads the configuration, which is read when its module loads.
-process.env.MCP_SERVER_ALLOWED_HOSTS = "localhost";
+process.env.MCP_SERVER_ALLOWED_HOSTS = [
+  "localhost", "plain.example.com", "fd00::7",
+  "https://127.0.0.2:8443", "https://one.example.com", " HTTPS://Two.Example.com:8443/ ", "http://three.example.com:8080",
+  "https://four.example.com:443", "https://[fd00:0::8]:8443", "https://b\u00fccher.example.com",
+  "", ...NEITHER,
+].join(",");
 
 type Mod<T> = T extends Promise<infer U> ? U : never;
 let h: Mod<ReturnType<typeof import("./scenario-harness.js").startHarness>>;
@@ -41,6 +57,7 @@ before(async () => {
     (req as unknown as { authMethod: string }).authMethod = "identity_token";
   });
   await registerSessionRoutes(app);
+  await (await import("../src/routes/anthropic-managed-agents.js")).registerAnthropicManagedAgentsRoutes(app);
   await app.ready();
 });
 
@@ -89,6 +106,8 @@ const rows: Array<{ name: string; servers: unknown; refused: RegExp | null; pin?
     servers: { probe: { url: "https://93.184.215.14/mcp", token: "t", pinned_address: { address: "10.0.0.1", family: 4 } } },
     refused: null, pin: /^93\.184\.215\.14$/,
   },
+  { name: "an origin the operator allowed", servers: server("https://127.0.0.2:8443/mcp"), refused: null, pin: /^127\.0\.0\.2$/ },
+  { name: "another port of the host of that origin", servers: server("https://127.0.0.2/mcp"), refused: /private_address/ },
   { name: "none", servers: undefined, refused: null },
 ];
 
@@ -131,6 +150,94 @@ for (const row of rows) {
     } else {
       assert.equal(r.status, 200, JSON.stringify(r.body));
       assert.equal(published.length, 1, "the first turn was dispatched");
+      assertDispatchedAsVetted(published[0]?.mcp_servers, row);
+    }
+  });
+}
+
+/** What the entries of MCP_SERVER_ALLOWED_HOSTS set above open, every name resolving to a private address. */
+const opened: Array<[url: string, refused: "https_required" | "private_address" | "credentials_in_url" | null]> = [
+  // `https://one.example.com`: https on the default port, however that is written, on any path.
+  ["https://one.example.com/mcp", null],
+  ["https://one.example.com:443/other?x=1", null],
+  ["https://ONE.example.com/mcp", null],
+  ["https://one.example.com:8443/mcp", "private_address"],
+  ["https://one.example.com:80/mcp", "private_address"],
+  ["http://one.example.com/mcp", "https_required"],
+  ["http://one.example.com:443/mcp", "https_required"],
+  ["https://one.example.com./mcp", "private_address"],
+  ["https://a.one.example.com/mcp", "private_address"],
+  ["https://one.example.com@two.example.com/mcp", "credentials_in_url"],
+  // `URL.origin` of a blob: URL is the origin inside it.
+  ["blob:https://one.example.com/mcp", "https_required"],
+  // `HTTPS://Two.Example.com:8443/`: written in another case and with the slash a browser adds.
+  ["https://two.example.com:8443/mcp", null],
+  ["https://two.example.com/mcp", "private_address"],
+  ["http://two.example.com:8443/mcp", "https_required"],
+  // `http://three.example.com:8080`: plain http, and only there.
+  ["http://three.example.com:8080/mcp", null],
+  ["http://three.example.com/mcp", "https_required"],
+  ["https://three.example.com:8080/mcp", "private_address"],
+  // `https://four.example.com:443`: the default port, stated.
+  ["https://four.example.com/mcp", null],
+  ["https://four.example.com:444/mcp", "private_address"],
+  // An IPv6 address and an international name, compared as the URL parser writes them.
+  ["https://[fd00::8]:8443/mcp", null],
+  ["https://[fd00::8]/mcp", "private_address"],
+  ["https://xn--bcher-kva.example.com/mcp", null],
+  ["https://xn--bcher-kva.example.com:8443/mcp", "private_address"],
+  // A host name opens every port of the host, and http.
+  ["https://plain.example.com/mcp", null],
+  ["https://plain.example.com:8443/mcp", null],
+  ["http://plain.example.com:8080/mcp", null],
+  ["https://[fd00::7]:8443/mcp", null],
+  // An entry that is neither opens nothing.
+  ["https://bad.example.com/mcp", "private_address"],
+  ["https://bad.example.com:8443/mcp", "private_address"],
+  ["http://bad.example.com/mcp", "https_required"],
+  ["https://other.example.com/mcp", "private_address"],
+  ["https://[fd00::9]/mcp", "private_address"],
+];
+
+for (const [url, refused] of opened) {
+  test(`the operator's list: ${url} is ${refused ?? "accepted"}`, async () => {
+    const { vetRequestMcpServers } = await import("../src/sessions/request-mcp-servers.js");
+    const vetted = await vetRequestMcpServers(server(url), async () => [{ address: "10.0.0.7", family: 4 }]);
+    assert.equal(vetted.ok ? null : vetted.error, refused && `mcp_servers.probe.url refused: ${refused}`);
+  });
+}
+
+test("an entry that is neither a host name nor an origin is reported for startup to log by its place in the list, not its text", async () => {
+  const { envSettingProblems } = await import("../src/config.js");
+  await import("../src/sessions/request-mcp-servers.js");
+  // Ten entries that open something and an empty one come before them.
+  const places = NEITHER.join(",").split(",").map((_, i) => 12 + i);
+  assert.deepEqual(envSettingProblems().filter((p) => p.includes("MCP_SERVER_ALLOWED_HOSTS")), places.map((n) =>
+    `MCP_SERVER_ALLOWED_HOSTS entry ${n} is not a host name or an origin (https://host or https://host:port); left out`));
+});
+
+test("a new session's config cannot carry the servers an Anthropic-compatible turn takes", async () => {
+  const refused = await post("/v1/sessions", {
+    name: "s", config: { primus_anthropic_compat: { primus_claw: { mcp_servers: server("https://93.184.215.14/mcp") } } },
+  });
+  assert.deepEqual([refused.status, refused.body.error], [400, "config.primus_anthropic_compat is server-managed"]);
+  assert.equal(await count("claw_sessions"), 0, "no session is left behind");
+});
+
+// The config of a session made before that was refused.
+for (const row of rows.filter((r) => r.servers && !Array.isArray(r.servers))) {
+  test(`an Anthropic-compatible turn of a session that holds servers: ${row.name}`, async () => {
+    const created = await post("/v1/sessions", { name: "s" });
+    const id = created.body.data!.session_id;
+    await db.query("UPDATE claw_sessions SET config = $2::jsonb WHERE session_id = $1",
+      [id, JSON.stringify({ primus_anthropic_compat: { primus_claw: { mcp_servers: row.servers } } })]);
+    const r = await post(`/anthropic/v1/sessions/${id}/events`, { events: [{ type: "user.message", content: [{ type: "text", text: "hello" }] }] });
+    if (row.refused) {
+      assert.equal(r.status, 400, JSON.stringify(r.body));
+      assert.match(JSON.stringify(r.body), row.refused);
+      assert.equal(published.length, 0, "nothing was published");
+    } else {
+      assert.equal(r.status, 200, JSON.stringify(r.body));
       assertDispatchedAsVetted(published[0]?.mcp_servers, row);
     }
   });

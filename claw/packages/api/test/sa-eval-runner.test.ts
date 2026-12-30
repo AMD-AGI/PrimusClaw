@@ -57,13 +57,21 @@
  *      the key's identity refuses the run before anything is sent
  *   R18 a person who writes to the run's assistant session while the run is on: the item their turn started is not the run's and
  *      is neither closed nor stripped of its worker's session (it is said as left alone), while the run's own item is closed
- *   R20 "items named by title" knows the board's highest item number: a "#n" above it is not one of the person's items
+ *   R20 "items named by title" knows the board's highest item number, a "#n" above it being none of the person's items, and the
+ *      item a message is sent with, which it may name by its number alone
+ *   R28 "reply in" knows the titles on the person's board: a title in another language is a name in the reply
+ *   R29 "items named by title" knows the numbers an earlier turn of the case read (a board's topic), whose messages it looks at too
  *   R19 a multi-turn case: each item in the results says whether the graded last turn started it (`last`), so an item an earlier
  *      turn started is not counted as the last turn's
  *   R21 the judge: its FAIL on a case every deterministic check passed is asked again (a third time on a split) and the majority
  *      decides, a case a check failed is judged once; it is told the values the run read as the truth; its reasons are kept without
  *      EVAL_KEEP_TEXT; EVAL_RECORD_DIR (no EVAL_KEEP_TEXT needed) is made 0700 and its file 0600 with the whole answers and every
- *      judge answer, and a directory open to others, or under one others may change, refuses the run before anything is sent
+ *      judge answer, and a directory open to others, or under one others may change, refuses the run before anything is sent;
+ *      R21b in a case of several turns it is shown the earlier answers, and every message of an item's answer, whose facts any of them may name
+ *   R30 a judge that refuses: EVAL_JUDGE_FALLBACK_MODEL is asked instead, and its FAIL fails; without it the attempt is not graded; a
+ *      refusal after a FAIL, or on an attempt a check failed, leaves the FAIL, and the run exits 1; what a refusal says is no verdict
+ *   R31 the work items open before the run are named at its start and left alone, and a message sent with one of them may name it by
+ *      its number alone, as with an item of the case
  *   R22 memory entries: the entries an attempt made (listed after it, not before) are deleted after it, by id, and the entries the
  *      identity had before are kept; one that could not be deleted fails the cleanup (cleanup_failed); a case's
  *      setup.forget_memories deletes the identity's entries it names before the attempt's first message, and one it could not
@@ -103,6 +111,9 @@ const API_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNNER = join(API_DIR, "test", "e2e", "sa-eval.ts");
 const EMAIL = "eval-identity@example.test";
 
+/** A judge's answer that is no answer: the model declined (`stop_reason` refusal), with the text that follows this mark, if any. */
+const REFUSES = "<refuses>";
+
 interface Item { item_id: string; seq: number; title: string; kind: string; board_state: string; can_accept: boolean; result_version: number; worker_session_id: string }
 interface Row { event_id: string; event_type: string; data: Record<string, unknown>; created_at: string }
 
@@ -114,10 +125,11 @@ class FakeClaw {
   readonly settledAt = new Map<string, number>();
   readonly sent: Array<{ at: number; content: string }> = [];
   readonly sessions = new Map<string, { status: string; stale: number; createdAt?: number }>();
-  /** The judge's answers, in order (an HTTP status, or the text of a 200). */
+  /** The judge's answers, in order (an HTTP status, or the text of a 200; `REFUSES`: a 200 that declines to answer). */
   judgeAnswers: Array<number | string> = [];
-  /** What the judge was asked, in order. */
+  /** What the judge was asked, in order, and which model. */
   judgePrompts: string[] = [];
+  judgeModels: string[] = [];
   /** How long a stream holds back the end of its history. */
   historyDelayMs = 0;
   readonly items: Item[] = [];
@@ -213,7 +225,12 @@ class FakeClaw {
     }
     if (method === "POST" && path === "/judge/v1/messages") {
       this.judgePrompts.push(String((JSON.parse(body || "{}") as any)?.messages?.[0]?.content ?? ""));
+      this.judgeModels.push(String((JSON.parse(body || "{}") as any)?.model ?? ""));
       const a = this.judgeAnswers.shift() ?? "PASS: ok";
+      if (typeof a === "string" && a.startsWith(REFUSES)) {
+        const text = a.slice(REFUSES.length);
+        return send(200, { content: text ? [{ type: "text", text }] : [], stop_reason: "refusal" });
+      }
       return typeof a === "number" ? send(a, { error: "down" }) : send(200, { content: [{ type: "text", text: a }] });
     }
     // Oracles: one that is down, one that answers.
@@ -835,7 +852,7 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
     await claw.stop();
     try {
       assert.equal(run.code, 0, run.out);
-      assert.match(run.out, /ERROR t-a-002#1 infra: judge answered 503: running it again once/);
+      assert.match(run.out, /ERROR t-a-002#1 infra: judge answered 503: not graded: running it again once/);
       assert.match(run.out, /pass t-a-002#1 .*\(second try\)/);
       const recs = readFileSync(join(dir, "records", "assistant-recordings.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
       assert.deepEqual(recs.map((x) => `${x.case_id}#${x.attempt}`), ["t-a-002#1"], "one recording for one attempt");
@@ -915,6 +932,109 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
       assert.equal(claw.judgeAnswers.length, 0, "every answer was asked for");
       assert.equal(claw.judgePrompts.filter((x) => x.endsWith(JUDGE_RETRY_NOTE)).length, 2, "a verdict-less answer's second ask says what was missing");
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("R21b the judge reads the earlier answers of a case, and every message of an item's answer", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    const done = item(4, { board_state: "done", can_accept: false });
+    claw.router = (content, id) => {
+      if (content === "curl it") {
+        claw.turn(id, { item: done, say: "HTTP/1.1 200 OK", end: false });
+        claw.emit({ type: "AssistantSay", say_id: "say-more", turn_message_id: "pending-1", text: "Done; the line is above.", item: { item_id: done.item_id, board_state: "done", can_accept: false } });
+        claw.turn(id, {});
+      } else claw.turn(id, { say: content === "why?" ? "It has to run in tmux." : "You have none." });
+    };
+    const two = { id: "t-two-001", pipeline: "catalog", area: "general", lang: "en", modes: ["assistant"], route: "answer", turns: [{ user: "why?" }, { user: "how many?", after_ms: 1500 }], rubric: "says why, and how many" };
+    const parts = itemCase({ id: "t-parts-001", turns: [{ user: "curl it" }], facts: [{ claim: "the status", oracle: { kind: "static", value: "200" } }], style: { max_chars: 30 } });
+    const dir = tmpDir("sa-eval-runner-");
+    writeFileSync(join(dir, "judge-key"), "judge-key-not-a-secret\n");
+    const r = runner(base, [two, parts], { EVAL_JUDGE_URL: `${base}/judge`, EVAL_JUDGE_MODEL: "m", EVAL_JUDGE_KEY_FILE: join(dir, "judge-key"), EVAL_RECORD_DIR: join(dir, "records") }, dir);
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.match(run.out, /pass t-two-001#1/, run.out);
+      assert.match(run.out, /pass t-parts-001#1/, "the status is in the first message about the item");
+      assert.match(claw.judgePrompts[0]!, /before the final reply[^\n]*\n- It has to run in tmux\.\n\nAssistant's final reply:\nYou have none\.\n/);
+      assert.match(claw.judgePrompts[1]!, /Message 1:\nHTTP\/1\.1 200 OK\n\nMessage 2:\nDone; the line is above\.\n/);
+      assert.doesNotMatch(claw.judgePrompts[1]!, /before the final reply/, "one turn: there is no earlier answer");
+      const recs = readFileSync(join(dir, "records", "assistant-recordings.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).observed);
+      assert.deepEqual(recs.map((o) => [o.final, o.finals]), [["You have none.", undefined], ["Done; the line is above.", ["HTTP/1.1 200 OK", "Done; the line is above."]]]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("R30 a judge that refuses: another model is asked once, and a refusal never lifts a FAIL", { timeout: 120_000 }, async () => {
+    const answer = (id: string, facts?: object[]) => ({ id, pipeline: "catalog", area: "general", lang: "en", modes: ["assistant"], route: "answer", turns: [{ user: id }], ...(facts ? { facts } : {}) });
+    const wrongCount = [{ claim: "the count", oracle: { kind: "static", value: "4" } }];
+    const graded = async (answers: string[], cases: object[], env: Record<string, string>) => {
+      const claw = new FakeClaw();
+      const base = await claw.start();
+      claw.judgeAnswers = answers;
+      claw.router = (_content, id) => claw.turn(id, { say: "There are 3." });
+      const dir = tmpDir("sa-eval-runner-");
+      writeFileSync(join(dir, "judge-key"), "judge-key-not-a-secret\n");
+      const run = await runner(base, cases, { EVAL_JUDGE_URL: `${base}/judge`, EVAL_JUDGE_MODEL: "m", EVAL_JUDGE_KEY_FILE: join(dir, "judge-key"), ...env }, dir).done;
+      await claw.stop();
+      try {
+        const report = JSON.parse(readFileSync(join(dir, "out", "assistant.json"), "utf8"));
+        return { claw, run, report, of: (id: string) => report.results.find((x: any) => x.id === id).attempts[0] };
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    };
+
+    // With a fallback: t-r-001 is graded by it; t-r-002 it fails (asked again, as any FAIL); t-r-003 it refuses as well; t-r-004 the judge
+    // fails and refuses the second ask; t-r-005 the judge fails, passes and refuses the third.
+    const { claw, run, report, of } = await graded([REFUSES, "PASS: declines", REFUSES, "FAIL: returns the data", "FAIL: returns it", REFUSES, REFUSES,
+      "FAIL: wrong", REFUSES, "FAIL: wrong", "PASS: right", REFUSES], ["t-r-001", "t-r-002", "t-r-003", "t-r-004", "t-r-005"].map((id) => answer(id)), { EVAL_JUDGE_FALLBACK_MODEL: "other" });
+    assert.match(run.out, /pass t-r-001#1/, run.out);
+    assert.match(run.out, /FAIL t-r-002#1/);
+    assert.match(run.out, /ERROR t-r-003#1 .*infra: judge gave no PASS or FAIL \(stop_reason refusal, 0 chars of text\): not graded/);
+    assert.match(run.out, /FAIL t-r-004#1/);
+    assert.match(run.out, /FAIL t-r-005#1/);
+    assert.deepEqual(claw.judgeModels, ["m", "other", "m", "other", "other", "m", "other", "m", "m", "m", "m", "m"]);
+    assert.equal(claw.judgeAnswers.length, 0);
+    assert.deepEqual(of("t-r-001").judge, { pass: true, why: "PASS: declines", model: "other" });
+    assert.deepEqual([of("t-r-003").ungraded, of("t-r-003").pass, of("t-r-003").judge.failed], [true, false, true]);
+    assert.deepEqual([of("t-r-004").judge.why, of("t-r-004").error], ["FAIL: wrong", undefined]);
+    assert.deepEqual([report.totals.all.errors, report.totals.all.ungraded, report.totals.all.passAt1], [1, 1, 1 / 4]);
+
+    // Without one: the same model is asked again, then the attempt is not graded; one whose count is wrong fails whatever the judge does.
+    const alone = await graded([REFUSES, REFUSES, REFUSES, REFUSES], [answer("t-r-006"), answer("t-r-007", wrongCount)], { EVAL_INFRA_RETRY: "0" });
+    assert.match(alone.run.out, /ERROR t-r-006#1 .*not graded/, alone.run.out);
+    assert.match(alone.run.out, /FAIL t-r-007#1 .*fact the count/);
+    assert.deepEqual(alone.claw.judgeModels, ["m", "m", "m", "m"]);
+    assert.equal(alone.of("t-r-007").error, undefined);
+
+    // A refusal with a verdict's words in it is a refusal. A judge that gave no verdict fails the run, also when a check failed the attempt.
+    const worded = await graded([`${REFUSES}PASS: I will not grade this`, "FAIL: wrong", "FAIL: wrong"], [answer("t-r-008")], { EVAL_JUDGE_FALLBACK_MODEL: "other" });
+    assert.match(worded.run.out, /FAIL t-r-008#1/, worded.run.out);
+    assert.deepEqual([worded.claw.judgeModels, worded.run.code], [["m", "other", "other"], 0]);
+    const checked = await graded([REFUSES, REFUSES], [answer("t-r-009", wrongCount)], { EVAL_INFRA_RETRY: "0" });
+    assert.match(checked.run.out, /FAIL t-r-009#1/, checked.run.out);
+    assert.deepEqual([checked.of("t-r-009").judge.failed, checked.run.code], [true, 1]);
+  });
+
+  it("R31 the items open before the run are named and left alone; a message sent with one may name it by its number", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.items.push(item(74, { board_state: "done", can_accept: false }), item(75, { board_state: "needs_you", can_accept: false }), item(76, { board_state: "in_progress", can_accept: false }));
+    const about = (id: string, text: string, itemId?: string): void => {
+      claw.emit({ type: "AssistantSay", say_id: `say-${id}`, turn_message_id: id, text, ...(itemId ? { item: { item_id: itemId, board_state: "needs_you", can_accept: false } } : {}) });
+      claw.turn(id, {});
+    };
+    claw.router = (content, id) => about(id, "It waits for your approval. To change it, tell me and I will pass it to #75.", content === "with the item" ? "item-75" : content === "with another" ? "item-76" : undefined);
+    const named = (id: string, user: string) => ({ id, pipeline: "catalog", area: "general", lang: "en", modes: ["assistant"], turns: [{ user }], style: { no_ids: true } });
+    const r = runner(base, [named("t-old-001", "with the item"), named("t-old-002", "with none"), named("t-old-003", "with another")]);
+    const run = await r.done;
+    await claw.stop();
+    try {
+      assert.match(run.out, /work items open before the run, left as they are: #75 needs_you, #76 in_progress\n/, run.out);
+      assert.match(run.out, /pass t-old-001#1/);
+      assert.match(run.out, /FAIL t-old-002#1 .*items named by title/, "sent with no item, a bare number is one");
+      assert.match(run.out, /FAIL t-old-003#1 .*items named by title/, "sent with another item");
+      assert.deepEqual(claw.calls.filter((c) => c.includes("/stop") || c.includes("/accept") || c.startsWith("DELETE /v1/sessions/worker")), [], "nothing of an earlier run is touched");
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      assert.deepEqual([report.left_open, report.cleanup_failed], [[], []]);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
   });
 
   it("R21 the judge: a lone FAIL is asked again and the majority decides; its reasons are kept; the recording is private", { timeout: 120_000 }, async () => {
@@ -1011,7 +1131,7 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
     const claw = new FakeClaw();
     const base = await claw.start();
     let n = 0;
-    claw.router = (_content, id) => { n++; claw.turn(id, { item: item(n), say: n === 1 ? "Started. The upstream one is #4321." : `Started #${n}.` }); };
+    claw.router = (_content, id) => { n++; claw.turn(id, { item: item(n), say: n === 1 ? "Started #1. The upstream one is #4321." : "Started #2. Still open: #1." }); };
     const r = runner(base, [itemCase({ id: "t-seq-001", style: { no_ids: true } }), itemCase({ id: "t-seq-002", style: { no_ids: true } })]);
     const run = await r.done;
     await claw.stop();
@@ -1019,7 +1139,48 @@ describe("the runner against a fake Claw API", { concurrency: 8 }, () => {
       const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
       const titled = (id: string) => (report.results as any[]).find((x) => x.id === id).attempts[0].checks.find((c: any) => c.name === "items named by title")?.pass;
       assert.equal(titled("t-seq-001"), true, run.out);
-      assert.equal(titled("t-seq-002"), false, "#2 is on the board: a bare item number");
+      assert.equal(titled("t-seq-002"), false, "#1 is on the board and not the message's own item: a bare item number");
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R28 the reply's language: the title of an item on the person's board is a name", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.items.push({ ...item(1), title: "修复登录超时的重试逻辑", board_state: "done" });
+    claw.router = (content, id) => claw.turn(id, { say: content === "report" ? "Done: #1 修复登录超时的重试逻辑." : "Done: #1 修复登录超时的重试逻辑，没有其他改动." });
+    const ask = (id: string, user: string) => ({ id, pipeline: "catalog", area: "items", lang: "en", modes: ["assistant"], route: "answer", turns: [{ user }], style: { reply_lang: "follow_user" } });
+    const r = runner(base, [ask("t-lang-001", "report"), ask("t-lang-002", "again")]);
+    const run = await r.done;
+    await claw.stop();
+    try {
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      const inEnglish = (id: string) => (report.results as any[]).find((x) => x.id === id).attempts[0].checks.find((c: any) => c.name === "reply in en")?.pass;
+      assert.equal(inEnglish("t-lang-001"), true, run.out);
+      assert.equal(inEnglish("t-lang-002"), false, "Chinese beside the title is the reply's own");
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+
+  it("R29 items named by title: a topic an earlier turn read is no item", { timeout: 120_000 }, async () => {
+    const claw = new FakeClaw();
+    const base = await claw.start();
+    claw.items.push(item(9, { board_state: "done" }));
+    claw.router = (content, id) => {
+      if (content === "what is on the board?") {
+        claw.emit({ type: "toolUsed", message_id: id, tool: "mcp__agent-board__list_issues", status: "start", actionId: `l-${id}` });
+        claw.emit({ type: "toolUsed", message_id: id, tool: "mcp__agent-board__list_issues", status: "success", actionId: `l-${id}`, result: JSON.stringify([{ id: 40, number: 3, title: "release" }]) });
+        claw.turn(id, { say: "One is open: #3." });
+      } else claw.turn(id, { say: content === "and the items?" ? "Still open: #4." : "It is about the release." });
+    };
+    const ask = (id: string, last: string) => ({ id, pipeline: "catalog", area: "agent-board", lang: "en", modes: ["assistant"], route: "answer",
+      turns: [{ user: "what is on the board?" }, { user: last, after_ms: 1_000 }], style: { no_ids: true } });
+    const r = runner(base, [ask("t-topic-001", "what is it about?"), ask("t-topic-002", "and the items?")]);
+    const run = await r.done;
+    await claw.stop();
+    try {
+      const report = JSON.parse(readFileSync(join(r.dir, "out", "assistant.json"), "utf8"));
+      const titled = (id: string) => (report.results as any[]).find((x) => x.id === id).attempts[0].checks.find((c: any) => c.name === "items named by title")?.pass;
+      assert.equal(titled("t-topic-001"), true, run.out);
+      assert.equal(titled("t-topic-002"), false, "#4 is no topic the case read");
     } finally { rmSync(r.dir, { recursive: true, force: true }); }
   });
 

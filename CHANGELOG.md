@@ -115,6 +115,30 @@ release version, and its `appVersion` stays `latest`.
 
 ### Added
 
+- Claw: a run whose model refuses a turn can go on with another model. With the new Brain setting `MODEL_REFUSAL_FALLBACK_MODEL` (empty by
+  default: nothing changes), a turn that ends with `stop_reason: "refusal"` in the category `cyber` or `frontier_llm`, with no text and no
+  tool call, is asked once more on the model it names, and the run stays on that model to its end, also when it is resumed from a
+  checkpoint. The second call takes a turn of a requested review's budget, so with none left it is not made. The session's next run starts on its own model again. If the second model refuses too, writes nothing or cannot be called,
+  the run ends as it does without the setting: as `model_refused`, or, when it had already reported something, with that. A cut stream or
+  an overload of the second model is waited out as on any turn, a rate limit is not. The tokens of both calls count for the run, and the
+  answer's `routed_model` names the model that gave it. Other categories, and a refusal after output, are not asked again. The call uses
+  the run's own key, so that key must be allowed to use the model; it needs `LLM_API_STYLE=anthropic`. Set it with
+  `EXTRA_ENV_BRAIN_MODEL_REFUSAL_FALLBACK_MODEL` in `values.<ns>.env` (`brain.extraEnv` of the chart).
+  `claw_brain_model_refusal_fallback_total{category,outcome}` counts the second calls (`answered`, `refused`, `empty`, `failed`), and the
+  log lines of a refusal now carry its category where the model endpoint gives one (`LLM_API_STYLE=anthropic`).
+- Claw: optional `MCP_TOOL_CATALOG_FILE` replaces the built-in MCP tool catalog with a full JSON file (ConfigMap), so a site can add tools such as SaFE `cluster_ops_read` / `node_ops_read` without rebuilding Claw. The file is re-read on mtime change; the API router allowlist follows the live catalog each turn. A file that weakens a built-in write is refused. Needs a SaFE build that exposes those tools.
+- Agent Sandbox: a `system-admin` reads, replaces and deletes the quota of one user
+  (`GET`/`PUT`/`DELETE /v1/admin/owner-policy/owners/{userId}`) and reads or replaces the default quota
+  (`GET`/`PUT /v1/admin/owner-policy/default`), at the top level or in the section of the `workspace` query. A quota is applied
+  once it is stored. An invalid quota is refused with `400 invalid_quota`, a delete of a quota that is not set answers
+  `404 quota_not_found`, and a read of a stored policy with an invalid quota answers `500 owner_policy_invalid`.
+- Agent Sandbox: an MCP server at `/sandbox/mcp` of the Router, with 29 tools (sandboxes, templates, egress policy, owner
+  policy templates, user and default quotas, health, GPU and job diagnostics) over Streamable HTTP. Each tool call runs the
+  route it names with the caller's credential. The endpoint answers `503 sandbox_mcp_unavailable` unless the Router runs with
+  `--enable-auth`. `sandbox_create` answers while the sandbox is pending, without its credentials and with the idempotency key
+  that replays the create. See `sandbox/docs/sandbox-mcp.md`.
+- Claw: Brain holds the writes of the Agent Sandbox MCP server for approval and masks environment values in the calls it shows.
+- Claw: the chart value `secret.sandboxAdminUrl` sets `SANDBOX_ADMIN_URL`, the Router the console's sandbox views use. The installers set it to the Router Service in `SANDBOX_NAMESPACE`; an explicit `SANDBOX_ADMIN_URL` wins.
 - Claw: an A2A message takes `metadata.tools_allowlist`, the tools its task may use, as `POST /v1/sessions/{id}/messages` does. With
   `CLAW_A2A_CONTEXT_TASKS` on, the first list a context is given holds for every later task in it, and a later message may only
   name tools within it. A message without the field is sent as before. An API replica of an earlier version ignores the field:
@@ -138,8 +162,16 @@ release version, and its `appVersion` stays `latest`.
   identity token runs on a read-only token in place of the person's key. The API exchanges the service's token for one for SaFE's
   audience with the scopes `safe.read` and `safe.llm`; the turn's model calls and MCP servers authenticate with it, and it has no
   sandbox and no platform defaults. Such a service creates sessions, sends turns to those it created and reads; every other route is
-  closed to it. Its turns use only the MCP servers in `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` (default none). It works with either `CLAW_AUTH_PROVIDER`. The rules and what the provider has to grant are in
+  closed to it. A service that is also in `CLAW_A2A_IDENTITY_CLIENT_IDS` starts such turns over A2A too, in the contexts it created (see
+  [a2a.md](claw/docs/a2a.md)). Its turns use only the MCP servers in `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS` (default none). It works with either `CLAW_AUTH_PROVIDER`. The rules and what the provider has to grant are in
   [identity-client.md](claw/docs/identity-client.md).
+- `MCP_SERVER_ALLOWED_HOSTS` (API): an entry may be an origin, `https://mcp.example.com` or `https://mcp.example.com:8443`. A request's
+  own MCP server at a private address is then accepted at that scheme, host and port only, with any path (a server allowed as
+  `http://mcp.example.com` may still redirect to `https` on port 443 of the same host, never elsewhere). A host name still opens every
+  port of the host, over https and http, so replace it with an origin for a server that listens on one port. An API replica of an
+  earlier version ignores an origin: make the change once every replica is upgraded. An entry that is neither (one with a path, a query
+  or credentials, or `host:port` without a scheme) opens nothing, as before; its place in the list is now logged at startup
+  (`startup.config_refused`).
 - Brain: an MCP server in the platform defaults file may name `audience` (and `scope`) instead of a token. Brain then calls it
   as the session's user: it exchanges a token for the user at the identity provider (RFC 8693, subject `user_id:<user>`, as
   `a2a_call` does for a peer) and sends it as the bearer of every request, exchanging once more when the server answers `401`.
@@ -650,9 +682,13 @@ release version, and its `appVersion` stays `latest`.
   Workload. The `direct` backend refuses the create with `safe_backend_required`, a template with `egressControl`
   returns `422 sandbox_refused`, and a replay of an idempotency key must repeat the value. It needs a SaFE release
   that serves these annotations; an older SaFE ignores them. See `sandbox/docs/E2B.md`.
+- Claw: a case of the super-agent evaluation can say how many work items it must have started, over all its turns (`items_min`).
+  Two tasks sent in two messages are then known to have started two items; `items_closed` alone passed when one never started.
 
 ### Changed
 
+- Assistant: advice, an explanation or what a page says is answered shorter: an opening line, at most three points and an offer of
+  more. A list, a table or a document the user asks for is still given whole.
 - Claw: a code change's artifacts are read and released by the task id of the attempt's run, through routes every task
   that keeps artifacts shares: `GET /v1/tasks/{id}/artifacts` (the manifest, its digest and the retention),
   `GET /v1/tasks/{id}/artifacts/{name}` (with `x-claw-artifact-sha256`) and `POST /v1/tasks/{id}/artifacts/release`
@@ -1061,6 +1097,93 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Assistant: "start a sandbox" is answered with what should run in it, also when an earlier work item only started one. With such
+  an item in the list the assistant did the same again and said that the sandbox was ready, while it was gone when the item ended.
+  The same holds when the user then asks to keep one open with nothing in it.
+- Assistant: a name that no work item has ("how is X going?") is looked for in every system the assistant can read that has named
+  work (the agent board, Dispatron's plans, the user's SaFE workloads) before it says that it did not find it, and it says where
+  it looked. It said that there was no such work item, and looked nowhere.
+- Assistant: which environment variables are set is answered with their names, a workload's from its record and a sandbox's from a
+  work item that lists the names alone, never with values. When no environment is named, it asks which one. It said that it could
+  not see them, and offered to run `env`, which prints the values.
+- Assistant: who mentioned the user on the agent board is looked for in every repository before it answers. With 24 repositories it
+  asked 10 to 13 of them, said which were left and offered to do the rest.
+- Assistant: the reply style of the chat no longer asks for longer answers than the assistant's own length: its numbers of bullets
+  and lines come after that. A yes-or-no question gets its answer in one line, without what nobody asked. A list, a table or
+  an explanation in detail is still given in full.
+- Assistant: a SaFE call that waits for a person's approval shows the scripts it runs as text, not as cut Base64: the start scripts
+  (`entry_points`, `entry_point`) and the `script` input of a node job. The run's own credentials and those of the known shapes are
+  masked in the decoded script; no masking saw them in the Base64. A credential in any other form is shown as it is. The approval says
+  how many parts are masked and how many characters are left out, and then that the script is not shown in full. Bytes that are not text
+  and characters that do not show are written out. A value that is not standard Base64 is labelled so, and only its first 80 characters
+  are shown. The scripts take the room that one chat message leaves them. An approver's edit that sends a masked script back is refused.
+  The model that writes the summary on the card is told that the call runs a script, and is not given the script. The main command of a
+  Ray job is in `env`, which stays hidden: the approval says so when a Ray job is created, and says it with an "if" when `env` of an
+  existing workload is changed. In English, the content of every held write, not only of these calls, now stands under "The content:"
+  instead of "It would write:".
+- Assistant: what a worker puts to a person for approval is text they can read: its commands and scripts are not compressed, not encoded a
+  second time and not put together from variables or a download. The text of a script or a command too long for the approval is handed over
+  as a file first and named in the call's description, where the call has one, and the files an item's worker has delivered are now sent to
+  the person before the approval of its next write, not only with its next report. A file store that does not answer holds an approval up for
+  five seconds at most; the approval then goes first, and the file follows. So do the files beyond the first 50.
+- Assistant: a file a worker was asked to make is handed over also when its task names a path for it in the workspace, or only asks for its
+  content. A folder of files is to be handed over as one archive; a worker still leaves that out in about half of the tasks that make
+  several files. "Write a file that prints 100 random numbers" was answered with a path the user cannot
+  open. Where the routing and result discipline is on (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`), an answer that names a file with an
+  extension directly under `/workspace` which the worker wrote there, in a call of its file tools or a shell redirect that succeeded, is
+  refused while the worker has delivered no file: it hands the file over, or leaves the path out when the file is not for the user. A path
+  of a job's container or an image is not refused, nor is one without an extension (`/workspace/Makefile`), which may be a folder.
+- Assistant: with the routing and result discipline on (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`), an answer is refused also when it names a file
+  the worker wrote by its name alone ("random100.txt has 100 lines"), and no file was delivered. Only the file's path was looked for.
+- Claw: a turn that runs on a read-only token (`CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`) no longer waits for a person to approve a
+  write. The write is refused at once and the model is told so. It was held for `HITL_DECISION_TIMEOUT_MS`, although the server refuses
+  every write made with that token, approved or not. In the request Brain gets this is `decision_wait_ms: 0`.
+- Assistant reviews: a message with no number in it ("actually just review it, don't merge", "PrimusClaw's") is about the pull
+  request the user named in their own signed-in message before it, up to ten minutes earlier. It was refused, and the user was told
+  that they had not named one. A pull request that is only in words they quoted or forwarded, or in a message posted for them, is
+  still never started this way. The same holds for changing a review that has started (`review_restart`) when the user has others:
+  it was refused with `item_not_in_message`. When the user takes back the merge of a request that did not start, the answer says
+  that no review is running and nothing will be merged.
+- Assistant reviews: a review asked for in another person's name, in a chat that cannot hand it over (an API or web client), is
+  answered at once with that and with where to ask for it. The assistant asked which person was meant, and the reply it offered
+  could not start the review.
+- Assistant: a message the model gave no answer to is no longer said to be about "internal addresses, credentials or something else
+  unsafe". The model declines harmless questions too, and why is not known. The notice now says that there was no answer and asks for
+  the message to be put another way. This notice, and the ones for a turn that failed, was stopped or had its answer held back, now
+  name the message they answer (`turn_message_id`) in the session's events. The delivery to a channel is unchanged.
+- Assistant: a number in a reply is the lookup's own total. Asked how many upstream pull requests there are, it gave the right total and
+  then split it by state from the newest 50, and a full first page of notifications was told as all of them. A count of one kind is now
+  read with that filter or left out, and an answer from a full page says there may be more ("at least 30 unread").
+- Assistant: a workspace the user has no access to is no longer said to be gone, nor the ones they can use said to be all the platform
+  has: the reply says that it sees only what they may see.
+- Assistant: "which projects do we have" is answered with the platform's systems, not with the user's own work items (where
+  `CLAW_ASSISTANT_KNOWLEDGE_SKILLS` names a skill that lists them).
+- Assistant: what is new on the agent board is read from the user's notifications, read and unread, which cover every board they follow.
+  It was read board by board, so the answer could cover a few boards only.
+- Assistant: a long list a tool returned (over 6,000 characters, 10 items or more) comes with the number of its items also when all of
+  them fit, and with a note that it may be one page of more. When it does not fit, the counts now include a `level` (a run's
+  colour), and the names of all items are given where they are short and together fit 1,500 characters. A list that fitted was counted by the model, often
+  wrongly, and of 24 boards the reply knew the few that were shown.
+- Assistant: "who mentioned me on the board", and whether one person did, is looked up in every repository of the board.
+  Who wrote is read in the comments of the topics found: of all of them for one person, else of the five newest. A search of some
+  repositories says no only of those. It was read from the notifications, which do not say who wrote. This is one lookup per
+  repository, so with 24 of them the first reply takes about ten seconds longer. A project the user names that is in none of their work items is looked for in the board's list of repositories; the
+  assistant used to say that it did not know it.
+- Assistant: how often a plan of Dispatron was green or red over some days is read from its trend, by each run's level and not by its state:
+  a run can succeed and be red.
+- Assistant: the assistant is told that a worker has the shell and the files, in a sandbox of its own, and no longer that it has none
+  itself, which it repeated to the user as a refusal; asked whether a program is there, it may have a worker look. Asked for a sandbox with nothing named to run in it, it asks what should run: it
+  used to start a work item, and the sandbox was gone when that ended.
+- Assistant: "how do I see the pools" (or nodes, or jobs) is answered with the list and not with the name of a tool the user cannot call. The
+  latest version of a project whose GitHub repository is a legacy one is read from the project's own release notes.
+- Assistant: for how many pull requests were merged or closed in all, `pr_list` and the refusal of a search now say how to get the
+  total (`since` and `per_page` 1, for fewer than 2,000 closed ones). The assistant gave the newest 50 of them as the answer.
+- Assistant reviews: a request whose pull request the service will not review (`pr_check_failed`) is told that nothing was started, no review
+  runs and nothing will be merged. For a pull request already merged, the answer says that no review was started; it said "no review
+  was asked for" to users who had asked for one.
+- `POST /v1/sessions` (API): `config.primus_anthropic_compat` is refused with `400 config.primus_anthropic_compat is server-managed`. Only
+  the Anthropic-compatible routes write it. The MCP servers a session already holds there are checked at each of its turns as those of a
+  message are.
 - Sandbox: under `llm-only`, TCP from a sandbox to its own pod IP was redirected to the transparent proxy, which accepted the connection
   and then dropped it, and other packets to the pod IP were rejected; only 127.0.0.0/8 was exempt. A program that listens on the pod IP
   and connects to itself there could not start: `ray start --head` waits for its GCS at the pod IP and fails after about 13 minutes with
@@ -1068,6 +1191,27 @@ release version, and its `appVersion` stays `latest`.
   "Failed to recv, got 0 bytes". The nat and filter chains now also let through packets to the sandbox's own
   addresses (`-m addrtype --dst-type LOCAL`), which never leave its network namespace. Takes effect for sandboxes whose network is cut after
   envd is updated. See `sandbox/docs/egress-control.md`.
+- A task that waited for a session and can no longer be sent (its text too long, the session gone) could stay marked as waiting after
+  it was reported as failed, when two looks at that session's queue ran at the same moment. A task that has left the queue is no
+  longer put back into it.
+- The super-agent evaluation finds a number that stands beside another one: `200` in "HTTP/1.1 200 OK" or in a log line. It took the
+  spaces out first, read "1.1200", and failed a right reply. A number in groups of three ("1 200") is still one number.
+- The super-agent evaluation reads every title on the person's board as a name when it judges the language of a reply. An English
+  report that listed items with Chinese titles failed as not English when no call of the turn had read those titles.
+- The super-agent evaluation no longer takes these numbers for work items named without their title: a pull request, an issue or a board
+  topic the case read, in an earlier turn too; the entries of a list under a bold heading that names pull requests or topics; a number in
+  brackets after a plan's name; and the item a message is sent with, which the person sees beside it.
+- The super-agent evaluation's case that asks which SaFE workspaces the user has accepts an answer read from the user's own record,
+  and checks that every workspace in it is named. It took only a read of the workspace list, and no name was checked.
+- The super-agent evaluation grades all of the answer the user saw. In a case of several turns the judge is also given the earlier
+  answers, and an item's answer that came in several messages is judged as a whole; it read only the last message. A fact named only
+  before the last message counts when the judge passes the answer. Length, language and time are still those of the last message.
+- The super-agent evaluation no longer takes the numbers of a list counted as topics or issues ("#2, #3, #4 三个话题") for work items
+  named without their title, nor the number of an item from before the case that a message is sent with. A run now prints the work items
+  that are open on the board when it starts, and leaves them as they are.
+- When the judge of the super-agent evaluation refuses to grade an answer, the model in `EVAL_JUDGE_FALLBACK_MODEL` grades it instead. An
+  attempt no judge gave a verdict on is reported as not graded and left out of pass@1, unless another check failed it: that is a FAIL,
+  and so is a FAIL whose second vote is refused. The run exits 1 for each of them, as before.
 - A task the assistant hands to a session by the name the user gave it ("let docs run the tests") now tells the agent that the name is
   the session it is in. The agent did not know the name, could take it for another machine, and answered that it could not find it.
 - The assistant asks "I think <session> handles ..." only about a conversation in use: one its machine says is open, except a run of a
@@ -1191,6 +1335,19 @@ release version, and its `appVersion` stays `latest`.
   taken in at the agent's next step or once the current turn ends, no longer to go in only when that turn ends.
 - Personal agent 0.16.5: an assistant's answer to a message sent from a phone or a tablet carries the worker's own rating card
   instead of Teams' thumbs, which there never reach the worker.
+- Connector 0.3.23: a message queued behind a turn in which the agent's process died is now answered by the agent started afresh. When
+  the agent's connection was seen to close before its process was gone, the message went to the dead agent and ended with an error; a
+  `resume` in that moment closed the session. In a conversation that can be taken over, the next message was also sent back for the
+  first ten seconds (`recently_written`), over what the agent itself had written last.
+- Connector 0.3.23: what a terminal's conversation wrote while the connector restarted (it upgraded itself, `service restart`, a stop and a
+  start) is now sent once it is back, each line once. It was never sent, so a chat that follows the terminal missed an answer that came
+  in those seconds. After a crash or a kill, more than 10 minutes, or more than 4 MiB of transcript, the connector goes on from the end
+  of the conversation, as before. The first restart into this version is still such a gap: the version it replaces records nothing.
+- Connector 0.3.23: a turn whose end a chat has shown is no longer told again as "your terminal has finished" when that chat leaves the
+  conversation within a minute of it. Whether a chat follows the conversation was looked at only once that minute was over.
+- Connector 0.3.23: a connector started while paused (`claw-connector pause`) no longer follows the terminals a chat was following: it
+  sent on what they wrote although the machine was paused. On `resume` those chats follow their terminals again, from then on; until now
+  only a restart brought that back. What a terminal writes during a pause is not sent to the chats that follow it.
 - Connector 0.3.22: a conversation open in a terminal: when Claude Code answers background work that a message sent from the chat or a
   task started there, the connector now ends that turn with a `turn_end` that names no prompt (`agent_initiated`), so the late answer
   is told. It was sent without an end, and nobody was told of it. Work the person at the terminal started is left alone. A personal
@@ -1736,6 +1893,9 @@ release version, and its `appVersion` stays `latest`.
   when and the item that unmutes it) and each session's `muted` (and `muted_since`), and `sessions_listed` beside `session_count` and `sessions_not_shown`;
   `seat_roster` gives each seat's `muted`. The router answers mutes and counts from these and never says it cannot tell.
   Router prompt router-devenv-v17.
+- Assistant: a question about a machine of the user's reads `devenv_list` before it is answered when the user calls the machine a pod.
+  Asked to reconnect a pod's connector, the assistant said that it was not one of their machines without looking.
+  Router prompt router-devenv-v18.
 - Claw: a task handed to a seat within about 30 seconds of the end of the seat's previous task was queued as "the seat
   is busy" with nothing ahead of it, and a task already waiting did not go on that end: the prompt of a task whose turn
   had ended still counted as work in progress until the connector's next heartbeat acknowledged it, and that heartbeat
@@ -1814,6 +1974,16 @@ release version, and its `appVersion` stays `latest`.
 - Claw: `redactSecrets` masks the exact values it is given before its patterns run. A pattern that matched part of such
   a value (a hex token inside a JSON value, a URL's `user:pass@`) used to leave the rest of it, such as a password beside
   the token or the URL's host and database, unmasked.
+- Claw: a credential of several lines in a run's environment (a key file, a credential file in JSON or YAML) is masked in events and
+  transcripts also when a command prints only some of its lines, or numbers them (`head`, `cat -n`, `env | cut -d= -f1`). Only the whole
+  value was looked for. Masked now are its parts that look generated: hex of 32 digits or more, and runs of 24 characters or
+  more of the Base64 alphabets with a capital, a small letter and a digit that are not made of words. An id of that form in the same value
+  (a key's id, a fingerprint) is masked too. Its other lines, the hosts of its addresses and names with a dot are not, nor is any other part of letters only: a few in a hundred
+  random parts of 24 characters are missed, of 43 and more hardly any. The values of an Agent Sandbox's environment are looked for whole, as
+  before. Masking a long conversation takes less time than it did for a run that holds a key file.
+- Claw: in a credential of several lines, hex of 32 digits or more is masked in a line printed on its own also when it stands right behind
+  a prefix (`pat0123…`), and so are the parts that look generated of a password in an address that holds an `@`. The hex was looked for
+  only with nothing beside it, and what followed the first `@` was left out as the address's host.
 - Claw API: a queued message that can never be sent no longer holds every later message on its session behind it. A
   message sent while the session is busy waits in that session's queue, and a drain sends only the oldest one; a
   message whose dispatch failed every time (for example, one larger than NATS's `max_payload`) was retried on every

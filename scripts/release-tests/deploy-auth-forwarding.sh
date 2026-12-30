@@ -36,6 +36,8 @@ cat >"$tmp/repo/claw/deploy/deploy.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'SANDBOX_ROUTER_AUTH_ENABLED=%s\n' "${SANDBOX_ROUTER_AUTH_ENABLED:-}" >"$CAPTURE.claw"
 printf 'E2B_API_URL=%s\n' "${E2B_API_URL:-}" >>"$CAPTURE.claw"
+printf 'SANDBOX_ADMIN_URL=%s\n' "${SANDBOX_ADMIN_URL:-}" >>"$CAPTURE.claw"
+printf 'SANDBOX_NAMESPACE=%s\n' "${SANDBOX_NAMESPACE:-}" >>"$CAPTURE.claw"
 exit 0
 EOF
 chmod +x "$tmp/repo/claw/deploy/deploy.sh"
@@ -63,6 +65,9 @@ grep -qx 'SANDBOX_EXTRA_CA_CONFIGMAP=' "$capture"
 grep -qx 'SANDBOX_ROUTER_AUTH_ENABLED=true' "$capture.claw"
 # Claw reaches the E2B API of the Router installed here.
 grep -qx 'E2B_API_URL=http://agent-sandbox-router.agent-sandbox-system.svc.cluster.local:8080' "$capture.claw"
+# Claw derives the management Router from the namespace, so only an explicit URL is passed and recorded.
+grep -qx 'SANDBOX_ADMIN_URL=' "$capture.claw"
+grep -qx 'SANDBOX_NAMESPACE=agent-sandbox-system' "$capture.claw"
 
 capture="$tmp/extra-ca.env"
 env "${common_env[@]}" CAPTURE="$capture" IDENTITY_INTROSPECT_URL="https://auth.example/oauth/introspect" IDENTITY_TOKEN_URL="https://auth.example/oauth/token" \
@@ -127,9 +132,10 @@ grep -qx 'E2B_API_URL=http://agent-sandbox-router.sbx-system.svc.cluster.local:8
 
 capture="$tmp/explicit-e2b.env"
 env "${common_env[@]}" CAPTURE="$capture" IDENTITY_INTROSPECT_URL="https://identity.example/oauth/introspect" \
-  E2B_API_URL=https://e2b.example \
+  E2B_API_URL=https://e2b.example SANDBOX_ADMIN_URL=https://admin.example \
   bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null
 grep -qx 'E2B_API_URL=https://e2b.example' "$capture.claw"
+grep -qx 'SANDBOX_ADMIN_URL=https://admin.example' "$capture.claw"
 
 if env "${common_env[@]}" CAPTURE="$tmp/missing.env" \
   bash "$tmp/repo/deploy/deploy.sh" --yes --skip-litellm --skip-sandbox-check >/dev/null 2>&1; then

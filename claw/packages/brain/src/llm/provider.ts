@@ -40,6 +40,8 @@ export interface LlmTurnResult {
   stopReason: string | null;
   /** The turn was refused while it was calling tools, and the provider left those calls out of `content`. */
   refusedToolCalls?: boolean;
+  /** The policy category of a turn whose `stopReason` is "refusal", when the upstream named one. The OpenAI wire has no field for it. */
+  refusalCategory?: string;
   usage: LlmTurnUsage;
   firstByteMs: number;
   /** Backend that served this turn, as the gateway or the upstream reported
@@ -166,6 +168,11 @@ export interface StreamTurnOptions {
   };
   /** How many tokens this turn may write. Absent: `TURN_MAX_OUTPUT_TOKENS`. */
   maxTokens?: number;
+  /**
+   * How often the provider's client may send a failed request again on its own. It does so for a rate limit too, after the wait the
+   * gateway names in `retry-after`, however long. Absent: the client's own number. The OpenAI provider does not read it.
+   */
+  maxRetries?: number;
 }
 
 /** How many tokens one turn may write, a tool call's input included. */

@@ -253,7 +253,8 @@ exchanges the service's delegated token for one for SaFE's audience (`CLAW_IDENT
 
 - **What the service can do.** Create a session (`POST /v1/sessions` with `name`, `system_prompt`, `model`, `effort`), send a turn to a
   session it created or interrupt it (`POST /v1/sessions/{id}/messages`), and read (`GET` below `/v1/sessions`, `/v1/chat/sessions`
-  and `/v1/runs`). Every other route is a 403 `read_only_service`, the answer to an approval included, and another session is a 403
+  and `/v1/runs`). A service that is also in `CLAW_A2A_IDENTITY_CLIENT_IDS` may do the same over `POST /a2a`: see "A service whose tasks
+  only read" in [a2a.md](a2a.md). Every other route is a 403 `read_only_service`, the answer to an approval included, and another session is a 403
   `read_only_session_required`. A message takes `content`, `mcp_servers` and `tools_allowlist`, and any other field is a 400. A session
   that is running a turn answers 409 `session_running`, and a turn that would wait for a free slot 429 `runs_soft_limit`: nothing is
   queued.
@@ -264,7 +265,8 @@ exchanges the service's delegated token for one for SaFE's audience (`CLAW_IDENT
   `workload_logs` or `workload_events`, is refused too.
 - **What the turn does not have.** A sandbox, neither a new one nor the one of its session; the deployment's default MCP servers and
   skills; the person's stored variables, memory and personal skills; the servers this API adds for the owner (GitHub, hosted
-  applications); the tools that schedule runs. What the turns do is not learned from for the person's skills. An `x-api-key` beside the token is not read.
+  applications); the tools that schedule runs; an approval: a call that Brain would hold for a person (on a server
+  the MCP tool catalog has, a write or a tool it does not list) is refused at once. What the turns do is not learned from for the person's skills. An `x-api-key` beside the token is not read.
 - **When there is no token.** A provider that refuses the exchange, or grants other scopes than these two, leaves the turn refused with
   403 `read_only_credential_required`; one that cannot be reached is a 503.
 - **How long it lasts.** The token lives as long as this API's client allows (`tokenTtlSeconds`, at most 15 minutes in

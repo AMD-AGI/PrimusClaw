@@ -15,7 +15,8 @@
  * Annotations decide where they say something (a tool that claims both is a write); a review only fills what they leave open.
  * A server that changes an annotation, adds a tool or drops one fails the nightly comparison with its live `tools/list`
  * (`api/test/e2e/tool-classes-live.ts`) until this file says the same; a tool in neither `tools` nor `reviewed` is unclassified,
- * and the tests fail on it.
+ * and the tests fail on it. A deployment may replace this table from `MCP_TOOL_CATALOG_FILE` (`mcp-tool-catalog-load.ts`)
+ * with a full catalog JSON (not a partial overlay); a file that weakens a built-in write is refused.
  */
 
 export type ToolClass = "read" | "write";
@@ -175,6 +176,37 @@ export const TOOL_CATALOG: ToolCatalog = {
     reviewed: { trigger_cancel: "write", trigger_create: "write", trigger_list: "read" },
     // A router turn reads trigger_list only through its own `schedules` entry (`ROUTER_TRIGGER_READ_TOOLS` of the API), never as a plugin server.
     notForRouter: { trigger_list: "not a plugin server: a router turn is given it by the API itself, where it minted the bearer" },
+  },
+  // Agent Sandbox MCP server (`sandbox/pkg/router/mcp_tools.json`), phase-one tools.
+  "agent-sandbox": {
+    listedAt: "2026-12-26",
+    tools: {
+      sandbox_create: W, sandbox_list: R, sandbox_get: R, sandbox_set_timeout: WD, sandbox_kill: WD,
+      sandbox_key_create: W, sandbox_key_list: R, sandbox_key_revoke: WD, sandbox_key_list_sandboxes: R, sandbox_key_kill_sandbox: WD,
+      template_create: W, template_list: R, template_get: R, template_update: WD, template_delete: WD,
+      sandbox_get_network: R, sandbox_set_network: WD,
+      admin_owner_policy_list: R, admin_owner_policy_get: R, admin_owner_policy_put: WD, admin_owner_policy_delete: WD,
+      admin_user_quota_get: R, admin_user_quota_put: WD, admin_user_quota_delete: WD,
+      admin_default_quota_get: R, admin_default_quota_put: WD,
+      sandbox_health: R, sandbox_gpu_status: R, sandbox_jobs_status: R,
+    },
+    reviewed: {},
+    notForRouter: {
+      sandbox_list: "sandbox operations are handled by a worker",
+      sandbox_get: "sandbox operations are handled by a worker",
+      sandbox_key_list: "sandbox operations are handled by a worker",
+      sandbox_key_list_sandboxes: "sandbox operations are handled by a worker",
+      template_list: "sandbox operations are handled by a worker",
+      template_get: "sandbox operations are handled by a worker",
+      sandbox_get_network: "sandbox operations are handled by a worker",
+      admin_owner_policy_list: "admin policy reads are handled by a worker",
+      admin_owner_policy_get: "admin policy reads are handled by a worker",
+      admin_user_quota_get: "admin quota reads are handled by a worker",
+      admin_default_quota_get: "admin quota reads are handled by a worker",
+      sandbox_health: "sandbox diagnostics are handled by a worker",
+      sandbox_gpu_status: "sandbox diagnostics are handled by a worker",
+      sandbox_jobs_status: "sandbox diagnostics are handled by a worker",
+    },
   },
 };
 

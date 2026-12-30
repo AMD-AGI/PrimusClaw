@@ -10,7 +10,10 @@
  *       is unchanged; a task about SSH in general is made for alice
  *   W2  (Postgres) alice's worker's ready report with no refs is refused and changes nothing; its answer about the file it delivered
  *       closes the item with nothing to accept, and the file reaches the user with it; a ready with refs still waits for Accept; bob's ready with no refs is recorded as before
- *   W3  (Postgres) the turn's own system prompt: alice's worker and router turns carry worker-v13 and router-discipline-v2, bob's do not
+ *   W2b (Postgres) alice's worker's answer that names a file it wrote in its workspace is refused while it delivered none, and recorded
+ *       once it did, or when it does not name the file; one that names a file of a job's container, which no call of it wrote, is recorded as it is;
+ *       bob's is recorded. So is one that names a file whose write failed: there is no file to hand over
+ *   W3  (Postgres) the turn's own system prompt: alice's worker and router turns carry worker-v15 and router-discipline-v2, bob's do not
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -100,6 +103,69 @@ describe("the discipline on Postgres, with the canary on for alice", { skip: pos
     const bobWorker = await w.workerTurn(bobs.itemId);
     await t().report(bobWorker, { kind: "ready", summary: "drew chart.png" });
     assert.equal((await w.item(bobs.itemId)).last_report_kind, "ready", "bob is not in the canary");
+  });
+
+  test("W2b alice's answer that names a file it wrote is refused until a file is delivered; not a job's file, nor when the store is down; bob's is recorded", async () => {
+    let n = 0;
+    const called = async (turn: { sid: string }, tool: string, args: Record<string, string>, end = "success") => {
+      const actionId = `w2b-${n++}`;
+      for (const more of [{ status: "start", argumentsDetail: { [tool]: args } }, { status: end }]) {
+        await w.q("INSERT INTO claw_session_events (event_id, session_id, event, data) VALUES ($1, $2, 'toolUsed', $3::jsonb)",
+          [`${actionId}-${more.status}`, turn.sid, JSON.stringify({ type: "toolUsed", tool, actionId, ...more })]);
+      }
+    };
+    const wrote = { path: "random100.py", contents: "print(1)\n" };
+    const SUMMARY = "已写好 /workspace/random100.py 并运行成功，脚本内容：print(1)";
+    const item = await w.createItem(alice, "写文件随机输出100个数");
+    const worker = await w.workerTurn(item.itemId);
+    await called(worker, "write", wrote);
+    let message = "";
+    try { await t().report(worker, { kind: "answer", summary: SUMMARY }); } catch (err) { message = (err as Error).message; }
+    assert.match(message, /the user cannot open \/workspace\/random100\.py/);
+    const row = await w.item(item.itemId);
+    assert.equal(row.board_state, "in_progress", "the refused report changed nothing");
+    assert.equal(row.last_report_kind, null);
+    await td.deliverText(worker as never, { name: "random100.py", text: "print(1)\n" });
+    assert.equal((await t().report(worker, { kind: "answer", summary: SUMMARY })).status, "recorded", "the same words, with the file");
+    assert.equal((await w.item(item.itemId)).outcome, "answered");
+
+    // The file is not for the user: the answer that does not name it is taken. Its name alone tells the user of a file they do not have, too.
+    const other = await w.createItem(alice, "Write a99.txt");
+    const second = await w.workerTurn(other.itemId);
+    await called(second, "bash", { command: "printf 'A-done' > /workspace/a99.txt; cat /workspace/a99.txt" });
+    assert.equal(await code(t().report(second, { kind: "answer", summary: "Wrote A-done to /workspace/a99.txt" })), "invalid_report");
+    assert.equal(await code(t().report(second, { kind: "answer", summary: "Wrote A-done to a99.txt and read it back" })), "invalid_report");
+    assert.equal((await t().report(second, { kind: "answer", summary: "Wrote A-done to the file and read it back" })).status, "recorded");
+
+    // A path in a job's log is that container's: no call here wrote it (one only looked for it), so what the user asked for stays whole.
+    const job = await w.createItem(alice, "Why did eval-qwen fail");
+    const reader = await w.workerTurn(job.itemId);
+    await called(reader, "bash", { command: "ls -la /workspace/run_eval.sh" });
+    const WHY = "eval-qwen-p2m9 失败：bash: /workspace/run_eval.sh: No such file or directory，入口脚本不在任务的容器里。";
+    assert.equal((await t().report(reader, { kind: "answer", summary: WHY })).status, "recorded");
+    assert.match((await w.item(job.itemId)).summary, /bash: \/workspace\/run_eval\.sh: No such file/);
+
+    // A write that failed left no file: the answer says so with the path, and there is nothing to deliver.
+    const full = await w.createItem(alice, "Write a101.txt");
+    const failed = await w.workerTurn(full.itemId);
+    await called(failed, "write", { path: "a101.txt", contents: "x" }, "error");
+    assert.equal((await t().report(failed, { kind: "answer", summary: "/workspace/a101.txt 没有写成：磁盘已满。" })).status, "recorded");
+
+    // A store that does not answer never costs a report.
+    const { deliveryPorts } = await import("../src/assistant/deliveries.js");
+    const list = deliveryPorts.list;
+    deliveryPorts.list = async () => { throw new Error("store down"); };
+    try {
+      const third = await w.createItem(alice, "Write a100.txt");
+      const turn = await w.workerTurn(third.itemId);
+      await called(turn, "write", wrote);
+      assert.equal((await t().report(turn, { kind: "answer", summary: SUMMARY })).status, "recorded");
+    } finally { deliveryPorts.list = list; }
+
+    const bobs = await w.createItem(bob, "Random numbers");
+    const bobTurn = await w.workerTurn(bobs.itemId);
+    await called(bobTurn, "write", wrote);
+    assert.equal((await t().report(bobTurn, { kind: "answer", summary: SUMMARY })).status, "recorded", "bob is not in the canary");
   });
 
   test("W3 the turn's system prompt: alice's worker and router turns carry the discipline, bob's do not", async () => {

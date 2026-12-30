@@ -21,7 +21,7 @@
  * budget, or fails a call: on a timeout, an error or a disabled setting the
  * fields are simply absent and the request goes out as it always did.
  */
-import { isSensitiveKey, redactSecrets, safePreview, hasSecretArguments } from "@claw/utils";
+import { carriedScripts, isSensitiveKey, redactSecrets, safePreview, hasSecretArguments } from "@claw/utils";
 import type { Message } from "@claw/protocol";
 import pino from "pino";
 import { HITL_SUMMARY_ENABLED, HITL_SUMMARY_TIMEOUT_MS } from "../config.js";
@@ -67,6 +67,8 @@ export interface ApprovalExplanation {
 
 export interface ExplainOptions {
   signal?: AbortSignal;
+  /** Whether the tool's server is the Agent Sandbox's; left out when not known. */
+  sandbox?: boolean;
   /** Overrides, for tests; the deployment's settings otherwise. */
   enabled?: boolean;
   timeoutMs?: number;
@@ -170,10 +172,14 @@ export const SUMMARY_SYSTEM = [
 
 export function summaryPrompt(tool: string, input: Record<string, unknown>, ctx: ApprovalExplainContext): string {
   const secrets = credentialValues(input);
-  const args = JSON.stringify(maskArguments(input, secrets));
+  // A script is Base64 here: no mask sees a credential in it, and only its first part would fit, which says nothing of the rest. The
+  // model is told only that there is one, apart from the arguments: the call writes those.
+  const { scripts, rest } = carriedScripts(tool, input);
+  const args = JSON.stringify(maskArguments(rest, secrets));
   return [
     `Tool: ${tool}`,
     `Tool description: ${firstSentence(ctx.toolDescription) ?? "(none)"}`,
+    ...(scripts.length ? [`Scripts: ${scripts.length} run by this call, hidden here: say that it runs them, not what they do`] : []),
     `Arguments (JSON, secrets hidden): ${clip(args, ARGS_MAX_CHARS)}`,
     `The agent said just before the call: ${clipIntent(ctx.intent, secrets) ?? "(nothing)"}`,
     `The user's request, for language only: ${ctx.userText ? clip(redactSecrets(scrub(flat(ctx.userText), secrets)).text, USER_TEXT_MAX_CHARS) : "(unknown)"}`,
@@ -281,7 +287,7 @@ export async function explainApproval(
     if (description) out.tool_description = description;
     // What the agent said, the person's message and so a model's summary of them can each repeat a value of these
     // calls, under no name a rule knows: the card shows the call's masked arguments instead.
-    if (hasSecretArguments(tool)) return out;
+    if (hasSecretArguments(tool, opts.sandbox)) return out;
     const intent = clipIntent(ctx.intent, credentialValues(input));
     if (intent) out.intent = intent;
     if (opts.enabled ?? HITL_SUMMARY_ENABLED) {

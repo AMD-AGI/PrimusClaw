@@ -21,7 +21,7 @@
  * a router turn asks for the last ROUTER_LOG_LINES lines or entries, and credential-shaped text in the answer is masked before the
  * model sees it. And of the plugin's rules, the chat app's reply-style rule is the router's too: how a reply is written.
  */
-import { GITHUB_MCP_SERVER, TRIGGER_MCP_PATH, TRIGGER_MCP_SERVER } from "@claw/protocol";
+import { ASSISTANT_MCP_SERVER, GITHUB_MCP_SERVER, TRIGGER_MCP_PATH, TRIGGER_MCP_SERVER } from "@claw/protocol";
 import {
   CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_PLUGIN_ID, CLAW_DEVENV_SEATS, CLAW_DEVENV_SEATS_USERS,
   CLAW_REMOTE_AGENTS_ENABLED, CLAW_USER_SKILLS_ENABLED, INTERNAL_BACKEND_URL,
@@ -35,10 +35,9 @@ import { knowledgeOn } from "./knowledge-setting.js";
 import { routerReadsByServer } from "./tool-classes.js";
 
 /**
- * Per server, the tools that only read and that a router turn is offered, by name: every read of the server's catalogued
- * `tools/list` that the catalog does not keep from the router (`mcp-tool-catalog.ts` of `@claw/protocol`, derived in `tool-classes.ts`). A tool the
- * catalog does not classify is offered nowhere, and the tests fail on it; there is no prefix, so a write a server adds under a
- * read's prefix is never offered.
+ * Snapshot of catalogued router reads at module load (built-in catalog unless `MCP_TOOL_CATALOG_FILE` was already set).
+ * Live allowlists use `readToolPatterns` → `routerReadsByServer()` each call so a ConfigMap mtime change is picked up
+ * without restarting the API. Tests compare this snapshot to the frozen built-in router contract.
  */
 export const ROUTER_READ_TOOLS: Readonly<Record<string, readonly string[]>> = routerReadsByServer();
 
@@ -76,12 +75,14 @@ export const ROUTER_RULES: readonly string[] = chatSurface(undefined).replyRules
 /**
  * The heading a router turn reads such a rule under (Brain puts a rule's description before its text). The rule is written for a
  * chat's own sessions, where what the model writes between tool calls is shown as progress ("Between tool calls, say in one short line
- * what you are doing next"); a router did that with `say`, each call a message of the turn. So the heading keeps the rule
- * to how a say's text looks, and leaves when to say to the router's own prompt.
+ * what you are doing next"); a router did that with `say`, each call a message of the turn. Its answers are also longer than a say's
+ * ("3 to 6 short bullets", "about 12 lines"), and it won over the length `say` gives, since it is the last thing a router reads. So the
+ * heading keeps the rule to how a say's text looks, and leaves when to say, and how long, to the router's own prompt.
  */
 export const ROUTER_RULE_HEADING =
-  "Reply style for the text of your say (formatting only, facts unchanged). When to say, and how often, is your instructions' to "
-  + "decide, not this rule's: its line about what you do between tool calls is not for you";
+  "Reply style for the text of your say (formatting only, facts unchanged). When to say, how often and how long is your instructions' to "
+  + "decide, not this rule's: the length say gives, short or in full, goes before the numbers of bullets and lines here, and the line about "
+  + "what you do between tool calls is not for you";
 
 /** The reads of the API's own `schedules` server a router turn may call: the user's scheduled tasks. */
 export const ROUTER_TRIGGER_READ_TOOLS = ["trigger_list"] as const;
@@ -89,7 +90,9 @@ export const ROUTER_TRIGGER_READ_TOOLS = ["trigger_list"] as const;
 /** The `tools_allowlist` entries of one server's read tools, as Brain names them. */
 export function readToolPatterns(server: string): string[] {
   // Own keys only: a server named `constructor` or `__proto__` is not in the list.
-  return Object.hasOwn(ROUTER_READ_TOOLS, server) ? ROUTER_READ_TOOLS[server].map((t) => `mcp__${server}__${t}`) : [];
+  // Live catalog each call (MCP_TOOL_CATALOG_FILE mtime), not the module-load ROUTER_READ_TOOLS snapshot.
+  const tools = routerReadsByServer();
+  return Object.hasOwn(tools, server) ? tools[server].map((t) => `mcp__${server}__${t}`) : [];
 }
 
 /**
@@ -143,6 +146,14 @@ export const ROUTER_SPEAK_TOOL = "say";
 export const ROUTER_ASSISTANT_READS: readonly string[] = withUserSkills([
   "work_recall", "memory_recall", "skill_read", "skill_list", "knowledge_read", "devenv_list", "seat_roster", "claw_self_status", "claw_capabilities", "brief", "notifications_read", "trigger_list", "job_watch_list", "pr_state",
 ]);
+
+/** The tools of a router turn that read (its lookups, the assistant's own reads): what a say written before cannot have answered from. */
+export function isLookup(tool: string): boolean {
+  if ((ROUTER_WEB_TOOLS as readonly string[]).includes(tool)) return true;
+  const own = `mcp__${ASSISTANT_MCP_SERVER}__`;
+  if (tool.startsWith(own)) return ROUTER_ASSISTANT_READS.includes(tool.slice(own.length));
+  return tool.startsWith("mcp__");
+}
 
 /**
  * The GitHub reads a router turn may call (`github-mcp/tools.ts`): finding and reading pull requests, issues, their checks and

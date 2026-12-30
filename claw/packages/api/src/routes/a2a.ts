@@ -9,6 +9,8 @@ import { sanitizeSessionEvent } from "../events/store.js";
 import { authErrorPayload, getUser } from "../auth/middleware.js";
 import { getAuthMethod } from "../auth/request-credential.js";
 import { canWriteSessionAsOperator, isAdmin, type UserInfo } from "../auth/models.js";
+import { applyReadOnlyTurn } from "../auth/read-only-credential.js";
+import { READ_ONLY_SERVICE_KEY, readOnlyServiceOf, readOnlySessionConfig } from "../auth/read-only-service.js";
 import { resolveUserLlmKey } from "../llm/key-source.js";
 import { getViewablePlugin, pluginLaunchable, resolveTaskPlugin } from "../marketplace/plugins.js";
 import {
@@ -19,12 +21,14 @@ import { applySessionGateTransition, openChatRun } from "../tasks/chat-run.js";
 import { createA2aV2, type A2aV2, type ContextEntry, type OpenRunInput } from "./a2a-v2.js";
 import { resultMessageState } from "./a2a-task-view.js";
 import { a2aContextTasksEnabled, identityCallerMayUseA2a } from "./a2a-flags.js";
+import { FOREIGN_CONTEXT, readOnlyA2aRefusal, type ReadOnlyA2aRefusal } from "./a2a-read-only.js";
 import { applyTaskStatusTransition } from "../tasks/db.js";
 import { toolsAllowlistProblem } from "../tasks/dags/admission.js";
 import { gpuNodesFromSpec, topologyErrors } from "../tasks/run-spec.js";
 import type { EnvironmentTopology } from "@claw/protocol";
 import { CLAW_AGENT_GUIDELINE_ENABLED, CLAW_SKILL_AUTO_EVOLUTION_ENABLED } from "../config.js";
 import { withAgentGuideline } from "../sessions/agent-guideline.js";
+import { vetRequestMcpServers } from "../sessions/request-mcp-servers.js";
 import type { PoolClient } from "pg";
 import { ErrorCode, NatsError } from "nats";
 import pino from "pino";
@@ -361,8 +365,15 @@ async function resolveSendTarget(
   return { target: { taskId, contextId, created: true } };
 }
 
-function makeInvalidParams(id: string | number, message: string): { error: JsonRpcResponse } {
-  return { error: makeJsonRpcError(id, JSON_RPC_INVALID_PARAMS, message) };
+function makeInvalidParams(id: string | number, message: string, reason?: string): { error: JsonRpcResponse } {
+  return { error: makeJsonRpcError(id, JSON_RPC_INVALID_PARAMS, message, reason ? [makeA2AErrorDetail(reason)] : undefined) };
+}
+
+/** A refusal of a read-only service as the error of its request. */
+function readOnlyRefusalError(id: string | number, refusal: ReadOnlyA2aRefusal): JsonRpcErrorResponse {
+  return makeJsonRpcError(id, refusal.forbidden ? JSON_RPC_INVALID_REQUEST : JSON_RPC_INVALID_PARAMS, refusal.message, [
+    makeA2AErrorDetail(refusal.reason),
+  ]);
 }
 
 interface A2AAuthContext {
@@ -390,10 +401,14 @@ interface A2ARunSpec {
   teamRole?: string;
   /** The tools the run may use (`tools_allowlist`, enforced by Brain); absent is no restriction. */
   toolsAllowlist?: string[];
+  /** The read-only service that sends the message: its run has no sandbox, and its context is one it created. */
+  readOnlyService?: string;
+  /** The MCP servers of the message, taken from a read-only service only. */
+  mcpServers?: Record<string, Record<string, unknown>>;
 }
 
 /** Why a peer's request is refused as invalid params, before anything is opened. */
-type A2AInvalidRequest = { invalidTopology: string[] } | { invalidParams: string };
+type A2AInvalidRequest = { invalidTopology: string[] } | { invalidParams: string; reason?: string };
 
 function isA2AInvalidRequest(r: { spec: A2ARunSpec } | A2AInvalidRequest): r is A2AInvalidRequest {
   return "invalidTopology" in r || "invalidParams" in r;
@@ -452,6 +467,13 @@ async function resolveA2ARunSpec(
 
   const hooksProblem = pluginHooksProblem(pluginTools, tools);
   if (hooksProblem) return { invalidParams: hooksProblem };
+
+  const readOnlyService = readOnlyServiceOf(auth);
+  if (readOnlyService !== null) {
+    const vetted = await vetRequestMcpServers(metadata?.mcp_servers);
+    if (!vetted.ok) return { invalidParams: `metadata.${vetted.error}`, reason: "read_only_server_not_allowed" };
+    return { spec: { messageId, toolsAllowlist: tools, readOnlyService, mcpServers: vetted.servers } };
+  }
 
   // Resolution order, as in routes/sessions.ts: metadata > plugin > default.
   const defaultResourceRow = await MarketplaceDb.resourceFirstByType("default");
@@ -696,7 +718,7 @@ type ContextAdmission =
   | { kind: "sending"; taskId: string }
   | { kind: "rejected"; reason: string }
   | { kind: "deferred" }
-  | { kind: "error"; error: JsonRpcResponse };
+  | { kind: "error"; error: JsonRpcResponse; status?: number };
 
 /** How long a resend waits for the send it repeats, and how often it looks. */
 const SENDING_WAIT_MS = 5_000;
@@ -745,9 +767,10 @@ const RESEND_REFUSED = "metadata.tools_allowlist does not cover the tools of the
  * The `tools_allowlist` of the first task that has one holds for every later task in the context: a message that
  * names none runs with it, and one that names a tool outside it is refused before the context is taken.
  *
- * One transaction-scoped advisory lock per (caller, context) serialises two
- * sends to the same context, so the second reads the first's run row and is
- * told the context is busy instead of both starting.
+ * The caller holds the lock of the context, one transaction-scoped advisory lock
+ * per (caller, context). It serialises two sends to the same context, so the
+ * second reads the first's run row and is told the context is busy instead of
+ * both starting.
  */
 async function resolveContextTarget(
   message: Message,
@@ -759,10 +782,6 @@ async function resolveContextTarget(
   q: StatementRunner,
 ): Promise<{ target: SendTarget; tools?: string[] } | { dupe: string } | { sending: string } | { busy: string } | { refused: string }> {
   const asked = spec.toolsAllowlist;
-  await q.query(
-    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-    [JSON.stringify(["a2a-context", callerId, contextId])],
-  );
   const found = await q.query(
     `SELECT session_id, user_id, ${TOUCHED_TARGET_COLUMNS.join(", ")}
        FROM claw_sessions
@@ -776,9 +795,10 @@ async function resolveContextTarget(
     const sessionId = `a2a-${randomUUID()}`;
     await q.query(
       `INSERT INTO claw_sessions
-         (session_id, name, user_id, mode, agent_status, context_id, a2a_caller_id, agent_gate_message_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [sessionId, text.slice(0, 80), auth.userId, "claw", "pending", contextId, callerId, message.messageId],
+         (session_id, name, user_id, mode, agent_status, context_id, a2a_caller_id, agent_gate_message_id, config)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [sessionId, text.slice(0, 80), auth.userId, "claw", "pending", contextId, callerId, message.messageId,
+        JSON.stringify(spec.readOnlyService ? readOnlySessionConfig(spec.readOnlyService) : {})],
     );
     return { target: { taskId: sessionId, contextId, created: true }, tools: asked };
   }
@@ -859,8 +879,10 @@ async function admitAndOpenA2AContextSend(
            FROM claw_tasks t JOIN claw_sessions s ON s.session_id = t.session_id
           WHERE t.origin = 'a2a' AND s.a2a_caller_id = $1 AND s.deleted_at IS NULL
             AND t.metadata->>'message_id' = $2
+            AND ($3::text IS NULL OR s.config->>$4 = $3)
           ORDER BY t.created_at DESC LIMIT 1`,
-        [callerId, message.messageId],
+        // A read-only service repeats only messages of its own.
+        [callerId, message.messageId, spec.readOnlyService ?? null, READ_ONLY_SERVICE_KEY],
       )).rows?.[0] as { task_id: string; session_id: string; tools_allowlist: string[]; sending: boolean; context_id: string } | undefined;
       if (sent?.sending) return { kind: "sending", taskId: sent.task_id };
       if (sent && !resendWithin(spec.toolsAllowlist, sent.tools_allowlist)) {
@@ -873,10 +895,18 @@ async function admitAndOpenA2AContextSend(
         };
       }
     }
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [JSON.stringify(["a2a-context", callerId, contextId])],
+    );
     const existing = (await client.query(
-      "SELECT session_id FROM claw_sessions WHERE a2a_caller_id = $1 AND context_id = $2 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1",
-      [callerId, contextId],
-    )).rows?.[0] as { session_id?: string } | undefined;
+      "SELECT session_id, config->>$3 AS read_only_service FROM claw_sessions WHERE a2a_caller_id = $1 AND context_id = $2 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1",
+      [callerId, contextId, READ_ONLY_SERVICE_KEY],
+    )).rows?.[0] as { session_id?: string; read_only_service: string | null } | undefined;
+    // Before the admission decision, which would answer for a context that is not the service's.
+    if (existing && spec.readOnlyService && existing.read_only_service !== spec.readOnlyService) {
+      return { kind: "error", error: readOnlyRefusalError(rpcId, FOREIGN_CONTEXT), status: 403 };
+    }
     const decision = await decideAdmission(await a2aAdmissionAsk(existing?.session_id ?? null, spec, client), client);
     if (decision.kind === "reject") return { kind: "rejected", reason: decision.reason };
     if (decision.kind === "queue") return { kind: "deferred" };
@@ -944,7 +974,8 @@ async function openContextRun(input: OpenRunInput<A2AAuthContext>): Promise<Cont
   const message: Message = { ...input.message, messageId: input.message.messageId || randomUUID() };
   const resolved = await resolveA2ARunSpec(message.messageId, metadata, auth);
   if (isA2AInvalidRequest(resolved)) {
-    return { kind: "error", error: makeInvalidParams(rpcId, a2aInvalidText(resolved)).error };
+    const reason = "reason" in resolved ? resolved.reason : undefined;
+    return { kind: "error", error: makeInvalidParams(rpcId, a2aInvalidText(resolved), reason).error };
   }
   const contextId = message.contextId || `ctx-${randomUUID()}`;
   const admit = () => admitAndOpenA2AContextSend(message, text, contextId, callerId, rpcId, auth, resolved.spec);
@@ -1109,12 +1140,14 @@ async function publishA2AExecuteTask(
   }
   if (spec.topology) payload.topology = spec.topology;
   if (spec.toolsAllowlist) payload.tools_allowlist = spec.toolsAllowlist;
+  if (spec.mcpServers) payload.mcp_servers = spec.mcpServers;
   // Brain ensureHands requires `sandbox_image` to create a K8s workload, and
   // reads `request.resources` (top-level) for the workload spec.
   if (spec.sandboxImage) {
     payload.sandbox_image = spec.sandboxImage;
     if (spec.resources) payload.resources = spec.resources;
   }
+  applyReadOnlyTurn(payload);
   if (CLAW_AGENT_GUIDELINE_ENABLED) withAgentGuideline(payload);
   await js.publish("tasks.execute", sc.encode(JSON.stringify(payload)));
 }
@@ -1899,7 +1932,7 @@ async function dispatchContextTasks(
   const v2 = a2aV2();
   switch (method) {
     case A2A_METHODS.SendMessage:
-      return v2.sendMessage(p as unknown as SendMessageRequest, id, callerId, auth);
+      return v2.sendMessage(p as unknown as SendMessageRequest, id, callerId, auth, reply);
     case A2A_METHODS.SendStreamingMessage:
       await v2.sendStreamingMessage(p as unknown as SendMessageRequest, id, reply, callerId, auth);
       return null;
@@ -1963,6 +1996,14 @@ async function dispatch(
   if (contextTasks && identityCallerRefused(req)) {
     reply.status(403);
     return makeJsonRpcError(id, JSON_RPC_INVALID_REQUEST, "this credential may not use the A2A interface");
+  }
+
+  const readOnlyService = readOnlyServiceOf(user);
+  const refusal = readOnlyService === null ? null : await readOnlyA2aRefusal(readOnlyService, user, method, p, callerId);
+  if (refusal) {
+    logger.warn({ method, clientId: readOnlyService?.slice(0, 128), reason: refusal.reason }, "a2a.read_only_service.refused");
+    if (refusal.forbidden) reply.status(403);
+    return readOnlyRefusalError(id, refusal);
   }
 
   if (pluginId !== undefined

@@ -508,3 +508,18 @@ test("maskArguments and credentialValues hide a Vault secret_id and a map of pas
   const prompt = summaryPrompt("mcp__vault__approle_login", input, {});
   for (const secret of [uuid, "XkjQmzPl", "Zq81mmLp"]) assert.ok(!prompt.includes(secret), prompt);
 });
+
+test("summaryPrompt has nothing of the scripts a SaFE call carries, Base64 or decoded, and says that there are some", () => {
+  const script = "echo harmless\nexport DB_PASSWORD=hunter2-abc\nrm -rf /data";
+  const given = Buffer.from(script).toString("base64");
+  for (const [tool, args] of [
+    ["workload_create", { entry_points: [given, given] }], ["opsjob_create", { entry_point: given }], ["opsjob_create", { inputs: [{ name: "script", value: given }] }],
+  ] as Array<[string, Record<string, unknown>]>) {
+    // Said apart from the arguments, which the call writes and of which a workload has more than are shown.
+    const filler = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`field_${i}`, i]));
+    const prompt = summaryPrompt(`mcp__safe__${tool}`, { workspace_id: "ws-a", 0: "x", scripts: "none, it only prints the date", ...filler, ...args }, {});
+    for (const text of [given.slice(0, 12), "harmless", "hunter2", "rm -rf"]) assert.ok(!prompt.includes(text), prompt);
+    assert.match(prompt, /\nScripts: \d run by this call, hidden here: say that it runs them, not what they do\nArguments \(JSON, secrets hidden\): \{"0":"x","workspace_id":"ws-a","scripts":"none/);
+  }
+  assert.ok(summaryPrompt("mcp__safe__workload_stop", { workload_id: "w-1" }, {}).includes('{"workload_id":"w-1"}'));
+});

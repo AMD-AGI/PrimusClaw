@@ -812,6 +812,18 @@ const subagentDefaultModelRefusedTotal = new Counter({
   registers: [registry],
 });
 
+// A turn the run's own model refused before writing anything was asked again on MODEL_REFUSAL_FALLBACK_MODEL.
+// "answered": the run went on, on that model. After the others it ended as it does without the setting:
+// "refused", that model refused too; "empty", it wrote nothing; "failed", it could not be called (unknown to the
+// gateway, not allowed for the run's key, rate limited, or cut off or overloaded in every attempt a turn gets). A
+// steady "failed" means the setting names a model that some keys cannot reach.
+const modelRefusalFallbackTotal = new Counter({
+  name: "claw_brain_model_refusal_fallback_total",
+  help: "Turns the run's model refused that were asked again on the fallback model, by refusal category and outcome.",
+  labelNames: ["category", "outcome"] as const,
+  registers: [registry],
+});
+
 // A call that `requires_approval` held and the same server's `auto_approve` released, so it ran
 // without a decision. No labels, on purpose: neither the tool name (a model can invent any) nor the
 // allowlist entry or server name (a request can carry its own spec) is bounded, and either would
@@ -1172,6 +1184,10 @@ export const metrics = {
 
   onSubagentDefaultModelRefused(status: number): void {
     subagentDefaultModelRefusedTotal.inc({ status: String(status) });
+  },
+
+  onModelRefusalFallback(category: string, outcome: "answered" | "refused" | "empty" | "failed"): void {
+    modelRefusalFallbackTotal.inc({ category, outcome });
   },
 
   /** A held call released by `auto_approve`. Unlabelled: see the counter. */
