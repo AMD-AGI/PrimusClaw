@@ -10,8 +10,9 @@
  *       is unchanged; a task about SSH in general is made for alice
  *   W2  (Postgres) alice's worker's ready report with no refs is refused and changes nothing; its answer about the file it delivered
  *       closes the item with nothing to accept, and the file reaches the user with it; a ready with refs still waits for Accept; bob's ready with no refs is recorded as before
- *   W2b (Postgres) alice's worker's answer that names a file in its workspace is refused while it delivered none, and recorded once it
- *       did, or without the path; bob's is recorded
+ *   W2b (Postgres) alice's worker's answer that names a file it wrote in its workspace is refused while it delivered none, and recorded
+ *       once it did, or without the path; one that names a file of a job's container, which no call of it wrote, is recorded as it is;
+ *       bob's is recorded
  *   W3  (Postgres) the turn's own system prompt: alice's worker and router turns carry worker-v15 and router-discipline-v2, bob's do not
  */
 import assert from "node:assert/strict";
@@ -104,10 +105,16 @@ describe("the discipline on Postgres, with the canary on for alice", { skip: pos
     assert.equal((await w.item(bobs.itemId)).last_report_kind, "ready", "bob is not in the canary");
   });
 
-  test("W2b alice's answer that names a workspace file is refused until a file is delivered; not when the store is down; bob's is recorded", async () => {
+  test("W2b alice's answer that names a file it wrote is refused until a file is delivered; not a job's file, nor when the store is down; bob's is recorded", async () => {
+    let n = 0;
+    const called = (turn: { sid: string }, tool: string, args: Record<string, string>) => w.q(
+      "INSERT INTO claw_session_events (event_id, session_id, event, data) VALUES ($1, $2, 'toolUsed', $3::jsonb)",
+      [`w2b-${n++}`, turn.sid, JSON.stringify({ type: "toolUsed", tool, status: "start", argumentsDetail: { [tool]: args } })]);
+    const wrote = { path: "random100.py", contents: "print(1)\n" };
     const SUMMARY = "已写好 /workspace/random100.py 并运行成功，脚本内容：print(1)";
     const item = await w.createItem(alice, "写文件随机输出100个数");
     const worker = await w.workerTurn(item.itemId);
+    await called(worker, "write", wrote);
     let message = "";
     try { await t().report(worker, { kind: "answer", summary: SUMMARY }); } catch (err) { message = (err as Error).message; }
     assert.match(message, /the user cannot open \/workspace\/random100\.py/);
@@ -121,8 +128,17 @@ describe("the discipline on Postgres, with the canary on for alice", { skip: pos
     // The file is not for the user: the answer without its path is taken.
     const other = await w.createItem(alice, "Write a99.txt");
     const second = await w.workerTurn(other.itemId);
+    await called(second, "bash", { command: "printf 'A-done' > /workspace/a99.txt; cat /workspace/a99.txt" });
     assert.equal(await code(t().report(second, { kind: "answer", summary: "Wrote A-done to /workspace/a99.txt" })), "invalid_report");
     assert.equal((await t().report(second, { kind: "answer", summary: "Wrote A-done to a99.txt and read it back" })).status, "recorded");
+
+    // A path in a job's log is that container's: no call here wrote it (one only looked for it), so what the user asked for stays whole.
+    const job = await w.createItem(alice, "Why did eval-qwen fail");
+    const reader = await w.workerTurn(job.itemId);
+    await called(reader, "bash", { command: "ls -la /workspace/run_eval.sh" });
+    const WHY = "eval-qwen-p2m9 失败：bash: /workspace/run_eval.sh: No such file or directory，入口脚本不在任务的容器里。";
+    assert.equal((await t().report(reader, { kind: "answer", summary: WHY })).status, "recorded");
+    assert.match((await w.item(job.itemId)).summary, /bash: \/workspace\/run_eval\.sh: No such file/);
 
     // A store that does not answer never costs a report.
     const { deliveryPorts } = await import("../src/assistant/deliveries.js");
@@ -130,11 +146,15 @@ describe("the discipline on Postgres, with the canary on for alice", { skip: pos
     deliveryPorts.list = async () => { throw new Error("store down"); };
     try {
       const third = await w.createItem(alice, "Write a100.txt");
-      assert.equal((await t().report(await w.workerTurn(third.itemId), { kind: "answer", summary: SUMMARY })).status, "recorded");
+      const turn = await w.workerTurn(third.itemId);
+      await called(turn, "write", wrote);
+      assert.equal((await t().report(turn, { kind: "answer", summary: SUMMARY })).status, "recorded");
     } finally { deliveryPorts.list = list; }
 
     const bobs = await w.createItem(bob, "Random numbers");
-    assert.equal((await t().report(await w.workerTurn(bobs.itemId), { kind: "answer", summary: SUMMARY })).status, "recorded", "bob is not in the canary");
+    const bobTurn = await w.workerTurn(bobs.itemId);
+    await called(bobTurn, "write", wrote);
+    assert.equal((await t().report(bobTurn, { kind: "answer", summary: SUMMARY })).status, "recorded", "bob is not in the canary");
   });
 
   test("W3 the turn's system prompt: alice's worker and router turns carry the discipline, bob's do not", async () => {

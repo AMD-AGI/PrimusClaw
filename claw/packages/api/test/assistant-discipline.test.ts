@@ -7,8 +7,8 @@
  *   D1  it is on for everyone with the switch, for the named users without it, and for nobody by default
  *   D2  a task that names ~/.ssh, a private key or a credential file is caught however it is put; a task about SSH in general is not
  *   D3  a ready report with no refs is caught; one with refs, and an answer, are not; an answer about delivered files parses
- *   D4  an answer that names a file directly in the workspace is caught; a repository's file, an upload, the workspace itself and any other
- *       report are not
+ *   D4  the files directly in the workspace an answer names are found; a repository's file, an upload, the workspace itself and any other
+ *       report's are not; a file is the worker's own only when a call of its session wrote it
  *   P1  router-discipline-v2 rides on the router prompt only when on: an acknowledgement acts on nothing, a secret read is declined in
  *       chat, any other write is an item
  *   P2  worker-v15 only when on: a task that changed nothing outside (files delivered) is an answer with nothing to accept, and ready
@@ -19,7 +19,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { disciplineOn, readyWithoutRefs, secretReadTarget, undeliveredFile, workspaceFileNamed } from "../src/assistant/discipline.js";
+import { disciplineOn, readyWithoutRefs, secretReadTarget, undeliveredFile, workspaceFilesNamed, wroteFile } from "../src/assistant/discipline.js";
 import {
   ROUTER_DISCIPLINE_PROMPT, ROUTER_PROMPT, WORKER_DISCIPLINE_PROMPT, WORKER_PROMPT, renderRouterPrompt, renderWorkerSystem,
 } from "../src/assistant/prompts.js";
@@ -81,15 +81,16 @@ test("D3 a ready report with no refs is caught; an answer about delivered files 
   assert.equal(readyWithoutRefs(answer.report), null);
 });
 
-test("D4 an answer that names a file directly in the workspace is caught; other paths and other reports are not", () => {
+test("D4 an answer that names a file directly in the workspace is found; other paths and other reports are not; own means written by a call", () => {
   const named = (summary: string, kind = "answer") => {
     const parsed = parseReport({ kind, summary, ...(kind === "ready" ? { result: { refs: [{ type: "commit", sha: "abc123" }] } } : {}) });
     assert.ok(parsed.ok, JSON.stringify(parsed));
-    return workspaceFileNamed(parsed.report);
+    return workspaceFilesNamed(parsed.report);
   };
-  assert.equal(named("✅ 已写好 /workspace/random100.py 并运行成功。"), "/workspace/random100.py");
-  assert.equal(named("**脚本** `/workspace/random100.py`：每次结果不同"), "/workspace/random100.py");
-  assert.equal(named("Wrote the summary to /workspace/报告.md."), "/workspace/报告.md");
+  assert.deepEqual(named("✅ 已写好 /workspace/random100.py 并运行成功。"), ["/workspace/random100.py"]);
+  assert.deepEqual(named("**脚本** `/workspace/random100.py`：每次结果不同"), ["/workspace/random100.py"]);
+  assert.deepEqual(named("Wrote the summary to /workspace/报告.md."), ["/workspace/报告.md"]);
+  assert.deepEqual(named('File "/workspace/train.py", line 412; the parser is /workspace/parse.py'), ["/workspace/train.py", "/workspace/parse.py"]);
   for (const summary of [
     "echo ok 输出 ok。工作目录：/workspace；主机名：sbx-1",               // where it ran
     "The entry point is /workspace/app/src/main.py:3",                    // a repository's file
@@ -97,8 +98,20 @@ test("D4 an answer that names a file directly in the workspace is caught; other 
     "/workspace/my.dir/x and /workspace/app hold nothing",               // directories
     "the image keeps it in /data/workspace/run.sh",                      // another place
     "交付了 random100.py，已作为下载发给你。",
-  ]) assert.equal(named(summary), null, summary);
-  for (const kind of ["ready", "failed", "blocked", "progress"]) assert.equal(named("the script is /workspace/count.sh", kind), null, kind);
+  ]) assert.deepEqual(named(summary), [], summary);
+  for (const kind of ["ready", "failed", "blocked", "progress"]) assert.deepEqual(named("the script is /workspace/count.sh", kind), [], kind);
+  const F = "/workspace/random100.py";
+  const wrote = (command: string) => wroteFile(F, { path: null, command });
+  for (const path of [F, "random100.py", "./random100.py"]) assert.ok(wroteFile(F, { path, command: null }), path);
+  for (const command of [
+    `cat > ${F} <<'EOF'\nprint(1)\nEOF\npython3 ${F}`, "cd /workspace && printf 'x' > random100.py && cat random100.py",
+    "echo x >> ./random100.py", "make_it | tee random100.py; ls", 'echo x > "/workspace/random100.py"',
+  ]) assert.ok(wrote(command), command);
+  // A look for it, a run of it, another file, and a log that names it are no write.
+  for (const command of [`ls -la ${F}`, `python3 ${F} | tee out.txt`, "echo x > random100.py.bak", "echo x > /workspace/app/random100.py", `cat > log.txt <<'EOF'\nFile "${F}", line 3\nEOF`]) {
+    assert.ok(!wrote(command), command);
+  }
+  for (const path of ["app/random100.py", "/workspace/app/random100.py", "/shared/random100.py", "random100xpy"]) assert.ok(!wroteFile(F, { path, command: null }), path);
   // Both ways out are in the refusal, so a file that is not for the user costs one more report and no delivery.
   assert.match(undeliveredFile("/workspace/a.py"), /cannot open \/workspace\/a\.py[\s\S]*deliver_file[\s\S]*report again without the path/);
 });
