@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"sigs.k8s.io/agent-sandbox/pkg/policy"
 )
 
 // nameserver answers from a table of absolute names, over UDP and TCP on one port.
@@ -25,6 +27,7 @@ type nameserver struct {
 	mu    sync.Mutex
 	rcode dnsmessage.RCode
 	asked []string
+	types []dnsmessage.Type
 }
 
 // startNameserver runs a nameserver until the test ends.
@@ -80,6 +83,7 @@ func (s *nameserver) answer(question []byte, size int) []byte {
 	name := strings.ToLower(q.Name.String())
 	s.mu.Lock()
 	s.asked = append(s.asked, name)
+	s.types = append(s.types, q.Type)
 	m.Response, m.RCode = true, s.rcode
 	s.mu.Unlock()
 	addrs, ok := s.table[name]
@@ -116,9 +120,51 @@ func (s *nameserver) names() []string {
 
 // resolver returns a resolver that asks s, with settings besides its nameserver.
 func (s *nameserver) resolver(settings ...string) *NameResolver {
-	r := newNameResolver(settings, (&net.Dialer{}).DialContext)
+	r := newNameResolver(settings, openPolicy(), (&net.Dialer{}).DialContext)
 	r.servers = []string{s.addr}
 	return r
+}
+
+// openPolicy returns a policy that restricts no name.
+func openPolicy() *PolicyEngineAdapter {
+	return NewPolicyEngineAdapter(policy.New(&policy.PolicyConfig{RuntimePolicy: "agent-default", Mode: "enforce"}))
+}
+
+// startSilentNameserver takes messages until the test ends and answers none. It
+// returns its address and a channel that is closed at the first message.
+func startSilentNameserver(t *testing.T) (string, <-chan struct{}) {
+	t.Helper()
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = udp.Close() })
+	asked := make(chan struct{})
+	go func() {
+		var once sync.Once
+		buf := make([]byte, 65535)
+		for {
+			if _, _, err := udp.ReadFrom(buf); err != nil {
+				return
+			}
+			once.Do(func() { close(asked) })
+		}
+	}()
+	return udp.LocalAddr().String(), asked
+}
+
+// question returns a packed question.
+func question(t *testing.T, name string, typ dnsmessage.Type) []byte {
+	t.Helper()
+	m := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 4711, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET}},
+	}
+	packed, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return packed
 }
 
 // lookup returns the addresses of host as text.
@@ -221,8 +267,115 @@ func TestSettingsOfResolvConf(t *testing.T) {
 	if got := settingsOf(append(rules, `-A `+resolverChain+` -m comment --comment "`+settingsEnd+`"`)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("record %q, want %q", got, want)
 	}
-	r := newNameResolver(want, nil)
+	r := newNameResolver(want, openPolicy(), nil)
 	if !reflect.DeepEqual(r.servers, []string{"10.96.0.10:53", "[fd00::a]:53"}) || len(r.search) != 2 || r.ndots != 15 {
 		t.Fatalf("resolver %+v", r)
+	}
+}
+
+// TestAPolicyChangeStopsWhatIsOnItsWay checks a question and a lookup that began under default are not sent to the
+// next nameserver once llm-only refuses the name.
+func TestAPolicyChangeStopsWhatIsOnItsWay(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(ctx context.Context, r *NameResolver) error
+	}{
+		{"forward", func(ctx context.Context, r *NameResolver) error {
+			_, err := r.Forward(ctx, "udp", question(t, "other.example.", dnsmessage.TypeTXT))
+			return err
+		}},
+		{"lookup", func(ctx context.Context, r *NameResolver) error {
+			_, err := r.LookupIPAddr(ctx, "other.example")
+			return err
+		}},
+	} {
+		silent, asked := startSilentNameserver(t)
+		next := startNameserver(t, map[string][]string{"other.example.": {"192.0.2.8"}})
+		engine := policy.New(&policy.PolicyConfig{RuntimePolicy: "agent-default", Mode: "enforce"})
+		r := newNameResolver(nil, NewPolicyEngineAdapter(engine), (&net.Dialer{}).DialContext)
+		r.servers, r.timeout = []string{silent, next.addr}, 300*time.Millisecond
+		done := make(chan error, 1)
+		go func() { done <- tc.run(context.Background(), r) }()
+		<-asked
+		r.WhilePaused(func() { engine.UpdateConfig(llmOnly("llm.example.com")) })
+		if err := <-done; !errors.Is(err, errRefused) {
+			t.Errorf("%s: %v, want a refusal", tc.name, err)
+		}
+		if got := next.names(); len(got) != 0 {
+			t.Errorf("%s: %v went out after the change", tc.name, got)
+		}
+	}
+}
+
+// TestASilentNameserverIsPassedOverOnce checks the search domains do not each wait for a nameserver that does not
+// answer.
+func TestASilentNameserverIsPassedOverOnce(t *testing.T) {
+	silent, _ := startSilentNameserver(t)
+	good := startNameserver(t, map[string][]string{"llm.example.com.": {"192.0.2.1"}})
+	r := good.resolver("search=a.svc.cluster.local", "search=svc.cluster.local", "search=cluster.local", "ndots=5")
+	r.servers, r.timeout = []string{silent, good.addr}, 400*time.Millisecond
+	begin := time.Now()
+	if got, err := lookup(t, r, "llm.example.com"); err != nil || len(got) != 1 {
+		t.Fatalf("%v, %v", got, err)
+	}
+	if d := time.Since(begin); d > 2*r.timeout {
+		t.Fatalf("took %s, more than one wait of %s", d, r.timeout)
+	}
+}
+
+// TestLookupTypeAsksForOneType checks the lookup for a question over IPv4 does not wait for IPv6.
+func TestLookupTypeAsksForOneType(t *testing.T) {
+	s := startNameserver(t, map[string][]string{"a.example.": {"192.0.2.1", "2001:db8::1"}})
+	addrs, err := s.resolver().LookupType(context.Background(), "a.example", dnsmessage.TypeA)
+	if err != nil || len(addrs) != 1 || addrs[0].String() != "192.0.2.1" {
+		t.Fatalf("%v, %v", addrs, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !reflect.DeepEqual(s.types, []dnsmessage.Type{dnsmessage.TypeA}) {
+		t.Fatalf("asked for %v", s.types)
+	}
+}
+
+// TestAnAddressIsNotLookedUp checks a host that is an IP address is returned as it is.
+func TestAnAddressIsNotLookedUp(t *testing.T) {
+	s := startNameserver(t, nil)
+	for _, host := range []string{"10.0.0.7", "2001:db8::7"} {
+		if got, err := lookup(t, s.resolver(), host); err != nil || !reflect.DeepEqual(got, []string{host}) {
+			t.Errorf("%s: %v, %v", host, got, err)
+		}
+	}
+	if got := s.names(); len(got) != 0 {
+		t.Fatalf("asked %v", got)
+	}
+}
+
+// TestForwardPassesOverAFailedAnswer checks a question goes on to the next nameserver when one says that it failed,
+// and that this answer is returned when there is no better one.
+func TestForwardPassesOverAFailedAnswer(t *testing.T) {
+	bad := startNameserver(t, nil)
+	bad.mu.Lock()
+	bad.rcode = dnsmessage.RCodeServerFailure
+	bad.mu.Unlock()
+	good := startNameserver(t, map[string][]string{"a.example.": {"192.0.2.1"}})
+	r := good.resolver()
+	for _, network := range []string{"udp", "tcp"} {
+		for _, tc := range []struct {
+			servers []string
+			want    dnsmessage.RCode
+		}{
+			{[]string{bad.addr, good.addr}, dnsmessage.RCodeSuccess},
+			{[]string{bad.addr}, dnsmessage.RCodeServerFailure},
+		} {
+			r.servers = tc.servers
+			r.last.Store(0)
+			answer, err := r.Forward(context.Background(), network, question(t, "a.example.", dnsmessage.TypeTXT))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := dnsmessage.RCode(answer[3] & 0x0f); got != tc.want {
+				t.Errorf("%s, %d nameservers: %s, want %s", network, len(tc.servers), got, tc.want)
+			}
+		}
 	}
 }

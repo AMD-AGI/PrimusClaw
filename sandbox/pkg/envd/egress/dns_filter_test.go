@@ -36,6 +36,10 @@ func (r *recordedLookup) lookup(_ context.Context, name string) ([]net.IPAddr, e
 	return r.addrs, r.err
 }
 
+func (r *recordedLookup) lookupType(ctx context.Context, name string, _ dnsmessage.Type) ([]net.IPAddr, error) {
+	return r.lookup(ctx, name)
+}
+
 func (r *recordedLookup) names() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -46,7 +50,7 @@ func (r *recordedLookup) names() []string {
 func filterUnder(t *testing.T, cfg *policy.PolicyConfig, r *recordedLookup) string {
 	t.Helper()
 	f := newFilter(t, policy.New(cfg), &NameResolver{})
-	f.lookup = r.lookup
+	f.lookup = r.lookupType
 	return start(t, f)
 }
 
@@ -90,16 +94,10 @@ func ask(t *testing.T, network, addr, name string, typ dnsmessage.Type) dnsmessa
 func askOn(t *testing.T, conn net.Conn, name string, typ dnsmessage.Type) dnsmessage.Message {
 	t.Helper()
 	network := conn.LocalAddr().Network()
-	q := dnsmessage.Message{
-		Header:    dnsmessage.Header{ID: 4711, RecursionDesired: true},
-		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET}},
-	}
-	packed, err := q.Pack()
-	if err != nil {
-		t.Fatal(err)
-	}
+	packed := question(t, name, typ)
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	var answer []byte
+	var err error
 	if network == "tcp" {
 		if err = writeTCPMessage(conn, packed); err == nil {
 			answer, err = readTCPMessage(conn)
@@ -175,6 +173,18 @@ func TestDNSFilterRecordTypes(t *testing.T) {
 	}
 }
 
+// TestDNSFilterResolvesAHostListedWithADot checks a host that is listed as an absolute name is resolved as one.
+func TestDNSFilterResolvesAHostListedWithADot(t *testing.T) {
+	r := &recordedLookup{addrs: []net.IPAddr{{IP: net.ParseIP("10.0.0.7")}}}
+	addr := filterUnder(t, llmOnly("llm.example.com."), r)
+	if m := ask(t, "udp", addr, "llm.example.com.", dnsmessage.TypeA); len(m.Answers) != 1 {
+		t.Fatalf("%+v", m)
+	}
+	if got := r.names(); !reflect.DeepEqual(got, []string{"llm.example.com."}) {
+		t.Fatalf("looked up %v, want the absolute name", got)
+	}
+}
+
 // TestDNSFilterReportsAFailedLookup checks a listed host that cannot be looked up now gets SERVFAIL, so that the
 // client asks again, and one without an address gets an empty answer.
 func TestDNSFilterReportsAFailedLookup(t *testing.T) {
@@ -241,7 +251,7 @@ func (l *failingListener) Accept() (net.Conn, error) {
 // whose end would end the sidecar with it.
 func TestDNSFilterGoesOnAfterAFailedAccept(t *testing.T) {
 	f := newFilter(t, policy.New(llmOnly("llm.example.com")), &NameResolver{})
-	f.lookup = (&recordedLookup{addrs: []net.IPAddr{{IP: net.ParseIP("10.0.0.7")}}}).lookup
+	f.lookup = (&recordedLookup{addrs: []net.IPAddr{{IP: net.ParseIP("10.0.0.7")}}}).lookupType
 	l := &failingListener{Listener: f.tcp}
 	l.failures.Store(3)
 	f.tcp = l
@@ -286,7 +296,9 @@ func TestDNSFilterLimitsConnections(t *testing.T) {
 func TestDNSFilterServesOpenSocketsAfterTheSwitchToDefault(t *testing.T) {
 	server := startNameserver(t, map[string][]string{"other.example.": {"192.0.2.8"}})
 	engine := policy.New(llmOnly("llm.example.com"))
-	addr := start(t, newFilter(t, engine, server.resolver()))
+	r := server.resolver()
+	r.names = NewPolicyEngineAdapter(engine)
+	addr := start(t, newFilter(t, engine, r))
 	for _, network := range []string{"udp", "tcp"} {
 		engine.UpdateConfig(llmOnly("llm.example.com"))
 		conn, err := net.Dial(network, addr)

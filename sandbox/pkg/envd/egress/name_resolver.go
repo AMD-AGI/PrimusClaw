@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -17,6 +18,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-iptables/iptables"
@@ -42,6 +45,9 @@ const (
 var (
 	settingComment = regexp.MustCompile(`--comment "?([a-z]+=[A-Za-z0-9.:_-]*)"?`)
 	domainName     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,200}$`)
+
+	errRefused      = errors.New("the policy refuses the name")
+	errNoNameserver = errors.New("no nameserver")
 )
 
 // NameResolver looks names up at the nameservers of the Pod. It uses the
@@ -52,13 +58,21 @@ type NameResolver struct {
 	search  []string
 	ndots   int
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	names   NameFilter
+	timeout time.Duration // for one question to one nameserver
+	// last is the index of the nameserver that answered last. It is asked first.
+	last atomic.Int32
+	// sending is held for reading while a message is sent, and for writing while
+	// the policy changes.
+	sending sync.RWMutex
 }
 
-// NewNameResolver returns the resolver of this Pod. Its sockets carry mark. The
-// first call in a network namespace records the settings of resolv.conf in
-// iptables, which needs NET_ADMIN to change, and a later one reads that record.
-// With a record that is not complete the resolver has no nameserver.
-func NewNameResolver(mark int) (*NameResolver, error) {
+// NewNameResolver returns the resolver of this Pod. It sends only what names
+// lets through at that moment, and its sockets carry mark. The first call in a
+// network namespace records the settings of resolv.conf in iptables, which
+// needs NET_ADMIN to change, and a later one reads that record. With a record
+// that is not complete the resolver has no nameserver.
+func NewNameResolver(names NameFilter, mark int) (*NameResolver, error) {
 	ipt, err := newIPTables(iptables.ProtocolIPv4)
 	if err != nil {
 		return nil, fmt.Errorf("init iptables: %w", err)
@@ -82,18 +96,22 @@ func NewNameResolver(mark int) (*NameResolver, error) {
 			return nil, fmt.Errorf("dns settings: %w", err)
 		}
 		settings = readSettings(string(conf))
+		// The chain alone is enough for a restarted sidecar to read no file.
+		if err := ensureChain(ipt, filterTable, resolverChain); err != nil {
+			return nil, fmt.Errorf("record dns settings: %w", err)
+		}
 		if err := recordSettings(ipt, settings); err != nil {
 			log.Warn("egress: dns settings are not recorded, a restarted sidecar resolves no host", "error", err)
 		}
 	}
-	r := newNameResolver(settings, markedDialContext(mark))
+	r := newNameResolver(settings, names, markedDialContext(mark))
 	log.Info("egress: dns settings", "nameservers", r.servers, "search", r.search, "ndots", r.ndots)
 	return r, nil
 }
 
 // newNameResolver returns a resolver with settings, as readSettings returns them.
-func newNameResolver(settings []string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) *NameResolver {
-	r := &NameResolver{ndots: 1, dial: dial}
+func newNameResolver(settings []string, names NameFilter, dial func(ctx context.Context, network, addr string) (net.Conn, error)) *NameResolver {
+	r := &NameResolver{ndots: 1, names: names, dial: dial, timeout: dnsQueryTimeout}
 	for _, s := range settings {
 		key, value, _ := strings.Cut(s, "=")
 		switch key {
@@ -143,11 +161,8 @@ func readSettings(conf string) []string {
 	return append(append(servers, search...), "ndots="+strconv.Itoa(ndots))
 }
 
-// recordSettings creates resolverChain with settings.
+// recordSettings adds settings to the empty resolverChain.
 func recordSettings(ipt *iptables.IPTables, settings []string) error {
-	if err := ensureChain(ipt, filterTable, resolverChain); err != nil {
-		return err
-	}
 	for _, s := range append(slices.Clone(settings), settingsEnd) {
 		if err := ipt.Append(filterTable, resolverChain, "-m", "comment", "--comment", s); err != nil {
 			return fmt.Errorf("record dns settings: %w", err)
@@ -173,12 +188,35 @@ func settingsOf(rules []string) []string {
 	return nil
 }
 
+// WhilePaused runs change, which may change what the policy lets through, while
+// no message is being sent. After it only what the policy lets through then is
+// sent, also for lookups that began before.
+func (r *NameResolver) WhilePaused(change func()) {
+	r.sending.Lock()
+	defer r.sending.Unlock()
+	change()
+}
+
 // LookupIPAddr returns the addresses of host, IPv4 first. The search domains
-// apply as in the C library.
+// apply as in the C library. An IP address is its own address.
 func (r *NameResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return r.lookup(ctx, host, dnsmessage.TypeA, dnsmessage.TypeAAAA)
+}
+
+// LookupType returns the addresses of host of one type, TypeA or TypeAAAA.
+func (r *NameResolver) LookupType(ctx context.Context, host string, typ dnsmessage.Type) ([]net.IPAddr, error) {
+	return r.lookup(ctx, host, typ)
+}
+
+// lookup returns the addresses of host in the order of types.
+func (r *NameResolver) lookup(ctx context.Context, host string, types ...dnsmessage.Type) ([]net.IPAddr, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		return []net.IPAddr{{IP: ip}}, nil
+	}
+	may := func() bool { return r.names.MayResolve(host) }
 	var failure error
 	for _, name := range r.candidates(host) {
-		addrs, err := r.addresses(ctx, name)
+		addrs, err := r.addresses(ctx, name, may, types)
 		if len(addrs) > 0 {
 			return addrs, nil
 		}
@@ -207,22 +245,21 @@ func (r *NameResolver) candidates(host string) []string {
 	return append(names, host+".")
 }
 
-// addresses returns the addresses of an absolute name, none when it has none.
-func (r *NameResolver) addresses(ctx context.Context, name string) ([]net.IPAddr, error) {
-	var v6 []net.IPAddr
-	var err6 error
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		v6, err6 = r.query(ctx, name, dnsmessage.TypeAAAA)
-	}()
-	v4, err4 := r.query(ctx, name, dnsmessage.TypeA)
-	<-done
-	return append(v4, v6...), errors.Join(err4, err6)
+// addresses returns the addresses of an absolute name in the order of types,
+// none when it has none.
+func (r *NameResolver) addresses(ctx context.Context, name string, may func() bool, types []dnsmessage.Type) ([]net.IPAddr, error) {
+	found := make([][]net.IPAddr, len(types))
+	errs := make([]error, len(types))
+	var wg sync.WaitGroup
+	for i, typ := range types {
+		wg.Go(func() { found[i], errs[i] = r.query(ctx, name, typ, may) })
+	}
+	wg.Wait()
+	return slices.Concat(found...), errors.Join(errs...)
 }
 
 // query asks the nameservers in turn until one answers the question.
-func (r *NameResolver) query(ctx context.Context, name string, typ dnsmessage.Type) ([]net.IPAddr, error) {
+func (r *NameResolver) query(ctx context.Context, name string, typ dnsmessage.Type, may func() bool) ([]net.IPAddr, error) {
 	n, err := dnsmessage.NewName(name)
 	if err != nil {
 		return nil, fmt.Errorf("dns name %q: %w", name, err)
@@ -235,15 +272,16 @@ func (r *NameResolver) query(ctx context.Context, name string, typ dnsmessage.Ty
 	if err != nil {
 		return nil, fmt.Errorf("dns name %q: %w", name, err)
 	}
-	failure := errors.New("no nameserver")
+	failure := errNoNameserver
 	for range dnsRounds {
-		for _, server := range r.servers {
-			addrs, err := r.askServer(ctx, server, question)
+		for i := range r.order() {
+			addrs, err := r.askServer(ctx, r.servers[i], question, may)
 			if err == nil {
+				r.last.Store(int32(i))
 				return addrs, nil
 			}
-			failure = fmt.Errorf("nameserver %s: %w", server, err)
-			if ctx.Err() != nil {
+			failure = fmt.Errorf("nameserver %s: %w", r.servers[i], err)
+			if ctx.Err() != nil || errors.Is(err, errRefused) {
 				return nil, failure
 			}
 		}
@@ -251,12 +289,24 @@ func (r *NameResolver) query(ctx context.Context, name string, typ dnsmessage.Ty
 	return nil, failure
 }
 
+// order yields the indexes of the nameservers, from the one that answered last.
+func (r *NameResolver) order() iter.Seq[int] {
+	first := int(r.last.Load())
+	return func(yield func(int) bool) {
+		for i := range r.servers {
+			if !yield((first + i) % len(r.servers)) {
+				return
+			}
+		}
+	}
+}
+
 // askServer returns the addresses in the answer of server, none for a name
 // that does not exist.
-func (r *NameResolver) askServer(ctx context.Context, server string, question []byte) ([]net.IPAddr, error) {
-	answer, err := r.exchange(ctx, "udp", server, question)
+func (r *NameResolver) askServer(ctx context.Context, server string, question []byte, may func() bool) ([]net.IPAddr, error) {
+	answer, err := r.exchange(ctx, "udp", server, question, may)
 	if err == nil && len(answer) > 2 && answer[2]&0x02 != 0 { // TC: the answer was cut.
-		answer, err = r.exchange(ctx, "tcp", server, question)
+		answer, err = r.exchange(ctx, "tcp", server, question, may)
 	}
 	if err != nil {
 		return nil, err
@@ -307,22 +357,54 @@ func (r *NameResolver) askServer(ctx context.Context, server string, question []
 }
 
 // Forward sends a packed message to the nameservers in turn, as it is, and
-// returns the first answer as it is.
+// returns the first answer as it is. An answer that says that the nameserver
+// failed or refused is returned only when no other one does better. It sends
+// nothing while the policy restricts names.
 func (r *NameResolver) Forward(ctx context.Context, network string, message []byte) ([]byte, error) {
-	failure := errors.New("no nameserver")
-	for _, server := range r.servers {
-		answer, err := r.exchange(ctx, network, server, message)
-		if err == nil {
+	may := func() bool { return !r.names.RestrictsNames() }
+	var failed []byte
+	failure := errNoNameserver
+	for i := range r.order() {
+		answer, err := r.exchange(ctx, network, r.servers[i], message, may)
+		if err != nil {
+			failure = fmt.Errorf("nameserver %s: %w", r.servers[i], err)
+			if errors.Is(err, errRefused) {
+				return nil, failure
+			}
+			continue
+		}
+		switch dnsmessage.RCode(answer[3] & 0x0f) {
+		case dnsmessage.RCodeServerFailure, dnsmessage.RCodeNotImplemented, dnsmessage.RCodeRefused:
+			failed = answer
+		default:
+			r.last.Store(int32(i))
 			return answer, nil
 		}
-		failure = fmt.Errorf("nameserver %s: %w", server, err)
+	}
+	if failed != nil {
+		return failed, nil
 	}
 	return nil, failure
 }
 
-// exchange sends a packed message to server and returns the answer to it.
-func (r *NameResolver) exchange(ctx context.Context, network, server string, message []byte) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, dnsQueryTimeout)
+// send writes a packed message to conn when may allows it at this moment.
+func (r *NameResolver) send(conn net.Conn, network string, message []byte, may func() bool) error {
+	r.sending.RLock()
+	defer r.sending.RUnlock()
+	if !may() {
+		return errRefused
+	}
+	if network == "tcp" {
+		return writeTCPMessage(conn, message)
+	}
+	_, err := conn.Write(message)
+	return err
+}
+
+// exchange sends a packed message to server and returns the answer to it, which
+// has at least a header.
+func (r *NameResolver) exchange(ctx context.Context, network, server string, message []byte, may func() bool) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	conn, err := r.dial(ctx, network, server)
 	if err != nil {
@@ -331,14 +413,15 @@ func (r *NameResolver) exchange(ctx context.Context, network, server string, mes
 	defer conn.Close()
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
-	if network == "tcp" {
-		if err := writeTCPMessage(conn, message); err != nil {
-			return nil, err
-		}
-		return readTCPMessage(conn)
-	}
-	if _, err := conn.Write(message); err != nil {
+	if err := r.send(conn, network, message, may); err != nil {
 		return nil, err
+	}
+	if network == "tcp" {
+		answer, err := readTCPMessage(conn)
+		if err == nil && len(answer) < 12 {
+			err = io.ErrUnexpectedEOF
+		}
+		return answer, err
 	}
 	buf := make([]byte, 65535)
 	for {

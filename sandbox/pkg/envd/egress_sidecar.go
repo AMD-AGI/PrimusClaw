@@ -83,29 +83,29 @@ func runEgressSidecar(addr string) error {
 		return err
 	}
 	engine := policy.New(defaultEgressConfig())
-	sw := newEgressSwitch(&engineRules{engine: engine})
+	names := egress.NewPolicyEngineAdapter(engine)
+	resolver, err := egress.NewNameResolver(names, egress.ProxyMark)
+	if err != nil {
+		return err
+	}
+	sw := newEgressSwitch(&engineRules{engine: engine, resolver: resolver})
 	if restricted {
 		engine.UpdateConfig(&policy.PolicyConfig{RuntimePolicy: policy.PresetLLMOnly, Mode: "enforce"})
 		sw.mode = e2b.EgressLLMOnly
 		log.Warn("egress sidecar: kept the restriction of a previous run; all egress is denied until a policy is applied")
 	}
 
-	resolver, err := egress.NewNameResolver(egress.ProxyMark)
-	if err != nil {
-		return err
-	}
 	proxyCfg := egress.DefaultProxyConfig()
 	proxyCfg.Mark = egress.ProxyMark
 	proxyCfg.Resolver = resolver
 	if extra := os.Getenv("EGRESS_EXTRA_BLOCKED_CIDRS"); extra != "" {
 		proxyCfg.ExtraBlockCIDRs = strings.Split(extra, ",")
 	}
-	rules := egress.NewPolicyEngineAdapter(engine)
-	proxy, err := egress.NewTransparentProxy(proxyCfg, rules)
+	proxy, err := egress.NewTransparentProxy(proxyCfg, names)
 	if err != nil {
 		return err
 	}
-	dns, err := egress.NewDNSFilter(egress.DNSFilterAddr(), rules, resolver)
+	dns, err := egress.NewDNSFilter(egress.DNSFilterAddr(), names, resolver)
 	if err != nil {
 		return err
 	}
@@ -124,13 +124,16 @@ func runEgressSidecar(addr string) error {
 
 // engineRules applies commands to the sidecar's policy engine and iptables.
 type engineRules struct {
-	engine *policy.Engine
+	engine   *policy.Engine
+	resolver *egress.NameResolver
 }
 
 // Restrict points the proxy at hosts, then installs the restrict rules.
 func (r *engineRules) Restrict(hosts []string) error {
-	r.engine.UpdateConfig(&policy.PolicyConfig{
-		RuntimePolicy: policy.PresetLLMOnly, Mode: "enforce", AllowedEgressHosts: hosts,
+	r.resolver.WhilePaused(func() {
+		r.engine.UpdateConfig(&policy.PolicyConfig{
+			RuntimePolicy: policy.PresetLLMOnly, Mode: "enforce", AllowedEgressHosts: hosts,
+		})
 	})
 	return egress.RestrictEgress()
 }
