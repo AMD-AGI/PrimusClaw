@@ -29,6 +29,8 @@
  *   HD16 a person who writes English is asked as before, and a hold with nothing reported before it says nothing first
  *   HD17 the plain words say every field the write sets: a pull request's new title and base, or its cleared description, an
  *        issue's labels, a draft pull request; a field the words do not know is still shown, as key=value, on the card and in the needs-you message
+ *   HD18 a workload: its start script is said decoded and masked before the card, and no credential of it, clear or in Base64, is in a row
+ *   HD19 a workload with every argument filled: what is said of it is one chat message, with a card and without
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -689,5 +691,70 @@ describe("assistant holds", { skip }, () => {
     assert.deepEqual(card.map((r) => r.payload.type), ["assistant.say", "approval.requested"]);
     assert.equal(card[0].payload.text, `#${item.seq} 改 PR #7 要做的操作：修改 o/r#7：标题改为「T2」，base 改为 release，正文改为下文。\n内容如下：\n---\nD2\n---\n在下面的卡片上批准或拒绝。`);
     assert.equal(card[1].payload.summary, "修改 o/r#7：标题改为「T2」，base 改为 release，正文改为下文");
+  });
+
+  test("HD18 a workload held for a person: its start script is said decoded, masked and with what was cut, before the card and in the row", async () => {
+    await wrote("在 SaFE 上提交这个训练任务。");
+    await channel();
+    const item = await w.createItem(alice, "提交训练任务");
+    const turn = await w.workerTurn(item.itemId);
+    const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const script = `#!/bin/bash\nexport GH_TOKEN=${secret}\npython train.py # 😀\u0000\n${"echo step\n".repeat(400)}`;
+    const given = Buffer.from(script).toString("base64");
+    await deliver(item.workerSid, held({
+      tool: "mcp__safe__workload_create", input: { display_name: "train-1", kind: "PyTorchJob", entry_points: [given, given] }, summary: "", message_id: turn.mid,
+    }));
+    const rows = await outbox();
+    assert.deepEqual(rows.map((r) => r.payload.type), ["assistant.say", "approval.requested"], "the script is said before the card");
+    const said = rows[0].payload.text as string;
+    const action = "在 SaFE 上执行「workload create」（运行下文的脚本，下文没有显示全部），参数：display_name=train-1 kind=PyTorchJob";
+    assert.ok(said.startsWith(`#${item.seq} 提交训练任务 要做的操作：${action}。\n内容如下：\n---\n\`entry_points[0], entry_points[1]\`（已从 Base64 解码；1 处已遮盖，没有显示）：\n\`\`\`\n`
+      + "#!/bin/bash\nexport GH_TOKEN=<redacted>\npython train.py # 😀\\u{0}\necho step\n"), said);
+    assert.match(said, /\n```\n（以上是前 \d+ 个字符，还有 \d+ 个没有显示）\n---\n在下面的卡片上批准或拒绝。$/);
+    const approval = rows[1].payload.approval as { target: string };
+    assert.ok(approval.target.startsWith("mcp__safe__workload_create entry_points[0]=#!/bin/bash ⏎ export GH_TOKEN=<redacted> ⏎ python"), approval.target);
+    assert.equal(rows[1].payload.summary, action);
+    const row = await w.item(item.itemId);
+    assert.equal(row.pending_question, `需要你批准：${action}`);
+    const stored = JSON.stringify([rows.map((r) => r.payload), row, (await w.q("SELECT * FROM claw_work_item_events WHERE item_id = $1", [item.itemId]))]);
+    assert.ok(!stored.includes(secret) && !stored.includes(given.slice(0, 16)), "neither the credential nor the Base64 is in what is stored or sent");
+
+    // A key a script writes to a file, and a script with bytes that are no text: neither is there, clear or in Base64.
+    const key = "FAKEkeyLINE1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    const pem = `cat > ~/.ssh/id_ed25519 <<'EOF'\n-----BEGIN OPENSSH PRIVATE KEY-----\n${key}\n-----END OPENSSH PRIVATE KEY-----\nEOF`;
+    const bytes = Buffer.concat([Buffer.from(`export HF_TOKEN=${secret}\nrm -rf /data\n# `), Buffer.alloc(14, 0xff)]);
+    const other = await w.createItem(alice, "提交另一个任务");
+    const next = await w.workerTurn(other.itemId);
+    const scripts = [Buffer.from(pem).toString("base64"), bytes.toString("base64")];
+    await deliver(other.workerSid, held({ tool: "mcp__safe__workload_create", input: { display_name: "train-2", entry_points: scripts }, summary: "", message_id: next.mid }));
+    const all = JSON.stringify([await outbox(), await w.q("SELECT * FROM claw_work_items"), await w.q("SELECT * FROM claw_work_item_events"), await w.q("SELECT * FROM claw_assistant_says")]);
+    assert.ok(all.includes("<redacted private key>") && all.includes("rm -rf /data") && all.includes("\\\\x{ff}".repeat(14)), all);
+    for (const text of [key, secret, ...scripts.map((s) => s.slice(16, 40))]) assert.ok(!all.includes(text), text);
+  });
+
+  test("HD19 a workload with every argument filled: what is said of it is one chat message, with a card and without", async () => {
+    const v = (c: string): string => c.repeat(79);
+    const input = {
+      display_name: v("d"), workspace_id: v("w"), kind: "RayJob", images: [v("i")], resources: [{ cpu: "128", memory: "1024Gi", gpu: "8", replica: 1, ephemeralStorage: "500Gi" }],
+      description: v("e"), priority: 1, timeout: 864000, max_retry: 0, env: "<redacted>", specified_nodes: [v("n")], excluded_nodes: [v("x")], is_supervised: false,
+      ttl_seconds_after_finished: 60, customer_labels: { a: v("l") }, secrets: [{ id: v("s"), type: "image" }], is_tolerate_all: true, preheat: false, sticky_nodes: false,
+      liveness: { path: v("p") }, readiness: { path: v("r") }, service: { port: v("q") }, note: v("z"), comment: v("k"), remark: v("m"),
+      entry_points: [Buffer.from("echo preparing the run\n\n".repeat(200)).toString("base64")],
+    };
+    for (const [ask, name] of [["提交这个训练任务。", "提交训练任务".padEnd(39, "一")], ["Submit this training job.", "Submit the training job".padEnd(39, "x")]] as const) {
+      await wrote(ask);
+      for (const types of [["assistant.say", "work_item.needs_you"], ["assistant.say", "work_item.needs_you", "approval.requested"]]) {
+        await w.q("TRUNCATE claw_notification_outbox, claw_notification_subscriptions");
+        await subscribe("alice", types, ["trigger", "long_run", "assistant_item"]);
+        const title = `${name}${types.length}`;
+        const item = await w.createItem(alice, title);
+        const turn = await w.workerTurn(item.itemId);
+        await deliver(item.workerSid, held({ tool: "mcp__safe__workload_create", input, summary: "", message_id: turn.mid }));
+        const text = (await outbox())[0].payload.text as string;
+        assert.ok(text.length > 2000 && text.length < 3000, `${types.length} ${text.length}`);
+        assert.ok(text.includes(title) && text.includes(` remark=${v("m")}`) && text.includes("```\necho preparing the run\n") && /\n(内容如下：|The content:)\n---\n/.test(text), text);
+        assert.match(text, /\n```\n[（(][^\n]+[）)]\n---\n[^\n]+$/, "the code block is closed, and what is missing is said");
+      }
+    }
   });
 });

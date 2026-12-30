@@ -11,7 +11,7 @@
  * runs without a decision and is recorded as `by: "policy"`.
  */
 
-import { maskToolInput, restoreArgumentNames } from "@claw/utils";
+import { editKeepsMask, maskToolInput, restoreArgumentNames } from "@claw/utils";
 import {
   HITL_ENABLED,
   HITL_AUTO_ALLOW,
@@ -290,6 +290,10 @@ export class HitlController {
       case "allow":
         return { action: "allow", input: originalInput, by: "user" };
       case "edit":
+        if (editKeepsMask(tool, originalInput, msg.edited_input)) {
+          return { action: "deny", by: "user", reason: "the approver's edit has <redacted> in a script, in place of a value that is hidden from them. "
+            + "They can approve the call as it was, or write the value out in their edit" };
+        }
         return {
           action: "allow",
           input: msg.edited_input ? restoreArgumentNames(tool, originalInput, msg.edited_input) : originalInput,

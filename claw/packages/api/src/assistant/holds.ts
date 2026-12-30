@@ -356,7 +356,7 @@ async function storeHeldWrite(q: Querier, item: ItemRow, hold: Hold): Promise<{ 
   if (!sessionId || !hold.action) return null;
   const text = hold.zh
     ? [`#${item.seq} ${item.title} 要做的操作：${hold.action}。`, ...(hold.detail ? ["内容如下：", "---", hold.detail, "---"] : []), "在下面的卡片上批准或拒绝。"].join("\n")
-    : [`#${item.seq} "${item.title}" asks to: ${hold.action}.`, ...(hold.detail ? ["It would write:", "---", hold.detail, "---"] : []), "Approve or deny it on the card below."].join("\n");
+    : [`#${item.seq} "${item.title}" asks to: ${hold.action}.`, ...(hold.detail ? ["The content:", "---", hold.detail, "---"] : []), "Approve or deny it on the card below."].join("\n");
   // Not attached to the item, for the same reason as the findings (`storeFindings`).
   return storeSystemNotice(q, { userId: item.user_id, sessionId, text, key: `hold_write:${item.item_id}:${hold.tool_use_id}` });
 }

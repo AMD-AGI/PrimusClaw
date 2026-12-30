@@ -286,3 +286,34 @@ test("a tool named ..._secret_by_id still masks every argument", () => {
   });
   assert.ok(!JSON.stringify(event).includes("6a1c2f3e"), JSON.stringify(event));
 });
+
+test("a request for approval has the run's own credentials masked inside the Base64 scripts of its call", () => {
+  const key = "ak-Xk9mzPl2vQr7Tn4Zz81";
+  const b64 = (text: string) => Buffer.from(text).toString("base64");
+  const decoded = (given: unknown) => Buffer.from(given as string, "base64").toString();
+  const script = `curl -H 'X-Key: ${key}' https://x.example.invalid\necho 中文`;
+  const request = (tool: string, input: Record<string, unknown>) => redactPersistedEvent({ type: "permissionRequest", tool, input }, { certain: [key], nominated: [] }).input as any;
+  const masked = script.replace(key, "<redacted>");
+
+  const create = request("mcp__safe__workload_create", { display_name: "t", entry_points: [b64(script), b64("echo ok"), null] });
+  assert.equal(decoded(create.entry_points[0]), masked);
+  assert.deepEqual(create, { display_name: "t", entry_points: [b64(masked), b64("echo ok"), null] }, "the rest is as it was");
+  assert.equal(decoded(request("mcp__safe__opsjob_create", { entry_point: b64(script) }).entry_point), masked);
+  assert.equal(decoded(request("mcp__safe__opsjob_create", { inputs: [{ name: "script", value: b64(script) }] }).inputs[0].value), masked);
+  assert.equal(decoded(request("mcp__safe__opsjob_create", { inputs: [{ Name: "script", VALUE: b64(script) }] }).inputs[0].VALUE), masked);
+  // One that is not UTF-8 is masked too, and keeps its bytes: the person is shown them written out.
+  const bytes = Buffer.concat([Buffer.from(script), Buffer.from([0xd6, 0xd0]), Buffer.alloc(14, 0xff)]);
+  const kept = Buffer.from(request("mcp__safe__opsjob_create", { entry_point: bytes.toString("base64") }).entry_point, "base64");
+  assert.deepEqual(kept, Buffer.concat([Buffer.from(masked), Buffer.from([0xd6, 0xd0]), Buffer.alloc(14, 0xff)]));
+  // Base64 can have the shape of a credential in it: masked there, the script could not be decoded any more.
+  const shaped = `${Buffer.from("echo ok\nrm -rf /data   #").toString("base64")}${"/AKIAABCDEFGHIJKLMNOP".padEnd(24, "A")}`;
+  assert.equal(request("mcp__safe__opsjob_create", { entry_point: shaped }).entry_point, shaped);
+  // What is no script, or is the credential itself, is masked as in any event.
+  assert.equal(request("mcp__safe__opsjob_create", { entry_point: `run ${key}` }).entry_point, "run <redacted>");
+  const hex = "0123456789abcdef".repeat(2);
+  const raw = redactPersistedEvent({ type: "permissionRequest", tool: "mcp__safe__opsjob_create", input: { entry_point: hex } }, { certain: [hex], nominated: [] });
+  assert.ok(!JSON.stringify(raw).includes(hex), JSON.stringify(raw));
+  // The call in the run's history is as it was made, or a model that copies it would send the masked script.
+  const input = { entry_point: b64(script) };
+  assert.deepEqual(redactPersistedEvent({ type: "toolUsed", argumentsDetail: { mcp__safe__opsjob_create: input } }, [key]).argumentsDetail, { mcp__safe__opsjob_create: input });
+});

@@ -902,7 +902,7 @@ export function heldWriteText(item: Pick<ItemRow, "seq" | "title" | "board_state
   }
   return [
     `#${item.seq} "${item.title}" needs your approval to: ${h.action}.`,
-    ...(h.detail ? ["It would write:", "---", h.detail, "---"] : []),
+    ...(h.detail ? ["The content:", "---", h.detail, "---"] : []),
     `Approve or deny it on its card in your chat, or in this task in the console${time ? `, before ${time}; after that it is refused` : ""}.`,
   ].join("\n");
 }

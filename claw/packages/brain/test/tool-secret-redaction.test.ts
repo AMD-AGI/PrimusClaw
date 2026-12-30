@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { HitlController } from "../src/agent/hitl.js";
+import { HitlController, refusalMessage } from "../src/agent/hitl.js";
 import { redactPersistedEvent } from "../src/events/redaction.js";
 import { ToolRouter } from "../src/tools/router.js";
 
@@ -80,8 +80,8 @@ test("a call that would write a mask back is not made", async () => {
   assert.equal(made.length, 2);
 });
 
-/** What the call is made with after an approver sends back `change` of the input the card showed. */
-async function edited(tool: string, input: Record<string, unknown>, change: (shown: Record<string, unknown>) => Record<string, unknown>) {
+/** What is decided of a call when an approver sends back `change` of the input the card showed. */
+async function decided(tool: string, input: Record<string, unknown>, change: (shown: Record<string, unknown>) => Record<string, unknown>) {
   let answer: (message: unknown) => void = () => {};
   const dispatcher = { register: () => new Promise((r) => { answer = r; }) };
   const hitl = new HitlController(dispatcher as never, async (e) => {
@@ -89,9 +89,11 @@ async function edited(tool: string, input: Record<string, unknown>, change: (sho
     const shown = structuredClone(e.input) as Record<string, unknown>;
     answer({ type: "decision", session_id: "s", action_id: "a", decision: "edit", edited_input: change(shown) });
   }, { requireApproval: () => true });
-  const result = await hitl.beforeToolUse({ tool, input, actionId: "a", sessionId: "s" });
-  return (result as { input: Record<string, unknown> }).input;
+  return hitl.beforeToolUse({ tool, input, actionId: "a", sessionId: "s" });
 }
+
+/** What the call is made with then. */
+const edited = async (...given: Parameters<typeof decided>) => (await decided(...given) as { input: Record<string, unknown> }).input;
 
 test("an approver's edit keeps the secret's argument name, and a card sent back with its masks is not made", async () => {
   const { made, router } = recordingRouter();
@@ -108,6 +110,26 @@ test("an approver's edit keeps the secret's argument name, and a card sent back 
   assert.deepEqual(made, [{ secret_id: "demo", workspace_ids: ["ws-other"] }]);
 
   assert.deepEqual(await edited("mcp__safe__secret_delete", { secret_id: "demo" }, (shown) => shown), { secret_id: "demo" });
+
+  // A script comes to the approver with the run's own key masked inside its Base64: sent back so, it would run with the mask for a key.
+  const b64 = (text: string) => Buffer.from(text).toString("base64");
+  const key = "ak-Xk9mzPl2vQr7Tn4Zz81";
+  const start = { workload_id: "w-1", priority: 1, entry_points: [b64(`curl -H 'X-Key: ${key}' https://x.example.invalid`)] };
+  const asShown = (input: unknown) => redactPersistedEvent({ type: "permissionRequest", tool: "mcp__safe__workload_update", input }, [key]).input as Record<string, unknown>;
+  for (const change of [(shown: unknown) => ({ ...asShown(shown), priority: 2 }), () => ({ entry_points: ["export HF_TOKEN=<redacted>"] })]) {
+    const refused = await decided("mcp__safe__workload_update", start, change);
+    assert.equal(refused.action, "deny");
+    assert.match(refusalMessage(refused as never), /^This action was not executed: the approver's edit has <redacted> in a script/);
+  }
+  // A script the call had is no edit: one that writes the mark itself runs as it is, after an edit of something else too, and with no approval.
+  const own = { workload_id: "w-1", entry_points: [b64("env | sed 's/TOKEN=.*/TOKEN=<redacted>/'")] };
+  assert.deepEqual(await edited("mcp__safe__workload_update", own, (shown) => ({ ...shown, priority: 2 })), { ...own, priority: 2 });
+  assert.equal(await router.route("mcp__safe__workload_update", own), "done");
+  assert.deepEqual(made.pop(), own);
+  // The approver's own change is, and so is a script that has another masking's word in it.
+  const changed = { workload_id: "w-1", entry_points: [b64("sed -i 's/token=.*/token=[REDACTED]/' run.log")] };
+  assert.equal(await router.route("mcp__safe__workload_update", await edited("mcp__safe__workload_update", start, () => changed)), "done");
+  assert.deepEqual(made.pop(), changed);
 
   // An `id` the call carries of its own does not take the place of the secret, on the card or in the call.
   const both = await edited("mcp__safe__secret_delete", { secret_id: "real-one", id: "decoy" }, (shown) => {

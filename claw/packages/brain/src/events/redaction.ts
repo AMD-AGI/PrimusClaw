@@ -5,7 +5,9 @@
 // duplicated: both passes mask the same agent-loop events (here on the way into
 // NATS, there on the way out over SSE), and a sensitive name added to one copy
 // would have left the other leaking.
-import { isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets, serverOfTool } from "@claw/utils";
+import {
+  carriedScripts, isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets, scriptBytes, serverOfTool,
+} from "@claw/utils";
 import type { CheckpointState } from "../agent/index.js";
 
 /**
@@ -215,6 +217,8 @@ export interface RuntimeSecrets {
   readonly certain: readonly string[];
   /** Picked out of an environment by name or by shape. Guesses. */
   readonly nominated: readonly string[];
+  /** What takes the place of a whole string: a request's scripts (`requestScripts`), since a shape can match inside their Base64. */
+  readonly scripts?: ReadonlyMap<string, string>;
 }
 
 /** Either form: a bare list is all-nominated, which is what callers passed before. */
@@ -310,7 +314,7 @@ function redactValue(
   if (key && isSensitiveKey(key, value) && value !== null && value !== undefined && value !== "") {
     return "<redacted>";
   }
-  if (typeof value === "string") return redactString(value, runtimeSecrets);
+  if (typeof value === "string") return runtimeSecrets.scripts?.get(value) ?? redactString(value, runtimeSecrets);
   if (Array.isArray(value)) {
     return value.map((item) => redactValue(item, seen, runtimeSecrets));
   }
@@ -389,6 +393,23 @@ function maskLeaves(value: unknown, seen: WeakSet<object>): unknown {
 }
 
 /**
+ * The scripts the call of a request for approval carries, each with the Base64 of its masked text: the run's own credentials are masked
+ * in it. The masking of an event does not see into Base64, and the person who approves is shown the script decoded, by the API, which
+ * masks the shapes it knows but does not have these values. Read byte by byte (latin1), so that one that is not UTF-8 stays what it is.
+ */
+function requestScripts(evt: Record<string, unknown>, secrets: RuntimeSecrets): Map<string, string> {
+  if (evt.type !== "permissionRequest" || typeof evt.tool !== "string") return new Map();
+  const latin1 = (text: string): string => Buffer.from(text).toString("latin1");
+  const exact = { certain: secrets.certain.map(latin1), nominated: secrets.nominated.map(latin1) };
+  return new Map(carriedScripts(evt.tool, evt.input).scripts.flatMap(({ given }) => {
+    const bytes = scriptBytes(given);
+    if (!bytes) return [];
+    const masked = redactExactSecrets(bytes.toString("latin1"), exact);
+    return [[given, redactExactSecrets(Buffer.from(masked, "latin1").toString("base64"), secrets)]];
+  }));
+}
+
+/**
  * Redact any persisted event before it reaches NATS, the event database, or
  * the transcript archive. Event shape is preserved so existing UI cards keep
  * rendering, while sensitive-key fields, known secret formats, and exact
@@ -433,9 +454,8 @@ export function redactPersistedEvent(
   evt: Record<string, unknown>,
   runtimeSecrets: RuntimeSecretsInput = [],
 ): Record<string, unknown> {
-  return redactValue(
-    evt, new WeakSet<object>(), asRuntimeSecrets(runtimeSecrets),
-  ) as Record<string, unknown>;
+  const secrets = asRuntimeSecrets(runtimeSecrets);
+  return redactValue(evt, new WeakSet<object>(), { ...secrets, scripts: requestScripts(evt, secrets) }) as Record<string, unknown>;
 }
 
 /** Backwards-compatible name retained for existing callers and tests. */

@@ -419,3 +419,56 @@ export function maskToolInput(tool: string, input: unknown, sandbox?: boolean): 
   }
   return out;
 }
+
+/** A script a call carries: the argument it is in, and what the call has there. */
+export interface CarriedScript { at: string; given: string }
+
+/**
+ * The scripts a SaFE call carries, apart from its other arguments. SaFE takes each Base64 encoded and runs what it decodes to: the
+ * start scripts (`entry_points`, `entry_point`) and the script of a node job (the input named `script`). Encoded, nobody can read one,
+ * and no mask sees a credential inside. An argument that does not have the shape SaFE takes stays in `rest`. A name is read in any
+ * case, as Go decodes a field: SaFE's tools take the exact name alone today, and a script shown that does not run does no harm.
+ */
+export function carriedScripts(tool: string, input: unknown): { scripts: CarriedScript[]; rest: Record<string, unknown> } {
+  const scripts: CarriedScript[] = [];
+  if (!safeToolName(tool) || !isObject(input)) return { scripts, rest: input as Record<string, unknown> };
+  const rest = { ...input };
+  const isScript = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+  for (const [field, value] of Object.entries(input)) {
+    if (!["entry_points", "entry_point"].includes(foldKey(field))) continue;
+    const list: unknown[] = Array.isArray(value) ? value : [value];
+    if (!list.some(isScript) || !list.every((v) => v === null || typeof v === "string")) continue;
+    list.forEach((v, i) => { if (isScript(v)) scripts.push({ at: Array.isArray(value) ? `${field}[${i}]` : field, given: v }); });
+    delete rest[field];
+  }
+  for (const [field, value] of Object.entries(input)) {
+    if (foldKey(field) !== "inputs" || !Array.isArray(value)) continue;
+    rest[field] = value.map((entry: unknown, i) => {
+      if (!isObject(entry) || !fieldValues(entry, "name").includes("script")) return entry;
+      return Object.fromEntries(Object.entries(entry).filter(([key, text]) => {
+        const script = foldKey(key) === "value" && isScript(text);
+        if (script) scripts.push({ at: `${field}[${i}]`, given: text });
+        return !script;
+      }));
+    });
+  }
+  return { scripts, rest };
+}
+
+/**
+ * Whether an approver's edit sends a script back with the mark that a hidden value is shown as (`<redacted`): it would run so. A script
+ * the call had is no edit of theirs, whatever it says.
+ */
+export function editKeepsMask(tool: string, original: unknown, edited: unknown): boolean {
+  const had = new Set(carriedScripts(tool, original).scripts.map(({ given }) => given));
+  return carriedScripts(tool, edited).scripts.some(({ given }) => !had.has(given) && (scriptBytes(given) ?? given).includes("<redacted"));
+}
+
+/**
+ * The bytes a script decodes to, which are what runs. Undefined for what is not Base64 by SaFE's own test, which it makes on the text
+ * without the blanks around it: that runs as it is, or a decoder reads what it can of it.
+ */
+export function scriptBytes(given: string): Buffer | undefined {
+  const base64 = /^[\s\x85]*([A-Za-z0-9+/]+={0,2})[\s\x85]*$/.exec(given)?.[1];
+  return base64 && base64.length % 4 === 0 ? Buffer.from(base64, "base64") : undefined;
+}
