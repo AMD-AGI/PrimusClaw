@@ -225,7 +225,8 @@ export const holdPorts = { kickDelivery, recordNeedsYouFallback, announceItemDel
 /**
  * The files the worker handed over before it asked for a write (a script too long for the card), told to its person before the request is
  * stored: a card is sent as soon as it is, and they read the file before they decide. A store that does not answer holds the request up for
- * `filesWaitMs` at most. Nothing is told for a request seen before.
+ * `filesWaitMs` at most, and one that fails does not: every approval would stop with the store otherwise. The request then goes first, and
+ * the file follows when the store answers, or with the worker's next report. Nothing is told for a request seen before.
  */
 async function filesBeforeRequest(sessionId: string, toolUseId: string): Promise<void> {
   const itemId = (await db.query(

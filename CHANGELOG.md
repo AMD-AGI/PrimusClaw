@@ -1125,7 +1125,7 @@ release version, and its `appVersion` stays `latest`.
   second time and not put together from variables or a download. The text of a script or a command too long for the approval is handed over
   as a file first and named in the call's description, where the call has one, and the files an item's worker has delivered are now sent to
   the person before the approval of its next write, not only with its next report. A file store that does not answer holds an approval up for
-  five seconds at most.
+  five seconds at most; the approval then goes first, and the file follows.
 - Assistant: a file a worker was asked to make is handed over also when its task names a path for it in the workspace, or only asks for its
   content, and a folder of files as one archive. "Write a file that prints 100 random numbers" was answered with a path the user cannot
   open. Where the routing and result discipline is on (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`), an answer that names a file directly under
