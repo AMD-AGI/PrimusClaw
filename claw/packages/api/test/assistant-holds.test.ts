@@ -31,6 +31,8 @@
  *        issue's labels, a draft pull request; a field the words do not know is still shown, as key=value, on the card and in the needs-you message
  *   HD18 a workload: its start script is said decoded and masked before the card, and no credential of it, clear or in Base64, is in a row
  *   HD19 a workload with every argument filled: what is said of it is one chat message, with a card and without
+ *   HD20 a file the worker handed over before the write (a script too long for the card) reaches the person with the request, once; a store
+ *        that does not answer holds nothing up
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -48,6 +50,8 @@ describe("assistant holds", { skip }, () => {
   let seq = 0;
   let kicks = 0;
   let realKick: typeof import("../src/assistant/holds.js").holdPorts.kickDelivery;
+  let realFiles: typeof import("../src/assistant/holds.js").holdPorts.announceItemDeliveries;
+  let files: string[] = [];
   let realTombstone: Record<string, unknown>;
 
   before(async () => {
@@ -55,13 +59,15 @@ describe("assistant holds", { skip }, () => {
     holds = await import("../src/assistant/holds.js");
     realKick = holds.holdPorts.kickDelivery;
     holds.holdPorts.kickDelivery = async () => { kicks += 1; };
+    realFiles = holds.holdPorts.announceItemDeliveries;
+    holds.holdPorts.announceItemDeliveries = async (itemId) => { files.push(itemId); return 0; };
     realTombstone = { ...w.mod.consumer.tombstoneReader };
     Object.assign(w.mod.consumer.tombstoneReader, { has: async () => false });
     w.mod.outbound.registerAssistantDeliveryHook();
     holds.registerHoldDeliveryHook();
   });
   after(async () => {
-    if (holds) holds.holdPorts.kickDelivery = realKick;
+    if (holds) Object.assign(holds.holdPorts, { kickDelivery: realKick, announceItemDeliveries: realFiles });
     if (w) Object.assign(w.mod.consumer.tombstoneReader, realTombstone);
     await w?.stop();
   });
@@ -69,6 +75,7 @@ describe("assistant holds", { skip }, () => {
     await w.q("TRUNCATE claw_work_item_events, claw_work_items, claw_assistant_says, claw_pending_messages, claw_tasks, claw_assistants, claw_sessions, claw_notification_outbox, claw_notification_subscriptions, claw_session_events, claw_assistant_messages CASCADE");
     w.drains.length = 0;
     kicks = 0;
+    files = [];
     alice = await w.user("alice");
   });
 
@@ -730,6 +737,44 @@ describe("assistant holds", { skip }, () => {
     const all = JSON.stringify([await outbox(), await w.q("SELECT * FROM claw_work_items"), await w.q("SELECT * FROM claw_work_item_events"), await w.q("SELECT * FROM claw_assistant_says")]);
     assert.ok(all.includes("<redacted private key>") && all.includes("rm -rf /data") && all.includes("\\\\x{ff}".repeat(14)), all);
     for (const text of [key, secret, ...scripts.map((s) => s.slice(16, 40))]) assert.ok(!all.includes(text), text);
+  });
+
+  test("HD20 a file handed over before the write reaches the person with the request, once; a store that is down holds nothing up", async () => {
+    const item = await workingItem("Submit the benchmark");
+    await channel();
+    await deliver(item.workerSid, held());
+    assert.deepEqual(files, [item.itemId], "announced with the request");
+    await deliver(item.workerSid, held());
+    assert.deepEqual(files, [item.itemId], "a redelivered request announces nothing");
+
+    // Through the real announcement: the person has the file while the write still waits.
+    const { deliveryPorts } = await import("../src/assistant/deliveries.js");
+    const text = await import("../src/assistant/text-delivery.js");
+    const ports = { list: deliveryPorts.list, put: text.textDeliveryPorts.put, files: holds.holdPorts.announceItemDeliveries };
+    const stored = new Map<string, number>();
+    try {
+      text.textDeliveryPorts.put = async (key, body) => { stored.set(key, body.length); };
+      deliveryPorts.list = async (prefix) => [...stored].filter(([k]) => k.startsWith(prefix)).map(([key, size]) => ({ key, size, at: new Date() }));
+      let announced: Promise<number> = Promise.resolve(0);
+      holds.holdPorts.announceItemDeliveries = (itemId) => (announced = realFiles(itemId, w.sayDeps));
+      const long = await w.createItem(alice, "Submit the long benchmark");
+      const turn = await w.workerTurn(long.itemId);
+      await text.deliverText(turn as never, { name: "run_bench.sh", text: "echo step\n".repeat(400) });
+      await deliver(long.workerSid, held({ actionId: "tu-20", tool_use_id: "tu-20", message_id: turn.mid }));
+      assert.equal(await announced, 1);
+      assert.equal((await w.item(long.itemId)).board_state, "needs_you", "the write still waits");
+      const told = (await w.q("SELECT text FROM claw_assistant_says")).filter((r) => r.text.includes("run_bench.sh"));
+      assert.equal(told.length, 1);
+
+      holds.holdPorts.announceItemDeliveries = async () => { throw new Error("store down"); };
+      const third = await workingItem("Submit again");
+      assert.deepEqual(await deliver(third.workerSid, held({ actionId: "tu-21", tool_use_id: "tu-21" })), ["ack"]);
+      assert.equal((await w.item(third.itemId)).board_state, "needs_you");
+    } finally {
+      deliveryPorts.list = ports.list;
+      text.textDeliveryPorts.put = ports.put;
+      holds.holdPorts.announceItemDeliveries = ports.files;
+    }
   });
 
   test("HD19 a workload with every argument filled: what is said of it is one chat message, with a card and without", async () => {

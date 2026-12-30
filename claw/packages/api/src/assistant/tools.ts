@@ -38,7 +38,10 @@ import { redactCommandSecrets } from "../notifications/approval-target.js";
 import { assistantPluginId } from "./read-tools.js";
 import { requestedItemOf, requesterViewOf, routerView, type RequesterView } from "./requester-view.js";
 import { parseReport } from "./report.js";
-import { disciplineAnywhere, disciplineOn, readyWithoutRefs, secretReadRefusal, secretReadTarget } from "./discipline.js";
+import {
+  disciplineAnywhere, disciplineOn, readyWithoutRefs, secretReadRefusal, secretReadTarget, undeliveredFile, workspaceFileNamed,
+} from "./discipline.js";
+import { deliveredNothing } from "./deliveries.js";
 import { resolveUserLlmKey } from "../llm/key-source.js";
 import {
   assertAllowedModel, isAllowedModel, modelAnswer, modelChoiceOn, ModelChoiceRefused, modelParams, resolveItemModel, writeModelPrefs, type ResolvedModel,
@@ -928,10 +931,14 @@ export async function report(
   requireRole(claims, "worker");
   const parsed = parseReport(args);
   if (!parsed.ok) throw new ToolRefused("invalid_report", parsed.error);
-  // Only a change outside waits for the user's Accept: a ready report that names none is refused, so the worker answers instead.
+  // Only a change outside waits for the user's Accept: a ready report that names none is refused, so the worker answers instead. So is an
+  // answer that gives the user a workspace path in place of the file.
   const noRefs = readyWithoutRefs(parsed.report);
-  if (noRefs && disciplineAnywhere() && disciplineOn(await itemOwner(claims.item_id as string))) {
-    throw new ToolRefused("invalid_report", noRefs);
+  const file = workspaceFileNamed(parsed.report);
+  if ((noRefs || file) && disciplineAnywhere()) {
+    const owner = await itemOwner(claims.item_id as string);
+    if (noRefs && disciplineOn(owner)) throw new ToolRefused("invalid_report", noRefs);
+    if (file && owner && disciplineOn(owner) && await deliveredNothing(owner, claims.sid)) throw new ToolRefused("invalid_report", undeliveredFile(file));
   }
   const outcome = await ingestReport({
     itemId: claims.item_id as string, workerSessionId: claims.sid,

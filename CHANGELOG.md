@@ -1119,6 +1119,14 @@ release version, and its `appVersion` stays `latest`.
   Ray job is in `env`, which stays hidden: the approval says so when a Ray job is created, and says it with an "if" when `env` of an
   existing workload is changed. In English, the content of every held write, not only of these calls, now stands under "The content:"
   instead of "It would write:".
+- Assistant: what a worker puts to a person for approval is text they can read: its commands and scripts are not compressed, not encoded a
+  second time and not put together from variables or a download. A script too long for the approval is handed over as a file first and
+  named in the call's description, and the files an item's worker has delivered now reach the person when a write of the item starts to
+  wait, not only with the worker's next report.
+- Assistant: a file a worker was asked to make is handed over also when its task names a path for it in the workspace, or only asks for its
+  content. "Write a file that prints 100 random numbers" was answered with a path the user cannot open. Where the routing and result
+  discipline is on (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`), an answer that names a file directly under `/workspace` is refused while the worker
+  has delivered no file: it hands the file over, or leaves the path out when the file is not for the user.
 - Claw: a turn that runs on a read-only token (`CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`) no longer waits for a person to approve a
   write. The write is refused at once and the model is told so. It was held for `HITL_DECISION_TIMEOUT_MS`, although the server refuses
   every write made with that token, approved or not. In the request Brain gets this is `decision_wait_ms: 0`.

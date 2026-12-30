@@ -7,17 +7,19 @@
  *   D1  it is on for everyone with the switch, for the named users without it, and for nobody by default
  *   D2  a task that names ~/.ssh, a private key or a credential file is caught however it is put; a task about SSH in general is not
  *   D3  a ready report with no refs is caught; one with refs, and an answer, are not; an answer about delivered files parses
+ *   D4  an answer that names a file directly in the workspace is caught; a repository's file, an upload, the workspace itself and any other
+ *       report are not
  *   P1  router-discipline-v2 rides on the router prompt only when on: an acknowledgement acts on nothing, a secret read is declined in
  *       chat, any other write is an item
- *   P2  worker-v9 only when on: a task that changed nothing outside (files delivered) is an answer with nothing to accept, and ready
- *       needs refs; off, the worker prompt is worker-v8 as it was
+ *   P2  worker-v15 only when on: a task that changed nothing outside (files delivered) is an answer with nothing to accept, and ready
+ *       needs refs; off, the worker prompt is worker-v14
  *
  * On Postgres, with the canary on for one user: assistant-discipline-pg.test.ts.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { disciplineOn, readyWithoutRefs, secretReadTarget } from "../src/assistant/discipline.js";
+import { disciplineOn, readyWithoutRefs, secretReadTarget, undeliveredFile, workspaceFileNamed } from "../src/assistant/discipline.js";
 import {
   ROUTER_DISCIPLINE_PROMPT, ROUTER_PROMPT, WORKER_DISCIPLINE_PROMPT, WORKER_PROMPT, renderRouterPrompt, renderWorkerSystem,
 } from "../src/assistant/prompts.js";
@@ -79,6 +81,28 @@ test("D3 a ready report with no refs is caught; an answer about delivered files 
   assert.equal(readyWithoutRefs(answer.report), null);
 });
 
+test("D4 an answer that names a file directly in the workspace is caught; other paths and other reports are not", () => {
+  const named = (summary: string, kind = "answer") => {
+    const parsed = parseReport({ kind, summary, ...(kind === "ready" ? { result: { refs: [{ type: "commit", sha: "abc123" }] } } : {}) });
+    assert.ok(parsed.ok, JSON.stringify(parsed));
+    return workspaceFileNamed(parsed.report);
+  };
+  assert.equal(named("✅ 已写好 /workspace/random100.py 并运行成功。"), "/workspace/random100.py");
+  assert.equal(named("**脚本** `/workspace/random100.py`：每次结果不同"), "/workspace/random100.py");
+  assert.equal(named("Wrote the summary to /workspace/报告.md."), "/workspace/报告.md");
+  for (const summary of [
+    "echo ok 输出 ok。工作目录：/workspace；主机名：sbx-1",               // where it ran
+    "The entry point is /workspace/app/src/main.py:3",                    // a repository's file
+    "amount 合计 61.75（来自 /workspace/.uploads/sales.csv）",            // a file the user sent
+    "/workspace/my.dir/x and /workspace/app hold nothing",               // directories
+    "the image keeps it in /data/workspace/run.sh",                      // another place
+    "交付了 random100.py，已作为下载发给你。",
+  ]) assert.equal(named(summary), null, summary);
+  for (const kind of ["ready", "failed", "blocked", "progress"]) assert.equal(named("the script is /workspace/count.sh", kind), null, kind);
+  // Both ways out are in the refusal, so a file that is not for the user costs one more report and no delivery.
+  assert.match(undeliveredFile("/workspace/a.py"), /cannot open \/workspace\/a\.py[\s\S]*deliver_file[\s\S]*report again without the path/);
+});
+
 test("P1 router-discipline-v2 rides on the router prompt only when on", () => {
   assert.ok(!renderRouterPrompt().includes(ROUTER_DISCIPLINE_PROMPT));
   assert.equal(renderRouterPrompt(), ROUTER_PROMPT);
@@ -100,17 +124,17 @@ test("P1 router-discipline-v2 rides on the router prompt only when on", () => {
   assert.match(ROUTER_DISCIPLINE_PROMPT, /a review or merge of pull requests when you have review_start \(that goes as your review instructions say: pr_state first, then review_start for the open ones\)/);
 });
 
-test("P2 worker-v9 only when on: delivered files are an answer, ready needs refs; off, worker-v8 as it was", () => {
+test("P2 worker-v15 only when on: delivered files are an answer, ready needs refs; off, worker-v14", () => {
   const item = { seq: 3, title: "Chart" };
   assert.ok(renderWorkerSystem(item).startsWith(WORKER_PROMPT));
   assert.ok(renderWorkerSystem(item, { discipline: true }).startsWith(WORKER_DISCIPLINE_PROMPT));
   assert.notEqual(WORKER_PROMPT, WORKER_DISCIPLINE_PROMPT);
-  // worker-v8, unchanged
+  // worker-v14
   assert.match(WORKER_PROMPT, /report\(kind="answer", summary\) when the task was only to find something out/);
   assert.match(WORKER_PROMPT, /report\(kind="ready", summary, result\?\) when the work is done and can be checked/);
-  // worker-v9
+  // worker-v15
   assert.match(WORKER_DISCIPLINE_PROMPT, /report\(kind="answer", summary\) when the task changed nothing outside your workspace/);
-  assert.match(WORKER_DISCIPLINE_PROMPT, /handed over with deliver_file or deliver_text/);
+  assert.match(WORKER_DISCIPLINE_PROMPT, /each handed over with deliver_file or deliver_text before this report/);
   assert.match(WORKER_DISCIPLINE_PROMPT, /nothing for the user to accept/);
   assert.match(WORKER_DISCIPLINE_PROMPT, /report\(kind="ready", summary, result\) only when the work changed something outside your workspace/);
   assert.match(WORKER_DISCIPLINE_PROMPT, /A ready report without result\.refs is refused/);

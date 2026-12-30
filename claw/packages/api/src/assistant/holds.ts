@@ -41,6 +41,7 @@ import {
   type HeldQuestion, type NotificationPayload,
 } from "../notifications/outbox.js";
 import { routeToSurface } from "../notifications/surfaces.js";
+import { announceItemDeliveries } from "./deliveries.js";
 import { personWritesChinese, recordNeedsYouFallback, storeSystemNotice } from "./outbound.js";
 import { quoted, toldNote, UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from "./prompts.js";
 import { toldNeedAt, toldNeeds } from "./told.js";
@@ -215,8 +216,8 @@ export type HoldOutcome =
   /** A task item's request that nobody can answer any more: the item is closed, or the wait was over before it got here. */
   | "too_late";
 
-/** Seams for a test: the after-commit steps, which reach the outbox's delivery and the needs-you message. */
-export const holdPorts = { kickDelivery, recordNeedsYouFallback };
+/** Seams for a test: the after-commit steps, which reach the outbox's delivery, the needs-you message and the object store. */
+export const holdPorts = { kickDelivery, recordNeedsYouFallback, announceItemDeliveries };
 
 /**
  * A worker asked its person something (`permissionRequest`, `userQuestion`): hold its item for them and tell them. Idempotent
@@ -304,6 +305,12 @@ export async function holdForPerson(
   logger.info({ itemId: done.itemId, kind: request.kind, subscribers: done.subscribers }, "assistant.item_held_for_person");
   for (const t of done.told) {
     await t.announce().catch((err: unknown) => logger.warn({ err, itemId: done.itemId }, "assistant.hold_notice_announce_failed"));
+  }
+  // A file the worker handed over for the person to read before they decide (a script too long for the card). Not waited for: the request
+  // does not depend on the object store.
+  if (request.kind === "approval") {
+    void holdPorts.announceItemDeliveries(done.itemId)
+      .catch((err: unknown) => logger.warn({ err: (err as Error)?.name, itemId: done.itemId }, "assistant.item_deliveries_not_announced"));
   }
   if (done.subscribers > 0) {
     void holdPorts.kickDelivery().catch((err) => logger.error({ err }, "assistant.hold_kick_failed"));

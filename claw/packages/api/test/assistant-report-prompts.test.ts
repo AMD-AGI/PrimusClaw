@@ -28,6 +28,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseReport, REPORT_QUESTION_MAX, REPORT_SUMMARY_MAX } from "../src/assistant/report.js";
+import { APPROVAL_DETAIL_MAX } from "../src/notifications/approval-target.js";
 import {
   ROUTER_PROMPT, SAY_MAX_CHARS, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, UNTRUSTED_PREAMBLE, WORKER_DISCIPLINE_PROMPT, WORKER_PROMPT, WORK_CREATE_REPO_PARAM, WORK_EVENT_PREFIX,
   ROUTER_DISPATCH_PROMPT_VERSION, formatManifestLine, formatWorkEvent, itemStatus, manifestTime, renderRouterDispatchSection, renderRouterSystem, renderWorkerSystem,
@@ -109,6 +110,23 @@ test("P3b the worker makes the write the task asks for and lets the hold ask; it
     assert.match(prompt, /Never report\(kind="waiting"\) or report\(kind="blocked"\) with a question that only asks whether to make it/);
     assert.match(prompt, /Ask only what the task leaves open/);
     assert.match(prompt, /When you cannot make it \(no GitHub login, no write access\), report\(kind="blocked"\) with what is missing, such as connecting GitHub with \/github bind/);
+  }
+});
+
+// An eval case: "write a file that prints 100 random numbers" was briefed as "write /workspace/random100.py, run it and tell the user the
+// script and its output", and the worker answered with the path and the text, 0 of 3 with a file.
+test("P3f a file the task has the worker make is handed over, whatever the task says of its path or its text (both prompts)", () => {
+  for (const prompt of [WORKER_PROMPT, WORKER_DISCIPLINE_PROMPT]) {
+    assert.match(prompt, /Every file the task has you write or make \(a script, a report, [^)]*\) is for the user to have, even when the task gives it a path in your workspace or only asks to tell them its content: hand it over with deliver_file before you report/);
+    assert.match(prompt, /A path or the file's text in a summary is not a file they have/);
+  }
+});
+
+// An eval case: the start script of a SaFE workload was gzipped and put in a second Base64, so its approval card showed only that.
+test("P3g what the user approves is text they can read on the card, and a script too long for it is handed over first (both prompts)", () => {
+  for (const prompt of [WORKER_PROMPT, WORKER_DISCIPLINE_PROMPT]) {
+    assert.match(prompt, /what will run in it is plain text they can read there, however long it is: never compressed, never encoded beyond the one Base64 a tool's field asks for, never put together from variables or a download/);
+    assert.ok(prompt.includes(`The card shows about the first ${APPROVAL_DETAIL_MAX.toLocaleString("en-US")} characters: hand over a longer script with deliver_file first, and begin the call's description with that file's name.`));
   }
 });
 
