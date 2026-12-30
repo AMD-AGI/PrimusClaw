@@ -1129,9 +1129,10 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: a file a worker was asked to make is handed over also when its task names a path for it in the workspace, or only asks for its
   content. A folder of files is to be handed over as one archive; a worker still leaves that out in about half of the tasks that make
   several files. "Write a file that prints 100 random numbers" was answered with a path the user cannot
-  open. Where the routing and result discipline is on (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`), an answer that names a file directly under
-  `/workspace` which the worker wrote there, in a call of its file tools or a shell redirect that succeeded, is refused while the worker has delivered no file: it
-  hands the file over, or leaves the path out when the file is not for the user. A path of a job's container or an image is not refused.
+  open. Where the routing and result discipline is on (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`), an answer that names a file with an
+  extension directly under `/workspace` which the worker wrote there, in a call of its file tools or a shell redirect that succeeded, is
+  refused while the worker has delivered no file: it hands the file over, or leaves the path out when the file is not for the user. A path
+  of a job's container or an image is not refused, nor is one without an extension (`/workspace/Makefile`), which may be a folder.
 - Claw: a turn that runs on a read-only token (`CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`) no longer waits for a person to approve a
   write. The write is refused at once and the model is told so. It was held for `HITL_DECISION_TIMEOUT_MS`, although the server refuses
   every write made with that token, approved or not. In the request Brain gets this is `decision_wait_ms: 0`.
