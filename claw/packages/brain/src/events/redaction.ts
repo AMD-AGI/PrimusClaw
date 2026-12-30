@@ -256,6 +256,10 @@ const HOST_NAME_RE = /(?<![A-Za-z0-9+/_.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![A-Za-
  * are neither. A host name can be (a cluster's id is its first label), so host names are left out first, with a scheme or without;
  * what stands before the `@` of an address is kept. The padding is left off, because the text may not have it. A line break may also be
  * written as a backslash and an n, as in a key inside JSON.
+ *
+ * An id in the same file that has this form (a key's id, a certificate's fingerprint) is hunted too, and so is such a part of a path:
+ * nothing in their form tells them from a credential, and the names in such files are too many to go by. Of the two errors, an id of a
+ * credential file missing from the history is the smaller one.
  */
 function partsOfLines(secret: string): string[] {
   const lines = secret.split(/\r?\n|\\n/);
