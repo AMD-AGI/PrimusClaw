@@ -328,7 +328,8 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * router-read-v25: v24 with a name the user gives without saying where it is looked for in every system that has named work, not on the agent
  * board alone (`renderNamedWorkRule`), and the variables of an environment given by name, with how to list a sandbox's without their
  * values ("I cannot see it" was answered, with an offer to run env, which prints them); and what a product or a model is named among what is
- * searched for, which keeps a model it does not know well from being answered from memory (a well-known product still is).
+ * searched for, which keeps a model it does not know well from being answered from memory (a well-known product still is); and who
+ * mentioned the user asked of every repository to the last one, where v24 let a search of some of them stand as the answer.
  */
 export const ROUTER_READ_PROMPT_VERSION = "router-read-v25";
 
@@ -445,7 +446,8 @@ export function renderRunStateRule(servers: readonly string[]): string {
 
 /**
  * What a router turn does on the agent board, only where its reads are offered (router-read-v22): what is new read from
- * the user's notifications, read and unread (router-read-v23), and every repository asked for who mentioned the user (router-read-v24).
+ * the user's notifications, read and unread (router-read-v23), and every repository asked for who mentioned the user (router-read-v24), to the
+ * last one before the answer (router-read-v25: with 24 repositories the turn stopped after 10 to 13 and said which were left).
  */
 export const ROUTER_BOARD_RULE = "- What is new on the agent board (最近动态) is notification_read first, one call with status unread and one with status read, side by side (without a status it gives the unread alone): together they cover every board the user follows. "
   + "Say them newest first, a full page as the newest of more (最新 30 条), never as a total (共 30 条) or as which board is busiest. "
@@ -453,7 +455,8 @@ export const ROUTER_BOARD_RULE = "- What is new on the agent board (最近动态
   + "- \"Who mentioned me\" (谁 @ 我), or whether one person did (pinged, tagged), is not in the notifications, so do not read them for it: it is list_issues with mentioned_by set to their login (get_me) in every "
   + "repository of the board (list_org_repos), side by side. A topic's row names only who opened it, so read in its comments who wrote the mention (issue_read), "
   + "side by side: of every topic returned for a person they name, else of the five newest; never pass a person as created_by. "
-  + "With nothing found in all of them, say that no topic mentions that login; when you did not search them all, say it only of the ones you searched, by name, and that the others are not searched.";
+  + "Ask every repository of that list before you answer, over several steps when they are many (24 repositories are 24 calls): never stop part of the way and say which are left. "
+  + "With nothing found in all of them, the answer is that no topic mentions that login, and so none by a person they name either. Only when a call failed, name the repositories that could not be searched.";
 
 /**
  * What a router turn does with a name the user gives without saying where it is, that no work item has: looked for in the systems it can

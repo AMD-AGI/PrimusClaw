@@ -1106,6 +1106,8 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: which environment variables are set is answered with their names, a workload's from its record and a sandbox's from a
   work item that lists the names alone, never with values. When no environment is named, it asks which one. It said that it could
   not see them, and offered to run `env`, which prints the values.
+- Assistant: who mentioned the user on the agent board is looked for in every repository before it answers. With 24 repositories it
+  asked 10 to 13 of them, said which were left and offered to do the rest.
 - Assistant: the reply style of the chat no longer asks for longer answers than the assistant's own length: its numbers of bullets
   and lines come after that. A yes-or-no question gets its answer in one line, without what nobody asked. A list, a table or
   an explanation in detail is still given in full.
