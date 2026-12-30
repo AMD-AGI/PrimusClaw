@@ -29,8 +29,19 @@ export async function startWorld(env: Record<string, string> = {}) {
     CLAW_NOTIFICATIONS_ENABLED: "true",
     ...env,
   });
-  const q = async (text: string, params: unknown[] = []) =>
-    (await h.app.db.db.query(text, params)).rows as Array<Record<string, any>>;
+  /**
+   * The TRUNCATE between two tests can meet a query of a pass that the last test left running (nobody awaits a heartbeat's drain): each
+   * then waits for a table of the other's, and Postgres ends one of them. If that is the TRUNCATE, it is done again.
+   */
+  const q = async (text: string, params: unknown[] = []): Promise<Array<Record<string, any>>> => {
+    for (let tries = 1; ; tries += 1) {
+      try {
+        return (await h.app.db.db.query(text, params)).rows;
+      } catch (err) {
+        if ((err as { code?: string }).code !== "40P01" || !/^\s*TRUNCATE\b/i.test(text) || tries === 5) throw err;
+      }
+    }
+  };
 
   const mod = {
     tools: await import("../../src/assistant/tools.js"),
