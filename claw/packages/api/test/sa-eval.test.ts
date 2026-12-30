@@ -87,7 +87,7 @@ import {
   type Arms, EARLIER_NOTE, FINALS_NOTE, finalSays, passAt1, renderTable, shownBefore,
   apiQuery, caseSays, cardsOf, cardsShownBy, clearsSkillDrafts, foreignDraftAnswers, skillDraftCards, skillDraftIds, filesFrom, forRecording, heldCallRan, heldRequest, holdAnswers, identityRefusal, itemsStartedBy, needsJudge, parseRecordings, planOf, verdictOf, cleanupOf, finalSay, grade, loadCases, names, parseCases, passed, pick, routeOf, saysOf, scrub, select,
   sseFrames, toolPattern, totals, turnCalls, turnsOf, type CaseResult, type EvalCase, type ItemSeen, type LiveEvent, type Observed,
-  assistantInUse, capRefusedSays, countedSays, judgeVerdict, countedSaysOf, deleteSessionConfirmed, endedTurns, mergeSays, messagesOf, pacedPerHour, parseSayLog, sayWaitMs, storedTurnEnds, streamMissed, turnEnded, turnAckSayId, turnsAnswered,
+  assistantInUse, capRefusedSays, countedSays, judgeVerdict, countedSaysOf, deleteSessionConfirmed, endedTurns, mergeSays, messagesOf, pacedPerHour, parseSayLog, sayWaitMs, storedTurnEnds, streamMissed, turnEnded, turnAckSayId, turnsAnswered, filesHanded,
   ownSays, SYSTEM_TURN_NOTICES, asksUser,
   bareItemNumber, clockAnswer, clockQuery, clockValue, clockValues, descriptiveValue, flatVars, githubReadOnlyQuery, oracleValues, withToolFailures, storedTurnCalls,
   cardsLeftError, freshSessionEvery, setupTriggerBody, waitingCards, memoryRows, memoriesMatching, newMemoryIds,
@@ -1132,6 +1132,29 @@ test("S30 a turn's reply is not its \"on it\" line", () => {
   assert.equal(turnsAnswered(saysOf([say(3000, m, "收到，我看一下。", { say_id: lookupAckSayId("someone-else", m) })]), [m], user), true);
   // Without the person's id every say of the turn counts.
   assert.equal(turnsAnswered(saysOf([ack]), [m], null), true);
+});
+
+test("S30b a line said before the lookups is not the turn's reply: the text the turn ended with is said for it after its end", () => {
+  const m = "claw-1798614682000";
+  const isLookup = (tool: string) => tool.startsWith("mcp__agent-board__") || tool === "mcp__assistant__work_recall";
+  const used = (at: number, tool: string, status: string, turn = m): LiveEvent => ev(at, { type: "toolUsed", message_id: turn, tool, status, actionId: `a${at}` });
+  const line = say(2593, m, "查一下 debug at scale 的状态。");
+  const looked = [line, used(2600, "mcp__agent-board__list_issues", "start"), used(2700, "mcp__agent-board__list_issues", "success")];
+  const answered = (events: LiveEvent[]) => turnsAnswered(saysOf(events), [m], "u1", { events, isLookup });
+  assert.equal(answered(looked), false, "the line alone");
+  assert.equal(answered([...looked, say(7300, m, "看板上有 3 个未关闭的议题。")]), true, "with the answer");
+  // A lookup that failed ended too; one that has not ended yet says nothing.
+  assert.equal(answered([line, used(2700, "mcp__assistant__work_recall", "error")]), false);
+  assert.equal(answered([line, used(2700, "mcp__agent-board__list_issues", "start")]), true);
+  // A say after the lookups is the answer, whatever the turn did next that is no lookup; another turn's lookup is not this one's.
+  assert.equal(answered([used(1000, "mcp__agent-board__list_issues", "success"), line, used(2700, "mcp__assistant__work_create", "success")]), true);
+  assert.equal(answered([line, used(2700, "mcp__agent-board__list_issues", "success", "claw-other")]), true);
+});
+
+test("S30c the files a worker handed over, by its calls: a path handed over again counts again, one that failed does not", () => {
+  const call = (path: string, ok: boolean | null, name = "deliver_file") => ({ id: path, name, input: { path }, ok, result: "", at: 1 });
+  assert.equal(filesHanded([call("a.py", true), call("b.txt", true), call("a.py", true), call("c.txt", false), call("d.txt", null), call("e", true, "bash")]), 3);
+  assert.equal(filesHanded([]), 0);
 });
 
 test("S31 said: the turn answered with a message of its own, the router's say or its plain text said for it, never the system's line", () => {

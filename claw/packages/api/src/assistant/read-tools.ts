@@ -21,7 +21,7 @@
  * a router turn asks for the last ROUTER_LOG_LINES lines or entries, and credential-shaped text in the answer is masked before the
  * model sees it. And of the plugin's rules, the chat app's reply-style rule is the router's too: how a reply is written.
  */
-import { GITHUB_MCP_SERVER, TRIGGER_MCP_PATH, TRIGGER_MCP_SERVER } from "@claw/protocol";
+import { ASSISTANT_MCP_SERVER, GITHUB_MCP_SERVER, TRIGGER_MCP_PATH, TRIGGER_MCP_SERVER } from "@claw/protocol";
 import {
   CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_PLUGIN_ID, CLAW_DEVENV_SEATS, CLAW_DEVENV_SEATS_USERS,
   CLAW_REMOTE_AGENTS_ENABLED, CLAW_USER_SKILLS_ENABLED, INTERNAL_BACKEND_URL,
@@ -146,6 +146,14 @@ export const ROUTER_SPEAK_TOOL = "say";
 export const ROUTER_ASSISTANT_READS: readonly string[] = withUserSkills([
   "work_recall", "memory_recall", "skill_read", "skill_list", "knowledge_read", "devenv_list", "seat_roster", "claw_self_status", "claw_capabilities", "brief", "notifications_read", "trigger_list", "job_watch_list", "pr_state",
 ]);
+
+/** The tools of a router turn that read (its lookups, the assistant's own reads): what a say written before cannot have answered from. */
+export function isLookup(tool: string): boolean {
+  if ((ROUTER_WEB_TOOLS as readonly string[]).includes(tool)) return true;
+  const own = `mcp__${ASSISTANT_MCP_SERVER}__`;
+  if (tool.startsWith(own)) return ROUTER_ASSISTANT_READS.includes(tool.slice(own.length));
+  return tool.startsWith("mcp__");
+}
 
 /**
  * The GitHub reads a router turn may call (`github-mcp/tools.ts`): finding and reading pull requests, issues, their checks and

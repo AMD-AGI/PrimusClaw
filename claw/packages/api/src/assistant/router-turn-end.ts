@@ -37,7 +37,7 @@ import {
 import { citedNumbers } from "./citations.js";
 import { internalTextIn, userWordsOf, withoutInternalIds } from "./internal-text.js";
 import { answerEventItemOf, TOOL_NAME_PREFIX, WORK_EVENT_PREFIX } from "./prompts.js";
-import { ROUTER_ASSISTANT_READS, ROUTER_SPEAK_TOOL } from "./read-tools.js";
+import { isLookup, ROUTER_SPEAK_TOOL } from "./read-tools.js";
 import { releaseHeldSays } from "./say-hold.js";
 import { voidStreamedSay } from "./router-speed.js";
 import { TEXT_SHOWN_SQL } from "./lookup-ack.js";
@@ -260,13 +260,6 @@ export async function routerTurnTiming(end: Pick<RouterTurnEnd, "sessionId" | "r
     first_reply_ms: ms(says[0]?.created_at), final_reply_ms: ms(says.at(-1)?.created_at), replies: says.length,
     system_replies: says.filter((x) => x.fallback).length, items_started: items, failed: end.failed, interrupted: end.interrupted,
   };
-}
-
-/** The tools of a router turn that read (its lookups, the assistant's own reads): what a say written before cannot have answered from. */
-function isLookup(tool: string): boolean {
-  if (tool === "web_search" || tool === "web_fetch") return true;
-  if (tool.startsWith(TOOL_NAME_PREFIX)) return ROUTER_ASSISTANT_READS.includes(tool.slice(TOOL_NAME_PREFIX.length));
-  return tool.startsWith("mcp__");
 }
 
 /**
