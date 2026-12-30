@@ -243,6 +243,24 @@ function isHuntableCertainSecret(secret: string): boolean {
 }
 
 /**
+ * The generated parts of a secret of several lines: a key file, a credential file in JSON or YAML.
+ *
+ * Such a secret is seldom printed as it was given. `head`, a listing with line numbers and `env | cut -d= -f1` all show its
+ * lines without the whole, and the whole is what is hunted. Its lines cannot be hunted as they are: `"type": "account"` is one
+ * of them, and would be cut out of every transcript that has it. Hunted are the runs of the Base64 alphabet in it, 24 characters
+ * or more, that have a stretch of 16 with a capital, a small letter and a digit, and hex of 32 or more. Host names, addresses
+ * and paths written in words are neither. The padding is left off, because the text may not have it. A line break may also be
+ * written as a backslash and an n, as in a key inside JSON.
+ */
+function partsOfLines(secret: string): string[] {
+  const lines = secret.split(/\r?\n|\\n/);
+  if (lines.length < 2) return [];
+  return lines.flatMap((line) => line.match(/[A-Za-z0-9+/_-]{24,}/g) ?? []).filter((run) => (
+    (/^[0-9a-f]{32,}$/i.test(run) && /[0-9]/.test(run) && /[a-f]/i.test(run))
+    || (run.match(/[A-Za-z0-9+]{16,}/g) ?? []).some((part) => /[a-z]/.test(part) && /[A-Z]/.test(part) && /[0-9]/.test(part))));
+}
+
+/**
  * Every secret worth hunting, deduped, longest first.
  *
  * The order is the point. Replacing one secret rewrites the text the next one
@@ -276,10 +294,10 @@ function huntableSecrets(secrets: RuntimeSecrets): string[] {
   const hunt: string[] = [];
   for (const [secret, certain] of byOrigin) {
     if (certain ? isHuntableCertainSecret(secret) : isDistinctiveSecret(secret)) {
-      hunt.push(secret);
+      hunt.push(secret, ...partsOfLines(secret));
     }
   }
-  return hunt.sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+  return [...new Set(hunt)].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** The text with every huntable secret replaced where it appears exactly, and nothing else changed. */

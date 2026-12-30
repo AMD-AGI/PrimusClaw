@@ -1946,6 +1946,9 @@ release version, and its `appVersion` stays `latest`.
 - Claw: `redactSecrets` masks the exact values it is given before its patterns run. A pattern that matched part of such
   a value (a hex token inside a JSON value, a URL's `user:pass@`) used to leave the rest of it, such as a password beside
   the token or the URL's host and database, unmasked.
+- Claw: a credential of several lines in a run's environment (a key file, a credential file in JSON or YAML) is masked in events and
+  transcripts also when a command prints only some of its lines, or numbers them (`head`, `cat -n`, `env | cut -d= -f1`). Only the whole
+  value was looked for. Masked are its generated parts of 24 characters or more; its ordinary lines, host names and paths are not.
 - Claw API: a queued message that can never be sent no longer holds every later message on its session behind it. A
   message sent while the session is busy waits in that session's queue, and a drain sends only the oldest one; a
   message whose dispatch failed every time (for example, one larger than NATS's `max_payload`) was retried on every

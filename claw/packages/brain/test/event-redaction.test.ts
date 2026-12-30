@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -316,4 +317,28 @@ test("a request for approval has the run's own credentials masked inside the Bas
   // The call in the run's history is as it was made, or a model that copies it would send the masked script.
   const input = { entry_point: b64(script) };
   assert.deepEqual(redactPersistedEvent({ type: "toolUsed", argumentsDetail: { mcp__safe__opsjob_create: input } }, [key]).argumentsDetail, { mcp__safe__opsjob_create: input });
+});
+
+test("a secret of several lines is masked also when only some of its lines are printed", () => {
+  // Made here, so that no text in this file has the form of a key.
+  const digest = (seed: string, form: "base64" | "hex") => createHash("sha384").update(seed).digest(form);
+  const body = [digest("line 1", "base64"), digest("line 2", "base64"), `${digest("line 3", "base64").slice(0, 30)}==`];
+  const label = (edge: string) => `-----${edge} KEY FILE-----`;
+  const pem = [label("BEGIN"), ...body, label("END")].join("\n");
+  const hex = digest("id", "hex").slice(0, 32);
+  const file = JSON.stringify({ type: "account", token_uri: "https://oauth2.example.invalid/token", home: "/workspace/projects/internationalization", key_id: hex, private_key: pem }, null, 2);
+  const masked = (text: string, secret: string) => (redactPersistedEvent({ type: "toolResult", output: text }, { certain: [], nominated: [secret] }) as { output: string }).output;
+  const numbered = (text: string) => text.split("\n").map((line, i) => `${i + 1}\t${line}`).join("\n");
+  const cut = (text: string) => `KEY=${text}`.split("\n").map((line) => line.split("=")[0]).join("\n");
+  for (const secret of [pem, file]) {
+    for (const text of [secret, numbered(secret), cut(secret), secret.split("\n").slice(0, 6).join("\n"), secret.split("\n").slice(2).join("\n"), numbered(pem)]) {
+      const out = masked(text, secret);
+      for (const part of [...body.map((line) => line.replace(/=+$/, "")), hex]) assert.ok(!out.includes(part), `${part} is left in ${out}`);
+    }
+  }
+  // The ordinary lines of such a file are ordinary text elsewhere, and stay.
+  const plain = `"type": "account" at https://oauth2.example.invalid/token in /workspace/projects/internationalization\n${label("BEGIN")} marks a key`;
+  assert.equal(masked(plain, file), plain);
+  // A secret of one line is hunted whole, as before: a part of it is not.
+  assert.equal(masked(`part ${body[0]}`, `${body[0]}.${body[1]}`), `part ${body[0]}`);
 });
