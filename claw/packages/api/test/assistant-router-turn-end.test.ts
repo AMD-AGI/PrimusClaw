@@ -16,8 +16,8 @@
  *   T7  the completion handler asks for it when a router turn ends, and the user's say is there afterwards
  *   T8  a fault delivering it (the database failing over) is tried again by the completion handler, not given up
  *   T9  a turn whose every say came before its last lookup answered ("查一下 Autopilot 的状态。", then the lookup, then the answer in
- *       plain text; a lookup that failed as well) has its text delivered as the answer, once; a say after the lookup, a refused say, or no
- *       lookup at all leaves the turn alone as in T2
+ *       plain text; a lookup that failed as well), or was written in the same step as it, has its text delivered as the answer, once; a
+ *       say after the lookup, a refused say, or no lookup at all leaves the turn alone as in T2
  *   T10 every such turn is counted by what its end did (`claw_assistant_router_unsaid_total`): its text delivered, delivered in place
  *       of an early line (K2), the system's notice, said with an internal id left out, or left unsaid after a say that answered; a turn
  *       that said its answer is not counted; an attach command for the user to send is delivered as written
@@ -238,7 +238,7 @@ describe("assistant router turn end", { skip }, () => {
     const SAY_TOOL = "mcp__assistant__say";
     let seq = 0;
     /** The turn's toolUsed events, in the order Brain emitted them, as the event consumer stores them. */
-    const emitted = async (mid: string, events: Array<{ tool: string; status: string; is_error?: boolean; description?: string }>) => {
+    const emitted = async (mid: string, events: Array<{ tool: string; status: string; is_error?: boolean; description?: string; actionId?: string; turn?: number }>) => {
       for (const e of events) {
         seq += 1;
         await w.q(
@@ -274,6 +274,25 @@ describe("assistant router turn end", { skip }, () => {
       { tool: SAY_TOOL, status: "success", description: '{"ok":true}' },
     ]);
     assert.equal(await end(answered, { finalText: "Done.", messageId: answered.mid }), "skipped");
+
+    // The line written beside the lookup, which ended first (a nightly case: "查一下 Pulse 里的 sglang PR。", and no answer): the step
+    // says they were written together. The same calls in two steps are a lookup and its answer.
+    const beside = (sayStep: number) => [
+      { tool: "mcp__pulse__upstream_prs", status: "start", actionId: "a1", turn: 0 },
+      { tool: "mcp__pulse__upstream_prs", status: "success", actionId: "a1", description: "{}" },
+      { tool: SAY_TOOL, status: "start", actionId: "a2", turn: sayStep },
+      { tool: SAY_TOOL, status: "success", actionId: "a2", description: '{"ok":true}' },
+    ];
+    await w.q("TRUNCATE claw_assistant_says");
+    const oneStep = await endedTurn("那个 sglang 的 PR rebase 干净吗");
+    await said("查一下 Pulse 里的 sglang PR。");
+    await emitted(oneStep.mid, beside(0));
+    assert.equal(await end(oneStep, { finalText: "干净，没有冲突。", messageId: oneStep.mid }), "said", "the person had only the line");
+    await w.q("TRUNCATE claw_assistant_says");
+    const twoSteps = await endedTurn("那个 sglang 的 PR rebase 干净吗");
+    await said("干净，没有冲突。");
+    await emitted(twoSteps.mid, beside(1));
+    assert.equal(await end(twoSteps, { finalText: "Done.", messageId: twoSteps.mid }), "skipped");
 
     // A say refused after the lookup is not one the person got, so the line before it is all they hold.
     await w.q("TRUNCATE claw_assistant_says");

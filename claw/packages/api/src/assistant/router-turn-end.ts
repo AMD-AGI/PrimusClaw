@@ -263,24 +263,36 @@ export async function routerTurnTiming(end: Pick<RouterTurnEnd, "sessionId" | "r
 }
 
 /**
- * Whether everything the turn answering `messageIds` said came before its last lookup answered, read from the session's stored
+ * Whether everything the turn answering `messageIds` said was written before its last lookup answered, read from the session's stored
  * events in the order Brain emitted them: the last `say` that went out (not one that failed or was refused) is earlier than the last
- * lookup that ended, whether it answered or failed. False when the turn made no lookup, or its events say nothing either way.
+ * lookup that ended, whether it answered or failed, or was written beside it. The calls of one step (`turn` on a call's `start`) are
+ * written together and run in turn, so a line written beside a quick lookup goes out after it ended ("查一下 Pulse 里的 sglang PR。"),
+ * and says nothing of what it found. False when the turn made no lookup, or its events say nothing either way.
  */
 export async function saidOnlyBeforeLookups(sessionId: string, messageIds: ReadonlySet<string>): Promise<boolean> {
   if (!messageIds.size) return false;
   const rows = (await db.query(
-    `SELECT id, data->>'tool' AS tool, data->>'status' AS status, data->>'is_error' AS is_error, data->>'description' AS description
+    `SELECT id, data->>'tool' AS tool, data->>'status' AS status, data->>'is_error' AS is_error, data->>'description' AS description,
+            data->>'message_id' AS message_id, data->>'actionId' AS action_id, data->>'turn' AS step
        FROM claw_session_events
       WHERE session_id = $1 AND event = 'toolUsed' AND deleted_at IS NULL AND data->>'message_id' = ANY($2::text[])
-        AND data->>'status' IS DISTINCT FROM 'start'
       ORDER BY id`,
     [sessionId, [...messageIds]],
-  )).rows as Array<{ id: string; tool: string | null; status: string | null; is_error: string | null; description: string | null }>;
+  )).rows as Array<{
+    id: string; tool: string | null; status: string | null; is_error: string | null; description: string | null;
+    message_id: string; action_id: string | null; step: string | null;
+  }>;
   let lastSay = -1;
   let lastLookup = -1;
+  /** The step each call was made in, by its id: only its `start` says it. */
+  const steps = new Map<string, string>();
+  const stepOf = (i: number) => steps.get(rows[i]!.action_id ?? "");
   rows.forEach((row, i) => {
     if (!row.tool) return;
+    if (row.status === "start") {
+      if (row.action_id && row.step) steps.set(row.action_id, `${row.message_id} ${row.step}`);
+      return;
+    }
     const failed = row.status === "error" || row.is_error === "true";
     if (row.tool === `${TOOL_NAME_PREFIX}${ROUTER_SPEAK_TOOL}`) {
       // Only a say that went out is one the person holds.
@@ -290,7 +302,8 @@ export async function saidOnlyBeforeLookups(sessionId: string, messageIds: Reado
       lastLookup = i;
     }
   });
-  return lastSay >= 0 && lastLookup > lastSay;
+  if (lastSay < 0 || lastLookup < 0) return false;
+  return lastLookup > lastSay || (stepOf(lastSay) !== undefined && stepOf(lastSay) === stepOf(lastLookup));
 }
 
 /**

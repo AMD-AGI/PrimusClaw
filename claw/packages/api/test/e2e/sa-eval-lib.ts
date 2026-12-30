@@ -1549,7 +1549,7 @@ export function turnAckSayId(userId: string, messageId: string): string {
  *
  * With the session's events and which tools read: nor is a line the router said itself before it looked anything up ("查一下 X 的状态。").
  * The server says the text such a turn ended with in its place (`saidOnlyBeforeLookups`), 0.2 s after the end in one case, and the grade
- * read the line as the whole reply.
+ * read the line as the whole reply. A line written in the same step as the last lookup is one too, though it goes out after it.
  */
 export function turnsAnswered(says: readonly Say[], messageIds: readonly string[], userId: string | null,
   seen?: { events: readonly LiveEvent[]; isLookup: (tool: string) => boolean }): boolean {
@@ -1557,10 +1557,16 @@ export function turnsAnswered(says: readonly Say[], messageIds: readonly string[
     const ack = userId ? turnAckSayId(userId, id) : null;
     if (!says.some((s) => s.turn === id && s.sayId !== ack)) return false;
     if (!seen) return true;
-    const last = (hit: (d: LiveEvent["data"]) => boolean): number => seen.events.map((e) => hit(e.data ?? {})).lastIndexOf(true);
-    const lastSay = last((d) => d.type === "AssistantSay" && d.turn_message_id === id && d.say_id !== ack);
-    const lastLookup = last((d) => d.type === "toolUsed" && d.message_id === id && d.status !== "start" && seen.isLookup(String(d.tool ?? "")));
-    return lastSay > lastLookup;
+    const data = seen.events.map((e) => e.data ?? {});
+    const calls = data.filter((d) => d.type === "toolUsed" && d.message_id === id);
+    const stepOf = (d: LiveEvent["data"] | undefined) => calls.find((c) => c.status === "start" && c.actionId === d?.actionId)?.turn;
+    const lookup = calls.filter((d) => d.status !== "start" && seen.isLookup(String(d.tool ?? ""))).at(-1);
+    // The says written beside that lookup, by the id each call was answered with.
+    const beside = new Set(calls
+      .filter((d) => d.tool === "mcp__assistant__say" && d.status === "success" && stepOf(d) !== undefined && stepOf(d) === stepOf(lookup))
+      .map((d) => /"say_id":"([^"]+)"/.exec(String(d.description ?? ""))?.[1]));
+    const lastSay = data.map((d) => d.type === "AssistantSay" && d.turn_message_id === id && d.say_id !== ack && !beside.has(String(d.say_id))).lastIndexOf(true);
+    return lastSay > (lookup ? data.lastIndexOf(lookup) : -1);
   });
 }
 

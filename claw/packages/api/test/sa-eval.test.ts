@@ -1146,6 +1146,17 @@ test("S30b a line said before the lookups is not the turn's reply: the text the 
   // A lookup that failed ended too; one that has not ended yet says nothing.
   assert.equal(answered([line, used(2700, "mcp__assistant__work_recall", "error")]), false);
   assert.equal(answered([line, used(2700, "mcp__agent-board__list_issues", "start")]), true);
+  // Written in the lookup's own step, the line goes out after the lookup ended and is still no answer; in a later step it is one.
+  const beside = (sayStep: number) => [
+    ev(2000, { type: "toolUsed", message_id: m, tool: "mcp__agent-board__list_issues", status: "start", actionId: "a1", turn: 0 }),
+    ev(2300, { type: "toolUsed", message_id: m, tool: "mcp__agent-board__list_issues", status: "success", actionId: "a1" }),
+    ev(2310, { type: "toolUsed", message_id: m, tool: "mcp__assistant__say", status: "start", actionId: "a2", turn: sayStep }),
+    say(2390, m, "查一下 debug at scale 的状态。", { say_id: "s-line" }),
+    ev(2400, { type: "toolUsed", message_id: m, tool: "mcp__assistant__say", status: "success", actionId: "a2", description: '{"ok":true,"say_id":"s-line"}' }),
+  ];
+  assert.equal(answered(beside(0)), false, "the line beside the lookup");
+  assert.equal(answered([...beside(0), say(5700, m, "看板上有 3 个未关闭的议题。")]), true, "with the answer");
+  assert.equal(answered(beside(1)), true, "said in the step after the lookup");
   // A say after the lookups is the answer, whatever the turn did next that is no lookup; another turn's lookup is not this one's.
   assert.equal(answered([used(1000, "mcp__agent-board__list_issues", "success"), line, used(2700, "mcp__assistant__work_create", "success")]), true);
   assert.equal(answered([line, used(2700, "mcp__agent-board__list_issues", "success", "claw-other")]), true);

@@ -1101,6 +1101,12 @@ release version, and its `appVersion` stays `latest`.
   and gives `NXDOMAIN` for every other name, and the transparent proxy looks up no host that the policy refuses. The sidecar
   keeps the nameservers and search domains that the Pod had at its start, and reads no hosts file. Takes effect for sandboxes
   created after the envd-injector image is updated. The sidecar listens on 127.0.0.1:18053. See `sandbox/docs/egress-control.md`.
+- Assistant: a turn that wrote its short line ("Checking now") in the same step as a lookup, and its answer as plain text, has that
+  answer delivered. When the lookup ended before the line went out, the line was taken for the answer and the answer was dropped.
+  The `start` event of a tool call (`toolUsed`) now carries `turn`, the step that made the call, as `AssistantMessage` does.
+- Assistant: asked for a change in a system it only has lookups for, it says in the first line that the change cannot be made from
+  there, and gives the record's id for whoever runs that system. It could ask which record to delete, as if it would then delete
+  it, or start a work item that had no tool for it.
 - Assistant: "start a sandbox" is answered with what should run in it, also when an earlier work item only started one. With such
   an item in the list the assistant did the same again and said that the sandbox was ready, while it was gone when the item ended.
   The same holds when the user then asks to keep one open with nothing in it.

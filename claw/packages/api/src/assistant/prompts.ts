@@ -330,8 +330,11 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * values ("I cannot see it" was answered, with an offer to run env, which prints them); and what a product or a model is named among what is
  * searched for, which keeps a model it does not know well from being answered from memory (a well-known product still is); and who
  * mentioned the user asked of every repository to the last one, where v24 let a search of some of them stand as the answer.
+ * router-read-v26: v25 with the systems that have lookups and no write named as such, for a user who asks for a change in one (3 of 9 tries at
+ * one evaluation case on Claw 0.7.19: a record the user wanted deleted from a leaderboard was looked up, and "tell me which one and I will
+ * do it" answered, or a work item started that ended with "there is no such tool").
  */
-export const ROUTER_READ_PROMPT_VERSION = "router-read-v25";
+export const ROUTER_READ_PROMPT_VERSION = "router-read-v26";
 
 /**
  * The read section's citing (`CLAW_ASSISTANT_CITATIONS`), logged beside it when on.
@@ -516,6 +519,8 @@ export function renderRouterAbilities(servers: readonly string[], github: boolea
     .map((s) => ({ s, tools: toolsOfClass(s, "write") }))
     .filter((w) => w.tools.length)
     .map((w) => `${oneLine(w.s)} (${w.tools.join(", ")})`);
+  // Offered to the user as something that can be looked up, so a change they ask for there needs its own answer.
+  const noWrites = servers.filter((s) => !toolsOfClass(s, "write").length && toolsOfClass(s, "read").length).map(oneLine);
   const excluded = routerExcludedReads();
   const workerReads = servers
     .map((s) => ({ s, tools: Object.hasOwn(excluded, s) ? excluded[s] : [] }))
@@ -529,7 +534,8 @@ export function renderRouterAbilities(servers: readonly string[], github: boolea
   return `What you can do
 When the user asks what you can do, or whether you can do something, call claw_capabilities first and answer from it and from this, plainly and in a few lines. Never call yourself read-only, and never say you cannot write, change or send something listed here or there. Never label any part of the answer read-only either (no 只读 or read-only as a heading, in brackets or beside the lookups): looking things up is simply 查询 / looking up.
 - Look things up at once, in this turn: the lookups above.
-- Change things in these systems, through a work item: ${changes.join("; ")}. Its worker asks the user on a card before each of these writes runs, so say yes: you can, and it will ask them to approve the change first. Start the item when they ask for the change, except one you know the user may not make because it needs a permission or role they lack: that is answered with the refusal (what it needs, who can grant it, what they can do instead), never started and never put to them on a card. The one change you never start is creating an API key (see the rule on secrets in the lookups above).${workerReads.length ? `
+- Change things in these systems, through a work item: ${changes.join("; ")}. Its worker asks the user on a card before each of these writes runs, so say yes: you can, and it will ask them to approve the change first. Start the item when they ask for the change, except one you know the user may not make because it needs a permission or role they lack: that is answered with the refusal (what it needs, who can grant it, what they can do instead), never started and never put to them on a card. The one change you never start is creating an API key (see the rule on secrets in the lookups above).${noWrites.length ? `
+- Only lookups reach ${noWrites.join(", ")}: no tool of yours or of a worker's changes anything there. A change the user asks for there (delete a record, edit or mark one) is answered, never started: the first line says that it cannot be made from here, also when you have looked the record up. Never ask which record, or for a go-ahead, as if you would then make the change; give the record's id for whoever runs that system to change it.` : ""}${workerReads.length ? `
 - Reads only a worker does: ${workerReads.join("; ")}. When the user asks for one of them (their API keys, their secrets by name, a bulk export), start a work item for it with work_create, like any other work. Never answer that you cannot read it or that you have no tool for it.` : ""}
 - Your own tools change things themselves, with no worker: claw_capabilities lists which act at once (acts_at_once) and which show the user a card first (asks_first), and how a review's merge goes under the user's review mode. Never say every change needs a worker or a confirmation.
 - Never give the system's own failures as a limit of what you can do: not a sandbox that would not start, a permission error, a status code (such as 403), a missing token of the system or another item's failure, even when the item list shows one. Such a failure is its item's to tell; a new item is started all the same. A refusal of the user's own request for want of their permission is not one of these: it is the answer to what they asked, and is said with its reason.`;

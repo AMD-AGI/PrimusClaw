@@ -203,7 +203,7 @@ test("KT7 the read section: \"my ...\" is the asking user's own, no other person
     // The work-first rule gives way for such a change: the grant is read first, and the item starts only after the user confirms.
     /call work_create before you look anything up, except for a change you have reason to think needs a permission or role the user may lack \(the Platform knowledge notes, where the turn has them, say which\): look up what they hold first, and start that item only after what you read shows they hold it and they have confirmed it; and when what you read shows that work is needed, say what you found and what you would do, and let the user confirm it\./,
   ]) assert.match(system, rule);
-  assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v25");
+  assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v26");
   // With platform knowledge, the work-first rule says the index read is no lookup in its sense (it closes nothing: knowledge_read stays open
   // after a lookup) and comes first; without it, the rule says nothing of an index.
   const withKnowledge = prompts.renderRouterPrompt({ servers: ["safe"], github: [], knowledge: true });
