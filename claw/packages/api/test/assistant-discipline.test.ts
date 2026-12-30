@@ -98,7 +98,7 @@ test("D4 an answer that names a file directly in the workspace is found; other p
     "amount 合计 61.75（来自 /workspace/.uploads/sales.csv）",            // a file the user sent
     "/workspace/my.dir/x and /workspace/app hold nothing",               // directories
     "the image keeps it in /data/workspace/run.sh",                      // another place
-    "交付了 random100.py，已作为下载发给你。",
+    "交付了一个脚本，已作为下载发给你。",
   ]) assert.deepEqual(named(summary), [], summary);
   for (const kind of ["ready", "failed", "blocked", "progress"]) assert.deepEqual(named("the script is /workspace/count.sh", kind), [], kind);
   const F = "/workspace/random100.py";
@@ -114,7 +114,28 @@ test("D4 an answer that names a file directly in the workspace is found; other p
   }
   for (const path of ["app/random100.py", "/workspace/app/random100.py", "/shared/random100.py", "random100xpy"]) assert.ok(!wroteFile(F, { path, command: null }), path);
   // Both ways out are in the refusal, so a file that is not for the user costs one more report and no delivery.
-  assert.match(undeliveredFile("/workspace/a.py"), /cannot open \/workspace\/a\.py[\s\S]*deliver_file[\s\S]*report again without the path/);
+  assert.match(undeliveredFile("/workspace/a.py"), /cannot open \/workspace\/a\.py[\s\S]*deliver_file[\s\S]*report again without the path or name/);
+});
+
+test("D5 an answer that names a file by its name alone: found like the path, and only one a call wrote counts", () => {
+  const named = (summary: string) => {
+    const parsed = parseReport({ kind: "answer", summary });
+    assert.ok(parsed.ok, JSON.stringify(parsed));
+    return workspaceFilesNamed(parsed.report);
+  };
+  // As two workers answered "write a file that prints 100 random numbers": the script and its output are named, and neither was handed over.
+  const answer = "✅ 脚本已运行，random100.txt 共 100 行。\n\n脚本 gen_random100.py：\nwith open(\"random100.txt\", \"w\") as f: ...";
+  assert.deepEqual(named(answer), ["random100.txt", "gen_random100.py"]);
+  assert.deepEqual(named("写入random100.txt；日志在 `run-1.log`"), ["random100.txt", "run-1.log"]);
+  // With a path before it, an address, a call, a number: no file of the workspace.
+  for (const summary of ["see src/app/main.py and ~/.bashrc", "https://example.com/a.html", "mail bob@example.com", "json.dumps(x)", "61.75 秒，0.5"]) {
+    assert.deepEqual(named(summary), [], summary);
+  }
+  // A name of this form that no call wrote is nothing (a module, a release, a host): the caller asks `wroteFile`.
+  const cmd = { path: null, command: "cd /workspace && cat > gen_random100.py <<'EOF'\nprint(1)\nEOF\npython3 gen_random100.py" };
+  assert.ok(wroteFile("gen_random100.py", cmd));
+  assert.ok(wroteFile("a.txt", { path: "/workspace/a.txt", command: null }) && wroteFile("a.txt", { path: "a.txt", command: null }));
+  for (const name of ["random100.txt", "node.js", "random100.py"]) assert.ok(!wroteFile(name, cmd), name);
 });
 
 test("P1 router-discipline-v2 rides on the router prompt only when on", () => {
