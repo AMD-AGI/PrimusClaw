@@ -1123,12 +1123,13 @@ release version, and its `appVersion` stays `latest`.
   instead of "It would write:".
 - Assistant: what a worker puts to a person for approval is text they can read: its commands and scripts are not compressed, not encoded a
   second time and not put together from variables or a download. The text of a script or a command too long for the approval is handed over
-  as a file first and named in the call's description, where the call has one, and the files an item's worker has delivered now reach the
-  person when a write of the item starts to wait, not only with the worker's next report.
+  as a file first and named in the call's description, where the call has one, and the files an item's worker has delivered are now sent to
+  the person before the approval of its next write, not only with its next report. A file store that does not answer holds an approval up for
+  five seconds at most.
 - Assistant: a file a worker was asked to make is handed over also when its task names a path for it in the workspace, or only asks for its
   content, and a folder of files as one archive. "Write a file that prints 100 random numbers" was answered with a path the user cannot
   open. Where the routing and result discipline is on (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`), an answer that names a file directly under
-  `/workspace` which the worker wrote there, with its file tools or a shell redirect, is refused while the worker has delivered no file: it
+  `/workspace` which the worker wrote there, in a call of its file tools or a shell redirect that succeeded, is refused while the worker has delivered no file: it
   hands the file over, or leaves the path out when the file is not for the user. A path of a job's container or an image is not refused.
 - Claw: a turn that runs on a read-only token (`CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`) no longer waits for a person to approve a
   write. The write is refused at once and the model is told so. It was held for `HITL_DECISION_TIMEOUT_MS`, although the server refuses

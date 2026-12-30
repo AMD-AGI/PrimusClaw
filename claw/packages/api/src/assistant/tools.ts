@@ -925,13 +925,18 @@ async function itemOwner(itemId: string): Promise<string | null> {
   return row?.user_id ?? null;
 }
 
-/** The first of `files` a call of the worker's session wrote, by the session's stored events; null when none did (a job's file, an image's). */
+/**
+ * The first of `files` a call of the worker's session wrote, by the session's stored events; null when none did (a job's file, an image's).
+ * Only a call that succeeded counts: its start is stored before it runs, and one that failed may have left no file to hand over.
+ */
 async function ownFile(sessionId: string, files: string[]): Promise<string | null> {
   const calls = (await db.query(
     `SELECT data->'argumentsDetail'->(data->>'tool')->>'path' AS path, data->'argumentsDetail'->(data->>'tool')->>'command' AS command
        FROM claw_session_events
       WHERE session_id = $1 AND event = 'toolUsed' AND deleted_at IS NULL AND data->>'status' = 'start'
-        AND data->>'tool' IN ('write', 'edit', 'bash')`,
+        AND data->>'tool' IN ('write', 'edit', 'bash')
+        AND data->>'actionId' IN (SELECT data->>'actionId' FROM claw_session_events
+                                   WHERE session_id = $1 AND event = 'toolUsed' AND deleted_at IS NULL AND data->>'status' = 'success')`,
     [sessionId],
   )).rows as Array<{ path: string | null; command: string | null }>;
   return files.find((f) => calls.some((c) => wroteFile(f, c))) ?? null;

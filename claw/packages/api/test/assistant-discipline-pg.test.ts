@@ -12,7 +12,7 @@
  *       closes the item with nothing to accept, and the file reaches the user with it; a ready with refs still waits for Accept; bob's ready with no refs is recorded as before
  *   W2b (Postgres) alice's worker's answer that names a file it wrote in its workspace is refused while it delivered none, and recorded
  *       once it did, or without the path; one that names a file of a job's container, which no call of it wrote, is recorded as it is;
- *       bob's is recorded
+ *       bob's is recorded. So is one that names a file whose write failed: there is no file to hand over
  *   W3  (Postgres) the turn's own system prompt: alice's worker and router turns carry worker-v15 and router-discipline-v2, bob's do not
  */
 import assert from "node:assert/strict";
@@ -107,9 +107,13 @@ describe("the discipline on Postgres, with the canary on for alice", { skip: pos
 
   test("W2b alice's answer that names a file it wrote is refused until a file is delivered; not a job's file, nor when the store is down; bob's is recorded", async () => {
     let n = 0;
-    const called = (turn: { sid: string }, tool: string, args: Record<string, string>) => w.q(
-      "INSERT INTO claw_session_events (event_id, session_id, event, data) VALUES ($1, $2, 'toolUsed', $3::jsonb)",
-      [`w2b-${n++}`, turn.sid, JSON.stringify({ type: "toolUsed", tool, status: "start", argumentsDetail: { [tool]: args } })]);
+    const called = async (turn: { sid: string }, tool: string, args: Record<string, string>, end = "success") => {
+      const actionId = `w2b-${n++}`;
+      for (const more of [{ status: "start", argumentsDetail: { [tool]: args } }, { status: end }]) {
+        await w.q("INSERT INTO claw_session_events (event_id, session_id, event, data) VALUES ($1, $2, 'toolUsed', $3::jsonb)",
+          [`${actionId}-${more.status}`, turn.sid, JSON.stringify({ type: "toolUsed", tool, actionId, ...more })]);
+      }
+    };
     const wrote = { path: "random100.py", contents: "print(1)\n" };
     const SUMMARY = "已写好 /workspace/random100.py 并运行成功，脚本内容：print(1)";
     const item = await w.createItem(alice, "写文件随机输出100个数");
@@ -139,6 +143,12 @@ describe("the discipline on Postgres, with the canary on for alice", { skip: pos
     const WHY = "eval-qwen-p2m9 失败：bash: /workspace/run_eval.sh: No such file or directory，入口脚本不在任务的容器里。";
     assert.equal((await t().report(reader, { kind: "answer", summary: WHY })).status, "recorded");
     assert.match((await w.item(job.itemId)).summary, /bash: \/workspace\/run_eval\.sh: No such file/);
+
+    // A write that failed left no file: the answer says so with the path, and there is nothing to deliver.
+    const full = await w.createItem(alice, "Write a101.txt");
+    const failed = await w.workerTurn(full.itemId);
+    await called(failed, "write", { path: "a101.txt", contents: "x" }, "error");
+    assert.equal((await t().report(failed, { kind: "answer", summary: "/workspace/a101.txt 没有写成：磁盘已满。" })).status, "recorded");
 
     // A store that does not answer never costs a report.
     const { deliveryPorts } = await import("../src/assistant/deliveries.js");
