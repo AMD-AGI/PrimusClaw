@@ -145,17 +145,24 @@ func ProbeEgressControl() error {
 }
 
 // installChain fills chain in table with rules and jumps to it first from
-// OUTPUT with jump.
+// OUTPUT with jump. A chain that holds the rules already is left as it is, so
+// that they stay in force.
 func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string, jump ...string) error {
 	if err := ensureChain(ipt, table, chain); err != nil {
 		return err
 	}
-	if err := ipt.ClearChain(table, chain); err != nil {
-		return fmt.Errorf("clear chain %s: %w", chain, err)
+	filled, err := holdsRules(ipt, table, chain, rules)
+	if err != nil {
+		return err
 	}
-	for _, rule := range rules {
-		if err := ipt.Append(table, chain, rule...); err != nil {
-			return fmt.Errorf("%s rule %v: %w", chain, rule, err)
+	if !filled {
+		if err := ipt.ClearChain(table, chain); err != nil {
+			return fmt.Errorf("clear chain %s: %w", chain, err)
+		}
+		for _, rule := range rules {
+			if err := ipt.Append(table, chain, rule...); err != nil {
+				return fmt.Errorf("%s rule %v: %w", chain, rule, err)
+			}
 		}
 	}
 	exists, err := ipt.Exists(table, outputChain, jump...)
@@ -168,6 +175,34 @@ func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string,
 		}
 	}
 	return nil
+}
+
+// ruleLister is what holdsRules asks of iptables.
+type ruleLister interface {
+	List(table, chain string) ([]string, error)
+	Exists(table, chain string, rule ...string) (bool, error)
+}
+
+// holdsRules reports whether chain in table holds each of rules and no other.
+func holdsRules(ipt ruleLister, table, chain string, rules [][]string) (bool, error) {
+	listed, err := ipt.List(table, chain)
+	if err != nil {
+		return false, fmt.Errorf("list chain %s: %w", chain, err)
+	}
+	// The first line of the list is the chain itself.
+	if len(listed) != len(rules)+1 {
+		return false, nil
+	}
+	for _, rule := range rules {
+		exists, err := ipt.Exists(table, chain, rule...)
+		if err != nil {
+			return false, fmt.Errorf("check %s rule %v: %w", chain, rule, err)
+		}
+		if !exists {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // localRule matches packets to an address of the sandbox's own network

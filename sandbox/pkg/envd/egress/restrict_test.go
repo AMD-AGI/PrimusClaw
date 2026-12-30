@@ -6,6 +6,8 @@ package egress
 import (
 	"net"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -52,5 +54,38 @@ func TestHasGlobalIPv6Among(t *testing.T) {
 	}
 	if !hasGlobalIPv6Among([]net.IP{net.ParseIP("2001:db8::1")}) {
 		t.Fatal("global unicast IPv6 must count")
+	}
+}
+
+// listedChain answers what holdsRules asks from rules.
+type listedChain struct{ rules [][]string }
+
+func (c listedChain) List(_, chain string) ([]string, error) {
+	lines := []string{"-N " + chain}
+	for _, r := range c.rules {
+		lines = append(lines, "-A "+chain+" "+strings.Join(r, " "))
+	}
+	return lines, nil
+}
+
+func (c listedChain) Exists(_, _ string, rule ...string) (bool, error) {
+	return slices.ContainsFunc(c.rules, func(r []string) bool { return reflect.DeepEqual(r, rule) }), nil
+}
+
+// TestHoldsRules checks only a chain with all of the rules and no other counts as filled.
+func TestHoldsRules(t *testing.T) {
+	want := restrictRules("127.0.0.0/8")
+	other := append(slices.Clone(want[1:]), []string{"-j", "ACCEPT"})
+	for _, tc := range []struct {
+		name  string
+		rules [][]string
+		want  bool
+	}{
+		{"all", want, true}, {"none", nil, false}, {"one missing", want[1:], false},
+		{"one more", append(slices.Clone(want), []string{"-j", "ACCEPT"}), false}, {"one replaced", other, false},
+	} {
+		if got, err := holdsRules(listedChain{tc.rules}, filterTable, restrictChain, want); err != nil || got != tc.want {
+			t.Errorf("%s: %v, %v, want %v", tc.name, got, err, tc.want)
+		}
 	}
 }

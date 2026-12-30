@@ -80,7 +80,7 @@ func (s *nameserver) answer(question []byte, size int) []byte {
 		return nil
 	}
 	q := m.Questions[0]
-	name := strings.ToLower(q.Name.String())
+	name := q.Name.String()
 	s.mu.Lock()
 	s.asked = append(s.asked, name)
 	s.types = append(s.types, q.Type)
@@ -181,12 +181,12 @@ func lookup(t *testing.T, r *NameResolver, host string) ([]string, error) {
 }
 
 // TestResolverAppliesTheSearchDomains checks a short name of a cluster service is found through the search domains,
-// and a name with enough dots is tried as it is first.
+// and no search domain is added to a name that exists, also when it has no address of the type.
 func TestResolverAppliesTheSearchDomains(t *testing.T) {
 	s := startNameserver(t, map[string][]string{
 		"litellm.gateway.svc.cluster.local.": {"10.0.0.9"}, "a.b.example.": {"192.0.2.1"},
 	})
-	r := s.resolver("search=default.svc.cluster.local", "search=svc.cluster.local", "ndots=2")
+	r := s.resolver("search=default.svc.cluster.local", "search=svc.cluster.local")
 	if got, err := lookup(t, r, "litellm.gateway"); err != nil || !reflect.DeepEqual(got, []string{"10.0.0.9"}) {
 		t.Fatalf("short name: %v, %v", got, err)
 	}
@@ -199,7 +199,11 @@ func TestResolverAppliesTheSearchDomains(t *testing.T) {
 	if got := s.names(); !reflect.DeepEqual(got, []string{"a.b.example."}) {
 		t.Fatalf("asked %v, want the name alone", got)
 	}
+	addrs, err := r.LookupType(context.Background(), "a.b.example", dnsmessage.TypeAAAA)
 	var notFound *net.DNSError
+	if len(addrs) != 0 || !errors.As(err, &notFound) || !reflect.DeepEqual(s.names(), []string{"a.b.example."}) {
+		t.Fatalf("no address of the type: %v, %v, asked %v", addrs, err, s.names())
+	}
 	if _, err := lookup(t, r, "nothing.here.example."); !errors.As(err, &notFound) || !notFound.IsNotFound {
 		t.Fatalf("missing name: %v", err)
 	}
@@ -250,9 +254,9 @@ func TestResolverAsksTheNextNameserver(t *testing.T) {
 func TestSettingsOfResolvConf(t *testing.T) {
 	conf := strings.Join([]string{
 		"# nameserver 1.1.1.1", "domain old.example", "search svc.cluster.local cluster.local. bad;name",
-		"nameserver 10.96.0.10", "nameserver not-an-ip", "nameserver fd00::a", "options timeout:2 ndots:99",
+		"nameserver 10.96.0.10", "nameserver not-an-ip", "nameserver fd00::a", "options timeout:2 ndots:5",
 	}, "\n")
-	want := []string{"nameserver=10.96.0.10", "nameserver=fd00::a", "search=svc.cluster.local", "search=cluster.local", "ndots=15"}
+	want := []string{"nameserver=10.96.0.10", "nameserver=fd00::a", "search=svc.cluster.local", "search=cluster.local"}
 	settings := readSettings(conf)
 	if !reflect.DeepEqual(settings, want) {
 		t.Fatalf("settings %q, want %q", settings, want)
@@ -268,7 +272,7 @@ func TestSettingsOfResolvConf(t *testing.T) {
 		t.Fatalf("record %q, want %q", got, want)
 	}
 	r := newNameResolver(want, openPolicy(), nil)
-	if !reflect.DeepEqual(r.servers, []string{"10.96.0.10:53", "[fd00::a]:53"}) || len(r.search) != 2 || r.ndots != 15 {
+	if !reflect.DeepEqual(r.servers, []string{"10.96.0.10:53", "[fd00::a]:53"}) || len(r.search) != 2 {
 		t.Fatalf("resolver %+v", r)
 	}
 }
@@ -311,15 +315,26 @@ func TestAPolicyChangeStopsWhatIsOnItsWay(t *testing.T) {
 // answer.
 func TestASilentNameserverIsPassedOverOnce(t *testing.T) {
 	silent, _ := startSilentNameserver(t)
-	good := startNameserver(t, map[string][]string{"llm.example.com.": {"192.0.2.1"}})
-	r := good.resolver("search=a.svc.cluster.local", "search=svc.cluster.local", "search=cluster.local", "ndots=5")
+	good := startNameserver(t, map[string][]string{"llm.gateway.cluster.local.": {"192.0.2.1"}})
+	r := good.resolver("search=a.svc.cluster.local", "search=svc.cluster.local", "search=cluster.local")
 	r.servers, r.timeout = []string{silent, good.addr}, 400*time.Millisecond
 	begin := time.Now()
-	if got, err := lookup(t, r, "llm.example.com"); err != nil || len(got) != 1 {
+	if got, err := lookup(t, r, "llm.gateway"); err != nil || len(got) != 1 {
 		t.Fatalf("%v, %v", got, err)
 	}
 	if d := time.Since(begin); d > 2*r.timeout {
 		t.Fatalf("took %s, more than one wait of %s", d, r.timeout)
+	}
+}
+
+// TestTheSpellingOfAHostStaysInside checks the upper and lower case of a host, which the client chooses, is not sent.
+func TestTheSpellingOfAHostStaysInside(t *testing.T) {
+	s := startNameserver(t, map[string][]string{"llm.example.com.": {"192.0.2.1"}})
+	if got, err := lookup(t, s.resolver(), "lLm.ExAmPle.cOm"); err != nil || len(got) != 1 {
+		t.Fatalf("%v, %v", got, err)
+	}
+	if got := s.names(); !reflect.DeepEqual(got, []string{"llm.example.com."}) {
+		t.Fatalf("asked %v", got)
 	}
 }
 

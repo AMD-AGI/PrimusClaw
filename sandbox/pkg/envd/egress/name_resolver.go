@@ -16,7 +16,6 @@ import (
 	"os"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,7 +38,6 @@ const (
 	dnsQueryTimeout = 2 * time.Second
 	dnsRounds       = 2
 	maxNameservers  = 3
-	maxNdots        = 15
 )
 
 var (
@@ -56,7 +54,6 @@ var (
 type NameResolver struct {
 	servers []string
 	search  []string
-	ndots   int
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	names   NameFilter
 	timeout time.Duration // for one question to one nameserver
@@ -105,13 +102,13 @@ func NewNameResolver(names NameFilter, mark int) (*NameResolver, error) {
 		}
 	}
 	r := newNameResolver(settings, names, markedDialContext(mark))
-	log.Info("egress: dns settings", "nameservers", r.servers, "search", r.search, "ndots", r.ndots)
+	log.Info("egress: dns settings", "nameservers", r.servers, "search", r.search)
 	return r, nil
 }
 
 // newNameResolver returns a resolver with settings, as readSettings returns them.
 func newNameResolver(settings []string, names NameFilter, dial func(ctx context.Context, network, addr string) (net.Conn, error)) *NameResolver {
-	r := &NameResolver{ndots: 1, names: names, dial: dial, timeout: dnsQueryTimeout}
+	r := &NameResolver{names: names, dial: dial, timeout: dnsQueryTimeout}
 	for _, s := range settings {
 		key, value, _ := strings.Cut(s, "=")
 		switch key {
@@ -119,18 +116,15 @@ func newNameResolver(settings []string, names NameFilter, dial func(ctx context.
 			r.servers = append(r.servers, net.JoinHostPort(value, "53"))
 		case "search":
 			r.search = append(r.search, value)
-		case "ndots":
-			r.ndots, _ = strconv.Atoi(value)
 		}
 	}
 	return r
 }
 
-// readSettings returns the nameservers, the search domains and ndots of a
+// readSettings returns the nameservers and the search domains of a
 // resolv.conf, each as key=value. Values that are not valid are left out.
 func readSettings(conf string) []string {
 	var servers, search []string
-	ndots := 1
 	for line := range strings.Lines(conf) {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
@@ -148,17 +142,9 @@ func readSettings(conf string) []string {
 					search = append(search, "search="+d)
 				}
 			}
-		case "options":
-			for _, o := range fields[1:] {
-				if v, ok := strings.CutPrefix(o, "ndots:"); ok {
-					if n, err := strconv.Atoi(v); err == nil {
-						ndots = min(max(n, 0), maxNdots)
-					}
-				}
-			}
 		}
 	}
-	return append(append(servers, search...), "ndots="+strconv.Itoa(ndots))
+	return append(servers, search...)
 }
 
 // recordSettings adds settings to the empty resolverChain.
@@ -197,8 +183,9 @@ func (r *NameResolver) WhilePaused(change func()) {
 	change()
 }
 
-// LookupIPAddr returns the addresses of host, IPv4 first. The search domains
-// apply as in the C library. An IP address is its own address.
+// LookupIPAddr returns the addresses of host, IPv4 first. A name with a dot is
+// tried as it is and then with the search domains, and one without a dot the
+// other way round. An IP address is its own address.
 func (r *NameResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
 	return r.lookup(ctx, host, dnsmessage.TypeA, dnsmessage.TypeAAAA)
 }
@@ -213,12 +200,16 @@ func (r *NameResolver) lookup(ctx context.Context, host string, types ...dnsmess
 	if ip := net.ParseIP(host); ip != nil {
 		return []net.IPAddr{{IP: ip}}, nil
 	}
+	host = strings.ToLower(host)
 	may := func() bool { return r.names.MayResolve(host) }
 	var failure error
 	for _, name := range r.candidates(host) {
-		addrs, err := r.addresses(ctx, name, may, types)
+		addrs, exists, err := r.addresses(ctx, name, may, types)
 		if len(addrs) > 0 {
 			return addrs, nil
+		}
+		if exists {
+			break
 		}
 		if err != nil {
 			failure = err
@@ -239,30 +230,31 @@ func (r *NameResolver) candidates(host string) []string {
 	for _, d := range r.search {
 		names = append(names, host+"."+d+".")
 	}
-	if strings.Count(host, ".") >= r.ndots {
+	if strings.Contains(host, ".") {
 		return append([]string{host + "."}, names...)
 	}
 	return append(names, host+".")
 }
 
 // addresses returns the addresses of an absolute name in the order of types,
-// none when it has none.
-func (r *NameResolver) addresses(ctx context.Context, name string, may func() bool, types []dnsmessage.Type) ([]net.IPAddr, error) {
+// and whether the name exists, which it may do without an address.
+func (r *NameResolver) addresses(ctx context.Context, name string, may func() bool, types []dnsmessage.Type) ([]net.IPAddr, bool, error) {
 	found := make([][]net.IPAddr, len(types))
+	exists := make([]bool, len(types))
 	errs := make([]error, len(types))
 	var wg sync.WaitGroup
 	for i, typ := range types {
-		wg.Go(func() { found[i], errs[i] = r.query(ctx, name, typ, may) })
+		wg.Go(func() { found[i], exists[i], errs[i] = r.query(ctx, name, typ, may) })
 	}
 	wg.Wait()
-	return slices.Concat(found...), errors.Join(errs...)
+	return slices.Concat(found...), slices.Contains(exists, true), errors.Join(errs...)
 }
 
 // query asks the nameservers in turn until one answers the question.
-func (r *NameResolver) query(ctx context.Context, name string, typ dnsmessage.Type, may func() bool) ([]net.IPAddr, error) {
+func (r *NameResolver) query(ctx context.Context, name string, typ dnsmessage.Type, may func() bool) ([]net.IPAddr, bool, error) {
 	n, err := dnsmessage.NewName(name)
 	if err != nil {
-		return nil, fmt.Errorf("dns name %q: %w", name, err)
+		return nil, false, fmt.Errorf("dns name %q: %w", name, err)
 	}
 	m := dnsmessage.Message{
 		Header:    dnsmessage.Header{ID: uint16(rand.Uint32()), RecursionDesired: true},
@@ -270,23 +262,23 @@ func (r *NameResolver) query(ctx context.Context, name string, typ dnsmessage.Ty
 	}
 	question, err := m.Pack()
 	if err != nil {
-		return nil, fmt.Errorf("dns name %q: %w", name, err)
+		return nil, false, fmt.Errorf("dns name %q: %w", name, err)
 	}
 	failure := errNoNameserver
 	for range dnsRounds {
 		for i := range r.order() {
-			addrs, err := r.askServer(ctx, r.servers[i], question, may)
+			addrs, exists, err := r.askServer(ctx, r.servers[i], question, may)
 			if err == nil {
 				r.last.Store(int32(i))
-				return addrs, nil
+				return addrs, exists, nil
 			}
 			failure = fmt.Errorf("nameserver %s: %w", r.servers[i], err)
 			if ctx.Err() != nil || errors.Is(err, errRefused) {
-				return nil, failure
+				return nil, false, failure
 			}
 		}
 	}
-	return nil, failure
+	return nil, false, failure
 }
 
 // order yields the indexes of the nameservers, from the one that answered last.
@@ -301,56 +293,56 @@ func (r *NameResolver) order() iter.Seq[int] {
 	}
 }
 
-// askServer returns the addresses in the answer of server, none for a name
-// that does not exist.
-func (r *NameResolver) askServer(ctx context.Context, server string, question []byte, may func() bool) ([]net.IPAddr, error) {
+// askServer returns the addresses in the answer of server, and whether the name
+// exists.
+func (r *NameResolver) askServer(ctx context.Context, server string, question []byte, may func() bool) ([]net.IPAddr, bool, error) {
 	answer, err := r.exchange(ctx, "udp", server, question, may)
 	if err == nil && len(answer) > 2 && answer[2]&0x02 != 0 { // TC: the answer was cut.
 		answer, err = r.exchange(ctx, "tcp", server, question, may)
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var p dnsmessage.Parser
 	h, err := p.Start(answer)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	switch h.RCode {
 	case dnsmessage.RCodeSuccess:
 	case dnsmessage.RCodeNameError:
-		return nil, nil
+		return nil, false, nil
 	default:
-		return nil, fmt.Errorf("answered %s", h.RCode)
+		return nil, false, fmt.Errorf("answered %s", h.RCode)
 	}
 	if err := p.SkipAllQuestions(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var addrs []net.IPAddr
 	for {
 		rh, err := p.AnswerHeader()
 		if errors.Is(err, dnsmessage.ErrSectionDone) {
-			return addrs, nil
+			return addrs, true, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		switch rh.Type {
 		case dnsmessage.TypeA:
 			a, err := p.AResource()
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			addrs = append(addrs, net.IPAddr{IP: a.A[:]})
 		case dnsmessage.TypeAAAA:
 			a, err := p.AAAAResource()
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			addrs = append(addrs, net.IPAddr{IP: a.AAAA[:]})
 		default:
 			if err := p.SkipAnswer(); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
