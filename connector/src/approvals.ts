@@ -418,6 +418,8 @@ export interface BrokerDeps {
    * that chat shows the turn's end itself, so it is not told again.
    */
   attached?: (ref: string) => boolean;
+  /** Whether a chat shows this conversation now ({@link attached}, less an attach still under way and a chat that is not being sent what the terminal writes). */
+  shown?: (ref: string) => boolean;
   /** How long a terminal must go without input after a turn ends before its owner is told (default {@link TURN_END_AWAY_MS}). */
   awayMs?: number;
   /** When a terminal last had input (default: its device's access time). */
@@ -1346,11 +1348,11 @@ export class ApprovalBroker {
   /**
    * A turn ended in a terminal (Claude Code's `Stop` or `StopFailure`, Codex's `Stop`). Its owner is told (a `terminal_turn_end`
    * event on the conversation's Claw session, which Claw puts to them) only once the terminal has had no input for `awayMs` since:
-   * someone who stayed at it saw the end there. Not told at all when the hook could not name the terminal (nobody can tell whether
-   * a person is at it), when a chat follows the conversation (it shows the end itself), when a newer turn a person started ended
-   * (that one is told instead), or when a new prompt a person typed or the end of the conversation came first. A `Stop` that leaves
-   * background work running is not an end, unless it asks the person something: Claude Code wakes the conversation again when
-   * that work finishes, but a question waits for the person, not for the work.
+   * someone who stayed at it saw the end there. Not told at all when the hook could not name the terminal (nobody can tell whether a
+   * person is at it), when a chat shows the conversation at the end or follows it when the time is up (it shows the end itself),
+   * when a newer turn a person started ended (that one is told instead), or when a new prompt a person typed or the end of the
+   * conversation came first. A `Stop` that leaves background work running is not an end, unless it asks the person something: Claude
+   * Code wakes the conversation again when that work finishes, but a question waits for the person, not for the work.
    *
    * The end says who started the turn (`origin`, from the transcript; turn-origin.ts), so Claw pushes only the ends of turns a
    * person started (or that ask the person something) and gathers the others into a summary. The end of a turn nobody typed
@@ -1366,6 +1368,8 @@ export class ApprovalBroker {
     // Background work still runs: the turn goes on when it finishes, and what waits to be told waits for that end. Not when the turn
     // ended asking the person something (`turnAsksPerson`, the test Claw uses to decide what to push): it waits for their answer, not for that work.
     if (!failed && Array.isArray(raw.background_tasks) && raw.background_tasks.length > 0 && !turnAsksPerson(said)) { this.holdEnding(ref); skip("background_tasks"); return; }
+    // A chat that shows the conversation now shows this end itself, so it is not told later either, when that chat has left by then.
+    if (this.d.shown?.(ref)) { this.dropEnding(ref, "superseded"); this.dropHeld(ref, "superseded"); skip("attached"); return; }
     const prev = this.endings.get(ref) ?? this.held.get(ref);
     const fold = origin === "automation" && prev !== undefined && !prev.gone;
     if (fold) {

@@ -14,7 +14,7 @@
  * carries other shapes that nothing else covers (`GH_TOKEN=abc`, `--token abc`,
  * `curl -u user:pass`), so those are masked here, for this text only.
  */
-import { hasSecretArguments, maskToolInput } from "@claw/utils";
+import { carriedScripts, hasSecretArguments, maskToolInput, redactLogSecrets, scriptBytes, type CarriedScript } from "@claw/utils";
 import { redactPublicJson } from "../events/redaction.js";
 
 /** The longest `approval.target`, ellipsis included. */
@@ -46,21 +46,87 @@ export function redactCommandSecrets(text: string): string {
 
 const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
 
+/** The first `max` characters, never half of one that takes two: the database refuses JSON with such a half in it. */
+const head = (s: string, max: number): string => s.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
+
 function clip(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  return s.length > max ? `${head(s, max - 1)}…` : s;
 }
 
-function salientInput(tool: string, input: unknown, maxFields = MAX_FIELDS): string {
+// A character that does not show, or that shows as a space without being one: a control, a direction or format mark, a filler; and a lone
+// surrogate, which is what `utf8` makes of a byte that is no text.
+const UNSEEN = /(?![\n\t ])[\p{C}\p{Z}\p{DI}\u2800]/gu;
+/** Blanks this long, or tabs this wide, move what follows them out of sight; backticks this long make a longer code fence than there is room for. */
+const LONG_RUN = /[ \t\n]{60,}|\t{8,}|`{10,}/g;
+/** In UTF-8 read byte by byte: a character of several bytes, or a byte that is in none. */
+const BEYOND_ASCII = /[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}|[\x80-\xff]/g;
+
+/** UTF-8 as text. A byte that is no text is kept, as the lone surrogate U+DC00 + byte. */
+const utf8 = (bytes: Buffer): string => bytes.toString("latin1").replace(BEYOND_ASCII, (seq) => {
+  const char = Buffer.from(seq, "latin1").toString();
+  return char.includes("\uFFFD") ? seq.replace(/[^]/g, (byte) => String.fromCharCode(0xdc00 + byte.charCodeAt(0))) : char;
+});
+
+const many = (count: number, what: string): string => `${count} ${what}${count === 1 ? "" : "s"}`;
+
+/**
+ * A script a call carries, as a person reads it: decoded, then masked, since the decoding gives a credential its own shape back, and then
+ * with what does not show written out (`\u{1b}`, `\x{ff}` for a byte that is no text). Of one that is not Base64 as SaFE takes it only the
+ * start, as the call gives it: no mask sees what a decoder may make of it. `length` is the whole script's, `how` says what the text is.
+ * Any of the `redacted` parts can hold a command, so a script that has one is not shown in full.
+ */
+function readScript(given: string, zh = false): { text: string; length: number; redacted: number; how: string } {
+  const bytes = scriptBytes(given);
+  const read = bytes ? utf8(bytes.subarray(0, SCAN_MAX)) : given.slice(0, SCAN_MAX);
+  const unread = bytes ? bytes.subarray(SCAN_MAX).toString().length : given.length - read.length;
+  // Only plain blanks go from its ends: any other character there can decide whether a line is a comment.
+  const written = redactCommandSecrets(redactLogSecrets(read.replace(/^[ \t\n]+|[ \t\n]+$/g, "")).text).replace(UNSEEN, (ch) => {
+    const code = ch.codePointAt(0)!;
+    return code >> 8 === 0xdc ? `\\x{${(code & 0xff).toString(16)}}` : `\\u{${code.toString(16)}}`;
+  }).replace(LONG_RUN, (run) => {
+    // A line break stays one: what follows a comment is not part of it.
+    const edge = run.includes("\n") ? "\n" : " ";
+    return `${edge}<${run.length} ${run[0] === "`" ? "backticks" : "blank characters"}>${edge}`;
+  });
+  // Masked once more as the message is when it is sent, so that what is hidden then is counted here.
+  const text = String(redactPublicJson(written));
+  const redacted = text.split("<redacted").length - 1;
+  const how = zh
+    ? [bytes ? "已从 Base64 解码" : "不是标准 Base64，按原样显示：SaFE 仍可能解码其中一部分", redacted && `${redacted} 处已遮盖，没有显示`]
+    : [bytes ? "decoded from Base64" : "not standard Base64, shown as given: SaFE may still decode a part of it", redacted && `${many(redacted, "redacted part")} not shown`];
+  return { text: bytes ? text : head(text, VALUE_MAX), length: text.length + unread, redacted, how: how.filter(Boolean).join(zh ? "；" : "; ") };
+}
+
+/**
+ * The first `max` characters of a script, but never up to a `Bearer`: the message is masked once more when it is sent, and what follows the
+ * word is taken for a token. That would be the end of the code block.
+ */
+const start = (text: string, max: number): string => head(text, max).replace(/(?:Bearer\s*)+$/i, "");
+
+/** The first script of a call and how much more there is, for a line of text. */
+function scriptLine(scripts: CarriedScript[]): string {
+  const first = scripts[0];
+  if (!first) return "";
+  const { text, length, redacted } = readScript(first.given);
+  const line = start(text, VALUE_MAX);
+  const cut = length - line.length;
+  const others = new Set(scripts.map((s) => s.given)).size - 1;
+  const missing = [redacted && many(redacted, "redacted part"), cut && many(cut, "more character"), others && many(others, "more script")].filter(Boolean).join(", ");
+  // A line break is shown: without it a comment would seem to go on over the command after it.
+  return `${first.at}=${line.replace(/\s*\n\s*/g, " ⏎ ")}${cut ? "…" : ""}${missing && ` (${missing})`}`;
+}
+
+function salientInput(tool: string, input: unknown, sandbox?: boolean, maxFields = MAX_FIELDS): string {
   if (!input || typeof input !== "object" || Array.isArray(input)) return "";
   // Keys that look like credentials are masked by value, and kept, so the reader
   // sees that one was passed.
-  const safe = redactPublicJson(maskToolInput(tool, input)) as Record<string, unknown>;
+  const safe = redactPublicJson(maskToolInput(tool, input, sandbox)) as Record<string, unknown>;
   const parts: string[] = [];
   for (const [key, value] of Object.entries(safe)) {
     if (parts.length >= maxFields) break;
     if (value === null || value === undefined || value === "") continue;
     const text = typeof value === "object" ? JSON.stringify(value) : String(value);
-    parts.push(`${key}=${clip(oneLine(text), (key === "params" || key === "values") && hasSecretArguments(tool) ? MASKED_MAX : VALUE_MAX)}`);
+    parts.push(`${key}=${clip(oneLine(text), (key === "params" || key === "values") && hasSecretArguments(tool, sandbox) ? MASKED_MAX : VALUE_MAX)}`);
   }
   return parts.join(" ");
 }
@@ -68,27 +134,70 @@ function salientInput(tool: string, input: unknown, maxFields = MAX_FIELDS): str
 /**
  * The redacted, clipped (<= 300 characters) summary of what a held tool call
  * would do: the command for `bash`, otherwise the tool's name and its salient
- * inputs.
+ * inputs. `sandbox`: whether the tool's server is the Agent Sandbox's; left out when not known.
  */
-export function approvalTarget(tool: unknown, input: unknown): string {
+export function approvalTarget(tool: unknown, input: unknown, sandbox?: boolean): string {
   const name = typeof tool === "string" ? tool : "";
   let raw: string;
   if (name.toLowerCase() === "bash") {
     const command = input && typeof input === "object" ? (input as Record<string, unknown>).command : undefined;
     raw = typeof command === "string" ? command : name;
   } else {
-    const salient = salientInput(name, input);
-    raw = salient ? `${name} ${salient}` : name;
+    const { scripts, rest } = carriedScripts(name, input);
+    // A script first: it is what the call runs, and the line is cut at its end.
+    raw = [name, scriptLine(scripts), salientInput(name, rest, sandbox)].filter(Boolean).join(" ");
   }
   return clip(oneLine(redactCommandSecrets(raw.slice(0, SCAN_MAX))), APPROVAL_TARGET_MAX);
 }
 
 /** The longest text a held write carries for the person to read before they decide (a comment's body): they approve exactly it. */
 export const APPROVAL_DETAIL_MAX = 1500;
+/**
+ * What a script has together with the action it is said under: a chat client splits a message of more than 3,000 characters, and the rest
+ * of a script would be outside its code block. The fixed words and the item's title (`heldWriteText`) take less than the 600 left out.
+ */
+const MESSAGE_ROOM = 2400;
+/** The least room for a script with the words around it: with less for each, fewer are shown. */
+const SCRIPT_ROOM = 300;
+
+/**
+ * The scripts a call runs, for the person to read before they decide: each under the argument it is in and in a code block, so that
+ * nothing in it is read as Markdown, all within `max` characters. Where something is not shown, the text says how much; `whole` is
+ * whether everything is.
+ */
+function scriptsDetail(scripts: CarriedScript[], zh: boolean, max: number): { detail: string; whole: boolean } {
+  // One script is often given for several roles: it is shown once, with all of them.
+  const places = new Map<string, string[]>();
+  for (const { at, given } of scripts) {
+    const same = places.get(given);
+    if (same) same.push(at); else places.set(given, [at]);
+  }
+  const read = [...places].slice(0, Math.max(0, Math.floor(max / SCRIPT_ROOM))).map(([given, at]) => {
+    const script = readScript(given, zh);
+    let fence = "```";
+    while (script.text.includes(fence)) fence += "`";
+    return { ...script, fence, title: `\`${clip(at.join(", "), VALUE_MAX)}\`${zh ? `（${script.how}）：` : ` (${script.how}):`}` };
+  });
+  const left = places.size - read.length;
+  const upTo = (room: number): string => [
+    ...read.map(({ title, fence, text, length }) => {
+      const shown = start(text, room);
+      const missing = length - shown.length;
+      return [title, fence, shown, fence, ...(!missing ? [] : [zh ? `（以上是前 ${shown.length} 个字符，还有 ${missing} 个没有显示）`
+        : `(These are the first ${shown.length} characters. Not shown: ${many(missing, "more character")}.)`])].join("\n");
+    }),
+    ...(!left ? [] : [zh ? `还有 ${left} 段脚本没有显示。` : `Not shown: ${many(left, "script")}.`]),
+  ].join("\n\n");
+  // The same room for each, so none pushes another out, and what a short one leaves goes to the longer ones.
+  let room = max;
+  for (let over = upTo(room).length - max; room > 0 && over > 0; over = upTo(room).length - max) room -= Math.max(1, Math.floor(over / read.length));
+  return { detail: upTo(room), whole: !left && read.every((s) => !s.redacted && start(s.text, room).length === s.length) };
+}
 
 /**
  * What a held tool call would do, in plain words of the person's language (`zh`: Chinese, else English), for the message that asks
- * them: `action` says what is done and where, `detail` is the text it would write (a comment's or an issue's body), when there is one.
+ * them: `action` says what is done and where, `detail` is the text it would write (a comment's or an issue's body) or the scripts it
+ * would run (SaFE's), when there is one.
  * The tools of the API's GitHub server, and the writes of Dispatron, Agent Board, Autopilot and SaFE, are named by what they do; any
  * other MCP tool by the service it belongs to and its own name in words; never by its `mcp__<server>__<tool>` name, which is text a
  * person is never shown (one run: "需要你批准：执行 mcp__dispatron__put_plans_plan_id_automation plan_id=…" in four
@@ -98,11 +207,12 @@ export const APPROVAL_DETAIL_MAX = 1500;
  * cover, and any other input that carries a value is appended as `key=value`, the way the target shows it. A field added to a tool
  * later is therefore shown, not dropped, until the words learn to say it. The only inputs a known tool's words leave unsaid are its
  * preconditions (`expected_*`, `confirm_*`): they change nothing, they make the call refuse when the thing changed since it was read.
+ * `sandbox` as in {@link approvalTarget}.
  */
-export function approvalAction(tool: unknown, input: unknown, zh: boolean): { action: string; detail: string } {
+export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandbox?: boolean): { action: string; detail: string } {
   const name = typeof tool === "string" ? tool : "";
-  const shown = maskToolInput(name, input);
-  const a = shown && typeof shown === "object" && !Array.isArray(shown) ? shown as Record<string, unknown> : {};
+  const shown = maskToolInput(name, input, sandbox);
+  const { scripts, rest: a } = carriedScripts(name, shown && typeof shown === "object" && !Array.isArray(shown) ? shown as Record<string, unknown> : {});
   const str = (v: unknown, max = VALUE_MAX): string => clip(oneLine(redactCommandSecrets(typeof v === "string" ? v : typeof v === "number" ? String(v) : "")), max);
   const list = (v: unknown): string => (Array.isArray(v) ? v.filter((x) => typeof x === "string" || typeof x === "number").map((x) => str(x)).join(", ") : "");
   const at = `${str(a.repo)}${a.number !== undefined ? `#${str(a.number)}` : ""}`;
@@ -110,25 +220,37 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean): { ac
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
   const known = !mcp ? undefined : mcp[1] === "github" ? githubWords(mcp[2], a, { str, list, at }) : serviceWords(mcp[1], mcp[2], a, { str, list });
   if (known) {
-    // `body` is the detail, said whole after the action, wherever it is set as text.
-    const covered = new Set([...known.covers, ...(typeof a.body === "string" ? ["body"] : [])]);
+    // `body` is the detail, said whole after the action, wherever it is set as text and no script takes its place.
+    const covered = new Set([...known.covers, ...(typeof a.body === "string" && !scripts.length ? ["body"] : [])]);
     const rest: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(a)) {
       if (!covered.has(key) && value !== null && value !== undefined && value !== "") rest[key] = value;
     }
     // Masked as the target is: a value can carry a command line's credential shapes (`GH_TOKEN=…`), which only the target's masking knows.
     // Every one of them, not the target's first six: what is approved is what is shown.
-    const more = redactCommandSecrets(salientInput(name, rest, Infinity));
-    const action = zh ? known.zh : known.en;
-    if (!more) return { action, detail: body };
-    if (mcp?.[1] === "github") return { action: zh ? `${action}（另设 ${more}）` : `${action} (also setting ${more})`, detail: body };
-    return { action: zh ? `${action}，参数：${more}` : `${action}, with ${more}`, detail: body };
+    const others = redactCommandSecrets(salientInput(name, rest, sandbox, Infinity));
+    let action = zh ? known.zh : known.en;
+    let detail = body;
+    if (scripts.length) {
+      const read = scriptsDetail(scripts, zh, Math.min(APPROVAL_DETAIL_MAX, MESSAGE_ROOM - action.length - others.length));
+      detail = read.detail;
+      action += zh ? `（运行下文的脚本${read.whole ? "" : "，下文没有显示全部"}）` : ` (running the script below${read.whole ? "" : ", which is not shown in full"})`;
+    }
+    // A Ray job's main command is an environment variable, and those are hidden: no script above is it, so the words say so. A change
+    // does not say what kind of workload it is for.
+    if (mcp?.[1] === "safe" && set(a.env) && (a.kind === "RayJob" || mcp[2] === "workload_update")) {
+      action += a.kind === "RayJob" ? (zh ? "（Ray 任务的主命令在 env 里，env 不显示）" : " (the Ray job's main command is in env, which is hidden)")
+        : zh ? "（如果是 Ray 任务，它的主命令在 env 里，env 不显示）" : " (if it is a Ray job, its main command is in env, which is hidden)";
+    }
+    if (!others) return { action, detail };
+    if (mcp?.[1] === "github") return { action: zh ? `${action}（另设 ${others}）` : `${action} (also setting ${others})`, detail };
+    return { action: zh ? `${action}，参数：${others}` : `${action}, with ${others}`, detail };
   }
   if (name.toLowerCase() === "bash") {
     const command = str(a.command, APPROVAL_TARGET_MAX);
     return { action: zh ? `运行命令：${command}` : `Run the command: ${command}`, detail: "" };
   }
-  const target = approvalTarget(name, input);
+  const target = approvalTarget(name, input, sandbox);
   return { action: zh ? `执行 ${target}` : `Run ${target}`, detail: body };
 }
 

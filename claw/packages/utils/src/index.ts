@@ -10,7 +10,10 @@ export {
 } from "./security/redact-secrets.js";
 export { redactStoredText, redactStoredValue } from "./security/stored-secrets.js";
 export { storableText, storableJson, storableJsonText, UNSTORABLE_REPLACEMENT } from "./security/storable.js";
-export { hasSecretArguments, maskToolInput, restoreArgumentNames, writesMaskedValue } from "./security/tool-secrets.js";
+export {
+  carriedScripts, editKeepsMask, hasSecretArguments, maskToolInput, maskToolResult, restoreArgumentNames, sandboxEnvironmentValues, scriptBytes,
+  serverOfTool, writesMaskedValue, type CarriedScript,
+} from "./security/tool-secrets.js";
 export { endsInSensitiveWord, isCredentialName, isSensitiveKey } from "./security/sensitive-keys.js";
 export { coerceToolInput, isPlainObject } from "./tool-input.js";
 export {

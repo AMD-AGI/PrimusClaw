@@ -8,8 +8,8 @@ import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolSchema } from "@claw/protocol";
 import { isIP } from "node:net";
-import { ASSISTANT_MCP_PATH, ASSISTANT_MCP_SERVER, CITE_SOURCES_META } from "@claw/protocol";
-import { redactSecrets } from "@claw/utils";
+import { ASSISTANT_MCP_PATH, ASSISTANT_MCP_SERVER, CITE_SOURCES_META, isAgentSandboxServer } from "@claw/protocol";
+import { redactSecrets, serverOfTool } from "@claw/utils";
 import pino from "pino";
 import { Agent, fetch as undiciFetch } from "undici";
 import { mcpToolFilter, type McpToolFilter } from "./mcp-tool-filter.js";
@@ -117,7 +117,44 @@ type CallTool = (
 ) => Promise<string>;
 
 /** A connected server's tools, as a run calls them. */
-export type McpToolCaller = { callTool: CallTool };
+export type McpToolCaller = {
+  callTool: CallTool;
+  /** Whether this is the Agent Sandbox MCP server, by its name or URL. */
+  sandbox?: boolean;
+  /** Full prefixed tool names advertised by this server (`mcp__<server>__<bare>`). */
+  tools?: ReadonlySet<string>;
+};
+
+/**
+ * Resolves the configured server owning `tool`: prefers an exact match in a server's advertised tool set,
+ * falling back to longest-prefix matching when tool sets are not populated.
+ */
+export function resolveMcpToolServer(
+  clients: ReadonlyMap<string, { tools?: ReadonlySet<string> }> | undefined,
+  tool: string,
+): string | undefined {
+  if (!clients) return undefined;
+  for (const [server, client] of clients) {
+    if (client.tools?.has(tool)) return server;
+  }
+  return serverOfTool(clients.keys(), tool);
+}
+
+/**
+ * Whether a tool belongs to an Agent Sandbox MCP server, whatever name the run gives it: a connected one, or one that the
+ * run recorded as such while it is down. `recorded` is the names of those servers, and `configured` those of all the
+ * run's servers, so a tool of another server that is down is not taken for theirs.
+ */
+export function isSandboxMcpTool(
+  clients: ReadonlyMap<string, { sandbox?: boolean; tools?: ReadonlySet<string> }> | undefined,
+  tool: string,
+  recorded: readonly string[] = [],
+  configured: readonly string[] = [],
+): boolean {
+  const exact = clients ? [...clients].find(([, c]) => c.tools?.has(tool))?.[0] : undefined;
+  const server = exact ?? serverOfTool([...(clients?.keys() ?? []), ...recorded, ...configured], tool);
+  return server !== undefined && (clients?.get(server)?.sandbox === true || recorded.includes(server));
+}
 
 interface McpClientWrapper {
   /** Whether it may be kept open for a later turn (`mcp-pool.ts`). */
@@ -262,6 +299,12 @@ export function trustsIdempotentHint(name: string, url: string): boolean {
   }
 }
 
+/**
+ * How long an Agent Sandbox call is waited for: `timeoutMs` without an answer or progress, `maxTotalTimeoutMs` in all, which
+ * is longer than the server's own deadline for an image build. Read per call.
+ */
+export const sandboxCallPolicy = { timeoutMs: 60_000, maxTotalTimeoutMs: 16 * 60_000 };
+
 /** Read per call, so a test can shorten the wait. */
 export const idempotentCallPolicy = { timeoutMs: IDEMPOTENT_CALL_TIMEOUT_MS, resends: IDEMPOTENT_TIMEOUT_RESENDS };
 
@@ -305,6 +348,7 @@ async function connectMcpServer(
   const url = spec.url as string;
   const type = (spec.type as string) || "http";
   const asUser = mcpIdentityOf(spec);
+  const sandbox = isAgentSandboxServer(name, spec);
   const token = (spec.token as string) || (spec.api_key as string) || "";
   if (!token && !asUser) {
     logger.error({ name, url }, "auth_failed_missing_internal_token");
@@ -415,7 +459,14 @@ async function connectMcpServer(
       const send = () => client.callTool(
         { name: toolName, arguments: args, ...(meta ? { _meta: meta } : {}) },
         undefined,
-        signal || repeatable ? { ...(signal ? { signal } : {}), ...(repeatable ? { timeout: idempotentCallPolicy.timeoutMs } : {}) } : undefined,
+        {
+          ...(signal ? { signal } : {}),
+          ...(sandbox ? {
+            onprogress: () => {}, resetTimeoutOnProgress: true,
+            timeout: sandboxCallPolicy.timeoutMs, maxTotalTimeout: sandboxCallPolicy.maxTotalTimeoutMs,
+          } : {}),
+          ...(repeatable ? { timeout: idempotentCallPolicy.timeoutMs } : {}),
+        },
       );
       const result = readOnlyTools.has(toolName) ? await retryTransientMcp(toolName, name, send)
         : repeatable ? await retryIdempotentMcp(toolName, name, send) : await send();
@@ -688,11 +739,17 @@ export async function connectPlatformMcp(
       // A name the server does not list is most likely a typo or a renamed tool: say it to the operator.
       if (unknown.length) logger.warn({ name, unknown }, "mcp_client.tool_filter_names_unknown");
     }
+    const sandbox = isAgentSandboxServer(name, spec);
+    const advertised = new Set(tools.map((t) => t.name));
     const caller: McpToolCaller = {
+      sandbox,
+      tools: advertised,
       callTool: (toolName, args, outcome, meta, signal) => entry.callTool(toolName, args, outcome, meta, signal),
     };
     clients.set(name, filter
       ? {
+          sandbox,
+          tools: advertised,
           callTool: (toolName, args, outcome, meta, signal) => filter.allows(toolName)
             ? caller.callTool(toolName, args, outcome, meta, signal)
             : Promise.reject(new Error(`Tool ${toolName} is not enabled on MCP server ${name}`)),

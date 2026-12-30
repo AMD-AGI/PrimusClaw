@@ -112,7 +112,7 @@ describe("devenv_pair", { skip }, () => {
     assert.match(section, /No machine: say none is connected\. When connect_a_machine has pairing[^\n]*do not call devenv_pair after it\. Without pairing: devenv_pair/);
     assert.match(section, /exactly as it answered/);
     assert.match(section, /连接我的开发环境 when there is none is devenv_list, whose connect_a_machine then carries the pairing command/);
-    assert.equal(prompts.ROUTER_DEVENV_PROMPT_VERSION, "router-devenv-v17");
+    assert.equal(prompts.ROUTER_DEVENV_PROMPT_VERSION, "router-devenv-v18");
     assert.ok((reads.AFTER_READ_TOOLS as readonly string[]).includes("devenv_pair"), "after devenv_list finds no machine, it may still pair");
   });
 
@@ -121,6 +121,7 @@ describe("devenv_pair", { skip }, () => {
     for (const section of [prompts.renderRouterDevenvSection({ actions: true, send: true }), prompts.renderRouterDevenvSection({ actions: false })]) {
       // "让 dev pod 的 connector 也重连一下" was answered "0 machines" with no read in the turn.
       assert.match(section, /any question about their machines or the sessions on them[^\n]*calls devenv_list in this turn before you answer, even when an earlier turn of this conversation read it/);
+      assert.match(section, /让 X 的 connector 重连 where X is a computer or a pod\) calls devenv_list/, "a pod may run a connector too");
       assert.match(section, /one that is not listed is not connected to them/);
       assert.match(section, /You cannot restart or reconnect a connector from here: never say it was done/);
       assert.match(section, /`claw-connector service install`/, "the restart command is written as code, not as the end of the template");

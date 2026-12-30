@@ -3,6 +3,7 @@
 
 /** Sessions the connector has created, so a later `resume` (or a restart) can find the adapter's own session id. */
 import fs from "node:fs";
+import type { TailMark } from "./attach.js";
 import { SnapshotFile, STATE_WRITE_WAIT_MS, type WriteReport } from "./statefile.js";
 
 export interface SessionRecord {
@@ -23,6 +24,8 @@ export interface SessionRecord {
   unused?: boolean;
   /** The background tasks the messages typed into its terminal started, so that a restart still knows them (session.ts `ownTasks`). */
   own_tasks?: string[];
+  /** Where a connector that stopped left off reading its transcript; taken once, by the next start (session.ts `restoreSpectate`). */
+  tail?: TailMark;
 }
 
 /** A turn the agent was running, kept from the moment its prompt reaches the agent until its `turn_end` is emitted. */
@@ -127,6 +130,11 @@ export class SessionStore {
    */
   written(): Promise<boolean> {
     return this.flushed(Infinity);
+  }
+
+  /** As {@link written}, of the session records alone: true when they are on disk, whatever became of the other two files. */
+  recordsWritten(): Promise<boolean> {
+    return this.recsOut.settled(Infinity);
   }
 
   /** Whether everything saved so far is on disk (false when a write failed, or after `ms`). */

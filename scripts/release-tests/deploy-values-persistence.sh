@@ -544,4 +544,74 @@ grep -q 'primus-claw-secrets.*CLAW_DEPLOY_MODE=kubernetes' "$tmp/upgrade-mode.lo
 }
 grep -q -- '--show-only' "$capture" && { echo "a kubernetes-mode namespace was rendered before the refusal" >&2; exit 1; }
 
+# ── Sandbox endpoints ──
+# A blank endpoint in the values file renders the default of the Sandbox namespace.
+printf '\nSANDBOX_ROUTER_URL=\nSANDBOX_ADMIN_URL=""\n' >>"$default_values_file"
+env HOME="$tmp/home" PATH="$tmp/bin:$PATH" HELM_VALUES_CAPTURE="$values_capture" \
+  NAMESPACE="$default_namespace" DOMAIN="persist.example" SANDBOX_NAMESPACE="sbx-system" \
+  STORAGE_CLASS="release-test-sc" MOCK_TAG="release-test" TAG="release-test" \
+  S3_ACCESS_KEY="ak" S3_SECRET_KEY="sk" AUTH_INTERNAL_TOKEN="release-test-token" \
+  bash "$repo_root/claw/deploy/deploy.sh" \
+    --skip-pgo --skip-nats --skip-pg --skip-lifecycle --skip-shared-assets \
+    >"$tmp/deploy-endpoints.log" 2>&1 || { command cat "$tmp/deploy-endpoints.log" >&2; exit 1; }
+python3 - "$values_capture" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    secret = json.load(f)["secret"]
+want = "http://agent-sandbox-router.sbx-system.svc.cluster.local:8080"
+for key in ("sandboxRouterUrl", "sandboxAdminUrl"):
+    assert secret.get(key) == want, f"blank endpoint: {key}={secret.get(key)!r}"
+PY
+
+# The Sandbox namespace is recorded, so a deploy that does not name it derives the same endpoints.
+grep -qx 'SANDBOX_NAMESPACE="sbx-system"' "$default_values_file" || {
+  echo "the Sandbox namespace was not recorded in the values file" >&2
+  exit 1
+}
+
+# An upgrade patches a configured management Router into the Secret, resets it to the default of the Sandbox namespace when
+# the values file holds a blank one, and leaves the key alone when the file does not name it.
+upgrade_patch() {
+  : >"$tmp/kubectl.args"
+  : >"$capture"
+  env -i HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" KUBECTL_CAPTURE="$tmp/kubectl.args" HELM_CAPTURE="$capture" \
+    MOCK_HELM_STATUS=0 TAG="release-test-endpoint" \
+    bash "$repo_root/claw/deploy/upgrade.sh" -n "$default_namespace" --only-api --dry-run \
+      >"$tmp/upgrade-endpoint.log" 2>&1 || { command cat "$tmp/upgrade-endpoint.log" >&2; exit 1; }
+  grep 'patch secret primus-claw-secrets' "$tmp/kubectl.args" >"$tmp/patch.args"
+}
+sed -i 's|^SANDBOX_ADMIN_URL=.*$|SANDBOX_ADMIN_URL="https://admin.example"|' "$default_values_file"
+upgrade_patch
+grep -q '"SANDBOX_ADMIN_URL": "https://admin.example"' "$tmp/patch.args" || {
+  echo "an upgrade did not patch the configured SANDBOX_ADMIN_URL" >&2
+  exit 1
+}
+# The rendered API Deployment is given the same address, whose checksum starts pods that read the new Secret.
+grep -q 'secret.sandboxAdminUrl=https://admin.example' "$capture" || {
+  echo "an upgrade did not render the configured SANDBOX_ADMIN_URL into the API Deployment" >&2
+  exit 1
+}
+
+sed -i 's|^SANDBOX_ADMIN_URL=.*$|SANDBOX_ADMIN_URL=""|' "$default_values_file"
+upgrade_patch
+default_admin_url="http://agent-sandbox-router.sbx-system.svc.cluster.local:8080"
+grep -q "\"SANDBOX_ADMIN_URL\": \"$default_admin_url\"" "$tmp/patch.args" || {
+  echo "an upgrade did not reset a cleared SANDBOX_ADMIN_URL to its default" >&2
+  exit 1
+}
+grep -q "secret.sandboxAdminUrl=$default_admin_url" "$capture" || {
+  echo "an upgrade did not render the reset SANDBOX_ADMIN_URL into the API Deployment" >&2
+  exit 1
+}
+grep -qx 'SANDBOX_ADMIN_URL=""' "$default_values_file" || {
+  echo "an upgrade recorded the derived SANDBOX_ADMIN_URL" >&2
+  exit 1
+}
+sed -i '/^SANDBOX_ADMIN_URL=/d' "$default_values_file"
+upgrade_patch
+if grep -q 'sandboxAdminUrl' "$capture" || grep -q 'SANDBOX_ADMIN_URL' "$tmp/patch.args"; then
+  echo "an upgrade changed a SANDBOX_ADMIN_URL the values file does not name" >&2
+  exit 1
+fi
+
 echo "deploy values persistence: ok"

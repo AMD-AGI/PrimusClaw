@@ -34,11 +34,10 @@ function ulidAt(ms: number): string {
   return out + ulid().slice(10);
 }
 
-test("S1 the router is told who it is, by the name its client gives or by none, with the tool when it is on, and how to count", () => {
+test("S1 the router is told who it is, by the name its client gives or by none, with the tool when it is on", () => {
   const on = renderRouterSelfSection(true);
   assert.match(on, /^Who you are\nYou are PrimusClaw's \(Claw's\) assistant in Teams\. A question about you/);
   assert.match(on, /claw_self_status/);
-  assert.match(on, /never count its items as the answer/);
   assert.match(on, /how are you doing\), call claw_self_status/);
   assert.match(on, /Never search other systems for yourself, and never ask the user what you are\./);
   assert.doesNotMatch(on, /people call you/, "a client that names no assistant: no name is made up for it");
@@ -60,7 +59,7 @@ test("S1 the router is told who it is, by the name its client gives or by none, 
 test("S6 a greeting or a question about the assistant is answered short, with the channel's help command for the full list", () => {
   // router-self-v3 (a nightly run: "who are you" 480 characters against 400, "hello" 265 against 200, a sign-off that listed
   // the cards waiting): each kind of social turn has its budget, every one under the shortest the eval allows for that kind.
-  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v5");
+  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v6");
   assert.ok(SOCIAL_REPLY_CHARS <= 100 && SELF_INTRO_CHARS <= 300 && CAPABILITIES_CHARS <= 450);
   for (const self of [true, false]) {
     const teams = renderRouterSelfSection(self, undefined, "Helper");
@@ -71,8 +70,6 @@ test("S6 a greeting or a question about the assistant is answered short, with th
     assert.match(teams, /Never answer these with every tool, system or capability you have\./);
     // router-self-v4: the model question is answered with the model the turn's state names as the assistant's own.
     assert.match(teams, /Which model you run on \(你用的什么模型, which model are you\): the one the turn's state names as yours, alone, in a line or two; the models work items and reviews run on are not yours\./);
-    // The section stays ahead of the counting rules, which other tests read from the end.
-    assert.ok(teams.indexOf("Greetings and questions about you") < teams.indexOf("Counting what a lookup returned"));
   }
   // A channel without a help command is never told to point at one; a surface that has one passes it.
   const chat = renderRouterSelfSection(true, chatSurface("slack").where, "Helper", chatSurface("slack").help);

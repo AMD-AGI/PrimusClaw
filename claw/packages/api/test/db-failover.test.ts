@@ -136,12 +136,13 @@ describe("database failover", { skip }, () => {
   /**
    * The old primary going away under a statement in flight: the backend running the statement tagged `tag` is
    * terminated (57P01), as a switchover terminates every backend of the server it demotes. Resolves once it has been.
+   * Each such statement sleeps, which tells it from another backend's under the same words (a COMMIT of the app's own work).
    */
   async function terminateWhenRunning(tag: string): Promise<void> {
     for (let i = 0; i < 500; i += 1) {
       const hit = await admin.query(
         `SELECT pg_terminate_backend(pid) AS done FROM pg_stat_activity
-          WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE $1`,
+          WHERE pid <> pg_backend_pid() AND state = 'active' AND wait_event = 'PgSleep' AND query LIKE $1`,
         [`%${tag}%`],
       );
       if (hit.rows.some((r) => r.done)) return;

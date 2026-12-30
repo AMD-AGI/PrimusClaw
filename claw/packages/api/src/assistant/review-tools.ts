@@ -10,7 +10,8 @@
  *  - the person is behind this turn: the turn answers a message the route recorded as carried by an identity-provider
  *    token (`inbound.ts`), received at most `CLAW_ASSISTANT_ATTENDED_TTL_SEC` ago. A turn a worker's report started has
  *    no such message, and neither has one sent with a key, which any sandbox of the user holds;
- *  - what it names was named by the person: a pull request's number is in their message, a reviewer is them or someone
+ *  - what it names was named by the person: a pull request's number is in their message (a follow-up that names none takes it from
+ *    the message of theirs before it, `requestFollowedUp`), a reviewer is them or someone
  *    the channel listed beside the message with a Claw user id, a repository or a model is in the message (or, for a
  *    repository, one the channel or their recent reviews use). Text from reports or recalled items is not their message.
  *
@@ -119,10 +120,10 @@ export const reviewToolPorts = {
 export const MAX_PRS = 30;
 /** At most this many people are offered when the message names no reviewer alone. */
 const MAX_REVIEWER_CANDIDATES = 5;
-/** How long after the person's request their answer naming the reviewer (`确认 <name>`) still answers it. */
-const REVIEWER_ANSWER_WINDOW = "10 minutes";
-/** How many replies (`确认 <name>`) in a row may stand between a request and the reply that answers it. */
-const REVIEWER_REPLIES_SKIPPED_MAX = 5;
+/** How long after the person's request their answer naming the reviewer (`确认 <name>`), or a follow-up, is still about it. */
+const REQUEST_WINDOW = "10 minutes";
+/** How many of their messages may stand between a request and the reply or the follow-up that is about it. */
+const MESSAGES_SKIPPED_MAX = 5;
 const ACTION_ARGS_MAX = 200;
 /** How far back a repository the user reviewed in counts as one they meant when they give only a number. */
 const RECENT_REPO_WINDOW = "7 days";
@@ -167,6 +168,17 @@ function stillActing(claims: AssistantTokenClaims, userId: string): (q: Querier)
   return async (q) => {
     if ((await attendedTurn(q, claims)).userId !== userId) throw new ToolRefused("turn_not_live", "the session changed hands");
   };
+}
+
+/**
+ * A pull request the service will not review, said with what that leaves: the check comes before any review is made. Not for a restart,
+ * whose refusal leaves the old review running.
+ */
+function nothingStarted(err: unknown): never {
+  if (err instanceof ReviewItemRefused && err.code === "pr_check_failed") {
+    throw new ReviewItemRefused(err.status, err.code, `${err.message}. Nothing was started: no review runs for this request and nothing will be merged`, err.data);
+  }
+  throw err;
 }
 
 /** The review service's answer, as the tool's: its code, words and data, so the router reads what the interface said. */
@@ -502,6 +514,51 @@ export function prGrounded(text: string, pr: PrRef): boolean {
   return full.length === 0 || full.includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase());
 }
 
+/** An apostrophe of a word, which is no quotation mark: `don't`, `it’s`, `the users' own`. */
+const APOSTROPHE = /(?<=[\p{Script=Latin}\p{N}])['’＇](?:(?:s|t|d|m|re|ve|ll)(?!\p{Script=Latin})|(?=[\s.,;:!?)]|$))/giu;
+/**
+ * Any quotation mark, and any bracket that is used as one: by Unicode's classes, all but the plain round, square and curly brackets, which
+ * people put around their own words and links. Backticks too: what stands in them is copied from somewhere.
+ */
+const QUOTATION_MARK = /["＂`'＇❛❜❝❞\p{Pi}\p{Pf}]|(?![()[\]{}（）［］｛｝])[\p{Ps}\p{Pe}]/u;
+
+/**
+ * What the message says before its first quotation mark. From there on it may be someone else's words, or a title. Where a quotation ends is
+ * not told (marks nest, are left open, and one of them is the apostrophe), so nothing after the first mark is taken for the person's own.
+ */
+export function beforeQuotation(message: string): string {
+  const at = message.replace(APOSTROPHE, (m) => "x".repeat(m.length)).search(QUOTATION_MARK);
+  return at < 0 ? message : message.slice(0, at);
+}
+
+/** What may follow a pull request's number in a sentence that asks of it. A word that is not here may be what the number counts. */
+const AFTER_NUMBER = "(?:and|then|in|as|by|for|with|without|please|pls|now|again|first|only|but|if|when|before|after|today|tomorrow|asap|thanks)\\b"
+  + "|[和与及并或再先后就只不没通可能请帮麻谢如然给用让由在的了吧呢吗啊这两看审合是有]";
+
+/**
+ * Whether a message asks of this pull request, and not only has its number somewhere (in a date, a count): it writes it in full, or the
+ * number comes after its repository's name or a word for a review, a merge or a pull request (`审 304 和 305`, `PR 304`), or before one
+ * (`304 可以合`). A number with neither `#` nor `PR` before it may only be followed by the end, a sign or a word of `AFTER_NUMBER`: any other
+ * word may be what it counts (`review 304 merge commits`), so it asks of nothing. Neither does what stands in quotation marks, or after them (`beforeQuotation`). What a
+ * follow-up that names no pull request takes from the message before it is held to this. Every gap is bounded, so a long message is read
+ * once.
+ */
+export function asksOfPull(message: string, pr: PrRef): boolean {
+  const text = beforeQuotation(message);
+  if (fullRefsIn(text).includes(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase())) return true;
+  const gap = "(?:[\\s:：]|一下|下|的){0,8}";
+  const joint = "(?:[\\s,，、&]|和|and){1,4}";
+  const others = `(?:#?[0-9]{1,9}${joint}){0,30}`;
+  const repo = `(?<![a-z0-9_./-])(?:${escapeRe(pr.owner)}/)?${escapeRe(pr.repo)}`;
+  const ask = "(?:\\bprs?|\\bpull requests?|\\breview|\\bmerge|拉取请求|合并请求|审[查完]?|合[并入]?|看{1,2})";
+  const whole = "(?![0-9]|[-./:][0-9]|\\s{0,3}合并(?:提交|请求))";
+  // The last number of a list is what a word after the list counts (`304 and 305 files`).
+  const alone = `${whole}(?=(?:${joint}#?[0-9]{1,9}(?![0-9])){0,30}[^\\S\\n]{0,8}(?:$|\\n|(?:[^\\p{L}\\p{N}\\s%-]|${AFTER_NUMBER})(?!\\s{0,3}#?[0-9])))`;
+  const after = `(?:${repo}|${ask}${gap}(?:${repo})?)${gap}${others}(?:#${pr.number}${whole}|${pr.number}${alone})|(?:\\bpr|\\bpull request|拉取请求|合并请求)${gap}${pr.number}${whole}(?![a-z%])`;
+  const before = `(?<![0-9]|[0-9][-./:])${pr.number}${whole}\\s{0,3}(?:可以|能|请|直接)?\\s{0,3}[审合]|#${pr.number}\\s{0,3}(?:review|merge)\\b`;
+  return new RegExp(`${after}|${before}`, "iu").test(text);
+}
+
 /** The pull requests a call names, parsed, or the refusal for the first that is not one. */
 export function parsePrs(prs: unknown): PrRef[] {
   if (!Array.isArray(prs) || prs.length === 0) throw new ToolRefused("invalid_arguments", "prs needs at least one pull request, as owner/repo#number or its URL");
@@ -530,20 +587,48 @@ function refuseUngrounded(code: string, message: string): never {
   throw new ToolRefused(code, message);
 }
 
-/**
- * The request a reviewer's name answers (`确认 <name>`): the person's own last signed-in message before it in this session that is not
- * itself such a reply (`isReviewerReply`, so a second reply after one that picked nobody still answers the request), sent at most
- * `REVIEWER_ANSWER_WINDOW` earlier. Null when there is none.
- */
-async function requestAnswered(q: Querier, sessionId: string, message: TurnMessage): Promise<string | null> {
+type EarlierMessage = Pick<TurnMessage, "content" | "context" | "readUntrusted">;
+
+/** The person's own signed-in messages just before this one in this session, newest first, sent at most `REQUEST_WINDOW` earlier. */
+async function messagesBefore(q: Querier, sessionId: string, userId: string, message: TurnMessage): Promise<EarlierMessage[]> {
   const rows = (await q(
-    `SELECT content, channel_context FROM claw_assistant_messages
-      WHERE session_id = $1 AND message_id <> $2 AND attended_via IS NOT NULL
-        AND received_at <= $3 AND received_at > $3::timestamptz - $4::interval
-      ORDER BY received_at DESC LIMIT $5`,
-    [sessionId, message.messageId, message.receivedAt, REVIEWER_ANSWER_WINDOW, REVIEWER_REPLIES_SKIPPED_MAX + 1],
-  )).rows as Array<{ content: string; channel_context: unknown }>;
-  return rows.find((r) => !isReviewerReply(r.content, parseChannelContext(r.channel_context).people))?.content ?? null;
+    `SELECT content, channel_context, untrusted_read_at IS NOT NULL AS read_untrusted FROM claw_assistant_messages
+      WHERE session_id = $1 AND user_id = $2 AND message_id <> $3 AND attended_via IS NOT NULL
+        AND received_at <= $4 AND received_at > $4::timestamptz - $5::interval
+      ORDER BY received_at DESC LIMIT $6`,
+    [sessionId, userId, message.messageId, message.receivedAt, REQUEST_WINDOW, MESSAGES_SKIPPED_MAX + 1],
+  )).rows as Array<{ content: string; channel_context: unknown; read_untrusted: boolean }>;
+  return rows.map((r) => ({ content: r.content, context: parseChannelContext(r.channel_context), readUntrusted: r.read_untrusted }));
+}
+
+/**
+ * The request a reviewer's name answers (`确认 <name>`): the person's own last message before it (`messagesBefore`) that is not
+ * itself such a reply (`isReviewerReply`, so a second reply after one that picked nobody still answers the request). Null when there is none.
+ */
+async function requestAnswered(q: Querier, sessionId: string, userId: string, message: TurnMessage): Promise<string | null> {
+  return (await messagesBefore(q, sessionId, userId, message)).find((m) => !isReviewerReply(m.content, m.context.people))?.content ?? null;
+}
+
+/** A number in any script: without one, a message names no pull request. */
+const NUMBER = /\p{N}/u;
+/** A line of someone else's words in a message: a channel puts what the person quotes or forwards in it, each line after `>`. */
+const QUOTED_LINE = /^[ \t]*>/m;
+
+/**
+ * The request a message that names no pull request follows up ("just review it, don't merge"): the person's own last message before it
+ * (`messagesBefore`) that has a number, replies (`确认 <name>`) aside. Null when `text`, the message, has a number itself (that is then
+ * what it names), quotes someone, was posted for the person (`via`), or is such a reply (`requestAnswered`). Null too when that earlier
+ * message, or any of theirs since, is not the person's own words alone (it quotes someone, or was posted for them) or its turn read
+ * untrusted text, which the router still sees now: no older message is taken instead.
+ */
+async function requestFollowedUp(
+  q: Querier, sessionId: string, userId: string, message: TurnMessage, text: string,
+): Promise<EarlierMessage | null> {
+  if (message.context.via || NUMBER.test(text) || QUOTED_LINE.test(text) || isReviewerReply(text, message.context.people)) return null;
+  const earlier = await messagesBefore(q, sessionId, userId, message);
+  const at = earlier.findIndex((m) => NUMBER.test(m.content) && !isReviewerReply(m.content, m.context.people));
+  const ownWords = (m: EarlierMessage) => !QUOTED_LINE.test(m.content) && !m.context.via && !m.readUntrusted;
+  return at >= 0 && earlier.slice(0, at + 1).every(ownWords) ? earlier[at]! : null;
 }
 
 /**
@@ -580,8 +665,10 @@ async function askerNaming(claims: AssistantTokenClaims, prs: readonly PrRef[]):
   });
 }
 
-/** The refusals that ask the person which reviewer they meant: a merged pull request is said before any of them. */
-const ASKS_WHICH_REVIEWER: ReadonlySet<string> = new Set(["reviewer_not_named", "reviewer_not_in_message", "reviewer_not_linked"]);
+/** The refusals about who reviews: a merged pull request is said before any of them. */
+const ABOUT_THE_REVIEWER: ReadonlySet<string> = new Set([
+  "reviewer_not_named", "reviewer_not_in_message", "reviewer_not_linked", "acting_as_credentials_required",
+]);
 
 /**
  * Nothing is started, handed over or asked about for a pull request that is already merged, or closed without a merge: the person is
@@ -604,7 +691,7 @@ async function refuseMerged(userId: string, sessionId: string, prs: readonly PrR
   throw new ToolRefused(
     merged.length ? "already_merged" : closed.length ? "already_closed" : "not_found",
     `${said.join("; ")}, so nothing was started or handed over. `
-      + "Tell the user each one is already merged, with merged_at and the short merge commit, closed, with when, or does not exist, with its number, and that no review was asked for; ask nothing about the reviewer. "
+      + "Tell the user each one is already merged, with merged_at and the short merge commit, closed, with when, or does not exist, with its number, and that no review was started; ask nothing about the reviewer. "
       + (open ? `The other ${open} ${are(open)} open: say that only those would be reviewed, and call review_start with only them if the user's message still asks for it.` : "Offer the next step: nothing more is needed, or a review after the merge if they want one."),
     { ...(merged.length ? { merged } : {}), ...(closed.length ? { closed } : {}), ...(missing.length ? { not_found: missing } : {}) },
   );
@@ -649,14 +736,18 @@ export async function reviewStart(
     const forOther = !!args.reviewer && args.reviewer !== userId;
     // Only a message that is such a reply, whole, and does not itself name every pull request.
     const answered = forOther && isReviewerReply(message.content, message.context.people)
-      && !prs.every((pr) => prGrounded(message.content, pr)) ? await requestAnswered(q, claims.sid, message) : null;
-    const asked = answered ?? message.content;
+      && !prs.every((pr) => prGrounded(message.content, pr)) ? await requestAnswered(q, claims.sid, userId, message) : null;
+    const said = answered ?? message.content;
+    // A follow-up that names no pull request: those of the request before it, whose repository or model it may name itself.
+    const before = await requestFollowedUp(q, claims.sid, userId, message, said);
+    const asked = before ? `${before.content}\n${said}` : said;
+    const channelRepos = (before ?? message).context.repos;
     const recent = await recentReviewRepos(q, userId);
     for (const pr of prs) {
-      if (!prGrounded(asked, pr)) {
+      if (!prGrounded(asked, pr) || (before && !asksOfPull(before.content, pr))) {
         refuseUngrounded("pr_not_in_message", `${pr.owner}/${pr.repo}#${pr.number} is not what the user's message names: start only the pull requests they named`);
       }
-      if (!repoGrounded(asked, pr, message.context.repos, recent)) {
+      if (!repoGrounded(asked, pr, channelRepos, recent)) {
         refuseUngrounded("repo_not_grounded", `the user did not name ${pr.owner}/${pr.repo}: ask them which repository`);
       }
     }
@@ -679,9 +770,11 @@ export async function reviewStart(
     }
     const named = !person && people.some((p) => !p.user_id && (lower(p.name) === reviewer || (p.email !== undefined && lower(p.email) === reviewer)));
     if (named) refuseUngrounded("reviewer_not_linked", "that person has not linked their account, so nobody can review as them: tell the user");
+    // Where the chat cannot be handed the review, no answer to that question could start it.
+    if (!handoffMessageId(message)) throw new ToolRefused("acting_as_credentials_required", askTheReviewAgent());
     return refuseWhichReviewer(person ? "reviewer_not_named" : "reviewer_not_in_message", message.content, people, userId);
   }).catch(async (err: unknown) => {
-    if (grounded && err instanceof ToolRefused && ASKS_WHICH_REVIEWER.has(err.code)) await refuseMerged(grounded, claims.sid, prs);
+    if (grounded && err instanceof ToolRefused && ABOUT_THE_REVIEWER.has(err.code)) await refuseMerged(grounded, claims.sid, prs);
     if (err instanceof ToolRefused && CANNOT_ACT.has(err.code)) {
       const asker = await askerNaming(claims, prs).catch(() => null);
       if (asker) await refuseMerged(asker, claims.sid, prs);
@@ -719,7 +812,7 @@ export async function reviewStart(
     }),
     mergeNeedsConfirmation,
     requestMessageId: requestKey(claims),
-  }, stillActing(claims, ready.userId))));
+  }, stillActing(claims, ready.userId)).catch(nothingStarted)));
   return { ok: true, items: items.map(withMergeRule), ...(args.merge ? { merge: mergeNote(mergeNeedsConfirmation) } : {}) };
 }
 
@@ -760,6 +853,11 @@ async function actionSubscriptions(
   return routeToSurface(q, userId, subs, { sessionId: claims.sid, messageId: claims.mid });
 }
 
+/** The channel's id of the message, when its channel said it can be handed a review of someone else (`channel_context.handoffs`). */
+function handoffMessageId(message: TurnMessage): string | undefined {
+  return message.context.handoffs.includes("review_for_other") ? message.context.channel_message_id : undefined;
+}
+
 /**
  * Hand a review asked of someone else to the channel that carried the person's message (`assistant.action` with `review`), when that
  * message declared it can be handed one (`channel_context.handoffs`) and one of the person's channels takes actions. The grounding is
@@ -780,8 +878,8 @@ async function handOffReview(
 ): Promise<Record<string, unknown> | null> {
   const queued = await inTransaction(async (q) => {
     const { userId, message } = await attendedTurn(q, claims);
-    const channelMessageId = message.context.channel_message_id;
-    if (!message.context.handoffs.includes("review_for_other") || !channelMessageId) return null;
+    const channelMessageId = handoffMessageId(message);
+    if (!channelMessageId) return null;
     const subs = await actionSubscriptions(q, userId, claims);
     if (!subs.length) return null;
     // One handoff per message, reviewer, pull requests and merge: a replayed call queues nothing more.
@@ -882,6 +980,17 @@ function pointsAtReview(message: TurnMessage, reviews: ReviewRow[], item: Review
 }
 
 /**
+ * Whether a message that names nothing itself follows up a request about this review ("don't merge it" just after "审 304"): the same
+ * earlier message, under the same rules, as for a review that has not started (`requestFollowedUp`, `asksOfPull`).
+ */
+async function followsUpReview(q: Querier, sessionId: string, userId: string, message: TurnMessage, reviews: ReviewRow[], item: ReviewRow): Promise<boolean> {
+  const pr = item.params?.pr as PrRef | undefined;
+  const before = pr ? await requestFollowedUp(q, sessionId, userId, message, message.content) : null;
+  if (!pr || !before || !asksOfPull(before.content, pr)) return false;
+  return pointsAtReview({ ...message, content: `${before.content}\n${message.content}`, context: before.context }, reviews, item);
+}
+
+/**
  * Whether the text names a pull request or an item other than this review's: a `#N`, a `PR N` / `pull request N`, or an
  * `owner/repo#N` / URL that is neither its pull request nor its item number.
  */
@@ -921,7 +1030,9 @@ export async function reviewRestart(
     const reviews = await reviewItemsOf(q, userId);
     const item = reviews.find((r) => r.item_id === named.item.item_id);
     if (!item) throw new ToolRefused("not_a_review_item", "that item is not a review: only a review can be restarted");
-    if (!pointsAtReview(message, reviews, item)) refuseUngrounded("item_not_in_message", "the user did not say which review: ask them (the pull request number is enough)");
+    if (!pointsAtReview(message, reviews, item) && !(await followsUpReview(q, claims.sid, userId, message, reviews, item))) {
+      refuseUngrounded("item_not_in_message", "the user did not say which review: ask them (the pull request number is enough)");
+    }
     if (args.model && !modelChoiceOn() && !modelGrounded(message.content, args.model)) {
       refuseUngrounded("model_not_in_message", "the user did not ask for that model: leave model out to keep the one it had");
     }

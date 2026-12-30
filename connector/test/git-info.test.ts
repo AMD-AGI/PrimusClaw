@@ -96,6 +96,10 @@ describe("G1 what a folder's repository is reported as", () => {
 });
 
 describe("G2 the heartbeat never waits", () => {
+  // A read's timeout does not keep a process alive, and here nothing else does: without this the runner can end the file while a test waits.
+  const held = setInterval(() => {}, 1_000);
+  after(() => clearInterval(held));
+
   test("first report is empty and starts the reads; the next has them; a stalled disk is given up and holds the rest back", async () => {
     const root = tmpdir("cc-git2-");
     const a = path.join(root, "a");
@@ -325,6 +329,18 @@ describe("G3 and A1-A3 end to end", () => {
     const perm = await h.permission(sid);
     assert.ok(perm.data.actionId);
     assert.equal(h.adapterLog().find((l) => l.prompt === "write after.txt")!.mode, "default", "the user's turn runs in the session's own mode");
+  });
+
+  test("A4d2 the same when its connection closes before the process is gone: the next message reaches the agent started afresh", async () => {
+    const h = await make({ preset: "claude" });
+    const sid = await h.newSession();
+    h.prompt(sid, "hangup 5000", { answer_only: true });
+    assert.equal((await h.turnEnd(sid)).data.stopReason, "error");
+    h.prompt(sid, "write after.txt");
+    const perm = await h.permission(sid);
+    assert.ok(perm.data.actionId);
+    assert.equal(h.adapterLog().find((l) => l.prompt === "write after.txt")!.mode, "default", "the user's turn runs in the session's own mode");
+    assert.equal(h.audit().filter((a) => a.kind === "mode_set_failed").length, 0, "no mode is asked of the agent that is gone");
   });
 
   test("A4f a cancel while that turn is still being readied: it never runs, and the session is back in its own mode", async () => {

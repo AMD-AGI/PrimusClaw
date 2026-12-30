@@ -8,7 +8,8 @@
  * nobody on the assistant path: the download card a chat shows for `deliver_file` follows a session's own stream, and the
  * user does not follow the worker's. Here the system says so itself, in its own words and once per file: after a report
  * that tells the assistant anything (`ingestReport`), every delivery in the worker's session that is still downloadable
- * and was not announced before becomes one message, carrying the file (`AssistantFile`) for a channel to offer as a download.
+ * and was not announced before becomes one message, carrying the file (`AssistantFile`) for a channel to offer as a download. A write
+ * held for the user's approval (`holds.ts`) announces them too: a script too long for the card is handed over as a file to read first.
  *
  * The object store is the record (Brain's copy is written before `deliver_file` answers, so before any report after it),
  * and the message id is derived from the delivery's id, so a second report, a retry or a redelivery announces nothing twice.
@@ -97,6 +98,16 @@ export async function sessionDeliveries(ownerId: string, sessionId: string, now 
     out.push({ id, name, size: o.size, at: o.at });
   }
   return out.sort((a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id));
+}
+
+/** Whether the session has no delivery the user can download. False when the store does not answer: a report is not refused for that. */
+export async function deliveredNothing(ownerId: string, sessionId: string): Promise<boolean> {
+  try {
+    return (await sessionDeliveries(ownerId, sessionId)).length === 0;
+  } catch (err) {
+    logger.warn({ err: (err as Error)?.name, sessionId }, "assistant.deliveries_not_read");
+    return false;
+  }
 }
 
 function sizeText(size: number): string {

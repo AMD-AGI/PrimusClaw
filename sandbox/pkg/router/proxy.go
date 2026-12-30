@@ -52,8 +52,8 @@ func (s *Server) proxyToWM(c *gin.Context) {
 		return
 	}
 
-	// Build target URL: WM base URL + original request path (+ query string)
-	targetURL := strings.TrimRight(wmURL, "/") + c.Request.URL.Path
+	// Build target URL: WM base URL + escaped request path (+ query string)
+	targetURL := strings.TrimRight(wmURL, "/") + c.Request.URL.EscapedPath()
 	if c.Request.URL.RawQuery != "" {
 		targetURL += "?" + c.Request.URL.RawQuery
 	}
@@ -130,12 +130,23 @@ func (s *Server) proxyToWM(c *gin.Context) {
 				flusher.Flush()
 			}
 			if readErr != nil {
+				abortOnTruncatedBody(r, targetURL, readErr)
 				break
 			}
 		}
 	} else {
 		_, _ = io.Copy(w, resp.Body)
 	}
+}
+
+// abortOnTruncatedBody aborts the response when reading the upstream body failed while the caller
+// is still connected, so that a truncated body does not end as a complete one.
+func abortOnTruncatedBody(r *http.Request, target string, readErr error) {
+	if errors.Is(readErr, io.EOF) || r.Context().Err() != nil {
+		return
+	}
+	log.Warn("proxy: upstream body ended early", "target", target, "error", readErr)
+	panic(http.ErrAbortHandler)
 }
 
 // isTimeout reports whether a proxied call ended because a deadline passed
@@ -299,6 +310,7 @@ func (s *Server) proxyRequest(c *gin.Context, targetURL string, sessionID string
 				flusher.Flush()
 			}
 			if err != nil {
+				abortOnTruncatedBody(r, targetURL, err)
 				break
 			}
 		}

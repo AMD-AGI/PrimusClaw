@@ -33,6 +33,7 @@
  */
 import pino from "pino";
 import { CLAW_NOTIFICATIONS_ENABLED, NOTIFY_LINK_BASE } from "../config.js";
+import { sandboxServerOf } from "../events/redaction.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { approvalAction, approvalTarget, redactCommandSecrets } from "../notifications/approval-target.js";
 import {
@@ -40,6 +41,7 @@ import {
   type HeldQuestion, type NotificationPayload,
 } from "../notifications/outbox.js";
 import { routeToSurface } from "../notifications/surfaces.js";
+import { announceItemDeliveries } from "./deliveries.js";
 import { personWritesChinese, recordNeedsYouFallback, storeSystemNotice } from "./outbound.js";
 import { quoted, toldNote, UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from "./prompts.js";
 import { toldNeedAt, toldNeeds } from "./told.js";
@@ -214,8 +216,37 @@ export type HoldOutcome =
   /** A task item's request that nobody can answer any more: the item is closed, or the wait was over before it got here. */
   | "too_late";
 
-/** Seams for a test: the after-commit steps, which reach the outbox's delivery and the needs-you message. */
-export const holdPorts = { kickDelivery, recordNeedsYouFallback };
+/**
+ * Seams for a test: the steps outside the transaction, which reach the outbox's delivery, the needs-you message and the object store, and how
+ * long a request waits for the last.
+ */
+export const holdPorts = { kickDelivery, recordNeedsYouFallback, announceItemDeliveries, filesWaitMs: 5_000 };
+
+/**
+ * The files the worker handed over before it asked for a write (a script too long for the card), told to its person before the request is
+ * stored: a card is sent as soon as it is, and they read the file before they decide. A store that does not answer holds the request up for
+ * `filesWaitMs` at most, and one that fails does not: every approval would stop with the store otherwise. The request then goes first, and
+ * the file follows when the store answers, or with the worker's next report; so do those beyond one batch of files. Nothing is told for a request seen before.
+ */
+async function filesBeforeRequest(sessionId: string, toolUseId: string): Promise<void> {
+  const itemId = (await db.query(
+    `SELECT i.item_id FROM claw_work_items i
+      WHERE i.worker_session_id = $1 AND i.kind = 'task' AND i.board_state <> 'done'
+        AND NOT EXISTS (SELECT 1 FROM claw_work_item_events e
+                         WHERE e.item_id = i.item_id AND e.source = 'hold' AND e.kind = 'waiting' AND e.result->>'tool_use_id' = $2)`,
+    [sessionId, toolUseId.slice(0, 200)],
+  )).rows[0]?.item_id as string | undefined;
+  if (!itemId) return;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    holdPorts.announceItemDeliveries(itemId)
+      .catch((err: unknown) => logger.warn({ err: (err as Error)?.name, itemId }, "assistant.item_deliveries_not_announced")),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(() => { logger.warn({ itemId }, "assistant.item_deliveries_slow"); resolve(); }, holdPorts.filesWaitMs);
+    }),
+  ]);
+  clearTimeout(timer);
+}
 
 /**
  * A worker asked its person something (`permissionRequest`, `userQuestion`): hold its item for them and tell them. Idempotent
@@ -226,6 +257,7 @@ export async function holdForPerson(
 ): Promise<HoldOutcome> {
   const request = requestOf(input.event);
   if (!request) return "not_an_item";
+  if (request.kind === "approval") await filesBeforeRequest(input.sessionId, request.toolUseId);
   const done = await inTransaction(async (q): Promise<HoldOutcome | { subscribers: number; itemId: string; told: Array<{ announce: () => Promise<void> }> }> => {
     const item = (await q(
       `SELECT item_id, user_id, seq, title, board_state, kind, attention_seq, generation, result_version, params
@@ -251,9 +283,9 @@ export async function holdForPerson(
     const questions = request.kind === "question" ? heldQuestions(input.event.questions) : [];
     const target = request.kind === "question"
       ? (questions[0]?.question ?? "the worker asks you something")
-      : approvalTarget(request.tool, input.event.input);
+      : approvalTarget(request.tool, input.event.input, sandboxServerOf(input.event));
     const zh = await personWritesChinese(q, item.user_id, item.title);
-    const said = request.kind === "approval" ? approvalAction(request.tool, input.event.input, zh) : null;
+    const said = request.kind === "approval" ? approvalAction(request.tool, input.event.input, zh, sandboxServerOf(input.event)) : null;
     const question = pendingText(request.kind, target, zh, said?.action);
     const attention = Number(item.attention_seq) + 1;
     const recorded: Hold = {
@@ -355,7 +387,7 @@ async function storeHeldWrite(q: Querier, item: ItemRow, hold: Hold): Promise<{ 
   if (!sessionId || !hold.action) return null;
   const text = hold.zh
     ? [`#${item.seq} ${item.title} 要做的操作：${hold.action}。`, ...(hold.detail ? ["内容如下：", "---", hold.detail, "---"] : []), "在下面的卡片上批准或拒绝。"].join("\n")
-    : [`#${item.seq} "${item.title}" asks to: ${hold.action}.`, ...(hold.detail ? ["It would write:", "---", hold.detail, "---"] : []), "Approve or deny it on the card below."].join("\n");
+    : [`#${item.seq} "${item.title}" asks to: ${hold.action}.`, ...(hold.detail ? ["The content:", "---", hold.detail, "---"] : []), "Approve or deny it on the card below."].join("\n");
   // Not attached to the item, for the same reason as the findings (`storeFindings`).
   return storeSystemNotice(q, { userId: item.user_id, sessionId, text, key: `hold_write:${item.item_id}:${hold.tool_use_id}` });
 }

@@ -179,6 +179,7 @@ const VENDOR_TOKEN_RE = new RegExp([
   "\\b[rs]k_(?:live|test)_[A-Za-z0-9]{24,}",           // Stripe
   "\\bsk-(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{32,}",        // legacy bare form
   "\\bhf_[A-Za-z0-9]{20,}",                             // Hugging Face
+  "\\be2b_[0-9a-f]{40}",                                // Agent Sandbox key: e2b_ plus 40 hex
   "\\bAKIA[0-9A-Z]{16}",                                // AWS access key id
   "\\bglpat-[A-Za-z0-9_-]{16,}",                        // GitLab
   "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}", // JWT

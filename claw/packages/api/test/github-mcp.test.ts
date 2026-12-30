@@ -460,6 +460,11 @@ describe("B lists a turn sees whole", () => {
     assert.deepEqual(found.items.map((p: any) => p.number), [10_000, 9_999, 9_998]);
     assert.equal(found.total_count, null, "not read to the end: the count is not known");
     assert.match(found.note, /not all of them/);
+    // How to get the count is said where it is missing, and the call it names gives it.
+    assert.match(found.note, /to count them all, call pr_list again with the same filters, since "2008-01-01" and per_page 1: total_count is then the whole, unless 2000 or more are closed$/);
+    respond = (url) => (url.pathname === "/repos/o/r/pulls" ? json(page(Number(url.searchParams.get("page")) - 1).slice(0, url.searchParams.get("page") === "4" ? 30 : 100)) : json({}, 404));
+    const counted = JSON.parse((await call(await connect(token()), "pr_list", { repo: "o/r", state: "merged", since: "2008-01-01", per_page: 1 })).text);
+    assert.deepEqual([counted.total_count, counted.items.length, counted.note], [330, 1, undefined]);
     // One merged much later than it was last seen in this order would be missed by a reader that stopped at the first page:
     // here every one on page 1 was updated after it merged, so the page settles nothing and the next is read.
     seen = [];
@@ -645,6 +650,7 @@ describe("B lists a turn sees whole", () => {
     const deep = JSON.parse((await call(c, "pr_list", { repo: "o/r", state: "merged", per_page: 50, page: 50 })).text);
     assert.deepEqual([deep.items.length, deep.next_page ?? null, deep.total_count], [0, null, null]);
     assert.match(deep.note, /pr_list reads no further: for older ones search with issue_search \(is:pr repo:o\/r is:merged\), or narrow with since/);
+    assert.doesNotMatch(deep.note + m11.note, /to count them all/, "read to its limit: an earlier since would read no further");
     const narrowed = JSON.parse((await call(c, "pr_list", { repo: "o/r", state: "merged", base: "main", per_page: 50, page: 50 })).text);
     assert.match(narrowed.note, /issue_search \(is:pr repo:o\/r is:merged base:main\), or narrow with since/, "the search carries the list's own filters");
     const windowed = JSON.parse((await call(c, "pr_list", { repo: "o/r", state: "merged", since: "2020-01-01", per_page: 50, page: 50 })).text);
@@ -744,7 +750,7 @@ describe("B lists a turn sees whole", () => {
     for (const query of ["is:pr is:open author:bob repo:AMD-AGI/PrimusClaw", "org:AMD-AGI is:pr", "is:pr user:bob"]) {
       const r = await call(c, "issue_search", { query });
       assert.equal(r.isError, true, query);
-      assert.match(r.text, /^GitHub answered 422: a search narrowed with repo:, org: or user: .* pr_list with repo, state and author/, query);
+      assert.match(r.text, /^GitHub answered 422: a search narrowed with repo:, org: or user: .* pr_list with repo, state and author for pull requests \(for how many are merged or closed in all, add since "2008-01-01" and per_page 1: total_count\), issue_list with repo and state for issues/, query);
       assert.ok(!r.text.includes("IGNORE"), "nothing GitHub said");
     }
     const plain = await call(c, "issue_search", { query: "is:pr is:open author:@me" });

@@ -193,6 +193,6 @@ describe("devenv_list mutes and counts", { skip }, () => {
     assert.match(section, /Never say you cannot see or tell mutes/);
     assert.match(section, /\/approvals mute #<item>/);
     assert.match(section, /session_count in all, sessions_listed listed, sessions_not_shown not listed/);
-    assert.equal(prompts.ROUTER_DEVENV_PROMPT_VERSION, "router-devenv-v17");
+    assert.equal(prompts.ROUTER_DEVENV_PROMPT_VERSION, "router-devenv-v18");
   });
 });

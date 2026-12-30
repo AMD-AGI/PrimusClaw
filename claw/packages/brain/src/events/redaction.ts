@@ -5,7 +5,10 @@
 // duplicated: both passes mask the same agent-loop events (here on the way into
 // NATS, there on the way out over SSE), and a sensitive name added to one copy
 // would have left the other leaking.
-import { isSensitiveKey, looksLikeVersionString, maskToolInput, redactSecrets } from "@claw/utils";
+import {
+  carriedScripts, isSensitiveKey, looksLikeVersionString, maskToolInput, maskToolResult, redactSecrets, scriptBytes, serverOfTool,
+} from "@claw/utils";
+import type { CheckpointState } from "../agent/index.js";
 
 /**
  * Whether a credential value is distinctive enough to hunt by substring.
@@ -214,6 +217,10 @@ export interface RuntimeSecrets {
   readonly certain: readonly string[];
   /** Picked out of an environment by name or by shape. Guesses. */
   readonly nominated: readonly string[];
+  /** Values of an Agent Sandbox's environment. Guesses too, and hunted whole only: a template's variable is often a script, with ordinary lines. */
+  readonly sandbox?: readonly string[];
+  /** What takes the place of a whole string: a request's scripts (`requestScripts`), since a shape can match inside their Base64. */
+  readonly scripts?: ReadonlyMap<string, string>;
 }
 
 /** Either form: a bare list is all-nominated, which is what callers passed before. */
@@ -235,6 +242,42 @@ function asRuntimeSecrets(input: RuntimeSecretsInput): RuntimeSecrets {
  */
 function isHuntableCertainSecret(secret: string): boolean {
   return secret.length >= 8 && !BOOLEANISH.has(secret.toLowerCase());
+}
+
+/**
+ * The host of an address, with what stands before its last `@` (the group: a password may hold one), and a name with a dot on
+ * its own.
+ */
+const ADDRESS_HOST_RE = /:\/\/([^\s"'/?#]*@)?[^\s"'/?#@]+/g;
+const HOST_NAME_RE = /(?<![A-Za-z0-9+/_.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![A-Za-z0-9+/_.-])/gi;
+
+/**
+ * The generated parts of a secret of several lines: a key file, a credential file in JSON or YAML.
+ *
+ * Such a secret is seldom printed as it was given. `head`, a listing with line numbers and `env | cut -d= -f1` all show its
+ * lines without the whole, and the whole is what is hunted. Its lines cannot be hunted as they are: `"type": "account"` is one
+ * of them, and would be cut out of every transcript that has it. Hunted are hex of 32 or more, also behind a prefix, and the
+ * runs of either Base64 alphabet in it, 24 characters or more, that have a capital, a small letter and a digit, and between
+ * their `/`, `_` and `-` a piece of 6 or more that is no word (letters, or letters and then digits). A path or a name made of
+ * words, `/data/MyProject2/train`, has no such piece; of random runs of 24, two or three in a hundred have none, of 43 and
+ * more hardly any. A host name can look like one (a cluster's id is its first label), so the hosts of addresses, and names
+ * with a dot, are left out first; what stands before the last `@` of an address is kept. The padding is left off, because the
+ * text may not have it. A line break may also be written as a backslash and an n, as in a key inside JSON.
+ *
+ * An id in the same file that has this form (a key's id, a certificate's fingerprint) is hunted too, and so is such a part of a path:
+ * nothing in their form tells them from a credential, and the names in such files are too many to go by. Of the two errors, an id of a
+ * credential file missing from the history is the smaller one.
+ */
+function partsOfLines(secret: string): string[] {
+  const lines = secret.split(/\r?\n|\\n/);
+  if (lines.length < 2) return [];
+  const withoutHosts = lines.map((line) => line.replace(ADDRESS_HOST_RE, " $1 ").replace(HOST_NAME_RE, " "));
+  return withoutHosts.flatMap((line) => [
+    ...line.match(/[0-9a-f]{32,}/gi) ?? [],
+    ...(line.match(/[A-Za-z0-9+/_-]{24,}/g) ?? []).filter((run) => (
+      /[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run)
+      && run.split(/[/_-]/).some((piece) => piece.length >= 6 && !/^[A-Za-z]*[0-9]*$/.test(piece)))),
+  ]);
 }
 
 /**
@@ -260,7 +303,7 @@ function isHuntableCertainSecret(secret: string): boolean {
  * value named in both is treated as certain: the run was told it is a key, and
  * a shape rule has nothing to add to that.
  */
-function huntableSecrets(secrets: RuntimeSecrets): string[] {
+function findHuntable(secrets: RuntimeSecrets): readonly string[] {
   const byOrigin = new Map<string, boolean>();
   for (const secret of secrets.certain) {
     if (!byOrigin.has(secret)) byOrigin.set(secret, true);
@@ -271,14 +314,32 @@ function huntableSecrets(secrets: RuntimeSecrets): string[] {
   const hunt: string[] = [];
   for (const [secret, certain] of byOrigin) {
     if (certain ? isHuntableCertainSecret(secret) : isDistinctiveSecret(secret)) {
-      hunt.push(secret);
+      hunt.push(secret, ...partsOfLines(secret));
     }
   }
-  return hunt.sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+  hunt.push(...(secrets.sandbox ?? []).filter(isDistinctiveSecret));
+  return [...new Set(hunt)].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+const huntable = new WeakMap<RuntimeSecrets, readonly string[]>();
+
+/** {@link findHuntable}, once per object: every string of a payload asks for the same secrets, and a key file has many parts. */
+function huntableSecrets(secrets: RuntimeSecrets): readonly string[] {
+  let hunt = huntable.get(secrets);
+  if (!hunt) huntable.set(secrets, hunt = findHuntable(secrets));
+  return hunt;
+}
+
+/** The text with every huntable secret replaced where it appears exactly, and nothing else changed. */
+export function redactExactSecrets(text: string, runtimeSecrets: RuntimeSecretsInput): string {
+  let out = text;
+  for (const secret of huntableSecrets(asRuntimeSecrets(runtimeSecrets))) {
+    if (secret.length <= out.length && out.includes(secret)) out = out.split(secret).join("<redacted>");
+  }
+  return out;
 }
 
 function redactString(text: string, secrets: RuntimeSecrets): string {
-  let out = text;
   // Exact matches first, shape scan second. The shape pass rewrites what it
   // recognizes, so running it first can consume PART of a known secret --
   // `ghp_...:second-half` loses its vendor-shaped prefix to redactSecrets and
@@ -289,10 +350,7 @@ function redactString(text: string, secrets: RuntimeSecrets): string {
   // The two halves of that argument are the same one: whatever runs first
   // rewrites what the rest can still find. It applies between the exact
   // secrets as well, which is what the ordering in huntableSecrets is for.
-  for (const secret of huntableSecrets(secrets)) {
-    out = out.split(secret).join("<redacted>");
-  }
-  return redactSecrets(out).text;
+  return redactSecrets(redactExactSecrets(text, secrets)).text;
 }
 
 function redactValue(
@@ -304,7 +362,7 @@ function redactValue(
   if (key && isSensitiveKey(key, value) && value !== null && value !== undefined && value !== "") {
     return "<redacted>";
   }
-  if (typeof value === "string") return redactString(value, runtimeSecrets);
+  if (typeof value === "string") return runtimeSecrets.scripts?.get(value) ?? redactString(value, runtimeSecrets);
   if (Array.isArray(value)) {
     return value.map((item) => redactValue(item, seen, runtimeSecrets));
   }
@@ -314,14 +372,17 @@ function redactValue(
   const out: Record<string, unknown> = {};
   for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
     out[childKey] = key === TOOL_ARGS_KEY && isToolInputObject(childValue)
-      ? redactToolArguments(childKey, maskToolInput(childKey, childValue) as Record<string, unknown>, seen, runtimeSecrets)
+      ? redactToolArguments(childKey, maskToolInput(childKey, childValue, false) as Record<string, unknown>, seen, runtimeSecrets)
       : redactValue(childValue, seen, runtimeSecrets, childKey);
   }
   seen.delete(value);
   return out;
 }
 
-/** Event field that maps a tool NAME to that call's input object. */
+/**
+ * Event field that maps a tool NAME to that call's input object. The loop has masked an Agent Sandbox server's input under
+ * any server name before the event gets here; here only the server's own name is known.
+ */
 const TOOL_ARGS_KEY = "argumentsDetail";
 
 function isToolInputObject(v: unknown): v is Record<string, unknown> {
@@ -380,6 +441,23 @@ function maskLeaves(value: unknown, seen: WeakSet<object>): unknown {
 }
 
 /**
+ * The scripts the call of a request for approval carries, each with the Base64 of its masked text: the run's own credentials are masked
+ * in it. The masking of an event does not see into Base64, and the person who approves is shown the script decoded, by the API, which
+ * masks the shapes it knows but does not have these values. Read byte by byte (latin1), so that one that is not UTF-8 stays what it is.
+ */
+function requestScripts(evt: Record<string, unknown>, secrets: RuntimeSecrets): Map<string, string> {
+  if (evt.type !== "permissionRequest" || typeof evt.tool !== "string") return new Map();
+  const latin1 = (text: string): string => Buffer.from(text).toString("latin1");
+  const exact = { certain: secrets.certain.map(latin1), nominated: secrets.nominated.map(latin1), sandbox: (secrets.sandbox ?? []).map(latin1) };
+  return new Map(carriedScripts(evt.tool, evt.input).scripts.flatMap(({ given }) => {
+    const bytes = scriptBytes(given);
+    if (!bytes) return [];
+    const masked = redactExactSecrets(bytes.toString("latin1"), exact);
+    return [[given, redactExactSecrets(Buffer.from(masked, "latin1").toString("base64"), secrets)]];
+  }));
+}
+
+/**
  * Redact any persisted event before it reaches NATS, the event database, or
  * the transcript archive. Event shape is preserved so existing UI cards keep
  * rendering, while sensitive-key fields, known secret formats, and exact
@@ -424,9 +502,8 @@ export function redactPersistedEvent(
   evt: Record<string, unknown>,
   runtimeSecrets: RuntimeSecretsInput = [],
 ): Record<string, unknown> {
-  return redactValue(
-    evt, new WeakSet<object>(), asRuntimeSecrets(runtimeSecrets),
-  ) as Record<string, unknown>;
+  const secrets = asRuntimeSecrets(runtimeSecrets);
+  return redactValue(evt, new WeakSet<object>(), { ...secrets, scripts: requestScripts(evt, secrets) }) as Record<string, unknown>;
 }
 
 /** Backwards-compatible name retained for existing callers and tests. */
@@ -456,4 +533,45 @@ export function redactEgressPayload<T>(
   runtimeSecrets: RuntimeSecretsInput,
 ): T {
   return redactValue(value, new WeakSet<object>(), asRuntimeSecrets(runtimeSecrets)) as T;
+}
+
+/**
+ * A checkpoint's state with the Agent Sandbox calls and answers in its conversation masked, for a store that keeps it in
+ * plain text. The state given is not changed.
+ */
+export function maskSandboxState(state: CheckpointState): CheckpointState {
+  const tools = new Map<string, string>();
+  const sandboxSet = new Set(state.sandbox_servers ?? []);
+  const allServers = [...new Set([...(state.mcp_servers ?? []), ...sandboxSet])];
+  const isSandbox = (tool: string): boolean => {
+    const owner = serverOfTool(allServers, tool);
+    return owner !== undefined && sandboxSet.has(owner);
+  };
+  const maskText = (id: unknown, text: string): string => {
+    const tool = tools.get(id as string);
+    return tool === undefined ? text : maskToolResult(tool, text, isSandbox(tool));
+  };
+  const maskBlock = (block: unknown): unknown => {
+    if (!block || typeof block !== "object") return block;
+    const b = block as Record<string, unknown>;
+    if (b.type === "tool_use" && typeof b.name === "string") {
+      tools.set(b.id as string, b.name);
+      // SaFE's calls keep the shape they are replayed with: only an Agent Sandbox call is masked here.
+      return /^mcp__safe__/.test(b.name) && !isSandbox(b.name) ? b : { ...b, input: maskToolInput(b.name, b.input, isSandbox(b.name)) };
+    }
+    if (b.type !== "tool_result") return b;
+    if (typeof b.content === "string") return { ...b, content: maskText(b.tool_use_id, b.content) };
+    if (!Array.isArray(b.content)) return b;
+    return {
+      ...b,
+      content: b.content.map((part: { type?: unknown; text?: unknown }) => (
+        part?.type === "text" && typeof part.text === "string" ? { ...part, text: maskText(b.tool_use_id, part.text) } : part)),
+    };
+  };
+  const messages = state.messages.map((m) => (
+    Array.isArray(m.content) ? { ...m, content: m.content.map(maskBlock) } as typeof m : m));
+  if (!state.pending_turn) return { ...state, messages };
+  const content = state.pending_turn.content.map(maskBlock);
+  const results = Object.fromEntries(Object.entries(state.pending_turn.results).map(([id, text]) => [id, maskText(id, text)]));
+  return { ...state, messages, pending_turn: { ...state.pending_turn, content, results } };
 }

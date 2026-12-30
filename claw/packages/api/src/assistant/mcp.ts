@@ -695,8 +695,9 @@ export function createAssistantMcpServer(
     if (devenv) {
       mcp.tool(
         "devenv_list",
-        "List the user's development environments (开发环境, 开发机, my machine, my computer): their own machines running the Claw "
-        + "connector. Per machine: whether it is online, when it was last seen, and the agents it offers (claude, codex, cursor); per "
+        "List the user's development environments (开发环境, 开发机, my machine, my computer): their own machines, a pod too, running the Claw "
+        + "connector. Call it before you answer anything about one, its connector or its sessions, a complaint or a request to reconnect it "
+        + "included. Per machine: whether it is online, when it was last seen, and the agents it offers (claude, codex, cursor); per "
         + "agent session on it: its title (the name the user gave it on their machine, as their /agents card shows it), the folder, its state "
         + "(working, waiting_for_you, idle, in_terminal; for in_terminal also terminal_state, what the terminal is doing: "
         + "waiting_for_you there means the person at that terminal is needed), when it was last active, a label, its id, "

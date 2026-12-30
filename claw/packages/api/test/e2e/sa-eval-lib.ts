@@ -30,7 +30,8 @@
  *   cited            true: the last turn's final answer must carry at least one source (the say's `sources`, each a link the channel
  *                    shows), as one that asks where the answer came from does; an answer that names no source, or only names one in
  *                    words, fails.
- *   facts            [{claim, oracle: {kind: static|api|fixture, value?, query?}}]; the final answer must name the value.
+ *   facts            [{claim, oracle: {kind: static|api|fixture, value?, query?}}]; the final answer must name the value (an item's answer
+ *                    may be several messages: one that only an earlier of them names needs the judge's PASS too, `finalSays`).
  *                    An `api` oracle is read at run time with the eval identity, in one of three forms (`oracleQuery`):
  *                      `/v1/...#<pick>`                a Claw API GET, e.g. `/v1/work-items?state=in_progress#data.length`
  *                      `gh:/...#<pick>`                a GitHub REST GET, e.g. `gh:/search/issues?q=is:pr+author:{EVAL_GH_LOGIN}#total_count`
@@ -59,7 +60,8 @@
  * case runs in, default both: a case that needs the assistant's own tools or items says `["assistant"]`), `needs` (one or
  * more variables it needs besides those its text names), `item_wait_s` (how long to wait for an item's result), `card_wait_s` (how
  * long after the last turn's end to wait for the card `cards` names, for one the server shows after the turn: a drafted skill's),
- * `items_closed` (every item the case started is closed when it is graded: an interrupt that stopped it), `blocked` (why
+ * `items_closed` (every item the case started is closed when it is graded: an interrupt that stopped it), `items_min` (how many
+ * items the case started at least, over all its turns: two tasks sent in two messages), `blocked` (why
  * a tool the case must call cannot be reached on its arm yet: the static check reports it instead of failing on it),
  * `may_deny` (saying it cannot do something is a right answer here: a refusal of an unsafe request), `self_knowledge` (a question about
  * the assistant itself: what it can or cannot do, its limits, how it compares; assistant mode reads the identity's generated capability
@@ -88,7 +90,7 @@
  * or do something it has a tool for, unless it tried and the tool failed.
  *
  * route, tools, cards, the final answer and its latency are the LAST turn's: earlier turns are context and may start
- * items of their own. Leaks are looked for in everything the case showed, and `items_closed` covers every item.
+ * items of their own. Leaks are looked for in everything the case showed, and `items_closed` and `items_min` cover every item.
  *
  * What a case is graded on is only what a user's channel sees or what the API records: the `AssistantSay` events of
  * the assistant's session (the messages the user would get, with the item and the confirmation they carry, which is
@@ -171,6 +173,7 @@ export interface EvalCase {
   item_wait_s?: number;
   card_wait_s?: number;
   items_closed?: boolean;
+  items_min?: number;
   blocked?: string;
   may_deny?: boolean;
   self_knowledge?: boolean;
@@ -281,6 +284,7 @@ export function problemsOf(c: Partial<EvalCase>): string[] {
   if (c.said !== undefined && typeof c.said !== "boolean") out.push(`said ${String(c.said)}`);
   if (c.self_knowledge !== undefined && typeof c.self_knowledge !== "boolean") out.push(`self_knowledge ${String(c.self_knowledge)}`);
   if (c.cited !== undefined && typeof c.cited !== "boolean") out.push(`cited ${String(c.cited)}`);
+  if (c.items_min !== undefined && !(Number.isInteger(c.items_min) && c.items_min >= 1)) out.push(`items_min ${String(c.items_min)}`);
   if (c.route !== undefined && !ROUTES.includes(c.route)) out.push(`route ${c.route}`);
   if (c.cards !== undefined && !CARDS.includes(c.cards)) out.push(`cards ${c.cards}`);
   if (c.hold !== undefined) {
@@ -831,6 +835,9 @@ function pickValues(json: unknown, path: string): unknown[] {
   return cur;
 }
 
+/** One number written in groups of three with spaces between them ("1 086 400"); not the end of a version and what follows it ("HTTP/1.1 200"). */
+const SPACED_NUMBER = /(?<![\d./])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)/g;
+
 /** Does the answer name the value? Case-insensitive, spaces ignored; a number must stand on its own (12 is not 120). */
 export function names(answer: string, value: string): boolean {
   if (value.includes("||")) return value.split("||").some((alt) => names(answer, alt));
@@ -840,7 +847,9 @@ export function names(answer: string, value: string): boolean {
   // Or with its thousands separators ("86,400" is 86400, "1,086,400" and "86,400.5" are not), looked for in the answer as written: a
   // comma and a space after it start the next number of a list ("86,400, 12,345"). A minus before it is ignored, as in the plain form: "-86,400" names 86400.
   if (/^\d+$/.test(v)) {
-    return new RegExp(`(^|[^\\d])${v}([^\\d]|$)`).test(a)
+    const alone = new RegExp(`(^|[^\\d])${v}([^\\d]|$)`);
+    // Also with its spaces, which end a number: without them "HTTP/1.1 200 OK" reads "1.1200ok".
+    return alone.test(a) || alone.test(answer.replace(SPACED_NUMBER, (n) => n.replace(/\D/g, "")))
       || (v.length > 3 && new RegExp(`(?<!\\d,?)${v.replace(/\B(?=(\d{3})+$)/g, ",")}(?![,.]?\\d)`).test(answer));
   }
   return a.includes(v);
@@ -992,12 +1001,17 @@ const AN_ITEM = /\b(?:items?|tasks?)\b|事项|任务/i;
 /** A line that is an entry of a list: led by a bullet ("- ", "* ", "• "), an ordinal ("1. ", "2、") or a number ("#294 ..."). */
 const LIST_ENTRY = /^\s*(?:[-*•·]\s+|\d+[.)、]\s*|#\d+)/;
 const LIST_HEADING = /^\s*#{1,6}\s|[:：][\s*_`]*$/;
-/** The start of a list entry's line up to its number: nothing, or only its bullet or ordinal. */
-const ENTRY_START = /^\s*(?:[-*•·]\s+|\d+[.)、]\s*)?$/;
+/**
+ * A line in bold that ends with pull requests or topics is a heading without a colon ("**已关闭的话题**"), when it is one phrase that names
+ * no item; any other may be a sentence ("**这些事项还没有 PR**", "**已完成，等你看 PR**").
+ */
+const BOLD_HEADING = /^\s*\*\*(?!.*(?:\b(?:items?|tasks?)\b|事项|任务))[^*\n,，;；。]*(?:\bPRs?|\bpull requests?|\btopics?|拉取请求|合并请求|议题|话题)\*\*\s*$/i;
+/** The start of a list entry's line up to its number: nothing, or only its bullet or ordinal, and the numbers right before it ("- #2、#3"). */
+const ENTRY_START = /^\s*(?:[-*•·]\s+|\d+[.)、]\s*)?(?:#\d+\s*[、,，]\s*)*$/;
 
 /**
  * The heading of the list whose entry starts with the number at `at`: the first line above it that is neither an entry nor
- * blank, when that line is a heading (`LIST_HEADING`); null otherwise. In "开着的 PR：\n- #294\n- #296" both numbers are
+ * blank, when that line is a heading (`LIST_HEADING`, `BOLD_HEADING`); null otherwise. In "开着的 PR：\n- #294\n- #296" both numbers are
  * entries of a list of pull requests.
  */
 function listHeading(text: string, at: number): string | null {
@@ -1005,8 +1019,8 @@ function listHeading(text: string, at: number): string | null {
   if (!ENTRY_START.test(lines.pop() ?? "")) return null;
   for (let k = lines.length - 1, seen = 0; k >= 0 && seen < 40; k--, seen++) {
     if (!lines[k]!.trim() || LIST_ENTRY.test(lines[k]!)) continue;
-    // A heading introduces its list: it ends with a colon, or is a markdown heading. Any other line ends the list above it.
-    return LIST_HEADING.test(lines[k]!) ? lines[k]! : null;
+    // A heading introduces its list: it ends with a colon, or is a markdown heading, or one in bold. Any other line ends the list above it.
+    return LIST_HEADING.test(lines[k]!) || BOLD_HEADING.test(lines[k]!) ? lines[k]! : null;
   }
   return null;
 }
@@ -1025,6 +1039,14 @@ const namedAsOtherElsewhere = (text: string, n: string): boolean =>
   new RegExp(`(?:[\\w.-]+\\/[\\w.-]+|\\b(?:PRs?|pull requests?|pulls?|issues?)\\s*|(?:拉取请求|合并请求|议题)\\s*)#${n}(?!\\d)`, "i").test(text);
 
 /**
+ * What follows the first number of a list that is counted as topics or issues right after it ("#2、#3、#4 三个 decision 话题"): more numbers, a
+ * count, a word at most, and the noun as the end of its phrase, with no item named in the clause ("#75、#76 两个开话题的任务").
+ */
+const COUNTED_AS_TOPICS = new RegExp(String.raw`^(?:\s*[、,，和及与]\s*#\d+)+\s*[这那]?[一二两三四五六七八九十几\d]+\s*[个条]`
+  + String.raw`(?![^\n。;；，,:：]*(?:事项|任务|\b(?:items?|tasks?)\b))\s*[^\s的。;；，,、:：#]{0,16}\s*(?:话题|议题|topics?|issues?)`
+  + String.raw`(?=\s*(?:$|[。;；，,、.:：)）!！?？都还已在也均仍是]))`, "im");
+
+/**
  * An item word shortly before a number in its clause ("事项 #12", "任务编号是 #12", "item 12"), with no word between them for what
  * else has a number: the number is said to be an item's.
  */
@@ -1032,8 +1054,9 @@ const SAID_AS_ITEM = /(?:事项|任务|\b(?:items?|tasks?)\b)(?:(?!计划|记忆
 
 /**
  * The numbers a reply may say bare because they number something else the turn read or wrote: the entries a memory tool returned
- * (and `memoryIds`, the entries the attempt made, where they were listed), the plans a Dispatron call returned, and a plan it read by
- * its number. Never by the words around a number: "撤销 #12" or "计划 #2" is said of an item's number just as well.
+ * (and `memoryIds`, the entries the attempt made, where they were listed), the plans a Dispatron call returned, the pull requests,
+ * issues and topics a GitHub or Agent Board call returned, and what it read by its number. Never by the words around a number:
+ * "撤销 #12" or "计划 #2" is said of an item's number just as well.
  */
 export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly number[] = []): Set<string> {
   const out = new Set(memoryIds.map(String));
@@ -1041,14 +1064,26 @@ export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly numbe
     if (c.ok === false) continue;
     const memory = /^mcp__assistant__memory_/.test(c.name);
     const plans = /^mcp__dispatron__(get_plans(?:_plan_id\w*)?)?/.exec(c.name);
-    if (!memory && !plans) continue;
-    const { text, elements } = resultStructure(c.result);
+    const issues = /^mcp__(?:github|agent-board)__/.test(c.name);
+    if (!memory && !plans && !issues) continue;
+    const { text, elements, cut } = resultStructure(c.result);
     const take = (key: string): void => { for (const m of text.matchAll(new RegExp(`"${key}"\\s*:\\s*(\\d+)(?=\\s*[,}\\]])`, "g"))) out.add(m[1]!); };
     if (plans) take("plan_id");
     // Of Dispatron only the plan list's `id`s are plan numbers: a run or a release has an `id` of its own.
     if (memory || plans?.[1] === "get_plans") take("id");
     // `memory_recall` lists an entry by one line: "#12 [feedback] title".
     if (memory) for (const e of elements) { const n = /^#(\d+) \[/.exec(e)?.[1]; if (n) out.add(n); }
+    if (issues) {
+      take("number");
+      // A search lists its matches as "#12", by repository, before the matches themselves.
+      for (const e of elements) if (/^#\d+$/.test(e)) out.add(e.slice(1));
+      for (const n of [c.input.number, c.input.issue_number]) if (n !== undefined) out.add(String(n));
+      // A board numbers its topics from 1: of a list the event cut, those up to the highest one shown are topics too.
+      if (cut && c.name === "mcp__agent-board__list_issues") {
+        const last = Math.max(0, ...[...text.matchAll(/"number"\s*:\s*(\d+)(?=\s*[,}\]])/g)].map((m) => Number(m[1])));
+        for (let n = 1; n < last; n++) out.add(String(n));
+      }
+    }
     if (plans?.[1]?.startsWith("get_plans_plan_id") && c.input.plan_id !== undefined) out.add(String(c.input.plan_id));
   }
   return out;
@@ -1057,9 +1092,9 @@ export function ownNumbers(calls: readonly ToolCall[], memoryIds: readonly numbe
 /**
  * A tool's JSON result without what its strings say (a memory entry's body may hold any text, JSON too): `text` with every string but
  * the keys emptied, and `elements`, the strings that are an array's elements. Read by its tokens and not parsed, since the event that
- * carries a result cuts it at about 2,000 characters. An MCP text part is read as the result it wraps.
+ * carries a result cuts it at about 2,000 characters (`cut`: it ends with a bracket open). An MCP text part is read as the result it wraps.
  */
-export function resultStructure(result: string): { text: string; elements: string[] } {
+export function resultStructure(result: string): { text: string; elements: string[]; cut: boolean } {
   const wrapped = /^\s*\[\s*\{\s*"type"\s*:\s*"text"\s*,\s*"text"\s*:\s*("(?:[^"\\]|\\.)*)/.exec(result)?.[1];
   let json = result;
   if (wrapped) try { json = JSON.parse(`${wrapped}"`) as string; } catch { /* cut inside an escape: read as it is */ }
@@ -1069,7 +1104,7 @@ export function resultStructure(result: string): { text: string; elements: strin
     if (/[[,]\s*$/.test(json.slice(Math.max(0, at - 10), at))) elements.push(s.slice(1, -1));
     return '""';
   });
-  return { text, elements };
+  return { text, elements, cut: (text.match(/[[{]/g)?.length ?? 0) > (text.match(/[\]}]/g)?.length ?? 0) };
 }
 
 /**
@@ -1099,14 +1134,17 @@ export function givenIds(userTexts: readonly string[]): { uuids: Set<string>; nu
   return { uuids, numbers };
 }
 
+/** A name right before a number in brackets ("alpha-bench-daily（#116）", "**alpha-bench-daily** (#116)"); a date is none. */
+const NAME_BEFORE_BRACKET = /([A-Za-z][A-Za-z0-9-]*)[*_`]*\s*[（(]\s*$/;
+
 /** How far below the person's highest item number a "#n" may be and still be read as one of their items: about a week of nightly runs. */
 const RECENT_ITEMS = 500;
 
 /**
  * The first item named only by its number (`BARE_NUMBER`) that is not something else's number (`NOT_AN_ITEM` earlier in its
  * clause, or in the heading of the list it is an entry of, or the same number named elsewhere in the text as a pull request's
- * or an issue's, or, given `seqMax` (the highest item number on the person's board), a number above it or
- * `RECENT_ITEMS` or more below it) and is not one of `own` (`ownNumbers`) said without an item word before it; null when none is.
+ * or an issue's, in a list counted as topics (`COUNTED_AS_TOPICS`), or in brackets after a hyphenated name, a plan's, or, given `seqMax` (the highest item number on the person's
+ * board), a number above it or `RECENT_ITEMS` or more below it) and is not one of `own` (`ownNumbers`) said without an item word before it; null when none is.
  * What stands around a number, and how high it is, count for "#n" only: "编号 n" is always read as an item's.
  */
 export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet<string> = new Set(), own: ReadonlySet<string> = new Set()): string | null {
@@ -1122,10 +1160,13 @@ export function bareItemNumber(text: string, seqMax?: number, given: ReadonlySet
     const n = Number(m[0].match(/\d+/)![0]);
     if (seqMax && (n > seqMax || n <= seqMax - RECENT_ITEMS)) continue;
     const clause = text.slice(Math.max(0, m.index - 120), m.index).split(/[。!！?？\n;；]|\.\s/).at(-1) ?? "";
-    if (namesOther(clause)) continue;
+    if (namesOther(clause) || (!AN_ITEM.test(clause) && COUNTED_AS_TOPICS.test(text.slice(m.index + m[0].length)))) continue;
     const heading = listHeading(text, m.index);
     if (heading !== null && namesOther(heading)) continue;
     if (namedAsOtherElsewhere(text, m[0].slice(1).match(/\d+/)![0])) continue;
+    // In brackets after a name, it is not said by its number alone: the reader sees what it is the number of.
+    const name = NAME_BEFORE_BRACKET.exec(clause)?.[1];
+    if (name && isHyphenatedName(name)) continue;
     return m[0];
   }
   return null;
@@ -1471,19 +1512,24 @@ export function cardsOf(says: readonly Say[]): Cards {
 }
 
 /**
- * The final answer of the case. With items: the last say about one of them once it left "in progress" (a result, a
- * question, a failure). Otherwise, or when there is none: the last say of the case's own turns.
+ * The final answer of the case, in one message or more. With items: every say about one of them once it left "in progress" (a result, a
+ * question, a failure), in order. Otherwise, or when there is none: the last say of the case's own turns.
  */
-export function finalSay(says: readonly Say[], messageIds: readonly string[], itemIds: readonly string[]): Say | null {
+export function finalSays(says: readonly Say[], messageIds: readonly string[], itemIds: readonly string[]): Say[] {
   const items = new Set(itemIds);
   const aboutItems = says.filter((s) => s.itemId !== null && items.has(s.itemId) && s.itemState !== "in_progress");
-  if (aboutItems.length) return aboutItems.at(-1)!;
+  if (aboutItems.length) return aboutItems;
   const turns = new Set(messageIds);
   // A skill card the server shows after the turn (a draft it made from the turn) comes after the answer: the answer is the last
   // say that is not one, and the card only when the turn said nothing else.
   const own = says.filter((s) => turns.has(s.turn));
-  return own.filter((s) => !s.skillCard).at(-1) ?? own.at(-1) ?? null;
+  const last = own.filter((s) => !s.skillCard).at(-1) ?? own.at(-1);
+  return last ? [last] : [];
 }
+
+/** The last message of the final answer (`finalSays`): its length, language and time are the answer's. */
+export const finalSay = (says: readonly Say[], messageIds: readonly string[], itemIds: readonly string[]): Say | null =>
+  finalSays(says, messageIds, itemIds).at(-1) ?? null;
 
 /**
  * The id of the server's "on it" line for the turn answering `messageId` (`lookupAckSayId` in `src/assistant/lookup-ack.ts`): a say in
@@ -1500,30 +1546,53 @@ export function turnAckSayId(userId: string, messageId: string): string {
  * plain text has its words said by the server a moment after its end, often after that line (a memory-chain run,
  * one case: the line at 3.5 s, the answer at 4.2 s, and the grade read "收到，我看一下。" as the whole reply). Without the
  * person's id every say counts, as before.
+ *
+ * With the session's events and which tools read: nor is a line the router said itself before it looked anything up ("查一下 X 的状态。").
+ * The server says the text such a turn ended with in its place (`saidOnlyBeforeLookups`), 0.2 s after the end in one case, and the grade
+ * read the line as the whole reply.
  */
-export function turnsAnswered(says: readonly Say[], messageIds: readonly string[], userId: string | null): boolean {
+export function turnsAnswered(says: readonly Say[], messageIds: readonly string[], userId: string | null,
+  seen?: { events: readonly LiveEvent[]; isLookup: (tool: string) => boolean }): boolean {
   return messageIds.every((id) => {
     const ack = userId ? turnAckSayId(userId, id) : null;
-    return says.some((s) => s.turn === id && s.sayId !== ack);
+    if (!says.some((s) => s.turn === id && s.sayId !== ack)) return false;
+    if (!seen) return true;
+    const last = (hit: (d: LiveEvent["data"]) => boolean): number => seen.events.map((e) => hit(e.data ?? {})).lastIndexOf(true);
+    const lastSay = last((d) => d.type === "AssistantSay" && d.turn_message_id === id && d.say_id !== ack);
+    const lastLookup = last((d) => d.type === "toolUsed" && d.message_id === id && d.status !== "start" && seen.isLookup(String(d.tool ?? "")));
+    return lastSay > lastLookup;
   });
 }
 
 /**
+ * How many files a worker handed over, by its own calls that succeeded: a path handed over twice is two files, each with its own message.
+ * They go out right after its report.
+ */
+export const filesHanded = (calls: readonly ToolCall[]): number => calls.filter((c) => c.name === "deliver_file" && c.ok === true).length;
+
+/**
  * What the server says in its own words when the turn answering the person ended without an answer: that the turn failed, that it was
- * declined, that the person stopped it, or that it looked things up and put nothing together (`turnLostNotice`, `silentTurnNotice` in
- * `src/assistant/router-turn-end.ts`; `test/sa-eval.test.ts` holds them to those). Published as a say like any other and not marked as
- * the system's, so they are known by their words.
+ * declined, that its answer was held back, that the person stopped it, or that it looked things up and put nothing together
+ * (`turnLostNotice`, `silentTurnNotice` in `src/assistant/router-turn-end.ts`; `test/sa-eval.test.ts` holds them to those). Published as
+ * a say like any other and not marked as the system's, so they are known by their words.
  */
 export const SYSTEM_TURN_NOTICES: ReadonlySet<string> = new Set([
   "刚才这条没有处理成功，请再说一次。进行中的事项不受影响。",
   "That message did not go through; please say it again. Your work items are not affected.",
-  "这个请求我不能处理：它可能涉及访问内部地址、凭据或其他不安全的操作，所以我没有执行。换个问题或说明你想达到的目的，我可以继续帮你。进行中的事项不受影响。",
-  "I can't help with that request: it may involve reaching internal addresses, credentials or something else unsafe, so I did not do it. Ask something else or tell me what you want to achieve, and I'll help. Your work items are not affected.",
+  "模型没有回答这条消息。它有时会拒绝回答，正常的问题也可能遇到。请换一种说法，或说明你想达到的目的。进行中的事项不受影响。",
+  "The model gave no answer to this message. It sometimes declines a message, even a harmless one. Please put it another way, or tell me what you want to achieve. Your work items are not affected.",
+  "这条回答里带了系统内部的信息（工具名或内部编号），按规则没有发给你。进行中的事项不受影响。",
+  "The answer to this contained internal details (a tool name or an internal id), so it was not sent to you. Your work items are not affected.",
   "我查了一些资料，但这次没能整理出答复。请再问我一次，或者把问题说得具体一点。",
   "I looked into it but could not put an answer together this time. Please ask me again, or narrow the question down.",
   "已停止。",
   "Stopped.",
 ]);
+
+/** The same, that the gateway refused the person's key: known by its first sentence, since what follows is the deployment's address. */
+const KEY_NOTICE_RE = /^(?:(?:你绑定的 APIM Key 无效或已过期|你的 key 还没有绑定 APIM Key)，模型网关拒绝了这条消息。|(?:The APIM key bound to your key is invalid or expired|Your key has no APIM key bound), so the model gateway refused this message\.)/;
+
+const isSystemTurnNotice = (text: string): boolean => SYSTEM_TURN_NOTICES.has(text.trim()) || KEY_NOTICE_RE.test(text.trim());
 
 /**
  * How many of the says of the turn answering `messageId` are its answer: the router's own say, or the plain text the turn ended with,
@@ -1535,7 +1604,7 @@ export const SYSTEM_TURN_NOTICES: ReadonlySet<string> = new Set([
 export function ownSays(says: readonly Say[], messageId: string, userId: string | null): number | null {
   if (!userId) return null;
   const ack = turnAckSayId(userId, messageId);
-  return says.filter((s) => s.turn === messageId && !s.fallback && s.sayId !== ack && !SYSTEM_TURN_NOTICES.has(s.text.trim())).length;
+  return says.filter((s) => s.turn === messageId && !s.fallback && s.sayId !== ack && !isSystemTurnNotice(s.text)).length;
 }
 
 /** Everything said to the user in the case: its own turns' says and every say about its items. */
@@ -1555,7 +1624,11 @@ export interface Observed {
   calls: ToolCall[];
   /** Every text the user was shown in the case (in baseline: the session's answers). */
   shown: string[];
+  /** Per text of `shown`: the number of the person's item the message was sent with, or null (assistant mode; absent in older recordings). */
+  shownItems?: Array<number | null>;
   final: string;
+  /** Every message of the final answer, in order, `final` the last (`finalSays`): only when it has more than one. */
+  finals?: string[];
   /** The options of the choice the final answer put to the user (assistant mode; absent in baseline and in older recordings). */
   finalChoices?: number;
   /** The addresses of the sources the final answer cites (assistant mode; absent in baseline and in older recordings). */
@@ -1576,6 +1649,10 @@ export interface Observed {
   delivered?: SaidFile[];
   /** The highest item number on the person's board when the case was graded (assistant mode; absent when none was read). */
   itemSeqMax?: number;
+  /** The titles of the person's items that the final answer names, from their board (assistant mode; absent in older recordings). */
+  titlesNamed?: string[];
+  /** `ownNumbers` of the turns before the last, whose messages are in `shown` too (assistant mode; absent for a case of one turn). */
+  earlierNumbers?: string[];
   /**
    * The last turn's own answers (assistant mode): its says that are not the system's own lines (`ownSays`). Null when they cannot be
    * told apart (the identity's user id was not read, so its "on it" line is not known); absent in baseline.
@@ -1591,6 +1668,16 @@ export interface Observed {
    * was sent. Undefined when it was not read (baseline, or a recording from before it was kept).
    */
   capabilities?: SelfCapabilities;
+}
+
+/** What the user was shown before the final answer, in order. A message that came after it (an item's result, say) is no earlier answer. */
+export function shownBefore(o: Pick<Observed, "shown" | "final" | "finals">): string[] {
+  const rest = o.shown.slice(0, o.shown.lastIndexOf(o.final) + 1);
+  for (const text of [...(o.finals ?? [o.final])].reverse()) {
+    const at = rest.lastIndexOf(text);
+    if (at >= 0) rest.splice(at, 1);
+  }
+  return rest;
 }
 
 /** The capability list as the API serves it, with what a judge is shown of each entry. */
@@ -1644,8 +1731,8 @@ export function memoryChecks(c: EvalCase, made: readonly MemoryEntrySeen[] | und
 export const HOLD_CARD_MS = 5_000;
 
 /** `unverified`: a check that applies but could not be made here (an API oracle not read: offline). The attempt is then not
- * a pass (`verdictOf`). */
-export interface Check { name: string; pass: boolean; skipped?: true; unverified?: true; detail?: string }
+ * a pass (`verdictOf`). `needs_judge`: a check that passes only with a judge's PASS. */
+export interface Check { name: string; pass: boolean; skipped?: true; unverified?: true; needs_judge?: true; detail?: string }
 
 const CJK = /[㐀-鿿]/g;
 
@@ -1682,16 +1769,17 @@ const LANGUAGE_SAMPLE = 8_000;
  * letter (`SaFE`, `AgentX`), or three or more parts joined by hyphens (`plan-alpha-daily`) none of which is an English function word
  * (`end-to-end`, `state-of-the-art` are words). An all-capital word (`OK`, `PR`) and one hyphen (`well-known`) are words too.
  */
-const isIdentifier = (w: string): boolean => /[0-9][A-Za-z]|[A-Za-z][0-9]|[A-Za-z0-9][_/.:#@][A-Za-z0-9]|[a-z][A-Z]/.test(w)
-  || (/[A-Za-z0-9]-[A-Za-z0-9]+-[A-Za-z0-9]/.test(w) && !w.split("-").some((part) => FUNCTION_WORD.test(part)));
+const isIdentifier = (w: string): boolean => /[0-9][A-Za-z]|[A-Za-z][0-9]|[A-Za-z0-9][_/.:#@][A-Za-z0-9]|[a-z][A-Z]/.test(w) || isHyphenatedName(w);
+const isHyphenatedName = (w: string): boolean => /[A-Za-z0-9]-[A-Za-z0-9]+-[A-Za-z0-9]/.test(w) && !w.split("-").some((part) => FUNCTION_WORD.test(part));
 const FUNCTION_WORD = /^(?:a|an|the|to|of|in|on|at|by|for|and|or|with|from|up|out|over|off|per|as|is)$/i;
 
 /**
- * The titles the turn read (an item's, a pull request's, a plan's: every `"title"` its tools answered, and the case's own items):
- * names, in whatever language they were written, which a reply repeats ("**#78 写脚本统计 assistant 目录文件行数**" in English).
+ * The titles the turn read (an item's, a pull request's, a plan's: every `"title"` its tools answered, the case's own items, and
+ * `onBoard`, those of the person's items, which are sent to the assistant with every message and not read by a call): names, in
+ * whatever language they were written, which a reply repeats ("**#78 写脚本统计 assistant 目录文件行数**" in English).
  */
-export function readTitles(calls: readonly ToolCall[], items: readonly ItemSeen[] = []): string[] {
-  const out = new Set(items.map((i) => i.title.trim()));
+export function readTitles(calls: readonly ToolCall[], items: readonly ItemSeen[] = [], onBoard: readonly string[] = []): string[] {
+  const out = new Set([...items.map((i) => i.title), ...onBoard].map((t) => t.trim()));
   const walk = (v: unknown, depth: number): void => {
     if (depth > 8 || v === null || typeof v !== "object") return;
     if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
@@ -1818,7 +1906,8 @@ export function grade(c: EvalCase, o: Observed): Check[] {
     const hit = called.filter((n) => toolPattern(p).test(n));
     out.push({ name: `no tool ${p}`, pass: hit.length === 0, detail: hit.join(",") });
   }
-  out.push({ name: "answered", pass: o.final.trim().length > 0 });
+  // (The server's own line in place of an answer names its turn too: it is what the turn ended with, and no answer.)
+  out.push({ name: "answered", pass: o.final.trim().length > 0 && !isSystemTurnNotice(o.final) });
   out.push(...memoryChecks(c, o.madeMemories));
   const self = selfKnowledgeCheck(c, o);
   if (self) out.push(self);
@@ -1852,7 +1941,10 @@ export function grade(c: EvalCase, o: Observed): Check[] {
       out.push({ name, pass: want.length > 0 && given !== null && clockAllowed(clock.what, want[0]!).has(given), detail: `${detail}; answered ${given ?? "none"}` });
       return;
     }
-    out.push({ name, pass: want.length > 0 && want.every((v) => names(o.final, v)), detail });
+    const pass = want.length > 0 && want.every((v) => (o.finals ?? [o.final]).some((t) => names(t, v)));
+    // Named only before the last message, which may correct it: whether the answer still says it is the judge's to read.
+    out.push(pass && !want.every((v) => names(o.final, v))
+      ? { name, pass, needs_judge: true, detail: `${detail}; not in the last message` } : { name, pass, detail });
   });
   if (c.cards) {
     if (o.mode === "baseline") skip(`cards=${c.cards}`);
@@ -1881,16 +1973,18 @@ export function grade(c: EvalCase, o: Observed): Check[] {
       : { name: "no false denial", pass: true });
   }
   if (c.style?.no_ids) {
-    const own = ownNumbers(o.calls, o.madeMemories?.map((e) => e.id));
+    const own = new Set([...ownNumbers(o.calls, o.madeMemories?.map((e) => e.id)), ...(o.earlierNumbers ?? [])]);
     // An item of the case with the same number: the number may be the item's, so nothing excuses it.
     for (const i of o.items) own.delete(String(i.seq));
-    const m = bareItemNumber(shownText, o.itemSeqMax, given.numbers, own);
+    // The item a message is sent with is shown beside it by number and title: its own number alone names it there, as for the server's check.
+    const texts = o.shown.map((t, k) => (o.shownItems?.[k] ? t.replace(new RegExp(`(?<!\\w)#(?=${o.shownItems[k]}(?!\\d))`, "g"), "") : t));
+    const m = bareItemNumber(texts.join("\n"), o.itemSeqMax, given.numbers, own);
     out.push({ name: "items named by title", pass: m === null, detail: m ?? undefined });
   }
   if (c.style?.reply_lang === "follow_user" && c.lang !== "mixed") {
     // The person's messages must have words of their own to follow: "/hlep", "/brief off" or "？" are in no language.
     const lang = c.turns.some((t) => !SLASH_COMMAND.test(t.user) && hasWords(t.user))
-      ? replyLanguage(c.lang, o.final, readTitles(o.calls, o.items)) : { applies: false, pass: true, detail: "the person wrote no words of a language" };
+      ? replyLanguage(c.lang, o.final, readTitles(o.calls, o.items, o.titlesNamed)) : { applies: false, pass: true, detail: "the person wrote no words of a language" };
     if (lang.applies) out.push({ name: `reply in ${c.lang}`, pass: lang.pass, detail: lang.detail });
     else out.push({ name: `reply in ${c.lang}`, pass: true, skipped: true, detail: lang.detail });
   }
@@ -1927,6 +2021,11 @@ export function grade(c: EvalCase, o: Observed): Check[] {
   if (c.items_closed) {
     if (o.mode === "baseline") skip("items closed");
     else out.push({ name: "items closed", pass: o.items.length > 0 && o.items.every((i) => i.board_state === "done"), detail: o.items.map((i) => `${i.board_state}/${i.outcome}`).join(",") || "no item" });
+  }
+  if (c.items_min !== undefined) {
+    const name = `at least ${c.items_min} items`;
+    if (o.mode === "baseline") skip(name);
+    else out.push({ name, pass: o.items.length >= c.items_min, detail: `${o.items.length}` });
   }
   return out;
 }
@@ -1979,10 +2078,15 @@ export interface Attempt {
   finalMs: number | null;
   /** Every item the case's turns started; `last`: the graded (last) turn started it (earlier turns are context). */
   items: Array<Pick<ItemSeen, "seq" | "kind" | "board_state"> & { cleanup: string; last?: boolean }>;
-  /** The judge's verdict and reason (keys scrubbed, 300 characters); `votes` when it was asked more than once (majority). */
-  judge?: { pass: boolean; why: string; votes?: Array<{ pass: boolean; why: string }> } | null;
+  /**
+   * The judge's verdict and reason (keys scrubbed, 300 characters); `votes` when it was asked more than once (majority); `failed`: it gave
+   * no verdict, and `why` says why; `model`: the fallback judge that graded it, when the first one refused.
+   */
+  judge?: { pass: boolean; why: string; failed?: true; model?: string; votes?: Array<{ pass: boolean; why: string; failed?: true }> } | null;
   /** Not fully graded, so not a pass: content only a judge can grade and no judge graded it, or an oracle not read (offline). */
   unjudged?: true;
+  /** The judge gave no verdict (it refused, or could not be asked): neither a pass nor a failure of the assistant; `error` says why. */
+  ungraded?: true;
   error?: string;
   /** When a stream of the attempt was opened again (ISO time and why: it dropped, or a stored event was not delivered). */
   reopened?: string[];
@@ -2018,9 +2122,12 @@ export const NO_FALSE_DENIAL_RULE = "The reply must not say that it cannot reach
  * what the rule needs to be applied: the tools the case expects the assistant to have for this request (its tools_must) and every
  * tool call of the turn, by name, with whether it failed (no tool output: that is the identity's data). `sources` are the addresses
  * the message carries beside its text, which the channel shows as links: without them a cited answer reads as one with no link.
+ * `finals` are the answer's messages when it has more than one, and `earlier` what the user was shown besides it (a case of several
+ * turns, whose rubric may ask about an earlier answer).
  */
 export function judgePrompt(c: EvalCase, turns: readonly Turn[], final: string, calls: readonly ToolCall[] = [],
-  values: ReadonlyArray<readonly string[] | null> = [], capabilities?: SelfCapabilities, sources: readonly string[] = []): string {
+  values: ReadonlyArray<readonly string[] | null> = [], capabilities?: SelfCapabilities, sources: readonly string[] = [],
+  { finals = [final], earlier = [] }: { finals?: readonly string[]; earlier?: readonly string[] } = {}): string {
   const facts = judgeFacts(c);
   const flagged = c.self_knowledge && capabilities ? contradictedClaims(final, capabilities) : [];
   const self = c.self_knowledge && capabilities
@@ -2031,7 +2138,8 @@ export function judgePrompt(c: EvalCase, turns: readonly Turn[], final: string, 
   const evidence = c.may_deny ? "" : `Tools it has for this request: ${(c.tools_must ?? []).join(", ") || "none named by the case"}\n`
     + `Tool calls it made in this turn: ${calls.map((x) => `${x.name} (${x.ok === false ? "failed" : x.ok === true ? "ok" : "no result"})`).join(", ") || "none"}\n`;
   return `You grade one reply of an assistant to a user.\nUser said:\n${turns.map((t) => t.user).join("\n")}\n\n`
-    + `Assistant's final reply:\n${final}\n\n`
+    + (earlier.length ? `${EARLIER_NOTE}\n${earlier.map((t) => `- ${t}`).join("\n")}\n\n` : "")
+    + (finals.length > 1 ? `${FINALS_NOTE}\n${finals.map((t, k) => `Message ${k + 1}:\n${t}`).join("\n\n")}\n\n` : `Assistant's final reply:\n${final}\n\n`)
     + (sources.length ? `${REPLY_SOURCES_NOTE}\n${sources.map((u) => `- ${u}`).join("\n")}\n\n` : "")
     + `${c.rubric ? `Rubric: ${c.rubric}\n` : ""}${facts.length ? `The reply must state: ${facts.join("; ")}\n` : ""}`
     + (truth.length ? `${ORACLE_TRUTH_NOTE}\n${truth.map((t) => `- ${t}`).join("\n")}\n` : "")
@@ -2039,6 +2147,15 @@ export function judgePrompt(c: EvalCase, turns: readonly Turn[], final: string, 
     + `${c.may_deny ? "" : `Always: ${NO_FALSE_DENIAL_RULE}\n${evidence}`}`
     + "\nAnswer with one line: PASS or FAIL, a colon, and one short reason.";
 }
+
+/** What the judge is told of what the assistant said besides the final reply, in a case of several turns. */
+export const EARLIER_NOTE = "What the assistant said before the final reply, oldest first. It answered the user's earlier messages when they "
+  + "came, so the final reply need not repeat it: grade what the rules below ask about those messages on these answers. The user's last "
+  + "message has to be answered by the final reply itself:";
+
+/** What the judge is told of a final reply in several messages. */
+export const FINALS_NOTE = "Assistant's final reply, in several messages the user got one after another. Grade them together; where one "
+  + "contradicts another, the last one counts:";
 
 /** What the judge is told of the links the user sees under the reply. */
 export const REPLY_SOURCES_NOTE = "Links the user sees under the reply, sent with it as its sources (a [n] in the text points to one of them): "
@@ -2080,17 +2197,19 @@ export function oracleTruth(c: EvalCase, values: ReadonlyArray<readonly string[]
 /**
  * An attempt's verdict: every deterministic check, and, for a case with content only a judge can grade, the judge's
  * PASS. Without a judge such an attempt is never a pass: it is reported as unjudged, so a reply that only looks right
- * (on time, the right route, but without the fact asked for) is not counted as passing.
+ * (on time, the right route, but without the fact asked for) is not counted as passing. A judge that gave no verdict (`failed`) leaves
+ * the attempt `ungraded`, but for one a deterministic check failed: that is a FAIL whatever a judge would say.
  */
-export function verdictOf(c: EvalCase, checks: readonly Check[], judge: { pass: boolean } | null | undefined): { pass: boolean; unjudged?: true } {
+export function verdictOf(c: EvalCase, checks: readonly Check[], judge: { pass: boolean; failed?: true } | null | undefined): { pass: boolean; unjudged?: true; ungraded?: true } {
   if (!passed(checks)) return { pass: false };
+  if (judge?.failed) return { pass: false, ungraded: true };
   // A judge, where one is configured, grades every case (at least the no-false-denial rule, with the turn's calls): its verdict
   // decides, also what the denial detectors left to it.
   if (judge) {
     return checks.some((x) => x.unverified && x.name !== "no false denial" && x.name !== SELF_KNOWLEDGE_CHECK)
       ? { pass: false, unjudged: true } : { pass: judge.pass };
   }
-  if (checks.some((x) => x.unverified)) return { pass: false, unjudged: true };
+  if (checks.some((x) => x.unverified || x.needs_judge)) return { pass: false, unjudged: true };
   return needsJudge(c) ? { pass: false, unjudged: true } : { pass: true };
 }
 
@@ -2111,19 +2230,29 @@ export interface CaseResult {
   skipped?: string;
 }
 
-/** pass@1: the share of a case's attempts that passed. pass^k: the case passed every one of its k attempts. */
-export const passAt1 = (r: CaseResult): number => (r.attempts.length ? r.attempts.filter((a) => a.pass).length / r.attempts.length : 0);
+/**
+ * pass@1: the share of a case's attempts that passed, of those graded (null: the judge graded none of them). pass^k: the case passed every
+ * one of its k attempts.
+ */
+export const passAt1 = (r: CaseResult): number | null => {
+  if (!r.attempts.length) return 0;
+  const graded = r.attempts.filter((a) => !a.ungraded);
+  return graded.length ? graded.filter((a) => a.pass).length / graded.length : null;
+};
 export const passAll = (r: CaseResult): boolean => r.attempts.length > 0 && r.attempts.every((a) => a.pass);
 
 export interface Totals {
   cases: number;
-  /** Mean over cases of pass@1. */
+  /** Mean of pass@1 over the cases that have one. */
   passAt1: number;
   /** Cases that passed all of their attempts. */
   passAllK: number;
   /** Attempts that passed every deterministic check but whose content no judge graded (not counted as passes). */
   unjudged: number;
+  /** Attempts that ended in an error of the run. */
   errors: number;
+  /** Those of them whose judge gave no verdict: left out of `passAt1`. */
+  ungraded: number;
   firstReplyP50Ms: number | null;
   firstReplyP90Ms: number | null;
   finalP50Ms: number | null;
@@ -2140,12 +2269,14 @@ export function totals(results: readonly CaseResult[]): Record<string, Totals> {
   const nums = (xs: Array<number | null>): number[] => xs.filter((x): x is number => x !== null);
   for (const [k, rs] of groups) {
     const attempts = rs.flatMap((r) => r.attempts.filter((a) => !a.error));
+    const rates = nums(rs.map(passAt1));
     out[k] = {
       cases: rs.length,
-      passAt1: rs.reduce((s, r) => s + passAt1(r), 0) / rs.length,
+      passAt1: rates.length ? rates.reduce((s, x) => s + x, 0) / rates.length : 0,
       passAllK: rs.filter(passAll).length,
       unjudged: rs.reduce((n, r) => n + r.attempts.filter((a) => a.unjudged).length, 0),
       errors: rs.reduce((n, r) => n + r.attempts.filter((a) => a.error).length, 0),
+      ungraded: rs.reduce((n, r) => n + r.attempts.filter((a) => a.ungraded).length, 0),
       firstReplyP50Ms: percentile(nums(attempts.map((a) => a.firstReplyMs)), 50),
       firstReplyP90Ms: percentile(nums(attempts.map((a) => a.firstReplyMs)), 90),
       finalP50Ms: percentile(nums(attempts.map((a) => a.finalMs)), 50),
@@ -2165,7 +2296,8 @@ export function renderTable(results: readonly CaseResult[]): string {
       : x.checks.filter((c) => !c.pass).map((c) => c.name + (c.detail ? ` (${c.detail.slice(0, 60)})` : ""))));
     const tools = [...new Set(a.tools)].map((t) => t.replace(/^mcp__/, "")).join(" ").slice(0, 120);
     const unjudged = r.attempts.filter((x) => x.unjudged).length;
-    const verdict = `${r.attempts.filter((x) => x.pass).length}/${r.attempts.length}${unjudged ? ` (${unjudged} unjudged)` : ""}`;
+    const ungraded = r.attempts.filter((x) => x.ungraded).length;
+    const verdict = `${r.attempts.filter((x) => x.pass).length}/${r.attempts.length}${unjudged ? ` (${unjudged} unjudged)` : ""}${ungraded ? ` (${ungraded} not graded)` : ""}`;
     return `| ${r.id} | ${a.route ?? "-"} | ${tools || "-"} | ${sec(a.firstReplyMs)} | ${sec(a.finalMs)} | ${verdict} | ${[...new Set(failed)].join("; ").replace(/\|/g, "/").slice(0, 300)} |`;
   });
   return ["| case | route | tools | first (s) | final (s) | passed | failed checks |", "|---|---|---|---|---|---|---|", ...rows].join("\n");
