@@ -336,6 +336,12 @@ test("a secret of several lines is masked also when only some of its lines are p
       for (const part of [...body.map((line) => line.replace(/=+$/, "")), hex]) assert.ok(!out.includes(part), `${part} is left in ${out}`);
     }
   }
+  // A host name may have the form of a generated part, with a scheme or without. A password in the address is still one.
+  const [cluster, password] = [digest("cluster", "hex").slice(0, 32), digest("password", "hex").slice(0, 32)];
+  const config = `server: https://${cluster}.k8s.example.invalid:6443\nissuer: ${cluster}.auth.example.invalid\nproxy: http://robot:${password}@proxy.example.invalid/x\nkey: ${hex}`;
+  const hosts = `connect to https://${cluster}.k8s.example.invalid:6443/healthz, then ${cluster}.auth.example.invalid`;
+  assert.equal(masked(hosts, config), hosts);
+  assert.equal(masked(`login robot ${password} key ${hex}`, config), "login robot <redacted> key <redacted>");
   // The ordinary lines of such a file are ordinary text elsewhere, and stay.
   const plain = `"type": "account" at https://oauth2.example.invalid/token in /workspace/projects/internationalization\n${label("BEGIN")} marks a key`;
   assert.equal(masked(plain, file), plain);
