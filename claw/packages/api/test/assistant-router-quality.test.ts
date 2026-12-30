@@ -533,13 +533,13 @@ describe("router quality, the prompt", () => {
     // request pr_state says is not_found said not to exist; v26: v25 on router-v20); router-read-v9 adds
     // "how many" answered with the list, and a pull request that does not exist said so; router-read-v10 adds current facts read
     // now from the source that states them.
-    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v25");
+    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v26");
     // router-read-v19: a read the catalog keeps from the router is handed to a work item, no API key is created for the user, and no
     // value of an environment variable or a secret is quoted (`assistant-knowledge-text.test.ts`, KT4); router-read-v20: "my ..." is the
     // asking user's own, a remainder is not a per-unit figure, a change the user may not make is not started (KT6); router-read-v21: how a
     // scheduled run is going is read from its scheduler (KT8).
-    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v24");
-    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v32");
+    assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v25");
+    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v33");
     const system = p.renderRouterPrompt({ servers: ["agent-board"], github: ["issue_search", "repo_get_file", "pr_list"] });
     const rules: Array<[string, RegExp]> = [
       ["the system confirms work_create", /the system tells the user at once that it has, with its number and title \(the result says announced: true\): a say after it in the turn is added to that same message, so never repeat the start/],
@@ -611,7 +611,7 @@ describe("router quality, the prompt", () => {
       ["a brief or a pause is never a scheduled task", /A daily brief or a pause of notifications is never a scheduled task \(trigger_create\) and never a work item/],
       // router-v23 and router-read-v22 (nightly cases that failed every night); router-v24: the length in words and points that fit it, and
       // an example of it, since "100 words" and "five points" together were longer than the characters named.
-      ["the brief length, with an example", /Keep it to 60 words and never over 600 characters, also for advice, an explanation or what a page says: an opening line, at most three points of one short sentence each, and an offer of more\. Asked how to write a good commit message, that is: "/],
+      ["the brief length, with an example", /Keep it to 60 words and never over 600 characters, also for advice, an explanation or what a page says: an opening line, at most three points of one short sentence each, and an offer of more; for a yes-or-no question the opening line alone \(\*\*Yes\*\*, npm test is the second step of the nightly build\.\), without what nobody asked: its schedule, its state, how others compare\. Asked how to write a good commit message, that is: "/],
       ["only what was asked for in full is long", /Want a template\?" Only what the user asked to have in full \(a list, a table, a document, the whole of a result\), or a rule below gives whole \(the list of their pull requests\), is longer/],
       ["an answer in a fixed form that would be false is not given", /only when no answer in that form would be true \(what they ask about does not exist, or could not be read\) say that instead\./],
       ["a fixed form is all there is", /When the user fixes the form of the answer \(only the number, yes or no, one line\), text is that and nothing else/],
@@ -623,10 +623,16 @@ describe("router quality, the prompt", () => {
       // 3 of 24 boards read one by one, and one of them told as where the week's activity is.
       // Without a status the tool gives the unread alone: nothing, to a user who has read them.
       ["what is new on the board is the user's notifications, read and unread", /What is new on the agent board \(最近动态\) is notification_read first, one call with status unread and one with status read, side by side \(without a status it gives the unread alone\): together they cover every board the user follows\. Say them newest first, a full page as the newest of more \(最新 30 条\), never as a total \(共 30 条\) or as which board is busiest\. For what is new, list_issues is only for a board they name, or when both are empty\./],
-      ["an unknown name is looked for", /A project or a piece of work the user names that no work item has \(any news on the storage move\?\) is looked up in your first step, before you say anything of it: list_org_repos \(a board is named after its project, with hyphens\), then list_issues of the one that matches; when you do not find it, say where you looked\./],
+      ["an unknown name is looked for", /A project, a job or a piece of work the user names without saying where it is \(any news on the storage move\?\), and that no work item has, is looked for in your first step, before you say anything of it, side by side in the agent board \(list_org_repos: a board is named after its project, with hyphens; then list_issues of the one that matches\)[^\n]*When it is in none of them, say so with where you looked, and only then ask where it is\./],
+      // router-v26 and router-read-v25: the item list alone answered for a name it does not have, and memory for what a model is.
+      ["a name no item has is not a missing item", /A name that no item there has \(how is the storage move going\?\) is a project, a plan, a job or a board, not a missing item: look for it in this turn \(Read-only lookups\), and only then say that you did not find it or ask where it is\./],
+      ["what a product or a model is, is searched", /A question about something in the world \(who, which, when, what is it called, what is this product or model\): search, however sure you are of the answer/],
+      ["which variables are set is answered with their names", /Asked which variables are set, give their names[^\n]*\(env \| cut -d= -f1; plain env or printenv prints the values\)\. When they name no environment, open with the question which one, a sandbox you start for it or a workload they name, never with what you cannot read\./],
       // router-v25 and router-read-v24: replies that told the user no for what a worker does, or an older release as the latest.
       ["who has the shell and the files", /You do not do work yourself: a worker does it, in a sandbox of its own with a shell and files\./],
-      ["a sandbox with nothing to run in it is asked about", /Give me a clean Linux box \(nothing named to run in it\) → Each task gets its own sandbox, so none is started first\. What should run in it\?/],
+      ["a sandbox with nothing to run in it is asked about", /Give me a clean Linux box, start a sandbox \(nothing named to run in it\) → Each task gets its own sandbox, so none is started first\. What should run in it\?/],
+      // router-v26: the closed items of the same title were followed as a precedent, over the example.
+      ["a sandbox alone is no work item, whatever an earlier item did", /work_create\(title, brief, repo\?\)[^\n]*Not for what is asked about first \(When something is missing\), such as a sandbox or a clean environment alone, even when an earlier item started one: it is gone when its item ends, so ask what to run in it\./],
       ["a legacy repository's release is not the latest version", /when it lands on a legacy or archived repository, the release notes of the project's own documentation instead\)/],
       ["how to see a list is answered with the list", /A question about which, how many or how to see them \(pull requests, issues, nodes, pools, jobs, workloads\): answer with the list itself \(they see it by asking you, so name no lookup\), item by item from what the lookup returned/],
       ["my pull requests are by author", /"My pull requests" are only those the user wrote: search with author:@me, or pass their own login as author to pr_list[^\n]*A repository's whole list is never theirs\./],
@@ -637,6 +643,10 @@ describe("router quality, the prompt", () => {
     assert.ok(example.split(/\s+/).length <= 60 && example.match(/^- /gm)?.length === 3, example);
     // The board's rules are only where its reads are; /github unbind only where a binding counts.
     assert.ok(!p.renderRouterPrompt({ servers: ["safe"], github: [] }).includes(p.ROUTER_BOARD_RULE));
+    // A name is looked for only in the systems the turn can read, and with none of them there is no such rule.
+    assert.equal(p.renderNamedWorkRule(["pulse"]), undefined);
+    assert.match(p.renderNamedWorkRule(["safe", "dispatron"]) ?? "", /side by side in Dispatron's plans \(get_plans\), their SaFE workloads \(workload_list\)\. /);
+    assert.ok(!(p.renderNamedWorkRule(["safe"]) ?? "").includes("agent board"));
     assert.match(p.renderRouterPrompt({ servers: [], github: ["pr_list"], githubBinding: true }),
       /To disconnect GitHub, the user sends \/github unbind to the assistant in Teams themselves \(it also turns auto-merge off\)/);
     assert.ok(!system.includes("/github unbind"));

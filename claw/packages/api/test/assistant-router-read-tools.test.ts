@@ -107,7 +107,7 @@ describe("assistant router read tools", { skip }, () => {
         assert.deepEqual(t.config, { s3_key: "plugins/17/", is_prefix: true }, "a rule is carried as the plugin has it");
         // Under a heading that keeps it to how a say looks: its line about a line between tool calls is not the router's.
         assert.equal(t.description, ROUTER_RULE_HEADING);
-        assert.match(t.description, /formatting only[\s\S]*its line about what you do between tool calls is not for you/);
+        assert.match(t.description, /formatting only[\s\S]*how long is your instructions' to decide[\s\S]*the length say gives, short or in full, goes before the numbers of bullets and lines here, and the line about what you do between tool calls is not for you/);
       }
       else assert.deepEqual(Object.keys(t.config), ["mcpServers"], "an MCP row's other config is not carried");
     }
