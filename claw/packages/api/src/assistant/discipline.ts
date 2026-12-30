@@ -13,8 +13,9 @@
  *  - `readyWithoutRefs`: a worker's ready report must name what changed outside (a pull request, a commit, a run). A task that changed
  *    nothing outside, whose result is a file it delivered, is an answer and closes by itself; only an external change waits for Accept
  *    (super-agent polish plan Q2).
- *  - `undeliveredFile`: a worker's answer that names a file it wrote in its workspace, in a session that delivered none, gives the user a
- *    path they cannot open: it is refused, so the worker hands the file over, or leaves the path out when the file is not for the user.
+ *  - `undeliveredFile`: a worker's answer that names a file it wrote in its workspace, by its path or by its name, in a session that
+ *    delivered none, tells the user of a file they cannot open: it is refused, so the worker hands the file over, or does not name it when
+ *    the file is not for the user.
  *
  * Opened per user first (`CLAW_ASSISTANT_ROUTE_DISCIPLINE_USERS`, the evaluation identities), then for everyone.
  */
@@ -87,16 +88,23 @@ export function readyWithoutRefs(report: WorkReport): string | null {
 const WORKSPACE_FILE = /(?<![\w./-])\/workspace\/[^\s/`'"*<>|:,;，。；：、（）()]+\.[0-9]*[a-z][a-z0-9]*(?![\w/])/gi;
 
 /**
- * The workspace files an answer names. A job's container and an image keep theirs under /workspace too, so one is refused only when the
- * session wrote it (`wroteFile`) and delivered nothing (`deliveredNothing`): the caller asks.
+ * The same file by its name alone ("random100.txt 共 100 行"). A name with a path before it is a repository's or a machine's file. Many things
+ * have this form (a module, a host, a method), so it says something only together with a call that wrote it (`wroteFile`).
+ */
+const FILE_NAME = /(?<![\w./@:$~-])[a-z0-9_][\w.-]*\.[0-9]*[a-z][a-z0-9]*(?![\w/(-])/gi;
+
+/**
+ * The workspace files an answer names, by path or by name. A job's container and an image keep theirs under /workspace too, so one is
+ * refused only when the session wrote it (`wroteFile`) and delivered nothing (`deliveredNothing`): the caller asks.
  */
 export function workspaceFilesNamed(report: WorkReport): string[] {
-  return report.kind === "answer" ? report.summary.match(WORKSPACE_FILE) ?? [] : [];
+  if (report.kind !== "answer") return [];
+  return [...new Set([WORKSPACE_FILE, FILE_NAME].flatMap((re) => report.summary.match(re) ?? []))];
 }
 
-/** Whether a call wrote `file` (/workspace/<name>): a file tool on its path, or a shell command that redirects into it. */
+/** Whether a call wrote `file` (/workspace/<name>, or the name): a file tool on its path, or a shell command that redirects into it. */
 export function wroteFile(file: string, call: { path: string | null; command: string | null }): boolean {
-  const name = `(?:/workspace/|\\./)?${file.slice("/workspace/".length).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
+  const name = `(?:/workspace/|\\./)?${file.replace(/^\/workspace\//, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
   return new RegExp(`^${name}$`).test(call.path ?? "")
     || new RegExp(`(?:>|\\btee(?:\\s+-a)?)\\s*["']?${name}(?![\\w./-])`).test(call.command ?? "");
 }
@@ -104,5 +112,5 @@ export function wroteFile(file: string, call: { path: string | null; command: st
 /** The refusal of an answer that names `file`, which the session wrote, and comes with no delivered file. */
 export function undeliveredFile(file: string): string {
   return `the user cannot open ${file}: you wrote it in your workspace, and you have delivered no file. If the task had you write it, hand it over with `
-    + "deliver_file and report again, whatever of its text the answer gives. If it is not for the user, report again without the path.";
+    + "deliver_file and report again, whatever of its text the answer gives. If it is not for the user, report again without the path or name.";
 }

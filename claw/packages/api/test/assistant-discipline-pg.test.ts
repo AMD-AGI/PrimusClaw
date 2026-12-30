@@ -11,7 +11,7 @@
  *   W2  (Postgres) alice's worker's ready report with no refs is refused and changes nothing; its answer about the file it delivered
  *       closes the item with nothing to accept, and the file reaches the user with it; a ready with refs still waits for Accept; bob's ready with no refs is recorded as before
  *   W2b (Postgres) alice's worker's answer that names a file it wrote in its workspace is refused while it delivered none, and recorded
- *       once it did, or without the path; one that names a file of a job's container, which no call of it wrote, is recorded as it is;
+ *       once it did, or when it does not name the file; one that names a file of a job's container, which no call of it wrote, is recorded as it is;
  *       bob's is recorded. So is one that names a file whose write failed: there is no file to hand over
  *   W3  (Postgres) the turn's own system prompt: alice's worker and router turns carry worker-v15 and router-discipline-v2, bob's do not
  */
@@ -129,12 +129,13 @@ describe("the discipline on Postgres, with the canary on for alice", { skip: pos
     assert.equal((await t().report(worker, { kind: "answer", summary: SUMMARY })).status, "recorded", "the same words, with the file");
     assert.equal((await w.item(item.itemId)).outcome, "answered");
 
-    // The file is not for the user: the answer without its path is taken.
+    // The file is not for the user: the answer that does not name it is taken. Its name alone tells the user of a file they do not have, too.
     const other = await w.createItem(alice, "Write a99.txt");
     const second = await w.workerTurn(other.itemId);
     await called(second, "bash", { command: "printf 'A-done' > /workspace/a99.txt; cat /workspace/a99.txt" });
     assert.equal(await code(t().report(second, { kind: "answer", summary: "Wrote A-done to /workspace/a99.txt" })), "invalid_report");
-    assert.equal((await t().report(second, { kind: "answer", summary: "Wrote A-done to a99.txt and read it back" })).status, "recorded");
+    assert.equal(await code(t().report(second, { kind: "answer", summary: "Wrote A-done to a99.txt and read it back" })), "invalid_report");
+    assert.equal((await t().report(second, { kind: "answer", summary: "Wrote A-done to the file and read it back" })).status, "recorded");
 
     // A path in a job's log is that container's: no call here wrote it (one only looked for it), so what the user asked for stays whole.
     const job = await w.createItem(alice, "Why did eval-qwen fail");
