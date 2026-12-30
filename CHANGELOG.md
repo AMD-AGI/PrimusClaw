@@ -1950,7 +1950,7 @@ release version, and its `appVersion` stays `latest`.
   transcripts also when a command prints only some of its lines, or numbers them (`head`, `cat -n`, `env | cut -d= -f1`). Only the whole
   value was looked for. Masked now are its parts that look generated: hex of 32 digits or more, and runs of 24 characters or
   more of the Base64 alphabets with a capital, a small letter and a digit that are not made of words. An id of that form in the same value
-  (a key's id, a fingerprint) is masked too. Its other lines and its host names are not, nor is a part of letters only: a few in a hundred
+  (a key's id, a fingerprint) is masked too. Its other lines, the hosts of its addresses and names with a dot are not, nor is any other part of letters only: a few in a hundred
   random parts of 24 characters are missed, of 43 and more hardly any. The values of an Agent Sandbox's environment are looked for whole, as
   before. Masking a long conversation takes less time than it did for a run that holds a key file.
 - Claw API: a queued message that can never be sent no longer holds every later message on its session behind it. A

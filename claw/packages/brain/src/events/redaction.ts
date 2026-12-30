@@ -244,7 +244,7 @@ function isHuntableCertainSecret(secret: string): boolean {
   return secret.length >= 8 && !BOOLEANISH.has(secret.toLowerCase());
 }
 
-/** The host of an address, with what stands before its `@` (the group), and a host name on its own. */
+/** The host of an address, with what stands before its `@` (the group), and a name with a dot on its own. */
 const ADDRESS_HOST_RE = /:\/\/([^\s"'/?#@]*@)?[^\s"'/?#@]+/g;
 const HOST_NAME_RE = /(?<![A-Za-z0-9+/_.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![A-Za-z0-9+/_.-])/gi;
 
@@ -257,7 +257,7 @@ const HOST_NAME_RE = /(?<![A-Za-z0-9+/_.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![A-Za-
  * alphabet in it, 24 characters or more, that have a capital, a small letter and a digit, and between their `/`, `_` and `-` a piece of
  * 6 or more that is no word (letters, or letters and then digits). A path or a name made of words, `/data/MyProject2/train`, has no
  * such piece; of random runs of 24, two or three in a hundred have none, of 43 and more hardly any. A host name can look like one (a
- * cluster's id is its first label), so host names are left out first, with a scheme or without; what stands before the `@` of an address
+ * cluster's id is its first label), so the hosts of addresses, and names with a dot, are left out first; what stands before the `@` of an address
  * is kept. The padding is left off, because the text may not have it. A line break may also be written as a backslash and an n, as in a
  * key inside JSON.
  *
