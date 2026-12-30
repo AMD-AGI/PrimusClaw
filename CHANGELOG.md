@@ -1097,6 +1097,20 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Assistant: "start a sandbox" is answered with what should run in it, also when an earlier work item only started one. With such
+  an item in the list the assistant did the same again and said that the sandbox was ready, while it was gone when the item ended.
+  The same holds when the user then asks to keep one open with nothing in it.
+- Assistant: a name that no work item has ("how is X going?") is looked for in every system the assistant can read that has named
+  work (the agent board, Dispatron's plans, the user's SaFE workloads) before it says that it did not find it, and it says where
+  it looked. It said that there was no such work item, and looked nowhere.
+- Assistant: which environment variables are set is answered with their names, a workload's from its record and a sandbox's from a
+  work item that lists the names alone, never with values. When no environment is named, it asks which one. It said that it could
+  not see them, and offered to run `env`, which prints the values.
+- Assistant: who mentioned the user on the agent board is looked for in every repository before it answers. With 24 repositories it
+  asked 10 to 13 of them, said which were left and offered to do the rest.
+- Assistant: the reply style of the chat no longer asks for longer answers than the assistant's own length: its numbers of bullets
+  and lines come after that. A yes-or-no question gets its answer in one line, without what nobody asked. A list, a table or
+  an explanation in detail is still given in full.
 - Assistant: a SaFE call that waits for a person's approval shows the scripts it runs as text, not as cut Base64: the start scripts
   (`entry_points`, `entry_point`) and the `script` input of a node job. The run's own credentials and those of the known shapes are
   masked in the decoded script; no masking saw them in the Base64. A credential in any other form is shown as it is. The approval says
@@ -1107,6 +1121,18 @@ release version, and its `appVersion` stays `latest`.
   Ray job is in `env`, which stays hidden: the approval says so when a Ray job is created, and says it with an "if" when `env` of an
   existing workload is changed. In English, the content of every held write, not only of these calls, now stands under "The content:"
   instead of "It would write:".
+- Assistant: what a worker puts to a person for approval is text they can read: its commands and scripts are not compressed, not encoded a
+  second time and not put together from variables or a download. The text of a script or a command too long for the approval is handed over
+  as a file first and named in the call's description, where the call has one, and the files an item's worker has delivered are now sent to
+  the person before the approval of its next write, not only with its next report. A file store that does not answer holds an approval up for
+  five seconds at most; the approval then goes first, and the file follows. So do the files beyond the first 50.
+- Assistant: a file a worker was asked to make is handed over also when its task names a path for it in the workspace, or only asks for its
+  content. A folder of files is to be handed over as one archive; a worker still leaves that out in about half of the tasks that make
+  several files. "Write a file that prints 100 random numbers" was answered with a path the user cannot
+  open. Where the routing and result discipline is on (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`), an answer that names a file with an
+  extension directly under `/workspace` which the worker wrote there, in a call of its file tools or a shell redirect that succeeded, is
+  refused while the worker has delivered no file: it hands the file over, or leaves the path out when the file is not for the user. A path
+  of a job's container or an image is not refused, nor is one without an extension (`/workspace/Makefile`), which may be a folder.
 - Claw: a turn that runs on a read-only token (`CLAW_IDENTITY_TOKEN_READ_ONLY_CLIENT_IDS`) no longer waits for a person to approve a
   write. The write is refused at once and the model is told so. It was held for `HITL_DECISION_TIMEOUT_MS`, although the server refuses
   every write made with that token, approved or not. In the request Brain gets this is `decision_wait_ms: 0`.

@@ -28,6 +28,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseReport, REPORT_QUESTION_MAX, REPORT_SUMMARY_MAX } from "../src/assistant/report.js";
+import { APPROVAL_DETAIL_MAX, APPROVAL_TARGET_MAX } from "../src/notifications/approval-target.js";
 import {
   ROUTER_PROMPT, SAY_MAX_CHARS, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, UNTRUSTED_PREAMBLE, WORKER_DISCIPLINE_PROMPT, WORKER_PROMPT, WORK_CREATE_REPO_PARAM, WORK_EVENT_PREFIX,
   ROUTER_DISPATCH_PROMPT_VERSION, formatManifestLine, formatWorkEvent, itemStatus, manifestTime, renderRouterDispatchSection, renderRouterSystem, renderWorkerSystem,
@@ -109,6 +110,23 @@ test("P3b the worker makes the write the task asks for and lets the hold ask; it
     assert.match(prompt, /Never report\(kind="waiting"\) or report\(kind="blocked"\) with a question that only asks whether to make it/);
     assert.match(prompt, /Ask only what the task leaves open/);
     assert.match(prompt, /When you cannot make it \(no GitHub login, no write access\), report\(kind="blocked"\) with what is missing, such as connecting GitHub with \/github bind/);
+  }
+});
+
+// An eval case: "write a file that prints 100 random numbers" was briefed as "write /workspace/random100.py, run it and tell the user the
+// script and its output", and the worker answered with the path and the text, 0 of 3 with a file.
+test("P3f a file the task has the worker make is handed over, whatever the task says of its path or its text (both prompts)", () => {
+  for (const prompt of [WORKER_PROMPT, WORKER_DISCIPLINE_PROMPT]) {
+    assert.match(prompt, /Every file the task has you write or make \(a script, a report, [^)]*, or a folder of files, as one archive\) is for the user to have, even when the task gives it a path in your workspace or only asks to tell them its content: hand it over with deliver_file before you report/);
+    assert.match(prompt, /The path or the text of a file you made is not a file they have/);
+  }
+});
+
+// An eval case: the start script of a SaFE workload was gzipped and put in a second Base64, so its approval card showed only that.
+test("P3g what the user approves is text they can read on the card, and a script too long for it is handed over first (both prompts)", () => {
+  for (const prompt of [WORKER_PROMPT, WORKER_DISCIPLINE_PROMPT]) {
+    assert.match(prompt, /what will run in it is plain text they can read there, however long it is: never compressed, never encoded beyond the one Base64 a tool's field asks for, never put together from variables or a download/);
+    assert.ok(prompt.includes(`The card shows about the first ${APPROVAL_DETAIL_MAX.toLocaleString("en-US")} characters of a script and ${APPROVAL_TARGET_MAX} of a shell command: hand the text of a longer one over with deliver_file first, then make the call with that text still written out in it, and begin the call's description with that file's name.`));
   }
 });
 
@@ -272,9 +290,10 @@ test("P8 the router is told the list wins over the conversation, and how to desc
   assert.match(ROUTER_PROMPT, /A closed item \(accepted, stopped or no longer needed\) needs nothing\. Never present it as waiting for the user/);
   assert.match(ROUTER_PROMPT, /When a failed or stopped item's work was later done by another item .* say so in one line/);
   assert.match(ROUTER_PROMPT, /Do not show the user internal words such as board_state, needs_you, in_progress, last report, result v1 or item_id/);
-  // The list header gives the time the created and closed times are read against, and says what an unlisted item is.
+  // The list header gives the time the created and closed times are read against, and says what an unlisted item is,
+  // and that a name it does not have is something else to look up, not a closed item.
   const system = renderRouterSystem([], [], new Date("2026-11-05T12:28:44Z"));
-  assert.match(system, /Work items \(open ones, and ones closed in the last day; now is 2026-11-05 12:28 UTC; any other item is closed and needs nothing\):/);
+  assert.match(system, /Work items \(open ones, and ones closed in the last day; now is 2026-11-05 12:28 UTC; any other item is closed and needs nothing; a name no item here has is a project, a plan, a job or a board: look it up now, before you answer or ask where it is\):/);
 });
 
 test("P9 a task waiting for a seat's terminal says how long it has queued, what the terminal reports and whether it can be typed into", () => {

@@ -75,12 +75,14 @@ export const ROUTER_RULES: readonly string[] = chatSurface(undefined).replyRules
 /**
  * The heading a router turn reads such a rule under (Brain puts a rule's description before its text). The rule is written for a
  * chat's own sessions, where what the model writes between tool calls is shown as progress ("Between tool calls, say in one short line
- * what you are doing next"); a router did that with `say`, each call a message of the turn. So the heading keeps the rule
- * to how a say's text looks, and leaves when to say to the router's own prompt.
+ * what you are doing next"); a router did that with `say`, each call a message of the turn. Its answers are also longer than a say's
+ * ("3 to 6 short bullets", "about 12 lines"), and it won over the length `say` gives, since it is the last thing a router reads. So the
+ * heading keeps the rule to how a say's text looks, and leaves when to say, and how long, to the router's own prompt.
  */
 export const ROUTER_RULE_HEADING =
-  "Reply style for the text of your say (formatting only, facts unchanged). When to say, and how often, is your instructions' to "
-  + "decide, not this rule's: its line about what you do between tool calls is not for you";
+  "Reply style for the text of your say (formatting only, facts unchanged). When to say, how often and how long is your instructions' to "
+  + "decide, not this rule's: the length say gives, short or in full, goes before the numbers of bullets and lines here, and the line about "
+  + "what you do between tool calls is not for you";
 
 /** The reads of the API's own `schedules` server a router turn may call: the user's scheduled tasks. */
 export const ROUTER_TRIGGER_READ_TOOLS = ["trigger_list"] as const;

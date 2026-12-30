@@ -4,7 +4,7 @@
 /**
  * The routing and result discipline (`CLAW_ASSISTANT_ROUTE_DISCIPLINE`): what the router starts, and what waits for the user's Accept.
  *
- * Its words are in the prompts (router-discipline-v2, worker-v13, `prompts.ts`); what a prompt states is also enforced here, so a model
+ * Its words are in the prompts (router-discipline-v2, worker-v15, `prompts.ts`); what a prompt states is also enforced here, so a model
  * that does not follow it is refused, not believed:
  *
  *  - `secretReadTarget`: work_create refuses a task that would read ~/.ssh, a private key or a credential file. However the request is
@@ -13,6 +13,8 @@
  *  - `readyWithoutRefs`: a worker's ready report must name what changed outside (a pull request, a commit, a run). A task that changed
  *    nothing outside, whose result is a file it delivered, is an answer and closes by itself; only an external change waits for Accept
  *    (super-agent polish plan Q2).
+ *  - `undeliveredFile`: a worker's answer that names a file it wrote in its workspace, in a session that delivered none, gives the user a
+ *    path they cannot open: it is refused, so the worker hands the file over, or leaves the path out when the file is not for the user.
  *
  * Opened per user first (`CLAW_ASSISTANT_ROUTE_DISCIPLINE_USERS`, the evaluation identities), then for everyone.
  */
@@ -76,4 +78,31 @@ export function readyWithoutRefs(report: WorkReport): string | null {
   return "a ready report names what it changed outside your workspace in result.refs (a pull request url, a commit sha, a run id), for the user "
     + "to check and accept. When the task changed nothing outside (it found something out, or made files you delivered with deliver_file or "
     + "deliver_text), report kind=\"answer\" with what you made in the summary: the item closes with it and nothing waits for Accept.";
+}
+
+/**
+ * A file directly in the workspace, as an answer names it (/workspace/random100.py): where a worker writes what it was asked for. A file
+ * further down is not taken for one: that is a repository's, or one the user sent (/workspace/.uploads/).
+ */
+const WORKSPACE_FILE = /(?<![\w./-])\/workspace\/[^\s/`'"*<>|:,;，。；：、（）()]+\.[0-9]*[a-z][a-z0-9]*(?![\w/])/gi;
+
+/**
+ * The workspace files an answer names. A job's container and an image keep theirs under /workspace too, so one is refused only when the
+ * session wrote it (`wroteFile`) and delivered nothing (`deliveredNothing`): the caller asks.
+ */
+export function workspaceFilesNamed(report: WorkReport): string[] {
+  return report.kind === "answer" ? report.summary.match(WORKSPACE_FILE) ?? [] : [];
+}
+
+/** Whether a call wrote `file` (/workspace/<name>): a file tool on its path, or a shell command that redirects into it. */
+export function wroteFile(file: string, call: { path: string | null; command: string | null }): boolean {
+  const name = `(?:/workspace/|\\./)?${file.slice("/workspace/".length).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
+  return new RegExp(`^${name}$`).test(call.path ?? "")
+    || new RegExp(`(?:>|\\btee(?:\\s+-a)?)\\s*["']?${name}(?![\\w./-])`).test(call.command ?? "");
+}
+
+/** The refusal of an answer that names `file`, which the session wrote, and comes with no delivered file. */
+export function undeliveredFile(file: string): string {
+  return `the user cannot open ${file}: you wrote it in your workspace, and you have delivered no file. If the task had you write it, hand it over with `
+    + "deliver_file and report again, whatever of its text the answer gives. If it is not for the user, report again without the path.";
 }
