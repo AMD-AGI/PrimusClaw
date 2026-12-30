@@ -1099,6 +1099,7 @@ release version, and its `appVersion` stays `latest`.
 
 - Assistant: "start a sandbox" is answered with what should run in it, also when an earlier work item only started one. With such
   an item in the list the assistant did the same again and said that the sandbox was ready, while it was gone when the item ended.
+  The same holds when the user then asks to keep one open with nothing in it.
 - Assistant: a name that no work item has ("how is X going?") is looked for in every system the assistant can read that has named
   work (the agent board, Dispatron's plans, the user's SaFE workloads) before it says that it did not find it, and it says where
   it looked. It said that there was no such work item, and looked nowhere.
@@ -1106,8 +1107,8 @@ release version, and its `appVersion` stays `latest`.
   work item that lists the names alone, never with values. When no environment is named, it asks which one. It said that it could
   not see them, and offered to run `env`, which prints the values.
 - Assistant: the reply style of the chat no longer asks for longer answers than the assistant's own length: its numbers of bullets
-  and lines come after that. A yes-or-no question gets its answer in one line, without what nobody asked. What a product or a
-  model is, is always searched for on the web. A list, a table or an explanation in detail is still given in full.
+  and lines come after that. A yes-or-no question gets its answer in one line, without what nobody asked. A list, a table or
+  an explanation in detail is still given in full.
 - Assistant: a SaFE call that waits for a person's approval shows the scripts it runs as text, not as cut Base64: the start scripts
   (`entry_points`, `entry_point`) and the `script` input of a node job. The run's own credentials and those of the known shapes are
   masked in the decoded script; no masking saw them in the Base64. A credential in any other form is shown as it is. The approval says

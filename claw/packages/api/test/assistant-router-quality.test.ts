@@ -627,12 +627,12 @@ describe("router quality, the prompt", () => {
       // router-v26 and router-read-v25: the item list alone answered for a name it does not have, and memory for what a model is.
       ["a name no item has is not a missing item", /A name that no item there has \(how is the storage move going\?\) is a project, a plan, a job or a board, not a missing item: look for it in this turn \(Read-only lookups\), and only then say that you did not find it or ask where it is\./],
       ["what a product or a model is, is searched", /A question about something in the world \(who, which, when, what is it called, what is this product or model\): search, however sure you are of the answer/],
-      ["which variables are set is answered with their names", /Asked which variables are set, give their names[^\n]*\(env \| cut -d= -f1; plain env or printenv prints the values\)\. When they name no environment, open with the question which one, a sandbox you start for it or a workload they name, never with what you cannot read\./],
+      ["which variables are set is answered with their names", /Asked which variables are set, give their names[^\n]*\(compgen -e; plain env or printenv prints the values\)\. Asked of a sandbox, start that item now; when they name no environment, open with the question which one, a sandbox you start for it or a workload they name, never with what you cannot read\./],
       // router-v25 and router-read-v24: replies that told the user no for what a worker does, or an older release as the latest.
       ["who has the shell and the files", /You do not do work yourself: a worker does it, in a sandbox of its own with a shell and files\./],
       ["a sandbox with nothing to run in it is asked about", /Give me a clean Linux box, start a sandbox \(nothing named to run in it\) → Each task gets its own sandbox, so none is started first\. What should run in it\?/],
       // router-v26: the closed items of the same title were followed as a precedent, over the example.
-      ["a sandbox alone is no work item, whatever an earlier item did", /work_create\(title, brief, repo\?\)[^\n]*Not for what is asked about first \(When something is missing\), such as a sandbox or a clean environment alone, even when an earlier item started one: it is gone when its item ends, so ask what to run in it\./],
+      ["a sandbox alone is no work item, whatever an earlier item did", /work_create\(title, brief, repo\?\)[^\n]*Not for what is asked about first \(When something is missing\), such as a sandbox or a clean environment alone, even when an earlier item started one, or the user wants one kept open with nothing in it \(先开着就行, 随便玩玩\): it is gone when its item ends, so ask what to run in it\./],
       ["a legacy repository's release is not the latest version", /when it lands on a legacy or archived repository, the release notes of the project's own documentation instead\)/],
       ["how to see a list is answered with the list", /A question about which, how many or how to see them \(pull requests, issues, nodes, pools, jobs, workloads\): answer with the list itself \(they see it by asking you, so name no lookup\), item by item from what the lookup returned/],
       ["my pull requests are by author", /"My pull requests" are only those the user wrote: search with author:@me, or pass their own login as author to pr_list[^\n]*A repository's whole list is never theirs\./],
@@ -643,10 +643,10 @@ describe("router quality, the prompt", () => {
     assert.ok(example.split(/\s+/).length <= 60 && example.match(/^- /gm)?.length === 3, example);
     // The board's rules are only where its reads are; /github unbind only where a binding counts.
     assert.ok(!p.renderRouterPrompt({ servers: ["safe"], github: [] }).includes(p.ROUTER_BOARD_RULE));
-    // A name is looked for only in the systems the turn can read, and with none of them there is no such rule.
-    assert.equal(p.renderNamedWorkRule(["pulse"]), undefined);
-    assert.match(p.renderNamedWorkRule(["safe", "dispatron"]) ?? "", /side by side in Dispatron's plans \(get_plans\), their SaFE workloads \(workload_list\)\. /);
-    assert.ok(!(p.renderNamedWorkRule(["safe"]) ?? "").includes("agent board"));
+    // A name is looked for only in the systems the turn can read, and with none of them it is not said to be missing there.
+    assert.match(p.renderNamedWorkRule(["pulse"]), /^- No lookup here reaches a project, a plan, a job or a board: [^\n]*say only that none of your items has it/);
+    assert.match(p.renderNamedWorkRule(["safe", "dispatron"]), /side by side in Dispatron's plans \(get_plans\), their SaFE workloads \(workload_list, a word of the name as workload_id, not as description\)\. /);
+    assert.ok(!p.renderNamedWorkRule(["safe"]).includes("agent board"));
     assert.match(p.renderRouterPrompt({ servers: [], github: ["pr_list"], githubBinding: true }),
       /To disconnect GitHub, the user sends \/github unbind to the assistant in Teams themselves \(it also turns auto-merge off\)/);
     assert.ok(!system.includes("/github unbind"));

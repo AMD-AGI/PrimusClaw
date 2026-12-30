@@ -275,7 +275,7 @@ test("P8 the router is told the list wins over the conversation, and how to desc
   // The list header gives the time the created and closed times are read against, and says what an unlisted item is,
   // and that a name it does not have is something else to look up, not a closed item.
   const system = renderRouterSystem([], [], new Date("2026-11-05T12:28:44Z"));
-  assert.match(system, /Work items \(open ones, and ones closed in the last day; now is 2026-11-05 12:28 UTC; any other item is closed and needs nothing; a name no item here has is a project, a plan, a job or a board: look it up before you answer\):/);
+  assert.match(system, /Work items \(open ones, and ones closed in the last day; now is 2026-11-05 12:28 UTC; any other item is closed and needs nothing; a name no item here has is a project, a plan, a job or a board: look it up now, before you answer or ask where it is\):/);
 });
 
 test("P9 a task waiting for a seat's terminal says how long it has queued, what the terminal reports and whether it can be typed into", () => {
