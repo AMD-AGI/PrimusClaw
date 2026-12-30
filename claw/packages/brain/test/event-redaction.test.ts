@@ -342,6 +342,11 @@ test("a secret of several lines is masked also when only some of its lines are p
   const hosts = `connect to https://${cluster}.k8s.example.invalid:6443/healthz, then ${cluster}.auth.example.invalid`;
   assert.equal(masked(hosts, config), hosts);
   assert.equal(masked(`login robot ${password} key ${hex}`, config), "login robot <redacted> key <redacted>");
+  // A token of the other Base64 alphabet is broken by `-` and `_` into short pieces, and is masked whole. Paths and names of words are not.
+  const token = "x7Kq2mVb-R4tLz9Wc_h8Np3sYd";
+  const paths = "/workspace/projects/MyProject2/data and my-Service-Account-2024-production-key";
+  const settings = `data: /workspace/projects/MyProject2/data\nname: my-Service-Account-2024-production-key\ntoken: ${token}`;
+  assert.equal(masked(`2\t${token}\n${paths}`, settings), `2\t<redacted>\n${paths}`);
   // The ordinary lines of such a file are ordinary text elsewhere, and stay.
   const plain = `"type": "account" at https://oauth2.example.invalid/token in /workspace/projects/internationalization\n${label("BEGIN")} marks a key`;
   assert.equal(masked(plain, file), plain);

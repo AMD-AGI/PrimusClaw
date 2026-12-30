@@ -251,11 +251,13 @@ const HOST_NAME_RE = /(?<![A-Za-z0-9+/_.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![A-Za-
  *
  * Such a secret is seldom printed as it was given. `head`, a listing with line numbers and `env | cut -d= -f1` all show its
  * lines without the whole, and the whole is what is hunted. Its lines cannot be hunted as they are: `"type": "account"` is one
- * of them, and would be cut out of every transcript that has it. Hunted are the runs of the Base64 alphabet in it, 24 characters
- * or more, that have a stretch of 16 with a capital, a small letter and a digit, and hex of 32 or more. Paths written in words
- * are neither. A host name can be (a cluster's id is its first label), so host names are left out first, with a scheme or without;
- * what stands before the `@` of an address is kept. The padding is left off, because the text may not have it. A line break may also be
- * written as a backslash and an n, as in a key inside JSON.
+ * of them, and would be cut out of every transcript that has it. Hunted are hex of 32 or more, and the runs of either Base64
+ * alphabet in it, 24 characters or more, that have a capital, a small letter and a digit, and between their `/`, `_` and `-` a piece of
+ * 6 or more that is no word (letters, or letters and then digits). A path or a name made of words, `/data/MyProject2/train`, has no
+ * such piece; of random runs of 24, two or three in a hundred have none, of 43 and more hardly any. A host name can look like one (a
+ * cluster's id is its first label), so host names are left out first, with a scheme or without; what stands before the `@` of an address
+ * is kept. The padding is left off, because the text may not have it. A line break may also be written as a backslash and an n, as in a
+ * key inside JSON.
  *
  * An id in the same file that has this form (a key's id, a certificate's fingerprint) is hunted too, and so is such a part of a path:
  * nothing in their form tells them from a credential, and the names in such files are too many to go by. Of the two errors, an id of a
@@ -267,7 +269,8 @@ function partsOfLines(secret: string): string[] {
   const withoutHosts = lines.map((line) => line.replace(ADDRESS_HOST_RE, " $1 ").replace(HOST_NAME_RE, " "));
   return withoutHosts.flatMap((line) => line.match(/[A-Za-z0-9+/_-]{24,}/g) ?? []).filter((run) => (
     (/^[0-9a-f]{32,}$/i.test(run) && /[0-9]/.test(run) && /[a-f]/i.test(run))
-    || (run.match(/[A-Za-z0-9+]{16,}/g) ?? []).some((part) => /[a-z]/.test(part) && /[A-Z]/.test(part) && /[0-9]/.test(part))));
+    || (/[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run)
+      && run.split(/[/_-]/).some((piece) => piece.length >= 6 && !/^[A-Za-z]*[0-9]*$/.test(piece)))));
 }
 
 /**
