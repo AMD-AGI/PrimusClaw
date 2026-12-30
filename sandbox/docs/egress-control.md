@@ -16,9 +16,13 @@ This page uses these placeholders:
 | Policy | Outbound traffic |
 |---|---|
 | `default` | Not restricted. A new sandbox starts with this policy, except one of a [sandbox key](E2B.md#sandbox-keys) issued with `egressPolicy: "llm-only"`. |
-| `llm-only` | TCP only to the hosts in `SANDBOX_EGRESS_LLM_HOSTS`, DNS to the sandbox nameservers, and traffic to the sandbox's own addresses (loopback and its pod IP). Other traffic is rejected and open connections are cut. |
+| `llm-only` | TCP only to the hosts in `SANDBOX_EGRESS_LLM_HOSTS`, and traffic to the sandbox's own addresses (loopback and its pod IP). Only the names of these hosts are resolved. Other traffic is rejected and open connections are cut. |
 
 Every path of a listed host is reachable under `llm-only`. Traffic to any other host is rejected, whether it addresses the host by name or by IP, over HTTP or HTTPS.
+
+Under `llm-only` the egress sidecar answers the DNS queries of the sandbox. It resolves the IPv4 and IPv6 addresses of the listed hosts, gives an empty answer for other record types of these hosts, and answers `NXDOMAIN` for every other name, also for a cluster service that is not listed. No query for another name leaves the sandbox. A query to an IPv6 nameserver is rejected. A DNS socket that was open before the switch to `llm-only` can be cut, like the other open connections; a new one works.
+
+The sidecar looks up the listed hosts at the nameservers of the Pod, with its search domains, so `SANDBOX_EGRESS_LLM_HOSTS` may also hold the short name of a cluster service. A client that tries the search domains for a listed host gets the answer to each name it asks for, and the proxy applies the search domains and `ndots` as the C library does, so both reach the same host. A listed wildcard, such as `*.example.com`, lets every name one level below it be looked up. The sidecar takes the nameservers, the search domains and `ndots` from `/etc/resolv.conf` before the sandbox container starts, keeps them when it restarts, and reads no `/etc/hosts`.
 
 ## Requirements
 
@@ -111,8 +115,11 @@ Run these commands in the sandbox, for example with the E2B SDK `sbx.commands.ru
 # An LLM host: the request reaches the server and returns an HTTP status
 curl -sS -m 8 -o /dev/null -w "%{http_code}\n" https://<llm-host>/
 
-# Any other host under llm-only: the connection is reset
+# Any other host under llm-only: the name is not resolved
 curl -sS -m 8 -o /dev/null https://example.com/
+
+# The same host by address: the connection is reset
+curl -sS -m 8 -o /dev/null --resolve example.com:443:203.0.113.1 https://example.com/
 ```
 
 A TCP connect to a rejected host can still succeed, because the transparent proxy accepts the connection and then decides by host name. Check with an HTTP request, not with a bare connect.

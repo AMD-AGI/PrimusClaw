@@ -47,3 +47,23 @@ func TestTrustsDomainOnlyUnderLLMOnly(t *testing.T) {
 		t.Fatal("agent-restricted trusts a host for a private address")
 	}
 }
+
+// TestMayResolveRefusesOnlyUnderEnforcedLLMOnly checks an unlisted host is
+// looked up under every policy but an enforced llm-only.
+func TestMayResolveRefusesOnlyUnderEnforcedLLMOnly(t *testing.T) {
+	hosts := []string{"llm.example.com"}
+	e := New(&PolicyConfig{RuntimePolicy: PresetLLMOnly, Mode: "enforce", AllowedEgressHosts: hosts})
+	if !e.MayResolve("LLM.example.com") || e.MayResolve("example.org") || e.MayResolve("") {
+		t.Fatal("llm-only must resolve the listed host alone")
+	}
+	for _, cfg := range []*PolicyConfig{
+		{RuntimePolicy: PresetLLMOnly, Mode: "audit", AllowedEgressHosts: hosts},
+		{RuntimePolicy: "agent-restricted", Mode: "enforce", AllowedEgressHosts: hosts},
+		{RuntimePolicy: "agent-default", Mode: "enforce"},
+	} {
+		e.UpdateConfig(cfg)
+		if !e.MayResolve("example.org") {
+			t.Errorf("%s, %s: example.org is not resolved", cfg.RuntimePolicy, cfg.Mode)
+		}
+	}
+}

@@ -4,12 +4,9 @@
 package egress
 
 import (
-	"bufio"
 	"fmt"
 	"net"
-	"os"
 	"strconv"
-	"strings"
 
 	"github.com/coreos/go-iptables/iptables"
 
@@ -23,26 +20,25 @@ const (
 
 	restrictNatChain = "AGENT_SANDBOX_RESTRICT_NAT"
 	restrictChain    = "AGENT_SANDBOX_RESTRICT"
-	resolvConf       = "/etc/resolv.conf"
 )
 
-// RestrictEgress sends TCP without ProxyMark to the transparent proxy and
-// rejects every other outbound packet without it, except packets to the
-// sandbox's own addresses, DNS to the nameservers and replies on inbound
-// connections. Connections already open are cut.
+// RestrictEgress sends DNS without ProxyMark to the DNS filter and other TCP
+// without it to the transparent proxy, and rejects every other outbound packet
+// without it, except packets to the sandbox's own addresses and replies on
+// inbound connections. Connections already open are cut. Over IPv6 nothing is
+// redirected, so DNS to an IPv6 nameserver is rejected.
 func RestrictEgress() error {
-	v4, v6 := readNameservers(resolvConf)
 	ipt, err := newIPTables(iptables.ProtocolIPv4)
 	if err != nil {
 		return fmt.Errorf("init iptables: %w", err)
 	}
-	if err := installChain(ipt, natTable, restrictNatChain, restrictNatRules(), "-p", "tcp", "-j", restrictNatChain); err != nil {
+	if err := installChain(ipt, natTable, restrictNatChain, restrictNatRules(), "-j", restrictNatChain); err != nil {
 		return err
 	}
-	if err := installChain(ipt, filterTable, restrictChain, restrictRules("127.0.0.0/8", v4), "-j", restrictChain); err != nil {
+	if err := installChain(ipt, filterTable, restrictChain, restrictRules("127.0.0.0/8"), "-j", restrictChain); err != nil {
 		return err
 	}
-	if err := restrictIPv6(v6); err != nil {
+	if err := restrictIPv6(); err != nil {
 		return err
 	}
 	log.Info("egress: outbound traffic restricted")
@@ -52,10 +48,10 @@ func RestrictEgress() error {
 // restrictIPv6 installs the IPv6 filter chain. A Pod with a global IPv6 address
 // fails when ip6tables cannot be initialised or the chain cannot be installed;
 // otherwise the error is logged and the IPv4 restriction stands alone.
-func restrictIPv6(nameservers []string) error {
+func restrictIPv6() error {
 	ipt6, err := newIPTables(iptables.ProtocolIPv6)
 	if err == nil {
-		err = installChain(ipt6, filterTable, restrictChain, restrictRules("::1/128", nameservers), "-j", restrictChain)
+		err = installChain(ipt6, filterTable, restrictChain, restrictRules("::1/128"), "-j", restrictChain)
 	}
 	if err == nil {
 		return nil
@@ -110,7 +106,7 @@ func OpenEgress() error {
 		_ = ipt.Delete(filterTable, outputChain, "-j", restrictChain)
 		_ = ipt.ClearAndDeleteChain(filterTable, restrictChain)
 		if proto == iptables.ProtocolIPv4 {
-			_ = ipt.Delete(natTable, outputChain, "-p", "tcp", "-j", restrictNatChain)
+			_ = ipt.Delete(natTable, outputChain, "-j", restrictNatChain)
 			_ = ipt.ClearAndDeleteChain(natTable, restrictNatChain)
 		}
 	}
@@ -149,17 +145,24 @@ func ProbeEgressControl() error {
 }
 
 // installChain fills chain in table with rules and jumps to it first from
-// OUTPUT with jump.
+// OUTPUT with jump. A chain that holds the rules already is left as it is, so
+// that they stay in force.
 func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string, jump ...string) error {
 	if err := ensureChain(ipt, table, chain); err != nil {
 		return err
 	}
-	if err := ipt.ClearChain(table, chain); err != nil {
-		return fmt.Errorf("clear chain %s: %w", chain, err)
+	filled, err := holdsRules(ipt, table, chain, rules)
+	if err != nil {
+		return err
 	}
-	for _, rule := range rules {
-		if err := ipt.Append(table, chain, rule...); err != nil {
-			return fmt.Errorf("%s rule %v: %w", chain, rule, err)
+	if !filled {
+		if err := ipt.ClearChain(table, chain); err != nil {
+			return fmt.Errorf("clear chain %s: %w", chain, err)
+		}
+		for _, rule := range rules {
+			if err := ipt.Append(table, chain, rule...); err != nil {
+				return fmt.Errorf("%s rule %v: %w", chain, rule, err)
+			}
 		}
 	}
 	exists, err := ipt.Exists(table, outputChain, jump...)
@@ -174,6 +177,34 @@ func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string,
 	return nil
 }
 
+// ruleLister is what holdsRules asks of iptables.
+type ruleLister interface {
+	List(table, chain string) ([]string, error)
+	Exists(table, chain string, rule ...string) (bool, error)
+}
+
+// holdsRules reports whether chain in table holds each of rules and no other.
+func holdsRules(ipt ruleLister, table, chain string, rules [][]string) (bool, error) {
+	listed, err := ipt.List(table, chain)
+	if err != nil {
+		return false, fmt.Errorf("list chain %s: %w", chain, err)
+	}
+	// The first line of the list is the chain itself.
+	if len(listed) != len(rules)+1 {
+		return false, nil
+	}
+	for _, rule := range rules {
+		exists, err := ipt.Exists(table, chain, rule...)
+		if err != nil {
+			return false, fmt.Errorf("check %s rule %v: %w", chain, rule, err)
+		}
+		if !exists {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // localRule matches packets to an address of the sandbox's own network
 // namespace, its pod IP among them; they never leave the sandbox.
 func localRule() []string {
@@ -185,57 +216,27 @@ func markRule() []string {
 	return []string{"-m", "mark", "--mark", fmt.Sprintf("0x%x", ProxyMark)}
 }
 
-// restrictNatRules returns the nat rules that redirect unmarked TCP to the proxy.
+// restrictNatRules returns the nat rules that redirect unmarked DNS to the
+// filter and other unmarked TCP to the proxy.
 func restrictNatRules() [][]string {
 	return [][]string{
 		{"-d", "127.0.0.0/8", "-j", "RETURN"},
 		append(localRule(), "-j", "RETURN"),
 		append(markRule(), "-j", "RETURN"),
-		{"-p", "tcp", "--dport", "53", "-j", "RETURN"},
+		{"-p", "udp", "--dport", "53", "-j", "REDIRECT", "--to-ports", strconv.Itoa(dnsPort)},
+		{"-p", "tcp", "--dport", "53", "-j", "REDIRECT", "--to-ports", strconv.Itoa(dnsPort)},
 		{"-p", "tcp", "-j", "REDIRECT", "--to-ports", strconv.Itoa(proxyPort)},
 	}
 }
 
 // restrictRules returns the filter rules for one address family.
-func restrictRules(loopback string, nameservers []string) [][]string {
-	rules := [][]string{
+func restrictRules(loopback string) [][]string {
+	return [][]string{
 		{"-d", loopback, "-j", "RETURN"},
 		append(localRule(), "-j", "RETURN"),
 		append(markRule(), "-j", "RETURN"),
 		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
+		{"-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"},
+		{"-j", "REJECT"},
 	}
-	for _, ns := range nameservers {
-		rules = append(rules,
-			[]string{"-d", ns, "-p", "udp", "--dport", "53", "-j", "RETURN"},
-			[]string{"-d", ns, "-p", "tcp", "--dport", "53", "-j", "RETURN"})
-	}
-	return append(rules,
-		[]string{"-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"},
-		[]string{"-j", "REJECT"})
-}
-
-// readNameservers returns the IPv4 and IPv6 nameservers listed in a
-// resolv.conf file.
-func readNameservers(path string) (v4, v6 []string) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil
-	}
-	defer f.Close()
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 2 || fields[0] != "nameserver" {
-			continue
-		}
-		ip := net.ParseIP(fields[1])
-		switch {
-		case ip == nil:
-		case ip.To4() != nil:
-			v4 = append(v4, ip.String())
-		default:
-			v6 = append(v6, ip.String())
-		}
-	}
-	return v4, v6
 }

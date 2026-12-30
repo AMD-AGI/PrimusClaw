@@ -64,8 +64,8 @@ func MaybeRunEgressSidecar() bool {
 	return true
 }
 
-// runEgressSidecar runs the transparent proxy and serves the egress API on
-// addr. Rules a previous run installed stay in place, with every destination
+// runEgressSidecar runs the transparent proxy and the DNS filter, and serves
+// the egress API on addr. Rules a previous run installed stay in place, with every destination
 // denied, until a Router policy is applied.
 func runEgressSidecar(addr string) error {
 	am := newAuthManager()
@@ -83,7 +83,12 @@ func runEgressSidecar(addr string) error {
 		return err
 	}
 	engine := policy.New(defaultEgressConfig())
-	sw := newEgressSwitch(&engineRules{engine: engine})
+	names := egress.NewPolicyEngineAdapter(engine)
+	resolver, err := egress.NewNameResolver(names, egress.ProxyMark)
+	if err != nil {
+		return err
+	}
+	sw := newEgressSwitch(&engineRules{engine: engine, resolver: resolver})
 	if restricted {
 		engine.UpdateConfig(&policy.PolicyConfig{RuntimePolicy: policy.PresetLLMOnly, Mode: "enforce"})
 		sw.mode = e2b.EgressLLMOnly
@@ -92,10 +97,15 @@ func runEgressSidecar(addr string) error {
 
 	proxyCfg := egress.DefaultProxyConfig()
 	proxyCfg.Mark = egress.ProxyMark
+	proxyCfg.Resolver = resolver
 	if extra := os.Getenv("EGRESS_EXTRA_BLOCKED_CIDRS"); extra != "" {
 		proxyCfg.ExtraBlockCIDRs = strings.Split(extra, ",")
 	}
-	proxy, err := egress.NewTransparentProxy(proxyCfg, egress.NewPolicyEngineAdapter(engine))
+	proxy, err := egress.NewTransparentProxy(proxyCfg, names)
+	if err != nil {
+		return err
+	}
+	dns, err := egress.NewDNSFilter(egress.DNSFilterAddr(), names, resolver)
 	if err != nil {
 		return err
 	}
@@ -103,8 +113,9 @@ func runEgressSidecar(addr string) error {
 	if err != nil {
 		return err
 	}
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	go func() { errCh <- proxy.Run(context.Background()) }()
+	go func() { errCh <- dns.Run(context.Background()) }()
 	srv := &http.Server{Handler: (&egressSidecar{auth: am, sw: sw}).handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { errCh <- srv.Serve(ln) }()
 	log.Info("egress sidecar listening", "addr", addr, "restricted", restricted)
@@ -113,13 +124,16 @@ func runEgressSidecar(addr string) error {
 
 // engineRules applies commands to the sidecar's policy engine and iptables.
 type engineRules struct {
-	engine *policy.Engine
+	engine   *policy.Engine
+	resolver *egress.NameResolver
 }
 
 // Restrict points the proxy at hosts, then installs the restrict rules.
 func (r *engineRules) Restrict(hosts []string) error {
-	r.engine.UpdateConfig(&policy.PolicyConfig{
-		RuntimePolicy: policy.PresetLLMOnly, Mode: "enforce", AllowedEgressHosts: hosts,
+	r.resolver.WhilePaused(func() {
+		r.engine.UpdateConfig(&policy.PolicyConfig{
+			RuntimePolicy: policy.PresetLLMOnly, Mode: "enforce", AllowedEgressHosts: hosts,
+		})
 	})
 	return egress.RestrictEgress()
 }

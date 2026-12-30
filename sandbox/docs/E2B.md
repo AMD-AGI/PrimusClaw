@@ -610,7 +610,7 @@ A template with `egressControl: true` creates sandboxes whose outbound traffic c
 
 - The role that owns the sandbox and a `system-admin` identity key may call them; another key gets `404 sandbox_not_found`.
 - A [sandbox key](#sandbox-keys) issued with `egressPolicy: "llm-only"` reads the policy and sets `llm-only`; `default` returns `403 egress_policy_not_allowed` and changes nothing. Its sandboxes are `llm-only` before they can be reached; metadata `agent-sandbox.io/egress-policy` records that. A `system-admin` sets either policy on such a sandbox.
-- `llm-only` allows TCP only to the hosts `SANDBOX_EGRESS_LLM_HOSTS` lists on the control plane, through the transparent proxy, DNS to the sandbox nameservers, and traffic to the sandbox's own addresses (loopback and its pod IP). Other outbound traffic is rejected, and open connections are cut. `default` removes the restriction.
+- `llm-only` allows TCP only to the hosts `SANDBOX_EGRESS_LLM_HOSTS` lists on the control plane, through the transparent proxy, and traffic to the sandbox's own addresses (loopback and its pod IP). The sidecar answers DNS: it resolves these hosts only, and any other name gets `NXDOMAIN`. Other outbound traffic is rejected, and open connections are cut. `default` removes the restriction.
 - `400 invalid_policy`: a policy other than the two. `409 egress_unsupported`: the sandbox has no egress control. `503 sandbox_unavailable`: the sandbox did not confirm the change after a retry. `501 egress_unavailable`: the control plane has no egress control configured.
 - Workload sessions take the same switch with `PATCH /v1/sandbox/sessions/{id}/policy` and `{"runtimePolicy": "llm-only"}` (see [API.md](API.md#egress-control)). For a sandbox of a [sandbox key](#sandbox-keys) that route and its `GET` answer `404` to every caller but a `system-admin`.
 
@@ -881,6 +881,8 @@ Each `pods` entry carries `name`, `phase`, `node`, `hostIP`, `podIP`, `startTime
 `endPod` is the failed pod that ended last, else the pod that ended last: `name`, `node`, `phase`, `message`, and the `exitCode` and `reason` of its first container that exited non-zero, else of its first container that reports an exit code. It is recorded for a create that failed and for a sandbox ended as `workload_finished`, or as `expired` with its Workload still present.
 
 A running sandbox whose Workload reaches `Failed`, `Succeeded` or `Stopped` is ended by the control plane, on the next read of the sandbox (its detail, or a list with the sandbox on its page) or the next grant reconcile: it ends as `workload_finished: <failure text>`, its quota is released, and its Workload is deleted. The failure text names the Workload phase and the failure SaFE reports, such as a container exit or a lost node. A Workload whose `status.endTime` is at or after the deadline of the sandbox ends the sandbox as `expired` instead: the sandbox ran until its deadline. A running sandbox whose Workload is not found ends on the next read or reconcile after its deadline as `expired`, and on the next reconcile before its deadline as `missing`.
+
+A command that still runs when its sandbox is ended has up to 10 seconds to finish, under the egress policy of the sandbox, and is killed then. This holds for `DELETE /sandboxes/{id}`, for the revoke of a sandbox key and for the end of the timeout. The sandbox is no longer listed in that time, and its envd takes no new request.
 
 The times of a sandbox are those of its SaFE Workload:
 

@@ -15,7 +15,7 @@ type PolicyEngineAdapter struct {
 }
 
 // NewPolicyEngineAdapter wraps a policy Engine as a PolicyEvaluator.
-func NewPolicyEngineAdapter(engine *policy.Engine) PolicyEvaluator {
+func NewPolicyEngineAdapter(engine *policy.Engine) *PolicyEngineAdapter {
 	return &PolicyEngineAdapter{engine: engine}
 }
 
@@ -42,4 +42,14 @@ func (a *PolicyEngineAdapter) Evaluate(ctx context.Context, req EgressRequest) D
 // TrustsDomain reports whether the engine lets domain reach a private address.
 func (a *PolicyEngineAdapter) TrustsDomain(domain string) bool {
 	return a.engine.TrustsDomain(domain)
+}
+
+// RestrictsNames reports whether the engine refuses to look up any name.
+func (a *PolicyEngineAdapter) RestrictsNames() bool {
+	return a.engine.RestrictsNames()
+}
+
+// MayResolve reports whether the engine lets domain be looked up.
+func (a *PolicyEngineAdapter) MayResolve(domain string) bool {
+	return a.engine.MayResolve(domain)
 }

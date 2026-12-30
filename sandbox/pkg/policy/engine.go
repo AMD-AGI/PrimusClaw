@@ -204,6 +204,31 @@ func (e *Engine) TrustsDomain(domain string) bool {
 	return ok
 }
 
+// MayResolve reports whether domain may be looked up in DNS: false under an
+// enforced llm-only for a host that is not listed.
+func (e *Engine) MayResolve(domain string) bool {
+	e.mu.RLock()
+	cfg, egressSet := e.config, e.egressSet
+	e.mu.RUnlock()
+	if !restrictsNames(cfg) {
+		return true
+	}
+	_, ok := matchEgressHost(strings.ToLower(domain), egressSet)
+	return ok
+}
+
+// RestrictsNames reports whether MayResolve refuses any name.
+func (e *Engine) RestrictsNames() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return restrictsNames(e.config)
+}
+
+// restrictsNames reports whether cfg is an enforced llm-only.
+func restrictsNames(cfg *PolicyConfig) bool {
+	return cfg != nil && cfg.RuntimePolicy == PresetLLMOnly && cfg.Mode != "audit"
+}
+
 // applyMode converts a "deny" into "audit" when mode is "audit".
 func (e *Engine) applyMode(mode string, d Decision) Decision {
 	if mode == "audit" && d.Action == "deny" {

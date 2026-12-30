@@ -100,3 +100,36 @@ func TestLLMHostResolvingToLoopbackIsRefused(t *testing.T) {
 		t.Fatalf("dialed %q, want no dial", got)
 	}
 }
+
+// TestUnlistedHostIsNotLookedUp checks llm-only refuses a connection by its host name before a lookup: the query
+// would carry a name that the sandbox chose to a server outside.
+func TestUnlistedHostIsNotLookedUp(t *testing.T) {
+	p, dialed := proxyDialing(t, &policy.PolicyConfig{
+		RuntimePolicy: policy.PresetLLMOnly, Mode: "enforce", AllowedEgressHosts: []string{"llm.example.com"},
+	}, net.ParseIP("203.0.113.9"), nil)
+	r := &recordedLookup{addrs: []net.IPAddr{{IP: net.ParseIP("203.0.113.9")}}}
+	p.resolver.lookup = r.lookup
+	if got := connectWithSNI(t, p, dialed, "c2VjcmV0.evil.example"); got != "" {
+		t.Fatalf("dialed %q, want no dial", got)
+	}
+	if got := r.names(); len(got) != 0 {
+		t.Fatalf("looked up %v, want no lookup", got)
+	}
+}
+
+// changingPolicy refuses to resolve a name and then allows the connection, as a policy does that gets its hosts
+// between the two questions.
+type changingPolicy struct{ DefaultPolicyEvaluator }
+
+func (changingPolicy) MayResolve(string) bool { return false }
+func (changingPolicy) RestrictsNames() bool   { return true }
+
+// TestARefusedNameEndsTheConnection checks a connection whose name is not resolved is never dialed at the address
+// that the client chose, whatever the policy says a moment later.
+func TestARefusedNameEndsTheConnection(t *testing.T) {
+	p, dialed := proxyDialing(t, llmOnly("llm.example.com"), net.ParseIP("203.0.113.9"), nil)
+	p.policy = &changingPolicy{}
+	if got := connectWithSNI(t, p, dialed, "llm.example.com"); got != "" {
+		t.Fatalf("dialed %q, want no dial", got)
+	}
+}
