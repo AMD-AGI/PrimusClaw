@@ -317,6 +317,30 @@ async function afterCursor(sessionId: string, after: string): Promise<AfterCurso
   return { seq, row: Number(before?.id ?? 0) };
 }
 
+/**
+ * A page of history in the order its events were published. Rows are numbered as they are stored, and the API replicas each store
+ * what they pull (see AfterCursor): a turn's `ResultMessage` can have a lower row than the `AssistantMessage` before it, and a tool
+ * call's `success` a lower one than its `start`. A client that builds the turn from the history as sent then showed an ended turn as
+ * running, and a finished call too. Rows whose id is no stream id (a user message) keep their place, and nothing is moved across one.
+ * The sequence counts up as long as the stream exists; a session older than a stream made anew would be ordered wrongly.
+ */
+export function inStreamOrder<T extends { event_id: unknown }>(rows: readonly T[]): T[] {
+  const out: T[] = [];
+  let run: Array<{ seq: number; row: T }> = [];
+  const endRun = () => {
+    out.push(...run.sort((a, b) => a.seq - b.seq).map((x) => x.row));
+    run = [];
+  };
+  for (const row of rows) {
+    const m = STREAM_ID.exec(String(row.event_id));
+    if (m) { run.push({ seq: Number(m[1]), row }); continue; }
+    endRun();
+    out.push(row);
+  }
+  endRun();
+  return out;
+}
+
 /** The rows after `cursor` (see AfterCursor) as a SQL predicate, its parameters appended to `params`. */
 function afterSql(cursor: AfterCursor, params: unknown[]): string {
   params.push(cursor.row);
@@ -588,7 +612,7 @@ export async function registerEventRoutes(app: FastifyInstance): Promise<void> {
         }
         for (;;) {
           const rows = await historyPage(sessionId, cursor, upTo, fwdOpts, start.after);
-          const page = historyFrames(rows, fwdOpts, seenAppEvents);
+          const page = historyFrames(inStreamOrder(rows), fwdOpts, seenAppEvents);
           for (const eid of page.seenIds) seenIds.add(eid);
           for (const frame of page.frames) sseWrite(frame);
           sent += page.frames.length;
