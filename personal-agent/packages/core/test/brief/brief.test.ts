@@ -149,7 +149,7 @@ test("brief on creates a weekday trigger in the users zone with the users key", 
     "30 8 * * 1-5",
     "Asia/Shanghai",
   ]);
-  assert.ok(w.said().at(-1)?.includes("weekdays at 08:30 (Asia/Shanghai)"));
+  assert.ok(w.said().at(-1)?.includes("weekdays at 08:30 (Beijing time)"));
   assert.equal(w.store.prefs.getPrefs(USER_A.id).briefTriggerId, "trg-ak-alice");
 });
 
@@ -251,7 +251,7 @@ test("brief without the assistant only says its state", async () => {
   assert.equal(w.said().at(-1), "The daily brief is off. Turn it on with `/brief on 08:30`.");
   await w.run("on 08:30", USER_B, "zh");
   await w.run("", USER_B, "zh");
-  assert.equal(w.said().at(-1), "每日简报已开：30 8 * * 1-5（Asia/Shanghai）。");
+  assert.equal(w.said().at(-1), "每日简报已开：周一到周五 08:30（北京时间）。");
 });
 
 test("brief that cannot be read says so", async () => {

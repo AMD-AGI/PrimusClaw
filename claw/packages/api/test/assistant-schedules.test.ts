@@ -124,7 +124,7 @@ describe("assistant schedules", { skip }, () => {
     const [say] = await w.q("SELECT * FROM claw_assistant_says");
     assert.equal(say.fallback, true, "the system's own words, not counted as the router speaking");
     assert.match(say.text, /PR 早报/);
-    assert.match(say.text, /0 9 \* \* \*（Asia\/Shanghai）/);
+    assert.match(say.text, /时间：每天 09:00（北京时间），下次/);
     assert.match(say.text, /下次 \d{4}-\d{2}-\d{2} 09:00/, "the next run in the user's own time");
     assert.match(say.text, /List my open pull requests/);
     assert.match(say.text, new RegExp(`批准 #${out.ref}`));

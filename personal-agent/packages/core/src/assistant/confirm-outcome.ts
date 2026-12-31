@@ -17,6 +17,7 @@ import { devenvHideOutcome } from "./devenv-hide-outcome.js";
 import { seatDispatchOutcome } from "./seat-dispatch-outcome.js";
 import { seatOutcome } from "./seat-outcome.js";
 import { skillText } from "../locales/skills.js";
+import { scheduleWords } from "../protocol.js";
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -162,7 +163,8 @@ function triggerDone(create: boolean, out: Fields, lang: Lang): string {
   const trigger = fields(fields(out["result"])["trigger"]);
   const tz = or(trigger["timezone"], "UTC");
   const next = localTime(trigger["next_fire_at"], tz);
-  return t.scheduled({ name: or(trigger["name"], ""), schedule: or(trigger["schedule"], ""), tz, next });
+  const when = scheduleWords(or(trigger["schedule"], ""), tz, lang === "zh");
+  return t.scheduled({ name: or(trigger["name"], ""), when, next });
 }
 
 /** What came of Save or Discard on a drafted skill's card: saved (which version), discarded, or why not. */

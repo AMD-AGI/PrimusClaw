@@ -41,7 +41,7 @@ import { GithubClient } from "../github-review/github.js";
 import { briefRangeFor } from "./brief.js";
 import { turnMessage } from "./inbound.js";
 import { recordWriteConfirm, type SayDeps } from "./outbound.js";
-import type { AssistantConfirmOption } from "@claw/protocol";
+import { scheduleWords, type AssistantConfirmOption } from "@claw/protocol";
 import type { AssistantSkillCard } from "../notifications/assistant-events.js";
 import { confirmationRef, toldNote } from "./prompts.js";
 import { toldRefs } from "./told.js";
@@ -127,6 +127,7 @@ const createParams = (i: TriggerInput): CreateParams => ({
 export function confirmText(
   kind: ScheduleKind, p: CreateParams | CancelParams | CommentParams, ref: string, zh: boolean, nextRun: Date | null,
 ): string {
+  const when = (c: CreateParams | CancelParams) => scheduleWords(c.schedule, c.timezone, zh);
   if (kind === "github_comment") {
     const c = p as CommentParams;
     return zh
@@ -136,8 +137,8 @@ export function confirmText(
   if (kind === "trigger_cancel") {
     const c = p as CancelParams;
     return zh
-      ? `要取消定时任务「${c.name}」（${c.schedule}，${c.timezone}）吗？取消后它不再运行。点下面的「取消它」确认，或回复 ${typedCommand("approve", ref, "zh")}。`
-      : `Cancel the scheduled task "${c.name}" (${c.schedule}, ${c.timezone})? It will not run again. Press "Cancel it" below to confirm, or reply ${typedCommand("approve", ref, "en")}.`;
+      ? `要取消定时任务「${c.name}」吗？\n时间：${when(c)}\n取消后它不再运行。点下面的「取消它」确认，或回复 ${typedCommand("approve", ref, "zh")}。`
+      : `Cancel the scheduled task "${c.name}"?\nWhen: ${when(c)}\nIt will not run again. Press "Cancel it" below to confirm, or reply ${typedCommand("approve", ref, "en")}.`;
   }
   const c = p as CreateParams;
   const bounds = [c.until ? (zh ? `到 ${localTime(c.until, c.timezone)} 为止` : `until ${localTime(c.until, c.timezone)}`) : "",
@@ -149,12 +150,12 @@ export function confirmText(
       : (week ? "your weekly brief (the last seven days: items ended, pull requests merged, notifications, jobs and SaFE)"
         : "your daily brief (items, watched pull requests, notifications, jobs and SaFE)");
     return zh
-      ? `要创建定时简报「${c.name}」吗？\n时间：${c.schedule}（${c.timezone}），下次 ${localTime(nextRun, c.timezone)}（之后才确认就从再下一次开始）${bounds ? `，${bounds}` : ""}\n每次发给你：${what}。由 Claw 汇总，不运行模型。\n点下面的「创建」确认，或回复 ${typedCommand("approve", ref, "zh")}。`
-      : `Create the scheduled brief "${c.name}"?\nWhen: ${c.schedule} (${c.timezone}), next ${localTime(nextRun, c.timezone)} (confirmed after that, it starts from the one after)${bounds ? `, ${bounds}` : ""}\nEach time you get ${what}, put together by Claw with no model run.\nPress "Create" below to confirm, or reply ${typedCommand("approve", ref, "en")}.`;
+      ? `要创建定时简报「${c.name}」吗？\n时间：${when(c)}，下次 ${localTime(nextRun, c.timezone)}（之后才确认就从再下一次开始）${bounds ? `，${bounds}` : ""}\n每次发给你：${what}。由 Claw 汇总，不运行模型。\n点下面的「创建」确认，或回复 ${typedCommand("approve", ref, "zh")}。`
+      : `Create the scheduled brief "${c.name}"?\nWhen: ${when(c)}, next ${localTime(nextRun, c.timezone)} (confirmed after that, it starts from the one after)${bounds ? `, ${bounds}` : ""}\nEach time you get ${what}, put together by Claw with no model run.\nPress "Create" below to confirm, or reply ${typedCommand("approve", ref, "en")}.`;
   }
   return zh
-    ? `要创建定时任务「${c.name}」吗？\n时间：${c.schedule}（${c.timezone}），下次 ${localTime(nextRun, c.timezone)}（之后才确认就从再下一次开始）${bounds ? `，${bounds}` : ""}\n每次运行以你的身份执行：${c.prompt}\n点下面的「创建」确认，或回复 ${typedCommand("approve", ref, "zh")}。`
-    : `Create the scheduled task "${c.name}"?\nWhen: ${c.schedule} (${c.timezone}), next run ${localTime(nextRun, c.timezone)} (confirmed after that, it starts from the run after)${bounds ? `, ${bounds}` : ""}\nEach run acts as you: ${c.prompt}\nPress "Create" below to confirm, or reply ${typedCommand("approve", ref, "en")}.`;
+    ? `要创建定时任务「${c.name}」吗？\n时间：${when(c)}，下次 ${localTime(nextRun, c.timezone)}（之后才确认就从再下一次开始）${bounds ? `，${bounds}` : ""}\n每次运行以你的身份执行：${c.prompt}\n点下面的「创建」确认，或回复 ${typedCommand("approve", ref, "zh")}。`
+    : `Create the scheduled task "${c.name}"?\nWhen: ${when(c)}, next run ${localTime(nextRun, c.timezone)} (confirmed after that, it starts from the run after)${bounds ? `, ${bounds}` : ""}\nEach run acts as you: ${c.prompt}\nPress "Create" below to confirm, or reply ${typedCommand("approve", ref, "en")}.`;
 }
 
 const allowLabel = (kind: ScheduleKind, zh: boolean): string =>

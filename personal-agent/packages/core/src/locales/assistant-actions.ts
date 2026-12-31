@@ -127,8 +127,8 @@ export const assistantActionText = defineCatalog({
     commentDenied: "OK, not posted.",
     commentNotPosted: (p: { why: string }) => `The comment could not be posted (${p.why}).`,
     triggerCancelled: "Cancelled; it will not run again.",
-    scheduled: (p: { name: string; schedule: string; tz: string; next: string }) =>
-      `Scheduled "${p.name}": ${p.schedule} (${p.tz}), next run ${p.next}. Each result comes here.`,
+    scheduled: (p: { name: string; when: string; next: string }) =>
+      `Scheduled "${p.name}": ${p.when}, next run ${p.next}. Each result comes here.`,
     alreadyAnswered: "That card was already answered.",
     notCreated: "OK, not created.",
     notCancelled: "OK, not cancelled.",
@@ -159,7 +159,7 @@ export const assistantActionText = defineCatalog({
     commentDenied: "好的，没有发。",
     commentNotPosted: (p) => `评论没能发出（${p.why}）。`,
     triggerCancelled: "已取消这个定时任务，它不会再运行。",
-    scheduled: (p) => `已创建定时任务「${p.name}」：${p.schedule}（${p.tz}），下次 ${p.next}。每次结果会发到这里。`,
+    scheduled: (p) => `已创建定时任务「${p.name}」：${p.when}，下次 ${p.next}。每次结果会发到这里。`,
     alreadyAnswered: "这张卡已经处理过了。",
     notCreated: "好的，没有创建。",
     notCancelled: "好的，没有取消。",
