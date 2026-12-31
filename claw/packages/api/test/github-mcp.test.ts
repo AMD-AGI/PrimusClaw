@@ -291,6 +291,64 @@ describe("B the reads a question needs", () => {
     assert.equal(seen.length, 0, "a login that could aim the call elsewhere is refused before any request");
   });
 
+  test("B7b repo_get_file recursive: every file below a directory, counted and the largest first", async () => {
+    const TREE = "a".repeat(40);
+    const blob = (path: string, size: number) => ({ path, type: "blob", mode: "100644", sha: "b".repeat(40), size });
+    let truncated = false;
+    respond = (url, init) => {
+      if (url.pathname === "/repos/o/r/contents" || url.pathname === "/repos/o/r/contents/crates/core") {
+        assert.equal(new Headers(init.headers).get("accept"), "application/vnd.github.object+json");
+        return json({ type: "dir", sha: TREE, entries: [] });
+      }
+      if (url.pathname === "/repos/o/r/contents/README.md") return json({ type: "file", sha: TREE, size: 3 });
+      if (url.pathname === `/repos/o/r/git/trees/${TREE}`) {
+        return json({ sha: TREE, truncated, tree: [
+          blob("README.md", 30), { path: "src", type: "tree", mode: "040000", sha: TREE }, blob("src/defs.rs", 900), blob("src/.gitignore", 5),
+          blob("src/main.rs", 20), { path: "vendor/x", type: "commit", mode: "160000", sha: TREE },
+        ] });
+      }
+      return json({}, 404);
+    };
+    const c = await connect(token());
+    const read = async (args: Record<string, unknown>) => {
+      const r = await call(c, "repo_get_file", { repo: "o/r", recursive: true, ...args });
+      return r.isError ? r.text : JSON.parse(r.text);
+    };
+    assert.deepEqual(await read({ path: "/", ref: "feat/x" }), {
+      path: "/", total_files: 4, total_bytes: 955, complete: true, submodules_not_counted: 1,
+      files_by_extension: { ".rs": 2, "(none)": 1, ".md": 1 },
+      largest: [{ path: "src/defs.rs", size: 900 }, { path: "README.md", size: 30 }, { path: "src/main.rs", size: 20 }, { path: "src/.gitignore", size: 5 }],
+    });
+    assert.deepEqual(seen.map((s) => s.url.slice(API.length)), ["/repos/o/r/contents?ref=feat%2Fx", `/repos/o/r/git/trees/${TREE}?recursive=1`]);
+    assert.ok(seen.every((s) => s.authorization === `Bearer ${GH_TOKEN}`));
+    // Below a directory, each path is still the repository's own; a tree GitHub cut says that its counts are of a part.
+    truncated = true;
+    const part = await read({ path: "crates/core/" });
+    assert.deepEqual([part.path, part.complete, part.largest[0].path], ["crates/core", false, "crates/core/src/defs.rs"]);
+    assert.match(part.partial, /only a part of this tree/);
+    seen = [];
+    assert.match(await read({ path: "README.md" }), /recursive is for a directory/);
+    assert.match(await read({ path: "a/../b" }), /plain path/);
+    assert.equal(seen.length, 1, "a file's own tree is never asked for");
+  });
+
+  test("B7c repo_get_file recursive: a tree past the size one answer is read to says to go a directory at a time", async () => {
+    const TREE = "a".repeat(40);
+    respond = (url) => url.pathname === "/repos/o/r/contents" ? json({ type: "dir", sha: TREE })
+      : new Response(new ReadableStream<Uint8Array>({ pull(s) { s.enqueue(new Uint8Array(1024 * 1024)); } }), { headers: { "content-type": "application/json" } });
+    const r = await call(await connect(token()), "repo_get_file", { repo: "o/r", path: "", recursive: true });
+    assert.deepEqual([r.isError, r.text], [true, "this directory holds too many files to list in one call: ask for its directories one at a time"]);
+  });
+
+  test("B7d a tree's answer names at most 50 files and 20 extensions, and says how many extensions it left out", async () => {
+    const { treeSummary } = await import("../src/github-mcp/tools.js");
+    const tree = Array.from({ length: 300 }, (_, i) => ({ path: `d/f${i}.x${i % 30}`, type: "blob", size: i }));
+    const out = treeSummary("", { truncated: false, tree }) as any;
+    assert.deepEqual([out.total_files, out.largest.length, out.largest[0], Object.keys(out.files_by_extension).length, out.other_extensions],
+      [300, 50, { path: "d/f299.x29", size: 299 }, 20, 10]);
+    assert.equal(treeSummary("", {}).complete, false, "an answer that does not say it is whole is not called whole");
+  });
+
   test("B8 pr_reviews: each review's author, verdict, time, commit and text", async () => {
     respond = (url) => url.pathname === "/repos/o/r/pulls/7/reviews"
       ? json([

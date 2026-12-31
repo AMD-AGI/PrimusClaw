@@ -126,6 +126,10 @@ release version, and its `appVersion` stays `latest`.
   `EXTRA_ENV_BRAIN_MODEL_REFUSAL_FALLBACK_MODEL` in `values.<ns>.env` (`brain.extraEnv` of the chart).
   `claw_brain_model_refusal_fallback_total{category,outcome}` counts the second calls (`answered`, `refused`, `empty`, `failed`), and the
   log lines of a refusal now carry its category where the model endpoint gives one (`LLM_API_STYLE=anthropic`).
+- Claw: the GitHub tool `repo_get_file` takes `recursive: true` for a directory (the root for the whole repository) and answers with every
+  file below it counted: how many, their bytes, how many per extension, and the 50 largest with their sizes. `complete` is false when GitHub
+  gave only a part of the tree, and a tree too large for one answer says to ask a directory at a time. Before, "the largest file of
+  this repository" was answered from the directories the assistant had looked into. See `claw/docs/github-mcp.md`.
 - Claw: optional `MCP_TOOL_CATALOG_FILE` replaces the built-in MCP tool catalog with a full JSON file (ConfigMap), so a site can add tools such as SaFE `cluster_ops_read` / `node_ops_read` without rebuilding Claw. The file is re-read on mtime change; the API router allowlist follows the live catalog each turn. A file that weakens a built-in write is refused. Needs a SaFE build that exposes those tools.
 - Agent Sandbox: a `system-admin` reads, replaces and deletes the quota of one user
   (`GET`/`PUT`/`DELETE /v1/admin/owner-policy/owners/{userId}`) and reads or replaces the default quota

@@ -33,6 +33,9 @@ out. Pages are 50 by default, up to 100.
 - `pr_list` `state`: `open` (default) and `all` newest first; `closed` most recently closed first; `merged` only the
   merged ones, most recently merged first. `author` keeps one person's. Closed and merged ones, and one author's, are
   read in pages of 100 (at most 5) and ordered or filtered here; reading stops once nothing unread can come first.
+- `repo_get_file` with `recursive: true` on a directory (the root: the whole repository) counts and sizes every file
+  below it in two requests: `{ path, total_files, total_bytes, complete, files_by_extension, largest }`, the 50 largest
+  first. `complete: false` when GitHub gave only a part of the tree.
 - `checks_list` gives a GitHub Actions job's `run_id`, which `checks_rerun_failed` takes.
 - A search narrowed with `repo:`, `org:` or `user:` that GitHub refuses (422; GitHub refuses some fine-grained tokens
   such a search even where they read the repository) fails with words that say to list the repository with `pr_list`
