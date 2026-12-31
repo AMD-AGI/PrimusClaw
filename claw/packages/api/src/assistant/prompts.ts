@@ -333,8 +333,10 @@ export const ROUTER_DISCIPLINE_PROMPT = `Acting only when asked
  * router-read-v26: v25 with the systems that have lookups and no write named as such, for a user who asks for a change in one (3 of 9 tries at
  * one evaluation case on Claw 0.7.19: a record the user wanted deleted from a leaderboard was looked up, and "tell me which one and I will
  * do it" answered, or a work item started that ended with "there is no such tool").
+ * router-read-v27: v26 with who the user is (我是谁) told to be read, not answered with who the assistant is: without a question mark, 12 of 12
+ * tries were.
  */
-export const ROUTER_READ_PROMPT_VERSION = "router-read-v26";
+export const ROUTER_READ_PROMPT_VERSION = "router-read-v27";
 
 /**
  * The read section's citing (`CLAW_ASSISTANT_CITATIONS`), logged beside it when on.
@@ -422,7 +424,9 @@ export const ROUTER_OWN_SCOPE_RULE = "- \"My ...\" (my workloads, my jobs, 我�
   + "everyone it can see: read who the user is with the server's own tool for that (a whoami or self read), and list or count with that identity in the tool's "
   + "user filter, or keep only the rows they own. A list that is not so narrowed is everyone's, and its total is never \"yours\". Say how many are theirs (none, "
   + "when none are) and leave other people's names, counts and items out of the answer: a name from a list or a result is said only when the user asked about that person. "
-  + "A group the user names (my team's jobs, 我们组的任务, my workspace's) is the scope they asked for: answer for the group, not narrowed to the user, and name its members only when asked.";
+  + "A group the user names (my team's jobs, 我们组的任务, my workspace's) is the scope they asked for: answer for the group, not narrowed to the user, and name its members only when asked. "
+  + "Who the user is themselves (我是谁, who am I, my account or role) is asked about them, never about you, with or without a question mark: call that same self read first, "
+  + "and give their name from it in the first line.";
 
 /**
  * Where a router turn reads how a scheduled run is going (router-read-v21): the scheduler that runs it, never only a board of results. A
