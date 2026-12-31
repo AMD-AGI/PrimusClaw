@@ -51,9 +51,9 @@ func RestrictEgress() error {
 }
 
 // restrictIPv6 installs the IPv6 filter chain, with own the sandbox's own IPv6
-// addresses. A Pod with a global IPv6 address fails when ip6tables cannot be
-// initialised or the chain cannot be installed; otherwise the error is logged
-// and the IPv4 restriction stands alone.
+// addresses. When ip6tables cannot be initialised or the chain cannot be
+// installed, a Pod with a global IPv6 address fails, and any other loses its
+// IPv6 routes to other hosts instead. OpenEgress does not bring them back.
 func restrictIPv6(own []string) error {
 	ipt6, err := newIPTables(iptables.ProtocolIPv6)
 	if err == nil {
@@ -65,7 +65,10 @@ func restrictIPv6(own []string) error {
 	if len(own) > 1 {
 		return fmt.Errorf("restrict IPv6 egress: %w", err)
 	}
-	log.Warn("egress: ip6tables restrict failed (non-fatal, IPv6 may not be available)", "error", err)
+	if rerr := removeIPv6Routes(); rerr != nil {
+		return fmt.Errorf("restrict IPv6 egress: %w; %w", err, rerr)
+	}
+	log.Warn("egress: no ip6tables, the IPv6 routes to other hosts are removed instead", "error", err)
 	return nil
 }
 
