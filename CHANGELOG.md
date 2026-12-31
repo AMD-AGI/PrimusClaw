@@ -724,6 +724,10 @@ release version, and its `appVersion` stays `latest`.
   is named for disconnecting GitHub. A Chinese reply with no common English word in it to a message written in English is now
   refused, so it is written again, unless the message has a Chinese character or kana in it or names a language or script written in them (Chinese, `zh`,
   `zh_TW`, Traditional characters, hanzi, Japanese, kanji and so on).
+- Assistant: the answer to "help", "what can you do" or "give me an example of a prompt" names systems of this deployment. At least two
+  of its examples are each about another system the lookups reach, by name (GitHub, or one of the MCP servers the turn has read tools of);
+  one is where they reach a single system, none where they reach none. It often said only "look up information, run code"
+  (router-self-v8).
 - Connector: in a Claude Code session in bypass mode, a subagent's request that would need a person (a safety check, for one
   an `rm` whose target cannot be worked out) is refused by the approval hook at once, with a message that tells the agent to
   leave the step that needs a person undone and say so; it may send again the other parts of the call, a script file it was

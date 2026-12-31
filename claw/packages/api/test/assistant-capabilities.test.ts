@@ -189,7 +189,7 @@ test("K3 every tool the router's server can register is classified, and the tool
 });
 
 test("K4 the router is told to answer any question about itself from claw_capabilities, called first", () => {
-  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v7");
+  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v8");
   for (const self of [true, false]) {
     const section = renderRouterSelfSection(self, undefined, "Helper");
     assert.match(section, /What you can or cannot do, your limits, or how you compare with other assistants \(你能做什么, 你不能做什么, 你能看图吗, 你会盯 PR 吗/);

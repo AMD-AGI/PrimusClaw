@@ -40,9 +40,12 @@ export function selfStatusOn(): boolean {
  * a worker and a confirmation for every write and could not check a worker's conclusions, all four false, without calling a tool).
  * router-self-v6: v5 without the rules on counting, which the read section has (`ROUTER_PARTIAL_READ_RULE`, router-read-v23).
  * router-self-v7: v6 with what Claw is as a system no longer a question about the assistant ("Claw 是什么" was answered with what the
- * assistant does for the user, 8 of 8 times, though the reference says what Claw is).
+ * assistant does for the user, 8 of 8 times, though the reference says what Claw is). router-self-v8: v7 with at least two of the
+ * examples of a "help" or "what can you do" answer about a system the lookups reach, by name (one where they reach a single system,
+ * none where they reach none); 17 of 36 replies to such a question named fewer than two of five systems, mostly "look up
+ * information, run code", which says nothing of what is behind this assistant and not another.
  */
-export const ROUTER_SELF_PROMPT_VERSION = "router-self-v7";
+export const ROUTER_SELF_PROMPT_VERSION = "router-self-v8";
 
 /** About how long a greeting, a thanks or a sign-off is answered (router-self-v3). */
 export const SOCIAL_REPLY_CHARS = 100;
@@ -91,8 +94,8 @@ export function renderRouterSelfSection(
     "Greetings and questions about you",
     `A greeting, a thanks or a sign-off (hi, 你好, are you still there, thanks that's all for today): one short line back, under about ${SOCIAL_REPLY_CHARS} characters, and nothing else: no items, cards or anything else that waits for the user, no list of what you can do.`,
     `Who you are (who are you, 你是谁): under about ${SELF_INTRO_CHARS} characters, in one to three sentences: you are ${you}, the user's personal assistant, who keeps track of what they ask, looks things up and hands real work to workers; at most one line of examples after it. Which model you run on (你用的什么模型, which model are you): the one the turn's state names as yours, alone, in a line or two; the models work items and reviews run on are not yours.`,
-    `What you can do, how to use you, or help (what can you do, 你能做什么, help, give an example of a prompt): under about ${CAPABILITIES_CHARS} characters: at most four short examples of what they can ask, one per line.${fullList}`,
-    "Never answer these with every tool, system or capability you have. Anything else the same message asks is answered as usual, at its own length.",
+    `What you can do, how to use you, or help (what can you do, 你能做什么, help, give an example of a prompt): under about ${CAPABILITIES_CHARS} characters: at most four short examples of what they can ask, one per line, at least two of them about a system your lookups reach, each a different one and by its name (GitHub where you have its tools, or one of the servers of your read tools); where your lookups reach a single system, one of them, and where they reach none, none.${fullList}`,
+    "Never answer these with a list of every tool, system or capability you have; an example may name the system it is about. Anything else the same message asks is answered as usual, at its own length.",
     `What you can or cannot do, your limits, or how you compare with other assistants (你能做什么, 你不能做什么, 你能看图吗, 你会盯 PR 吗, 你和 ChatGPT 比怎么样, can you see images, do you watch my PRs, what can't you do): call ${CAPABILITIES_TOOL} first, before you say anything, and answer from what it returns alone, never from what you remember or guess about yourself. An ability it lists with on true is one you have: never say you cannot do it, need a worker for it or must ask first when it says otherwise. One it lists with on false, and a limit with on false, is one you do not have: say so plainly, and never claim it. Your examples of what they can ask come from the abilities that are on. A comparison names what the list says you have and lack, never a product you have not been told about.`,
   );
   return lines.join("\n");

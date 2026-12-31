@@ -68,15 +68,18 @@ test("S6a what Claw is, in a deployment with no platform reference, is still a q
 test("S6 a greeting or a question about the assistant is answered short, with the channel's help command for the full list", () => {
   // router-self-v3 (a nightly run: "who are you" 480 characters against 400, "hello" 265 against 200, a sign-off that listed
   // the cards waiting): each kind of social turn has its budget, every one under the shortest the eval allows for that kind.
-  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v7");
+  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v8");
   assert.ok(SOCIAL_REPLY_CHARS <= 100 && SELF_INTRO_CHARS <= 300 && CAPABILITIES_CHARS <= 450);
   for (const self of [true, false]) {
     const teams = renderRouterSelfSection(self, undefined, "Helper");
     assert.match(teams, new RegExp(`\\nGreetings and questions about you\\nA greeting, a thanks or a sign-off .*: one short line back, under about ${SOCIAL_REPLY_CHARS} characters, and nothing else: no items, cards`));
     assert.match(teams, new RegExp(`Who you are \\(who are you, 你是谁\\): under about ${SELF_INTRO_CHARS} characters, in one to three sentences: you are "Helper", the user's personal assistant`));
     assert.match(teams, new RegExp(`What you can do, .*: under about ${CAPABILITIES_CHARS} characters: at most four short examples`));
+    // router-self-v8: two examples or more name a system the turn's lookups reach (one where there is a single system, none where there
+    // is none); the rule against a list of everything leaves room for them.
+    assert.match(teams, /one per line, at least two of them about a system your lookups reach, each a different one and by its name \(GitHub where you have its tools, or one of the servers of your read tools\); where your lookups reach a single system, one of them, and where they reach none, none\./);
     assert.match(teams, /End it with one line saying that \/help lists everything you can do/);
-    assert.match(teams, /Never answer these with every tool, system or capability you have\./);
+    assert.match(teams, /Never answer these with a list of every tool, system or capability you have; an example may name the system it is about\./);
     // router-self-v7: how Claw is running is about the assistant, what Claw is as a system is the platform reference's to say.
     for (const text of [teams, renderRouterSelfSection(self)]) {
       assert.match(text, /about how Claw is running is about you/);
