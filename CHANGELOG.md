@@ -1097,11 +1097,6 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
-- Claw: a session's event stream (`GET /v1/chat/sessions/:id/messages`) sends its history in the order the events were published. The API
-  replicas store events at the same time, and the history came in the order of the rows: opened again, a session whose turn had ended could
-  show as still running, and a finished tool call too, for as long as the session existed. An event stored more than 100 rows late
-  can still come after later ones. The JSON windows (`mode=replay`) keep the
-  order of the rows.
 - Sandbox: under `llm-only` the addresses a sandbox reaches directly are `127.0.0.1`, `::1` and its pod IP. Another loopback address and a
   link-local address are treated as any other host: over IPv4 the egress sidecar answers DNS sent to them and the transparent proxy
   takes TCP, and over IPv6 both are rejected. On a node without ip6tables, routing rules refuse IPv6 instead.
@@ -1115,6 +1110,11 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: a turn that wrote its short line ("Checking now") in the same step as a lookup, and its answer as plain text, has that
   answer delivered. When the lookup ended before the line went out, the line was taken for the answer and the answer was dropped.
   The `start` event of a tool call (`toolUsed`) now carries `turn`, the step that made the call, as `AssistantMessage` does.
+- Claw: a session's event stream (`GET /v1/chat/sessions/:id/messages`) sends its history in the order the events were published. The API
+  replicas store events at the same time, and the history came in the order of the rows: opened again, a session whose turn had ended could
+  show as still running, and a finished tool call too, for as long as the session existed. An event stored more than 100 rows late
+  can still come after later ones. The JSON windows (`mode=replay`) keep the
+  order of the rows.
 - Assistant: asked for a change in a system it only has lookups for, it says in the first line that the change cannot be made from
   there, and gives the record's id for whoever runs that system. It could ask which record to delete, as if it would then delete
   it, or start a work item that had no tool for it.
