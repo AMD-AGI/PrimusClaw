@@ -307,7 +307,9 @@ export function showCondition(raw: string | null | undefined): string | null {
 /** The elements that show a moment their own way and keep it whole in `datetime`: HTML's own, and the ones GitHub's pages use. */
 const TIME_NODES = new Set(["TIME", "RELATIVE-TIME", "LOCAL-TIME", "TIME-AGO"]);
 /** A `datetime` that names a day of a year, with or without a time and a zone (`2026-07-16`, `2026-07-16T03:28:58Z`, `2026-07-16 03:12:36 UTC`). */
-const FULL_DATE_RE = /^(\d{4})-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?: ?(?:Z|UTC|[+-]\d{2}:?\d{2}))?)?$/;
+const FULL_DATE_RE = /^((\d{4})-\d{2}-\d{2})(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?: ?(?:Z|UTC|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?)?$/;
+/** Whether `day` (`yyyy-mm-dd`) is in the calendar: 30 February is read as 2 March, and 99-99 as no date. */
+const isDay = (day: string): boolean => { const t = Date.parse(`${day}T00:00:00Z`); return !Number.isNaN(t) && new Date(t).toISOString().startsWith(day); };
 
 /**
  * The date a page keeps in `datetime` and does not show, or null: a release page shows "16 Jul" or "last month" and the year is only in
@@ -316,7 +318,7 @@ const FULL_DATE_RE = /^(\d{4})-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9
 export function hiddenDate(shown: string, datetime: string | null | undefined): string | null {
   const full = (datetime ?? "").trim();
   const m = FULL_DATE_RE.exec(full);
-  return m && !shown.includes(m[1]!) ? full : null;
+  return m && isDay(m[1]!) && !shown.includes(m[2]!) ? full : null;
 }
 
 const withHiddenDate: TurndownReplacement = (content, node) => {

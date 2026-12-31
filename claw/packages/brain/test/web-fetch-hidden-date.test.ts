@@ -37,8 +37,12 @@ test("HD3 nothing is added where the year is shown, or datetime is no date of a 
     ["<p>x<span></span>y</p>", "xy"],
   ] as const) assert.equal(await htmlToMarkdown(html), md, html);
   // Only a date's own characters: an attribute never carries a line, a link or a delimiter into the text.
-  for (const bad of ["2026-07-16\n---", "2026-07-16 [a](https://evil.example)", `2026-07-16T03:28:58Z${" ".repeat(9)}x`, "", null, undefined]) {
+  for (const bad of ["2026-07-16\n---", "2026-07-16 [a](https://evil.example)", `2026-07-16T03:28:58Z${" ".repeat(9)}x`, "", null, undefined,
+    // no day of the calendar, no time of a day, no offset
+    "2026-99-99", "2026-02-30", "2025-02-29", "2026-00-10", "2026-07-16T29:00Z", "2026-07-16T03:99Z", "2026-07-16T03:28:58+99:99"]) {
     assert.equal(hiddenDate("16 Jul", bad), null, String(bad));
   }
-  assert.equal(hiddenDate("16 Jul", " 2026-07-16T03:28:58.123+08:00 "), "2026-07-16T03:28:58.123+08:00");
+  for (const good of ["2024-02-29", "2026-07-16T03:28", "2026-07-16T23:59:59.123+08:00", "2026-12-31 00:00:00 UTC"]) {
+    assert.equal(hiddenDate("16 Jul", ` ${good} `), good);
+  }
 });
