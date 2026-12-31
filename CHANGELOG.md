@@ -1113,6 +1113,10 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: asked for a change in a system it only has lookups for, it says in the first line that the change cannot be made from
   there, and gives the record's id for whoever runs that system. It could ask which record to delete, as if it would then delete
   it, or start a work item that had no tool for it.
+- Assistant: "我是谁" is answered with the user's name, read with the server's own tool for it. Without a question mark it was taken for
+  "who are you" and answered with who the assistant is.
+- Assistant: what one of the platform's own systems is ("what is Claw?") is answered from the platform reference, when the deployment has
+  one. A system whose tools the assistant has was described from the names of its tools, and Claw as the assistant itself.
 - Assistant: "start a sandbox" is answered with what should run in it, also when an earlier work item only started one. With such
   an item in the list the assistant did the same again and said that the sandbox was ready, while it was gone when the item ended.
   The same holds when the user then asks to keep one open with nothing in it.

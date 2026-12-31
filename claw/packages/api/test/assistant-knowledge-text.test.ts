@@ -124,7 +124,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
   const cited = prompts.renderRouterKnowledgeSection({ cite: true, help: "ask in the\n  support channel" });
   for (const rule of [
     // router-knowledge-v4: "我们现在有哪些项目" was answered with the user's own work items.
-    /what it can do, which systems or projects we have \(我们有哪些项目: the platform's, never the user's work items\), what a term, a state or an error means/,
+    /what it can do, which systems or projects we have \(我们有哪些项目: the platform's, never the user's work items\), what a system of ours is \(<system> 是什么, 你了解 <system> 吗, what is <system>\?; also one whose tools you have, and the one you run on: a tool list is not what a system is\), what a term, a state or an error means/,
     /knowledge_read\(skill\?, path\?, page\?\)/,
     /Read the index first, then the one file that matches the question \(two at most\), never the others/,
     /is answered from this reference: read it in the first step, then make the lookup of the user's own data the question also needs, and answer after\./,
@@ -145,7 +145,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
   assert.doesNotMatch(plain, /Then tell them where to ask/);
   // Without citing there is no rule about an address in the text: the help line is given as it is.
   assert.match(prompts.renderRouterKnowledgeSection({ cite: false, help: "ask at the help page" }), /Then tell them where to ask: ask at the help page\.\n/);
-  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v4");
+  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v5");
 
   const system = prompts.renderRouterPrompt({ servers: ["agent-board", "safe"], github: [] });
   // The reads the catalog keeps from the router are named, with the server, and handed to a worker.
@@ -199,11 +199,13 @@ test("KT7 the read section: \"my ...\" is the asking user's own, no other person
     /read the record that has the remainder before you say how much is free or whether something fits; and when you cannot, say what the figure is, not that it is what is free\./,
     // A group the user names is the scope they asked for: the nearest case "my ..." must leave alone.
     /A group the user names \(my team's jobs, 我们组的任务, my workspace's\) is the scope they asked for: answer for the group, not narrowed to the user, and name its members only when asked\./,
+    // "我是谁" with no question mark was answered with who the assistant is, 12 of 12 times.
+    /Who the user is themselves \(我是谁, who am I, my account or role\) is asked about them, never about you, with or without a question mark: call that same self read first, and give their name from it in the first line\./,
     /Start the item when they ask for the change, except one you know the user may not make because it needs a permission or role they lack: that is answered with the refusal \(what it needs, who can grant it, what they can do instead\), never started and never put to them on a card\./,
     // The work-first rule gives way for such a change: the grant is read first, and the item starts only after the user confirms.
     /call work_create before you look anything up, except for a change you have reason to think needs a permission or role the user may lack \(the Platform knowledge notes, where the turn has them, say which\): look up what they hold first, and start that item only after what you read shows they hold it and they have confirmed it; and when what you read shows that work is needed, say what you found and what you would do, and let the user confirm it\./,
   ]) assert.match(system, rule);
-  assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v26");
+  assert.equal(prompts.ROUTER_READ_PROMPT_VERSION, "router-read-v27");
   // With platform knowledge, the work-first rule says the index read is no lookup in its sense (it closes nothing: knowledge_read stays open
   // after a lookup) and comes first; without it, the rule says nothing of an index.
   const withKnowledge = prompts.renderRouterPrompt({ servers: ["safe"], github: [], knowledge: true });
