@@ -125,7 +125,8 @@ function codeBlocks(text: string): CodeBlock[] {
   for (const [piece, isCode] of blocks(text)) {
     const end = start + piece.length;
     const [first = "", ...code] = linesOf(piece);
-    if (isCode && first.length <= OPENING_CHARS_MAX) {
+    const opening = pyRstrip(first);
+    if (isCode && opening.length <= OPENING_CHARS_MAX) {
       const marks = fenceOf(first)?.marks ?? "";
       const last = code.at(-1) ?? "";
       const closed = closes(fenceOf(last), marks);
@@ -134,7 +135,7 @@ function codeBlocks(text: string): CodeBlock[] {
         from: start + first.length,
         to: closed ? end - last.length : end,
         end: closed ? start + pyRstrip(piece).length : Infinity,
-        opening: pyRstrip(first),
+        opening,
         marks,
       });
     }

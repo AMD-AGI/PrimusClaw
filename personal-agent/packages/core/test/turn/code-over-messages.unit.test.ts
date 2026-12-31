@@ -97,6 +97,10 @@ it("a block whose opening line is too long to be said again stays as it was cut,
     assert.ok(parts.length > 1);
     assert.equal(parts.join("").replaceAll("\n", ""), text.replaceAll("\n", ""));
   }
+  // the longest that is said again is 500 characters, its line break not counted
+  const opened = (chars: number): string => `\`\`\`${"i".repeat(chars - 3)}`;
+  assert.deepEqual(carry([`${opened(500)}\na`, "b\n```"]), [`${opened(500)}\na\n\`\`\``, `${opened(500)}\nb\n\`\`\``]);
+  assert.deepEqual(carry([`${opened(501)}\na`, "b\n```"]), [`${opened(501)}\na`, "b\n```"]);
   // beyond what three messages hold it is cut with the note, its start still said
   const [first = "", ...more] = wholeParts(`\`\`\`${"i".repeat(20_000)}\na = 1\n\`\`\``);
   assert.equal(first, `\`\`\`${"i".repeat(2997)}`);
