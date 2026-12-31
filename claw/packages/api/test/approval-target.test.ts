@@ -604,3 +604,16 @@ test("a Ray job's main command is in env, which is hidden, and the words say so"
   }
   assert.doesNotMatch(said("workload_create", { kind: "PyTorchJob", ...script }, false), /Ray/);
 });
+
+test("a scheduled task is approved by its name and when it runs, in words", () => {
+  const input = { name: "Morning check", prompt: "Check the nodes.", schedule: "0 9 * * 1-5", timezone: "Asia/Shanghai" };
+  assert.deepEqual(approvalAction("mcp__triggers__trigger_create", input, true), {
+    action: "在 Claw 上新建定时任务「Morning check」，运行时间：周一到周五 09:00（北京时间），参数：prompt=Check the nodes.", detail: "",
+  });
+  assert.equal(approvalAction("mcp__triggers__trigger_create", { ...input, timezone: "Europe/Berlin", max_runs: 3 }, false).action,
+    'Create the scheduled task "Morning check" on Claw, running Monday to Friday at 09:00 (Europe/Berlin), with prompt=Check the nodes. max_runs=3');
+  // What a few words do not say exactly keeps its expression.
+  assert.match(approvalAction("mcp__triggers__trigger_create", { ...input, schedule: "*/30 9-17 * * *" }, true).action, /运行时间：\*\/30 9-17 \* \* \*（北京时间）/);
+  assert.equal(approvalAction("mcp__triggers__trigger_cancel", { trigger_id: "trg_1" }, true).action, "在 Claw 上取消定时任务 trg_1");
+  assert.equal(approvalAction("mcp__triggers__trigger_cancel", { trigger_id: "trg_1" }, false).action, "Cancel the scheduled task trg_1 on Claw");
+});
