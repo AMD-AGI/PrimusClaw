@@ -41,8 +41,9 @@ export function selfStatusOn(): boolean {
  * router-self-v6: v5 without the rules on counting, which the read section has (`ROUTER_PARTIAL_READ_RULE`, router-read-v23).
  * router-self-v7: v6 with what Claw is as a system no longer a question about the assistant ("Claw 是什么" was answered with what the
  * assistant does for the user, 8 of 8 times, though the reference says what Claw is). router-self-v8: v7 with at least two of the
- * examples of a "help" or "what can you do" answer about a system the lookups reach, by name ("help" was answered with "look up
- * information, run code" in 17 of 36 replies, which says nothing of what is behind this assistant and not another).
+ * examples of a "help" or "what can you do" answer about a system the lookups reach, by name (one where they reach a single system,
+ * none where they reach none); 17 of 36 replies to such a question named fewer than two of five systems, mostly "look up
+ * information, run code", which says nothing of what is behind this assistant and not another.
  */
 export const ROUTER_SELF_PROMPT_VERSION = "router-self-v8";
 
