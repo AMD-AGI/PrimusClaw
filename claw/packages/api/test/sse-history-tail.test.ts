@@ -179,13 +179,14 @@ test("a user message is a boundary: no event is moved across it", () => {
   assert.deepEqual(inStreamOrder([]), []);
 });
 
-test("a page that ends in the middle of a swapped pair loses nothing and sends nothing twice", async () => {
+test("a pair swapped across the end of a page is sent in order, and a client that resumes at either gets the rest", async () => {
   await seed(HISTORY_PAGE_ROWS - 1);
   const n = HISTORY_PAGE_ROWS;
   await store([`claw-${n + 1}`, { type: "toolUsed", n: n + 1 }], [`claw-${n}`, { type: "toolUsed", n }], [`claw-${n + 2}`, { type: "toolUsed", n: n + 2 }]);
   const s = await stream("?history=all");
-  assert.equal(s.ns.length, n + 2);
-  assert.deepEqual([...s.ns].sort((a, b) => a - b), range(1, n + 2));
+  assert.deepEqual(s.ns, range(1, n + 2));
+  assert.deepEqual((await stream(`?after=claw-${n}`)).ns, [n + 1, n + 2]);
+  assert.deepEqual((await stream(`?after=claw-${n + 1}`)).ns, [n + 2]);
   // The highest row of the page is its cursor, not the highest sequence.
   await h.sql("DELETE FROM claw_session_events WHERE event_id = 'claw-1'");
   assert.deepEqual((await stream("?history=all")).ns, range(2, n + 2));
