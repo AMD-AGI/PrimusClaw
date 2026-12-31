@@ -12,6 +12,7 @@ import { ASKED_STATE_ZH, ASKED_VERDICT, ASKED_WAITING, assistantCardText } from 
 import type { Lang } from "../locales/lang.js";
 import { isoSeconds as pyIsoSeconds } from "../feedback/iso-time.js";
 import { isoSeconds } from "../proactive/quiet.js";
+import { hasCode } from "../text/code-blocks.js";
 import { clip } from "../text/plain.js";
 import { cpLength, cpSlice, pyRstrip, pySplitlines, pyStrip } from "../text/py-text.js";
 
@@ -70,9 +71,10 @@ export function cardParagraphs(text: string): string {
     .join("\n\n");
 }
 
-/** Whether a work item's card shows all of `text` (as its card lays it out), not clipped. */
+/** Whether a work item's card shows all of `text` as it is meant (as its card lays it out): not clipped, and no code block in it,
+ * which a card shows as plain lines without their indentation. */
 export function fitsWorkCard(text: string): boolean {
-  return cpLength(cardParagraphs(text)) <= WORK_TEXT_MAX;
+  return !hasCode(text) && cpLength(cardParagraphs(text)) <= WORK_TEXT_MAX;
 }
 
 /** `text` as a work card shows it (`cardParagraphs`), cut to `limit` with an ellipsis. */

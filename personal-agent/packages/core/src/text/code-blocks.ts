@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /** The fenced code blocks of a text, read as the chat's rich text reads them, and a long text's blocks kept whole over a cut. */
-import { cpLength, PY_SPACE, pyRstrip, pyStrip } from "./py-text.js";
+import { PY_SPACE, pyRstrip, pyStrip } from "./py-text.js";
 
 /** What the chat's rich text drops before it reads anything: controls and bidi overrides (the rich text's own set). */
 // eslint-disable-next-line no-control-regex -- the control characters are exactly what the rich text drops
@@ -99,8 +99,10 @@ export function blocks(text: string): [string, boolean][] {
   return pieces;
 }
 
-/** A longer opening line is not repeated: its marks alone open the block again. */
-const OPENING_MAX = 100;
+/** Whether `text` holds a fenced code block. */
+export function hasCode(text: string): boolean {
+  return blocks(text).some(([, isCode]) => isCode);
+}
 
 /** The code block `text` ends in without closing it: its opening line, its marks, and whether no code follows that line. */
 function openBlock(text: string): { opening: string; marks: string; empty: boolean } | null {
@@ -127,7 +129,7 @@ export function carryCode(parts: readonly string[]): string[] {
       const [first = "", ...rest] = linesOf(part);
       // (the cut was right before the block's end: closed above already)
       if (closes(fenceOf(first), open.marks)) text = rest.join("").replace(/^[\r\n]+/u, "");
-      else text = `${cpLength(open.opening) > OPENING_MAX ? open.marks : open.opening}\n${part}`;
+      else text = `${open.opening}\n${part}`;
     }
     open = openBlock(text);
     if (open?.empty) text = pyRstrip(text.slice(0, text.lastIndexOf(open.opening)));

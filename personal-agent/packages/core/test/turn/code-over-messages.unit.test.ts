@@ -60,16 +60,15 @@ it("a cut right after a block's opening line, or right before its end, leaves no
   assert.deepEqual(carryCode(["```py\na = 1", "```"]), ["```py\na = 1\n```"]);
 });
 
-it("a block is opened again with its own marks, over any number of messages; an opening line of any length is not repeated", () => {
+it("a block is opened again with its own marks and its whole opening line, over any number of messages", () => {
   assert.deepEqual(carryCode(["~~~~ sh\na", "b\n~~~", "c\n~~~~\nend"]), [
     "~~~~ sh\na\n~~~~",
     "~~~~ sh\nb\n~~~\n~~~~",
     "~~~~ sh\nc\n~~~~\nend",
   ]);
-  assert.deepEqual(carryCode([`\`\`\`${"i".repeat(200)}\na`, "b"]), [
-    `\`\`\`${"i".repeat(200)}\na\n\`\`\``,
-    "```\nb\n```",
-  ]);
+  const opening = `\`\`\`${"i".repeat(200)}`;
+  assert.deepEqual(carryCode([`${opening}\na`, "b"]), [`${opening}\na\n\`\`\``, `${opening}\nb\n\`\`\``]);
+  assert.deepEqual(carryCode([`text\n${opening}`, "b\n```"]), ["text", `${opening}\nb\n\`\`\``]);
 });
 
 it("what is not cut, or holds no open block, is not changed", () => {

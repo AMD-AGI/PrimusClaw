@@ -120,6 +120,17 @@ test("CC1 a choice is a card recorded first, holding short words, with nothing t
   const card = viewOf(apart[1]);
   assert.ok(card.name === "choiceCard" && card.model.text === "" && card.model.multiple);
 
+  // (a card strips each line: code keeps its indentation in a message of its own only)
+  const code = "用哪个？\n\n```py\ndef f():\n    return 1\n```";
+  const [words, options] = planner.messages(ALICE.id, {
+    type: "assistant.say",
+    text: code,
+    choices: { options: ["a", "b"] },
+  });
+  assert.ok(words?.body.type === "rich" && words.body.markdown === code);
+  const under = viewOf(options);
+  assert.ok(under.name === "choiceCard" && under.model.text === "");
+
   for (const bad of [
     { options: ["only one"] },
     { options: ["a", 3] },

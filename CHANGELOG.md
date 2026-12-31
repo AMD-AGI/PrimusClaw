@@ -1118,7 +1118,8 @@ release version, and its `appVersion` stays `latest`.
 - Personal agent: a code block in an answer that takes more than one chat message is code in each of them. The messages are cut at 3,000
   characters; a cut inside a block left the rest of the code as plain text, without its indentation. The block is now closed at the end of
   one message and opened again, with the same first line, in the next. This goes for the assistant, for a session's own answer and for an
-  agent on a connected machine; a note that the rest was cut no longer ends up inside the code.
+  agent on a connected machine; a note that the rest was cut no longer ends up inside the code. And an assistant's reply with a code
+  block is said in a message of its own, not in the card that comes with it: a card shows code as plain lines.
 - Claw: a session's event stream (`GET /v1/chat/sessions/:id/messages`) sends its history in the order the events were published. The API
   replicas store events at the same time, and the history came in the order of the rows: opened again, a session whose turn had ended could
   show as still running, and a finished tool call too, for as long as the session existed. An event stored more than 100 rows late
