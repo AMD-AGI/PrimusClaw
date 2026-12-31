@@ -1123,9 +1123,11 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: asked for a change in a system it only has lookups for, it says in the first line that the change cannot be made from
   there, and gives the record's id for whoever runs that system. It could ask which record to delete, as if it would then delete
   it, or start a work item that had no tool for it.
-- Assistant and personal agent: the cards that create or cancel a scheduled task, the line after the press and the daily brief's status say
-  when the task runs in words ("每天 09:00（北京时间）", "Monday to Friday at 08:30 (Europe/Berlin)") in place of the cron expression. A schedule
-  that a few words do not say exactly keeps its expression.
+- Assistant and personal agent: the assistant's cards that create or cancel a scheduled task, the line after the press and the daily
+  brief's status say when the task runs in words ("每天 09:00（北京时间）", "Monday to Friday at 08:30 (Europe/Berlin)") in place of the cron
+  expression, and so does the assistant when it puts a work item's `trigger_create` to the person. A schedule that a few words do not
+  say exactly keeps its expression. The `approval.requested` notification of a session of one's own still lists the tool's inputs as
+  they are, as it does for every tool.
 - Assistant: "我是谁" is answered with the user's name, read with the server's own tool for it. Without a question mark it was taken for
   "who are you" and answered with who the assistant is.
 - Assistant: what one of the platform's own systems is ("what is Claw?") is answered from the platform reference, when the deployment has
