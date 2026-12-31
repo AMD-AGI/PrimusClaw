@@ -22,13 +22,14 @@ import (
 	"sigs.k8s.io/agent-sandbox/pkg/store"
 )
 
-// fakeRunner is the sealed template's process: it copies in/spec.json to out/status.json.
+// fakeRunner is the sealed template's process: it publishes in/spec.json as out/status.json in one step.
 const fakeRunner = "import os,time,shutil\n" +
 	"root=os.environ['HYPERLOOM_SANDBOX_ROOT']\n" +
 	"src=root+'/in/spec.json'\n" +
 	"while not os.path.exists(src): time.sleep(0.02)\n" +
 	"time.sleep(0.05)\n" +
-	"shutil.copy(src, root+'/out/status.json')\n" +
+	"shutil.copy(src, root+'/out/.status.tmp')\n" +
+	"os.rename(root+'/out/.status.tmp', root+'/out/status.json')\n" +
 	"time.sleep(600)\n"
 
 const (
