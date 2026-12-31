@@ -124,7 +124,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
   const cited = prompts.renderRouterKnowledgeSection({ cite: true, help: "ask in the\n  support channel" });
   for (const rule of [
     // router-knowledge-v4: "我们现在有哪些项目" was answered with the user's own work items.
-    /what it can do, which systems or projects we have \(我们有哪些项目: the platform's, never the user's work items\), what a term, a state or an error means/,
+    /what it can do, which systems or projects we have \(我们有哪些项目: the platform's, never the user's work items\), what a system of ours is \(<system> 是什么, 你了解 <system> 吗, what is <system>\?; also one whose tools you have, and the one you run on: a tool list is not what a system is\), what a term, a state or an error means/,
     /knowledge_read\(skill\?, path\?, page\?\)/,
     /Read the index first, then the one file that matches the question \(two at most\), never the others/,
     /is answered from this reference: read it in the first step, then make the lookup of the user's own data the question also needs, and answer after\./,
@@ -145,7 +145,7 @@ test("KT4 the section tells the router the rules; the read section hands what th
   assert.doesNotMatch(plain, /Then tell them where to ask/);
   // Without citing there is no rule about an address in the text: the help line is given as it is.
   assert.match(prompts.renderRouterKnowledgeSection({ cite: false, help: "ask at the help page" }), /Then tell them where to ask: ask at the help page\.\n/);
-  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v4");
+  assert.equal(prompts.ROUTER_KNOWLEDGE_PROMPT_VERSION, "router-knowledge-v5");
 
   const system = prompts.renderRouterPrompt({ servers: ["agent-board", "safe"], github: [] });
   // The reads the catalog keeps from the router are named, with the server, and handed to a worker.

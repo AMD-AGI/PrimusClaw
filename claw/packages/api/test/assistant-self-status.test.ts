@@ -59,7 +59,7 @@ test("S1 the router is told who it is, by the name its client gives or by none, 
 test("S6 a greeting or a question about the assistant is answered short, with the channel's help command for the full list", () => {
   // router-self-v3 (a nightly run: "who are you" 480 characters against 400, "hello" 265 against 200, a sign-off that listed
   // the cards waiting): each kind of social turn has its budget, every one under the shortest the eval allows for that kind.
-  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v6");
+  assert.equal(ROUTER_SELF_PROMPT_VERSION, "router-self-v7");
   assert.ok(SOCIAL_REPLY_CHARS <= 100 && SELF_INTRO_CHARS <= 300 && CAPABILITIES_CHARS <= 450);
   for (const self of [true, false]) {
     const teams = renderRouterSelfSection(self, undefined, "Helper");
@@ -68,6 +68,11 @@ test("S6 a greeting or a question about the assistant is answered short, with th
     assert.match(teams, new RegExp(`What you can do, .*: under about ${CAPABILITIES_CHARS} characters: at most four short examples`));
     assert.match(teams, /End it with one line saying that \/help lists everything you can do/);
     assert.match(teams, /Never answer these with every tool, system or capability you have\./);
+    // router-self-v7: how Claw is running is about the assistant, what Claw is as a system is the platform reference's to say.
+    for (const text of [teams, renderRouterSelfSection(self)]) {
+      assert.match(text, /about how Claw is running is about you/);
+      assert.match(text, /What Claw is, as a system, is a question about the platform: answer it from the Platform knowledge reference where this turn has one\./);
+    }
     // router-self-v4: the model question is answered with the model the turn's state names as the assistant's own.
     assert.match(teams, /Which model you run on \(你用的什么模型, which model are you\): the one the turn's state names as yours, alone, in a line or two; the models work items and reviews run on are not yours\./);
   }
