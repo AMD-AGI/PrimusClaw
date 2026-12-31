@@ -267,7 +267,8 @@ read a page at a time and, when the client does not say where it resumes (`?afte
 `historyComplete` marker's `has_more` says older ones exist; `?history=all` sends all of them).
 `after=claw-<seq>` is followed by every stream event of a higher sequence (whatever order the
 replicas stored them in) and by the other rows stored after it, so `claw-10` follows `claw-9`. The stream sends
-its history in the order the events were published, also where the replicas stored them in another; the
+its history in the order the events were published, also where the replicas stored them in another (up to
+100 rows late; an event stored later than that is sent where it was stored); the
 JSON windows keep the order of the rows, which their cursor counts by. An `after`
 later than every id a session holds (`claw-` and more digits than a stream sequence has, such as
 `claw-99999999999999`) sends no history: the stream starts at its tail, for a client that wants only

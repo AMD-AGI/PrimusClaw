@@ -1099,7 +1099,7 @@ release version, and its `appVersion` stays `latest`.
 
 - Claw: a session's event stream (`GET /v1/chat/sessions/:id/messages`) sends its history in the order the events were published. The API
   replicas store events at the same time, and the history came in the order of the rows: opened again, a session whose turn had ended could
-  show as still running, and a finished tool call too, for as long as the session existed. The JSON windows (`mode=replay`) keep the
+  show as still running, and a finished tool call too, for as long as the session existed. An event stored more than 100 rows late is still sent where it was stored. The JSON windows (`mode=replay`) keep the
   order of the rows.
 - Sandbox: under `llm-only` the addresses a sandbox reaches directly are `127.0.0.1`, `::1` and its pod IP. Another loopback address and a
   link-local address are treated as any other host: over IPv4 the egress sidecar answers DNS sent to them and the transparent proxy
