@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /** The fenced code blocks of a text, read as the chat's rich text reads them, and a long text's blocks kept whole over a cut. */
-import { PY_SPACE, pyRstrip, pyStrip } from "./py-text.js";
+import { cpLength, PY_SPACE, pyRstrip, pyStrip } from "./py-text.js";
 
 /** What the chat's rich text drops before it reads anything: controls and bidi overrides (the rich text's own set). */
 // eslint-disable-next-line no-control-regex -- the control characters are exactly what the rich text drops
@@ -126,7 +126,7 @@ function codeBlocks(text: string): CodeBlock[] {
     const end = start + piece.length;
     const [first = "", ...code] = linesOf(piece);
     const opening = pyRstrip(first);
-    if (isCode && opening.length <= OPENING_CHARS_MAX) {
+    if (isCode && cpLength(opening) <= OPENING_CHARS_MAX) {
       const marks = fenceOf(first)?.marks ?? "";
       const last = code.at(-1) ?? "";
       const closed = closes(fenceOf(last), marks);

@@ -101,6 +101,9 @@ it("a block whose opening line is too long to be said again stays as it was cut,
   const opened = (chars: number): string => `\`\`\`${"i".repeat(chars - 3)}`;
   assert.deepEqual(carry([`${opened(500)}\na`, "b\n```"]), [`${opened(500)}\na\n\`\`\``, `${opened(500)}\nb\n\`\`\``]);
   assert.deepEqual(carry([`${opened(501)}\na`, "b\n```"]), [`${opened(501)}\na`, "b\n```"]);
+  // (counted as the cut counts them, a sign outside the basic plane as one)
+  const signs = `\`\`\`${"🙂".repeat(497)}`;
+  assert.deepEqual(carry([`${signs}\na`, "b\n```"]), [`${signs}\na\n\`\`\``, `${signs}\nb\n\`\`\``]);
   // beyond what three messages hold it is cut with the note, its start still said
   const [first = "", ...more] = wholeParts(`\`\`\`${"i".repeat(20_000)}\na = 1\n\`\`\``);
   assert.equal(first, `\`\`\`${"i".repeat(2997)}`);
