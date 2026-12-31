@@ -90,7 +90,7 @@ func TestIPv6RuleEncode(t *testing.T) {
 	}
 }
 
-// ipv6Namespace moves the test to a network namespace of its own with a link,
+// ipv6Namespace moves the test to a network namespace of its own with two links,
 // and returns a function that reports whether routing refuses IPv6 in it.
 func ipv6Namespace(t *testing.T) (refused func() bool) {
 	// The thread is not unlocked, so it ends with the test and its namespace.
@@ -106,8 +106,10 @@ func ipv6Namespace(t *testing.T) (refused func() bool) {
 	var link bytes.Buffer
 	_ = binary.Write(&link, binary.NativeEndian, unix.IfInfomsg{Flags: unix.IFF_UP, Change: unix.IFF_UP})
 	link.Write(append(rtAttr(unix.IFLA_LINKINFO, len(kind)), kind...))
-	if err := netlinkRequest(unix.RTM_NEWLINK, unix.NLM_F_CREATE|unix.NLM_F_EXCL, link.Bytes()); err != nil {
-		t.Logf("no link, so no routes to expire: %v", err)
+	for range 2 {
+		if err := netlinkRequest(unix.RTM_NEWLINK, unix.NLM_F_CREATE|unix.NLM_F_EXCL, link.Bytes()); err != nil {
+			t.Logf("no link, so no routes to expire: %v", err)
+		}
 	}
 	before := routeList(t)
 	has := func(r ipv6Rule) bool {
@@ -240,6 +242,27 @@ func TestOpenIPv6Restores(t *testing.T) {
 		if got := refused(); got != before {
 			t.Errorf("refused %v, was %v", got, before)
 		}
+	}
+}
+
+// TestSwitchKeepsForeignRoutes checks a switch there and back leaves a route
+// with the protocol number of the temporary ones that it did not add.
+func TestSwitchKeepsForeignRoutes(t *testing.T) {
+	ipv6Namespace(t)
+	prefix := net.ParseIP("2001:db8::")
+	var foreign bytes.Buffer
+	_ = binary.Write(&foreign, binary.NativeEndian, unix.RtMsg{
+		Family: unix.AF_INET6, Dst_len: 64, Table: unix.RT_TABLE_MAIN, Protocol: markedRoute, Type: unix.RTN_UNREACHABLE,
+	})
+	foreign.Write(append(rtAttr(unix.RTA_DST, len(prefix)), prefix...))
+	if err := netlinkRequest(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, foreign.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(rejectIPv6(), acceptIPv6()); err != nil {
+		t.Fatal(err)
+	}
+	if err := netlinkRequest(unix.RTM_DELROUTE, 0, foreign.Bytes()); err != nil {
+		t.Errorf("the route is gone: %v", err)
 	}
 }
 

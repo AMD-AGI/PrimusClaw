@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -108,14 +109,19 @@ func refusesIPv6() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("parse IPv6 rules: %w", err)
 	}
-	for _, m := range msgs {
-		var rule unix.RtMsg
-		if m.Header.Type == unix.RTM_NEWRULE && binary.Read(bytes.NewReader(m.Data), binary.NativeEndian, &rule) == nil &&
-			rule.Family == unix.AF_INET6 && rule.Type == rejectRule6.action {
-			return true, nil
-		}
+	return slices.ContainsFunc(msgs, isRejectRule), nil
+}
+
+// isRejectRule reports whether m is rejectRule6 in a dump of rules.
+func isRejectRule(m syscall.NetlinkMessage) bool {
+	if m.Header.Type != unix.RTM_NEWRULE {
+		return false
 	}
-	return false, nil
+	// A rule has the layout of a route.
+	m.Header.Type = unix.RTM_NEWROUTE
+	rule, ok := ipv6Route(m)
+	return ok && rule.Type == rejectRule6.action && rule.Dst_len == 0 && rule.Src_len == 0 &&
+		routeNumber(m, unix.FRA_PRIORITY) == int64(rejectRule6.priority)
 }
 
 // addRule adds r. A rule that is there already is no error.
@@ -176,8 +182,14 @@ func expireRoutes() error {
 	if err != nil {
 		return err
 	}
+	// The links of the namespace have routes to the same prefix; one beside them is enough.
+	added := map[string]bool{}
 	for _, route := range routes {
 		beside, err := refusingRoute(route)
+		if added[string(beside)] {
+			continue
+		}
+		added[string(beside)] = true
 		if err == nil {
 			err = routing(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, beside)
 		}
@@ -190,7 +202,9 @@ func expireRoutes() error {
 
 // removeMarkedRoutes removes the routes that expireRoutes added, and no other.
 func removeMarkedRoutes() error {
-	routes, err := ipv6Routes(func(rt unix.RtMsg, _ syscall.NetlinkMessage, _ int) bool { return rt.Protocol == markedRoute })
+	routes, err := ipv6Routes(func(rt unix.RtMsg, m syscall.NetlinkMessage, _ int) bool {
+		return rt.Protocol == markedRoute && rt.Type == unix.RTN_PROHIBIT && routeNumber(m, unix.RTA_PRIORITY) == math.MaxUint32
+	})
 	if err != nil {
 		return err
 	}
@@ -265,16 +279,22 @@ func leavesOverIPv6(rt unix.RtMsg, m syscall.NetlinkMessage, lo int) bool {
 	if rt.Type != unix.RTN_UNICAST && rt.Type != unix.RTN_MULTICAST {
 		return false
 	}
+	// A route with several next hops names no interface.
+	return routeNumber(m, unix.RTA_OIF) != int64(lo)
+}
+
+// routeNumber returns the attribute kind of the route m, or -1 without it.
+func routeNumber(m syscall.NetlinkMessage, kind uint16) int64 {
 	attrs, err := syscall.ParseNetlinkRouteAttr(&m)
 	if err != nil {
-		return true
+		return -1
 	}
 	for _, a := range attrs {
-		if a.Attr.Type == unix.RTA_OIF && len(a.Value) == 4 {
-			return int(binary.NativeEndian.Uint32(a.Value)) != lo
+		if a.Attr.Type == kind && len(a.Value) == 4 {
+			return int64(binary.NativeEndian.Uint32(a.Value))
 		}
 	}
-	return true
+	return -1
 }
 
 // netlinkRequest sends a routing request with body and returns the error the
