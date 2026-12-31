@@ -1097,6 +1097,11 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Assistant: a time it read with a tool is given in the user's time zone only. The tools answer in UTC, and half of the replies to a question
+  about a time gave the UTC time beside the local one, a third a note on the conversion; a time without a zone, as the platform's MCP server
+  writes it, could be passed on as if it were local. In a worker's report a time with a `T` or marked UTC is converted, any other is
+  repeated as the worker wrote it. "Your dev environment is offline (last online ...)" gives its time in the zone the
+  user's chat names too, and in UTC when it names none.
 - Sandbox: under `llm-only` the addresses a sandbox reaches directly are `127.0.0.1`, `::1` and its pod IP. Another loopback address and a
   link-local address are treated as any other host: over IPv4 the egress sidecar answers DNS sent to them and the transparent proxy
   takes TCP, and over IPv6 both are rejected. On a node without ip6tables, routing rules refuse IPv6 instead.

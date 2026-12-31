@@ -27,6 +27,11 @@ test("N2 the router's line: the user's zone first, as the answer; the default zo
   assert.match(none, /is in Asia\/Shanghai: answer with that, as the answer, not in a note/);
   const la = renderNowState(AFTER_BEIJING_MIDNIGHT, "America/Los_Angeles");
   assert.match(la, /^Now, for the user: Friday 2026-11-13 08:40 in America\/Los_Angeles \(the user's time zone, as their chat says\)/);
+  // A time a tool returned is told in the same zone, alone.
+  for (const [line, zone] of [[none, "Asia/Shanghai"], [la, "America/Los_Angeles"]] as const) {
+    assert.ok(line.includes(`are UTC unless they name another zone: state them in ${zone}, with no UTC time beside them and no note on the conversion. In a [work_event], `), line);
+    assert.match(line, /convert a time with a T \(2026-03-02T09:30:00\) or marked UTC the same way, and repeat any other \(2026-03-02 09:30\) as it is written/);
+  }
   // A zone that is no zone is not the user's: the default, said as the default.
   assert.match(renderNowState(AFTER_BEIJING_MIDNIGHT, "Mars/Olympus"), /Saturday 2026-11-14 00:40 in Asia\/Shanghai \(their chat names no time zone/);
 });

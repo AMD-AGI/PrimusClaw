@@ -6,7 +6,7 @@
  * only `now is <date> <time> UTC` (the item list's clock), and asked "今天是星期几？" after midnight in Beijing it answered Friday,
  * the UTC weekday, with Saturday in a note. The person's zone is the one their chat
  * sends (`channel_context.timezone`, the zone they set there); a chat that sends none gets the default, Asia/Shanghai, the zone the
- * personal agent's quiet hours and the router's scheduled tasks assume.
+ * personal agent's quiet hours and the router's scheduled tasks assume. The times it reads in tool results are told in that zone too.
  */
 
 /** The zone of a person whose chat names none. */
@@ -43,5 +43,10 @@ export function renderNowState(now: Date, channelZone?: string): string {
   const utc = `${now.toISOString().slice(0, 16).replace("T", " ")} UTC`;
   return `Now, for the user: ${wallClock(now, zone)} in ${zone} (${whose}); ${utc}. `
     + `Today, a weekday, a date or a time the user asks about (今天几号, 星期几, 明天, what day is it) is in ${zone}: answer with that, `
-    + "as the answer, not in a note; give UTC or another zone only when they ask for it.";
+    + "as the answer, not in a note; give UTC or another zone only when they ask for it. "
+    // Nearly every tool answers in UTC, some without saying so: half of the replies to a question about a time gave UTC too, a third a note on it.
+    + `Times in tool results and in the lists here are UTC unless they name another zone: state them in ${zone}, with no UTC time beside them and no note on the conversion. `
+    // A worker copies a tool's time as it found it (ISO, no zone) or gives a local one without saying so: the form is all that tells them apart.
+    + "In a [work_event], convert a time with a T (2026-03-02T09:30:00) or marked UTC the same way, and repeat any other "
+    + "(2026-03-02 09:30) as it is written, with no second time beside it.";
 }

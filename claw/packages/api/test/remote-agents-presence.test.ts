@@ -297,10 +297,29 @@ describe("remote connector presence", { skip }, () => {
     assert.equal((await w.q("SELECT COUNT(*)::int AS n FROM claw_assistant_says WHERE user_id = 'carol'"))[0].n, 0);
   });
 
-  test("clock: HH:MM in UTC, with the date when it is not today's", () => {
+  test("P8b the last-seen time is told in the time zone the owner's chat last named", async () => {
+    const b = await connector("bob", "box", true);
+    // The newest message names none (another client sent it): the zone of the one before it is still theirs.
+    await w.q("UPDATE claw_assistant_messages SET channel_context = '{\"timezone\": \"Asia/Kolkata\"}' WHERE user_id = 'bob'");
+    await said({ userId: "bob", routerSid: (await w.q("SELECT session_id FROM claw_assistants WHERE user_id = 'bob'"))[0].session_id }, "thanks");
+    await sweep();
+    await streamGone(b);
+    await sweep();
+    await offlineFor(b, 5);
+    await sweep();
+    const [text] = await says("bob");
+    const seen = new Date((await row(b)).offline_since);
+    assert.ok(text.includes(`(last online ${presence.clock(seen, new Date(), "Asia/Kolkata")}; heartbeats stopped`), text);
+  });
+
+  test("clock: HH:MM in the owner's zone, else in UTC, with the date when it is not today's", () => {
     const now = new Date("2026-11-06T16:30:00Z");
-    assert.equal(presence.clock(new Date("2026-11-06T03:45:10Z"), now), "03:45");
-    assert.equal(presence.clock(new Date("2026-11-05T23:59:00Z"), now), "11-05 23:59");
+    assert.equal(presence.clock(new Date("2026-11-06T03:45:10Z"), now), "03:45Z");
+    assert.equal(presence.clock(new Date("2026-11-05T23:59:00Z"), now), "11-05 23:59Z");
+    // 16:30Z is 00:30 of the next day in Shanghai: "today" is the zone's too.
+    assert.equal(presence.clock(new Date("2026-11-06T16:10:00Z"), now, "Asia/Shanghai"), "00:10");
+    assert.equal(presence.clock(new Date("2026-11-06T03:45:10Z"), now, "Asia/Shanghai"), "11-06 11:45");
+    assert.equal(presence.clock(new Date("2026-11-06T03:45:10Z"), now, "America/Los_Angeles"), "11-05 19:45");
     assert.equal(presence.clock(null, now), "?");
     const text = presence.noticeText({ kind: "offline", connectorId: "c", owner: "o", name: "a`b\nc", episode: 1, lastSeenAt: null, reason: null }, "zh", now);
     assert.match(text, /开发环境 a b c 离线了/, "a name cannot break the command's quoting");

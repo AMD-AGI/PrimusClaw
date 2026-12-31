@@ -40,7 +40,8 @@
  *                    A pick may be followed by `|`-separated steps (`ORACLE_STEPS`): `where:<path>=<v>` (or `!=`) keeps the picked
  *                    elements whose field is (not) v (`~<re>` / `!~<re>`: matches a regex, `\|` for its alternation), `get:<path>` picks
  *                    within each, `sort:<path>` (`-<path>` descending), `first` and `take:<n>` keep the first ones, `count` is how many
- *                    there are, `b64` decodes (a file's content), `match:<re>`
+ *                    there are, `b64` decodes (a file's content), `zone:<IANA>` reads an instant on that zone's clock
+ *                    (`2026-11-05T17:32:16Z` is `2026-11-06T01:32` in `zone:Asia/Shanghai`), `match:<re>`
  *                    takes a regex's first group (or the match), `map:<from>=<to>;...` says a value in words (`true=merged`), and
  *                    `empty:<text>` stands for an empty list (`empty:none||没有`). A value with `||` is named when any one of its
  *                    alternatives is.
@@ -101,6 +102,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
+import { timeZoneOf, wallClock } from "../../src/assistant/now.js";
 import { percentile, traceOf, type EventRow, type ToolCall } from "./agent-eval-lib.js";
 import { capabilityTruth, contradictedClaims, type CapabilityView } from "./self-knowledge.js";
 
@@ -628,14 +630,14 @@ export type OracleQuery = (
  * The steps an oracle's pick may be followed by (`#<pick>|step|step`), in order, over what was picked. Each one either keeps some
  * of the values or turns them into others; a step this runner does not know makes the oracle one it cannot run.
  */
-export const ORACLE_STEPS = /^(?:count|first|b64|get:\S+|sort:-?\S+|take:\d+|where:[^=!~]+(?:!?=|!?~).*|match:.+|map:.+|empty:.+)$/s;
+export const ORACLE_STEPS = /^(?:count|first|b64|get:\S+|sort:-?\S+|take:\d+|where:[^=!~]+(?:!?=|!?~).*|zone:[A-Za-z][\w+\-/]*|match:.+|map:.+|empty:.+)$/s;
 
 /** `#<pick>` and its `|` steps, split; null when a step is not one of `ORACLE_STEPS`. */
 function pickAndSteps(tail: string): { at: string; steps?: string[] } | null {
   // A single `|` separates steps; `||` inside one (alternatives of a word: `map:true=merged||已合并`) belongs to it, and so does `\|`
   // (an alternation in a regex: `where:title~行数\|line`).
   const [at, ...steps] = tail.split(/(?<![|\\])\|(?!\|)/).map((x) => x.replace(/\\\|/g, "|"));
-  if (!at || /\s/.test(at) || !steps.every((x) => ORACLE_STEPS.test(x))) return null;
+  if (!at || /\s/.test(at) || !steps.every((x) => ORACLE_STEPS.test(x) && (!x.startsWith("zone:") || timeZoneOf(x.slice(5))))) return null;
   return steps.length ? { at, steps } : { at };
 }
 
@@ -802,7 +804,9 @@ export function oracleValues(json: unknown, q: Pick<OracleQuery, "at" | "steps">
       cur = [...cur].sort((a, b) => { const x = key(a), y = key(b); const c = x < y ? -1 : x > y ? 1 : 0; return desc ? -c : c; });
     }
     else if (op === "b64") cur = cur.map((v) => Buffer.from(String(v).replace(/\s+/g, ""), "base64").toString("utf8"));
-    else if (op === "where") {
+    else if (op === "zone") {
+      cur = cur.flatMap((v) => { const d = new Date(text(v)); return Number.isNaN(d.getTime()) ? [] : [wallClock(d, arg).split(" ").slice(1).join("T")]; });
+    } else if (op === "where") {
       // `field=v` / `field!=v` compare the text; `field~re` / `field!~re` test a regex, case-insensitive.
       const m = /^([^=!~]+)(!?)([=~])(.*)$/s.exec(arg)!;
       const [field, not, op2, want] = [m[1]!.trim(), m[2] === "!", m[3], m[4]!];

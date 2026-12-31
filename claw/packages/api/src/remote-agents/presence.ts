@@ -22,6 +22,7 @@
  *    change anybody is waiting to hear about.
  */
 import pino from "pino";
+import { timeZoneOf, wallClock } from "../assistant/now.js";
 import { CLAW_ASSISTANT_ENABLED } from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { LAST_SEEN_SQL, offlineReason, onlineSql } from "./store.js";
@@ -62,12 +63,12 @@ const oneLine = (text: unknown, max: number): string => {
   return t.length <= max ? t : `${t.slice(0, max - 1)}…`;
 };
 
-/** `HH:MM` in UTC, with the date in front when it is not today's. */
-export function clock(at: Date | null, now: Date = new Date()): string {
+/** `HH:MM` in `zone`, the owner's, with the date in front when it is not today's there. No zone known: in UTC, said so (`HH:MMZ`). */
+export function clock(at: Date | null, now: Date = new Date(), zone?: string): string {
   if (!at) return "?";
-  const iso = at.toISOString();
-  const hm = iso.slice(11, 16);
-  return iso.slice(0, 10) === now.toISOString().slice(0, 10) ? hm : `${iso.slice(5, 10)} ${hm}`;
+  const read = (d: Date) => wallClock(d, zone ?? "UTC").split(" ") as [weekday: string, date: string, time: string];
+  const [, date, time] = read(at);
+  return `${date === read(now)[1] ? "" : `${date.slice(5)} `}${time}${zone ? "" : "Z"}`;
 }
 
 // What brings it back and keeps it up: the service (systemd, launchd, or the keep-alive supervisor in a container) is
@@ -79,23 +80,23 @@ const LOGIN = "claw-connector login";
 export const PRESENCE_WORDS = {
   zh: {
     offline: (name: string, seen: string, reason: string | null) => reason === "auth_expired"
-      ? `你的开发环境 ${name} 离线了（最后在线 ${seen}Z，登录已过期或被撤销）。在那台机器上先运行 \`${LOGIN}\`，再运行 \`${RUN}\` 恢复。`
-      : `你的开发环境 ${name} 离线了（最后在线 ${seen}Z，心跳停止，多半是机器或 pod 重启、连接器进程退出）。在那台机器上运行 \`${RUN}\` 恢复。`,
+      ? `你的开发环境 ${name} 离线了（最后在线 ${seen}，登录已过期或被撤销）。在那台机器上先运行 \`${LOGIN}\`，再运行 \`${RUN}\` 恢复。`
+      : `你的开发环境 ${name} 离线了（最后在线 ${seen}，心跳停止，多半是机器或 pod 重启、连接器进程退出）。在那台机器上运行 \`${RUN}\` 恢复。`,
     online: (name: string) => `你的开发环境 ${name} 已恢复在线。`,
   },
   en: {
     offline: (name: string, seen: string, reason: string | null) => reason === "auth_expired"
-      ? `Your dev environment ${name} is offline (last online ${seen}Z; its sign-in expired or was withdrawn). On that machine run \`${LOGIN}\`, then \`${RUN}\`.`
-      : `Your dev environment ${name} is offline (last online ${seen}Z; heartbeats stopped, most likely the machine or pod restarted or the connector exited). On that machine run \`${RUN}\` to bring it back.`,
+      ? `Your dev environment ${name} is offline (last online ${seen}; its sign-in expired or was withdrawn). On that machine run \`${LOGIN}\`, then \`${RUN}\`.`
+      : `Your dev environment ${name} is offline (last online ${seen}; heartbeats stopped, most likely the machine or pod restarted or the connector exited). On that machine run \`${RUN}\` to bring it back.`,
     online: (name: string) => `Your dev environment ${name} is back online.`,
   },
 };
 
-/** The words for a notice, in `lang`. Pure, for the tests. */
-export function noticeText(n: PresenceNotice, lang: "zh" | "en", now: Date = new Date()): string {
+/** The words for a notice, in `lang`, its time in `zone` (`clock`). Pure, for the tests. */
+export function noticeText(n: PresenceNotice, lang: "zh" | "en", now: Date = new Date(), zone?: string): string {
   const w = PRESENCE_WORDS[lang];
   const name = oneLine(n.name, NAME_MAX) || n.connectorId.slice(0, 8);
-  return n.kind === "online" ? w.online(name) : w.offline(name, clock(n.lastSeenAt, now), n.reason);
+  return n.kind === "online" ? w.online(name) : w.offline(name, clock(n.lastSeenAt, now, zone), n.reason);
 }
 
 /** The deterministic key of a notice: one per episode of a connector, whoever sends it and however often. */
@@ -201,17 +202,18 @@ export async function sweepPresence(onlineWindowMs: number, noticeAfterMs: numbe
   });
 }
 
-/** The language the owner last wrote to their assistant in, Chinese or (failing that) English. */
-async function ownerLanguage(q: Querier, owner: string): Promise<"zh" | "en"> {
+/** The language the owner last wrote to their assistant in, Chinese or (failing that) English, and the time zone their chat last named. */
+async function ownerReads(q: Querier, owner: string): Promise<{ lang: "zh" | "en"; zone?: string }> {
   const rows = (await q(
-    "SELECT content FROM claw_assistant_messages WHERE user_id = $1 ORDER BY received_at DESC LIMIT 5", [owner],
-  )).rows as Array<{ content: string }>;
+    "SELECT content, channel_context->>'timezone' AS timezone FROM claw_assistant_messages WHERE user_id = $1 ORDER BY received_at DESC LIMIT 5", [owner],
+  )).rows as Array<{ content: string; timezone: string | null }>;
+  const zone = rows.map((r) => timeZoneOf(r.timezone)).find(Boolean);
   for (const r of rows) {
     const t = String(r.content ?? "");
-    if (/\p{Script=Han}/u.test(t)) return "zh";
-    if (/\p{L}{2,}/u.test(t)) return "en";
+    if (/\p{Script=Han}/u.test(t)) return { lang: "zh", zone };
+    if (/\p{L}{2,}/u.test(t)) return { lang: "en", zone };
   }
-  return "en";
+  return { lang: "en", zone };
 }
 
 /** The ports a test stands in for: what reaches the owner. */
@@ -225,7 +227,8 @@ export const presencePorts: {
     const sessionId = (await q("SELECT session_id FROM claw_assistants WHERE user_id = $1", [n.owner])).rows[0]?.session_id as string | undefined;
     if (!sessionId) return false;
     const { recordSystemNotice } = await import("../assistant/outbound.js");
-    await recordSystemNotice({ userId: n.owner, sessionId, text: noticeText(n, await ownerLanguage(q, n.owner)), key: noticeKey(n) });
+    const { lang, zone } = await ownerReads(q, n.owner);
+    await recordSystemNotice({ userId: n.owner, sessionId, text: noticeText(n, lang, new Date(), zone), key: noticeKey(n) });
     return true;
   },
 };
