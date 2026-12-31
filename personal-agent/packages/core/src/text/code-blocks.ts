@@ -104,37 +104,73 @@ export function hasCode(text: string): boolean {
   return blocks(text).some(([, isCode]) => isCode);
 }
 
-/** The code block `text` ends in without closing it: its opening line, its marks, and whether no code follows that line. */
-function openBlock(text: string): { opening: string; marks: string; empty: boolean } | null {
-  const last = blocks(text).at(-1);
-  if (!last?.[1]) return null;
-  const [first = "", ...code] = linesOf(last[0]);
-  const marks = fenceOf(first)?.marks ?? "";
-  if (code.length > 0 && closes(fenceOf(code.at(-1) ?? ""), marks)) return null;
-  return { opening: pyRstrip(first), marks, empty: code.every((line) => pyStrip(line) === "") };
+/** A fenced code block of a text by its places in it: `start` to `end` (no end when it is not closed), its code from `from` to
+ * `to`, and the lines around that. */
+interface CodeBlock {
+  readonly start: number;
+  readonly from: number;
+  readonly to: number;
+  readonly end: number;
+  readonly opening: string;
+  readonly marks: string;
+}
+
+function codeBlocks(text: string): CodeBlock[] {
+  const found: CodeBlock[] = [];
+  let start = 0;
+  for (const [piece, isCode] of blocks(text)) {
+    const end = start + piece.length;
+    if (isCode) {
+      const [first = "", ...code] = linesOf(piece);
+      const marks = fenceOf(first)?.marks ?? "";
+      const last = code.at(-1) ?? "";
+      const closed = closes(fenceOf(last), marks);
+      found.push({
+        start,
+        from: start + first.length,
+        to: closed ? end - last.length : end,
+        end: closed ? start + pyRstrip(piece).length : Infinity,
+        opening: pyRstrip(first),
+        marks,
+      });
+    }
+    start = end;
+  }
+  return found;
 }
 
 /**
- * `parts`, the messages one text was cut into, with every code block a cut went through closed at the end of its message and
- * opened again, with the same opening line, at the start of the next: the chat reads each message on its own, and code outside a
- * block loses its indentation. A message grows by those lines only; one part, or a text without code, is returned as it is.
+ * `parts`, the messages `text` was cut into, each with the code blocks a cut went through closed at its end and opened again, with
+ * the same opening line, at the start of the next: the chat reads each message on its own, and code outside a block loses its
+ * indentation. A cut inside a block's first or last line leaves no piece of that line in the code. A message grows by those lines
+ * only; "" for a part that held nothing else.
  */
-export function carryCode(parts: readonly string[]): string[] {
-  if (parts.length < 2) return [...parts];
-  const out: string[] = [];
-  let open: ReturnType<typeof openBlock> = null;
-  for (const part of parts) {
-    let text = part;
-    if (open) {
-      const [first = "", ...rest] = linesOf(part);
-      // (the cut was right before the block's end: closed above already)
-      if (closes(fenceOf(first), open.marks)) text = rest.join("").replace(/^[\r\n]+/u, "");
-      else text = `${open.opening}\n${part}`;
-    }
-    open = openBlock(text);
-    if (open?.empty) text = pyRstrip(text.slice(0, text.lastIndexOf(open.opening)));
-    else if (open) text += `\n${open.marks}`;
-    if (text) out.push(text);
-  }
-  return out;
+export function carriedCode(parts: readonly string[], text: string): string[] {
+  const code = parts.length < 2 ? [] : codeBlocks(text);
+  if (code.length === 0) return [...parts];
+  let at = 0;
+  return parts.map((part) => {
+    const start = Math.max(text.indexOf(part, at), at);
+    const end = start + part.length;
+    at = end;
+    const before = code.find((b) => b.start < start && start < b.end);
+    const after = code.find((b) => b.start < end && end < b.end);
+    // (from here on the places of the part's own text, without the pieces of a block's first or last line)
+    const from = before ? (start < before.to ? Math.max(start, before.from) : before.end) : start;
+    const to = after ? Math.min(end, after.to) : end;
+    const head = before && start < before.to ? `${before.opening}\n` : "";
+    const own = (upTo: number): string => {
+      const words = text.slice(from, upTo);
+      return `${head}${before && !head ? words.replace(/^[\r\n]+/u, "") : words}`;
+    };
+    if (!after) return own(end);
+    if (pyStrip(text.slice(Math.max(from, after.from), to))) return `${pyRstrip(own(to))}\n${after.marks}`;
+    // (nothing of this block is in the part but its first line, which the next one opens with)
+    return before === after ? "" : pyRstrip(own(after.start));
+  });
+}
+
+/** `carriedCode` without the parts that held nothing else. */
+export function carryCode(parts: readonly string[], text: string): string[] {
+  return carriedCode(parts, text).filter((part) => part);
 }

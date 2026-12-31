@@ -38,7 +38,7 @@ export function splitAtParagraphs(text: string, limit: number): string[] {
 export function answerParts(text: string, lang: Lang = "en", whole = false): string[] {
   // (the agent's links become words: what it writes is not ours to make clickable)
   const body = inertAnswer(redactText(pyStrip(text))) || remoteText.in(lang).noTextOutput;
-  const chunks = carryCode(splitAtParagraphs(body, ANSWER_CHARS_MAX));
+  const chunks = carryCode(splitAtParagraphs(body, ANSWER_CHARS_MAX), body);
   if (chunks.length <= ANSWER_MESSAGES_MAX) return chunks;
   if (whole) {
     const [first = "", ...later] = chunks.slice(-ANSWER_MESSAGES_MAX);

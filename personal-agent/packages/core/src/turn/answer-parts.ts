@@ -4,7 +4,7 @@
 /** How a final answer is cut into the messages that carry it. */
 
 import { turnEnglish } from "../locales/turn.js";
-import { carryCode } from "../text/code-blocks.js";
+import { carriedCode, carryCode } from "../text/code-blocks.js";
 import { cpLength, cpRfind, cpSlice, pyLstrip, pyRstrip, pyStrip } from "../text/py-text.js";
 
 export const MAX_ANSWER_CHARS = 3000;
@@ -46,7 +46,7 @@ function splitAtParagraphs(text: string, limit: number): string[] {
 export function answerParts(text: string, link: string, group = false, lead = ""): string[] {
   let whole = pyStrip(text) || turnEnglish.noTextOutput;
   if (lead) whole = `${lead}\n\n${whole}`;
-  const chunks = carryCode(splitAtParagraphs(whole, MAX_ANSWER_CHARS));
+  const chunks = carryCode(splitAtParagraphs(whole, MAX_ANSWER_CHARS), whole);
   if (chunks.length <= MAX_ANSWER_MESSAGES) return chunks;
   const kept = chunks.slice(0, MAX_ANSWER_MESSAGES - 1);
   const last = chunks[MAX_ANSWER_MESSAGES - 1] ?? "";
@@ -72,7 +72,7 @@ export function wholeParts(text: string, limit = MAX_ANSWER_CHARS, most = MAX_AN
   }
   const tooLong = cpLength(rest) > limit;
   parts.push(tooLong ? pyRstrip(cpSlice(rest, 0, limit - cpLength(WHOLE_CUT_NOTE))) : rest);
-  const kept = carryCode(parts.filter((p) => p));
+  const kept = carryCode(parts, text);
   if (tooLong) kept.push(`${kept.pop() ?? ""}${WHOLE_CUT_NOTE}`);
   return kept.length ? kept : [""];
 }
@@ -86,7 +86,7 @@ export function replyParts(text: string, shown = ""): string[] {
   const core = pyRstrip(shown);
   if (core && text.startsWith(core) && cpLength(core) > cpLength(parts[0] ?? "")) {
     // (what is shown stays as it is: only the rest opens again a code block it ends in)
-    const rest = carryCode([core, pyLstrip(text.slice(core.length), "\n")])[1] ?? "";
+    const rest = carriedCode([core, pyLstrip(text.slice(core.length), "\n")], text)[1] ?? "";
     return [shown, ...(pyStrip(rest) ? wholeParts(rest) : [])];
   }
   return parts;

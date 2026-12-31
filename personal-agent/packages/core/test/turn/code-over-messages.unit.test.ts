@@ -10,6 +10,8 @@ import { answerParts as remoteParts } from "../../src/remote/answer.js";
 import { blocks, carryCode } from "../../src/text/code-blocks.js";
 import { answerParts, replyParts, WHOLE_CUT_NOTE, wholeParts } from "../../src/turn/answer-parts.js";
 
+/** `parts` as cut out of the text they are of, a line break between each two (`sep`). */
+const carry = (parts: readonly string[], sep = "\n"): string[] => carryCode(parts, parts.join(sep));
 const line = (n: number): string => `    step_${String(n)} = run(${String(n)})  # ${"x".repeat(60)}`;
 const lines = (from: number, to: number): string =>
   Array.from({ length: to - from }, (_, i) => line(from + i)).join("\n");
@@ -55,24 +57,44 @@ it("the rest of a reply opens again the block that the words already shown end i
 });
 
 it("a cut right after a block's opening line, or right before its end, leaves no empty block", () => {
-  assert.deepEqual(carryCode(["text\n```py", "a = 1\n```"]), ["text", "```py\na = 1\n```"]);
-  assert.deepEqual(carryCode(["```py\na = 1", "```\n\nafter"]), ["```py\na = 1\n```", "after"]);
-  assert.deepEqual(carryCode(["```py\na = 1", "```"]), ["```py\na = 1\n```"]);
+  assert.deepEqual(carry(["text\n```py", "a = 1\n```"]), ["text", "```py\na = 1\n```"]);
+  assert.deepEqual(carry(["```py\na = 1", "```\n\nafter"]), ["```py\na = 1\n```", "after"]);
+  assert.deepEqual(carry(["```py\na = 1", "```"]), ["```py\na = 1\n```"]);
 });
 
 it("a block is opened again with its own marks and its whole opening line, over any number of messages", () => {
-  assert.deepEqual(carryCode(["~~~~ sh\na", "b\n~~~", "c\n~~~~\nend"]), [
+  assert.deepEqual(carry(["~~~~ sh\na", "b\n~~~", "c\n~~~~\nend"]), [
     "~~~~ sh\na\n~~~~",
     "~~~~ sh\nb\n~~~\n~~~~",
     "~~~~ sh\nc\n~~~~\nend",
   ]);
   const opening = `\`\`\`${"i".repeat(200)}`;
-  assert.deepEqual(carryCode([`${opening}\na`, "b"]), [`${opening}\na\n\`\`\``, `${opening}\nb\n\`\`\``]);
-  assert.deepEqual(carryCode([`text\n${opening}`, "b\n```"]), ["text", `${opening}\nb\n\`\`\``]);
+  assert.deepEqual(carry([`${opening}\na`, "b"]), [`${opening}\na\n\`\`\``, `${opening}\nb\n\`\`\``]);
+  assert.deepEqual(carry([`text\n${opening}`, "b\n```"]), ["text", `${opening}\nb\n\`\`\``]);
+});
+
+it("a cut inside a block's first or last line leaves no piece of that line in the code", () => {
+  assert.deepEqual(carry(["text\n```py", "thon title=x\na = 1\n```"], ""), ["text", "```python title=x\na = 1\n```"]);
+  assert.deepEqual(carry(["text\n``", "`python\na = 1\n```"], ""), ["text", "```python\na = 1\n```"]);
+  assert.deepEqual(carry(["```py\na = 1\n``", "`\nafter"], ""), ["```py\na = 1\n```", "after"]);
+  // a part that goes on with one block and ends in the first line of the next
+  assert.deepEqual(carry(["```py\na = 1\n", "b = 2\n```\n~~~ s", "h\nls\n~~~"], ""), [
+    "```py\na = 1\n```",
+    "```py\nb = 2\n```",
+    "~~~ sh\nls\n~~~",
+  ]);
+  // an opening line longer than a message is said once, whole, with the code that follows it
+  const info = "i".repeat(7000);
+  const parts = wholeParts(`\`\`\`${info}\na = 1\n\`\`\``);
+  assert.deepEqual(parts, [`\`\`\`${info}\na = 1\n\`\`\``]);
+  // the words already shown end inside the opening line: they stay, and the code after them has the whole line
+  const shown = `${"p".repeat(1600)}\n\nHere it is:\n\`\`\`py`;
+  const text = `${shown}thon\n${lines(0, 25)}\n\`\`\``;
+  assert.deepEqual(replyParts(text, shown), [shown, `\`\`\`python\n${lines(0, 25)}\n\`\`\``]);
 });
 
 it("what is not cut, or holds no open block, is not changed", () => {
-  assert.deepEqual(carryCode(["```py\na = 1"]), ["```py\na = 1"]);
-  assert.deepEqual(carryCode(["one ```", "two\n```x```\nthree"]), ["one ```", "two\n```x```\nthree"]);
-  assert.deepEqual(carryCode(["```\na\n```", "b"]), ["```\na\n```", "b"]);
+  assert.deepEqual(carry(["```py\na = 1"]), ["```py\na = 1"]);
+  assert.deepEqual(carry(["one ```", "two\n```x```\nthree"]), ["one ```", "two\n```x```\nthree"]);
+  assert.deepEqual(carry(["```\na\n```", "b"]), ["```\na\n```", "b"]);
 });
