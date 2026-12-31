@@ -6,6 +6,7 @@ package egress
 import (
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 
 	"github.com/coreos/go-iptables/iptables"
@@ -28,76 +29,99 @@ const (
 // inbound connections. Connections already open are cut. Over IPv6 nothing is
 // redirected, so DNS to an IPv6 nameserver is rejected.
 func RestrictEgress() error {
+	own4, own6, err := ownAddresses()
+	if err != nil {
+		return err
+	}
 	ipt, err := newIPTables(iptables.ProtocolIPv4)
 	if err != nil {
 		return fmt.Errorf("init iptables: %w", err)
 	}
-	if err := installChain(ipt, natTable, restrictNatChain, restrictNatRules(), "-j", restrictNatChain); err != nil {
+	if err := installChain(ipt, natTable, restrictNatChain, restrictNatRules(own4), "-j", restrictNatChain); err != nil {
 		return err
 	}
-	if err := installChain(ipt, filterTable, restrictChain, restrictRules("127.0.0.0/8"), "-j", restrictChain); err != nil {
+	if err := installChain(ipt, filterTable, restrictChain, restrictRules(own4), "-j", restrictChain); err != nil {
 		return err
 	}
-	if err := restrictIPv6(); err != nil {
+	if err := restrictIPv6(own6); err != nil {
 		return err
 	}
 	log.Info("egress: outbound traffic restricted")
 	return nil
 }
 
-// restrictIPv6 installs the IPv6 filter chain. A Pod with a global IPv6 address
-// fails when ip6tables cannot be initialised or the chain cannot be installed;
-// otherwise the error is logged and the IPv4 restriction stands alone.
-func restrictIPv6() error {
+// restrictIPv6 installs the IPv6 filter chain, with own the sandbox's own IPv6
+// addresses. When ip6tables cannot be initialised or the chain cannot be
+// installed, a Pod with a global IPv6 address fails, and in any other routing
+// refuses IPv6 instead.
+func restrictIPv6(own []string) error {
 	ipt6, err := newIPTables(iptables.ProtocolIPv6)
 	if err == nil {
-		err = installChain(ipt6, filterTable, restrictChain, restrictRules("::1/128"), "-j", restrictChain)
+		err = installChain(ipt6, filterTable, restrictChain, restrictRules(own), "-j", restrictChain)
 	}
 	if err == nil {
-		return nil
+		// The chain takes over from routing that refused IPv6 until now.
+		return acceptIPv6()
 	}
-	if hasGlobalIPv6() {
+	if len(own) > 1 {
 		return fmt.Errorf("restrict IPv6 egress: %w", err)
 	}
-	log.Warn("egress: ip6tables restrict failed (non-fatal, IPv6 may not be available)", "error", err)
+	if rerr := rejectIPv6(); rerr != nil {
+		return fmt.Errorf("restrict IPv6 egress: %w; %w", err, rerr)
+	}
+	log.Warn("egress: no ip6tables, routing refuses IPv6 instead", "error", err)
 	return nil
 }
 
-// hasGlobalIPv6 reports whether this network namespace has a global unicast IPv6 address.
-func hasGlobalIPv6() bool {
-	ifaces, err := net.Interfaces()
+// ownAddresses returns the addresses whose traffic stays in the sandbox: 127.0.0.1
+// or ::1, then the global unicast addresses of this network namespace, the pod IP
+// among them. Other loopback and link-local addresses can be those of services
+// of the node, so they do not count.
+func ownAddresses() (v4, v6 []string, err error) {
+	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return false
+		return nil, nil, fmt.Errorf("list addresses: %w", err)
 	}
-	var ips []net.IP
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
+	ips := make([]net.IP, 0, len(addrs))
+	for _, a := range addrs {
+		if ipNet, ok := a.(*net.IPNet); ok {
 			ips = append(ips, ipNet.IP)
 		}
 	}
-	return hasGlobalIPv6Among(ips)
+	v4, v6 = ownAddressesAmong(ips)
+	return v4, v6, nil
 }
 
-// hasGlobalIPv6Among reports whether any of ips is a global unicast IPv6 address.
-func hasGlobalIPv6Among(ips []net.IP) bool {
+// ownAddressesAmong returns 127.0.0.1 and ::1, each followed by the global
+// unicast addresses of its family among ips.
+func ownAddressesAmong(ips []net.IP) (v4, v6 []string) {
+	v4, v6 = []string{"127.0.0.1"}, []string{"::1"}
 	for _, ip := range ips {
-		if ip != nil && ip.To4() == nil && ip.IsGlobalUnicast() {
-			return true
+		if ip == nil || !ip.IsGlobalUnicast() {
+			continue
+		}
+		own := &v6
+		if ip.To4() != nil {
+			own = &v4
+		}
+		if !slices.Contains(*own, ip.String()) {
+			*own = append(*own, ip.String())
 		}
 	}
-	return false
+	return v4, v6
 }
 
 // OpenEgress removes the rules RestrictEgress installed.
 func OpenEgress() error {
+	if err := openIPv6(removeChains); err != nil {
+		return fmt.Errorf("open egress: %w", err)
+	}
+	log.Info("egress: outbound traffic opened")
+	return nil
+}
+
+// removeChains removes the chains RestrictEgress installed.
+func removeChains() error {
 	for _, proto := range []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6} {
 		ipt, err := newIPTables(proto)
 		if err != nil {
@@ -119,7 +143,6 @@ func OpenEgress() error {
 			return fmt.Errorf("remove chain %s: exists=%v err=%v", c.chain, exists, err)
 		}
 	}
-	log.Info("egress: outbound traffic opened")
 	return nil
 }
 
@@ -156,13 +179,8 @@ func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string,
 		return err
 	}
 	if !filled {
-		if err := ipt.ClearChain(table, chain); err != nil {
-			return fmt.Errorf("clear chain %s: %w", chain, err)
-		}
-		for _, rule := range rules {
-			if err := ipt.Append(table, chain, rule...); err != nil {
-				return fmt.Errorf("%s rule %v: %w", chain, rule, err)
-			}
+		if err := replaceRules(ipt, table, chain, rules); err != nil {
+			return err
 		}
 	}
 	exists, err := ipt.Exists(table, outputChain, jump...)
@@ -172,6 +190,34 @@ func installChain(ipt *iptables.IPTables, table, chain string, rules [][]string,
 	if !exists {
 		if err := ipt.Insert(table, outputChain, 1, jump...); err != nil {
 			return fmt.Errorf("output jump: %w", err)
+		}
+	}
+	return nil
+}
+
+// ruleEditor is what replaceRules needs of iptables.
+type ruleEditor interface {
+	List(table, chain string) ([]string, error)
+	Insert(table, chain string, pos int, rule ...string) error
+	DeleteById(table, chain string, id int) error
+}
+
+// replaceRules puts rules in front of the ones chain in table holds, then
+// removes those. The chain is in force at each step, also when one fails.
+func replaceRules(ipt ruleEditor, table, chain string, rules [][]string) error {
+	for i, rule := range rules {
+		if err := ipt.Insert(table, chain, i+1, rule...); err != nil {
+			return fmt.Errorf("%s rule %v: %w", chain, rule, err)
+		}
+	}
+	listed, err := ipt.List(table, chain)
+	if err != nil {
+		return fmt.Errorf("list chain %s: %w", chain, err)
+	}
+	// The first line of the list is the chain itself.
+	for id := len(listed) - 1; id > len(rules); id-- {
+		if err := ipt.DeleteById(table, chain, id); err != nil {
+			return fmt.Errorf("remove %s rule %d: %w", chain, id, err)
 		}
 	}
 	return nil
@@ -205,10 +251,14 @@ func holdsRules(ipt ruleLister, table, chain string, rules [][]string) (bool, er
 	return true, nil
 }
 
-// localRule matches packets to an address of the sandbox's own network
-// namespace, its pod IP among them; they never leave the sandbox.
-func localRule() []string {
-	return []string{"-m", "addrtype", "--dst-type", "LOCAL"}
+// ownRules let packets to the sandbox's own addresses through, each as long as
+// this network namespace has it.
+func ownRules(own []string) [][]string {
+	rules := make([][]string, 0, len(own))
+	for _, ip := range own {
+		rules = append(rules, []string{"-d", ip, "-m", "addrtype", "--dst-type", "LOCAL", "-j", "RETURN"})
+	}
+	return rules
 }
 
 // markRule matches packets of sockets that carry ProxyMark.
@@ -217,26 +267,23 @@ func markRule() []string {
 }
 
 // restrictNatRules returns the nat rules that redirect unmarked DNS to the
-// filter and other unmarked TCP to the proxy.
-func restrictNatRules() [][]string {
-	return [][]string{
-		{"-d", "127.0.0.0/8", "-j", "RETURN"},
-		append(localRule(), "-j", "RETURN"),
+// filter and other unmarked TCP to the proxy, except to the addresses own.
+func restrictNatRules(own []string) [][]string {
+	return append(ownRules(own), [][]string{
 		append(markRule(), "-j", "RETURN"),
 		{"-p", "udp", "--dport", "53", "-j", "REDIRECT", "--to-ports", strconv.Itoa(dnsPort)},
 		{"-p", "tcp", "--dport", "53", "-j", "REDIRECT", "--to-ports", strconv.Itoa(dnsPort)},
 		{"-p", "tcp", "-j", "REDIRECT", "--to-ports", strconv.Itoa(proxyPort)},
-	}
+	}...)
 }
 
-// restrictRules returns the filter rules for one address family.
-func restrictRules(loopback string) [][]string {
-	return [][]string{
-		{"-d", loopback, "-j", "RETURN"},
-		append(localRule(), "-j", "RETURN"),
+// restrictRules returns the filter rules for one address family, with own the
+// sandbox's own addresses of it.
+func restrictRules(own []string) [][]string {
+	return append(ownRules(own), [][]string{
 		append(markRule(), "-j", "RETURN"),
 		{"-m", "conntrack", "--ctdir", "REPLY", "-j", "RETURN"},
 		{"-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"},
 		{"-j", "REJECT"},
-	}
+	}...)
 }

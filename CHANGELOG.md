@@ -1097,6 +1097,12 @@ release version, and its `appVersion` stays `latest`.
   workspace. No peer version is needed.
 ### Fixed
 
+- Sandbox: under `llm-only` the addresses a sandbox reaches directly are `127.0.0.1`, `::1` and its pod IP. Another loopback address and a
+  link-local address are treated as any other host: over IPv4 the egress sidecar answers DNS sent to them and the transparent proxy
+  takes TCP, and over IPv6 both are rejected. On a node without ip6tables, routing rules refuse IPv6 instead.
+  This makes `llm-only` the same on every kind of node, virtual-kubelet nodes among them. A program in the sandbox that listens on
+  another loopback address, such as `127.0.0.2`, is not reachable under `llm-only`. Takes effect for sandboxes created after the
+  envd-injector image is updated. See `sandbox/docs/egress-control.md`.
 - Sandbox: under `llm-only` a sandbox resolves the names of the LLM hosts only. The egress sidecar answers its DNS over UDP and TCP
   and gives `NXDOMAIN` for every other name, and the transparent proxy looks up no host that the policy refuses. The sidecar
   keeps the nameservers and search domains that the Pod had at its start, and reads no hosts file. Takes effect for sandboxes

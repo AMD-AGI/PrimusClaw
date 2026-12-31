@@ -16,9 +16,11 @@ This page uses these placeholders:
 | Policy | Outbound traffic |
 |---|---|
 | `default` | Not restricted. A new sandbox starts with this policy, except one of a [sandbox key](E2B.md#sandbox-keys) issued with `egressPolicy: "llm-only"`. |
-| `llm-only` | TCP only to the hosts in `SANDBOX_EGRESS_LLM_HOSTS`, and traffic to the sandbox's own addresses (loopback and its pod IP). Only the names of these hosts are resolved. Other traffic is rejected and open connections are cut. |
+| `llm-only` | TCP only to the hosts in `SANDBOX_EGRESS_LLM_HOSTS`, and traffic to the sandbox's own addresses (`127.0.0.1`, `::1` and its pod IP). Only the names of these hosts are resolved. Other traffic is rejected and open connections are cut. |
 
-Every path of a listed host is reachable under `llm-only`. Traffic to any other host is rejected, whether it addresses the host by name or by IP, over HTTP or HTTPS.
+Every path of a listed host is reachable under `llm-only`. Traffic to any other host is rejected, whether it addresses the host by name or by IP, over HTTP or HTTPS. Another loopback address, such as `127.0.0.2`, and a link-local address count as another host: a program in the sandbox that serves others in it listens on `127.0.0.1` or the pod IP.
+
+Over IPv6 a sandbox reaches only its own addresses under `llm-only`. On a node without ip6tables the sidecar refuses IPv6 with routing rules, which leave only `::1`; `default` removes them. There, a sandbox with a global IPv6 address refuses the switch with `503 sandbox_unavailable`.
 
 Under `llm-only` the egress sidecar answers the DNS queries of the sandbox. It resolves the IPv4 and IPv6 addresses of the listed hosts, gives an empty answer for other record types of these hosts, and answers `NXDOMAIN` for every other name, also for a cluster service that is not listed. No query for another name leaves the sandbox. A query to an IPv6 nameserver is rejected. A DNS socket that was open before the switch to `llm-only` can be cut, like the other open connections; a new one works.
 
@@ -27,7 +29,7 @@ The sidecar looks up the listed hosts at the nameservers of the Pod, with its se
 ## Requirements
 
 - A SaFE API key (`ak-...`), sent as `X-API-Key`.
-- A workspace that accepts Sandbox workloads and does not run on virtual-kubelet nodes. A sandbox on a virtual-kubelet node has no egress control and refuses a switch with `409 egress_unsupported`.
+- A workspace that accepts Sandbox workloads. On virtual-kubelet nodes, the nodes have to admit a container that adds `NET_ADMIN` and `NET_RAW`, which the egress sidecar needs. The [`sandbox-pod-guardrails`](../deploy/k8s/admission/sandbox-pod-guardrails.yaml) policy refuses it in the namespaces listed under `virtual-kubelet.namespaces`.
 - A control plane with `SANDBOX_EGRESS_LLM_HOSTS` set. Without it the control plane refuses `llm-only`.
 - A sandbox Pod template of the cluster whose envd-injector image contains the egress sidecar.
 
