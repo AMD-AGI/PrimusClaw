@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"syscall"
 
@@ -33,51 +34,68 @@ var (
 	rejectRule6   = ipv6Rule{priority: 2, action: unix.FR_ACT_PROHIBIT}
 )
 
+// routing sends a routing request; tests replace it.
+var routing = netlinkRequest
+
 // rejectIPv6 makes routing refuse every IPv6 packet of this network namespace
 // but those to ::1, also over a route that is added later, and cuts the
-// connections that are open. When it fails, acceptIPv6 has undone it. A
-// namespace without IPv6 needs no rules.
+// connections that are open. When it fails, routing refuses IPv6 only if it did
+// before. A namespace without IPv6 needs no rules.
 func rejectIPv6() error {
 	routes, err := routesOverIPv6()
 	if err != nil {
 		return err
 	}
-	err = errors.Join(addRule(loopbackRule6), addRule(rejectRule6), removeRule(localRule6))
+	_, err = addRule(loopbackRule6)
 	if errors.Is(err, unix.EAFNOSUPPORT) && len(routes) == 0 {
 		return nil
 	}
-	if err == nil {
-		err = renewRoutes(routes)
-	}
 	if err != nil {
-		return errors.Join(err, acceptIPv6())
+		return err
 	}
-	return nil
-}
-
-// acceptIPv6 removes the rules of rejectIPv6.
-func acceptIPv6() error {
-	err := errors.Join(addRule(localRule6), removeRule(rejectRule6), removeRule(loopbackRule6))
-	if errors.Is(err, unix.EAFNOSUPPORT) {
-		return nil
+	added, err := addRule(rejectRule6)
+	if err == nil {
+		err = removeRule(localRule6)
+	}
+	if err == nil {
+		err = expireRoutes(routes)
+	}
+	if err != nil && added {
+		return errors.Join(err, acceptIPv6())
 	}
 	return err
 }
 
-// addRule adds r. A rule that is there already is no error.
-func addRule(r ipv6Rule) error {
-	err := netlinkRequest(unix.RTM_NEWRULE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, r.encode())
-	if err != nil && !errors.Is(err, unix.EEXIST) {
-		return fmt.Errorf("add IPv6 rule %d: %w", r.priority, err)
+// acceptIPv6 removes the rules of rejectIPv6. The own addresses are reachable
+// again first, so a failure leaves other hosts refused.
+func acceptIPv6() error {
+	_, err := addRule(localRule6)
+	if errors.Is(err, unix.EAFNOSUPPORT) {
+		return nil
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	return errors.Join(removeRule(rejectRule6), removeRule(loopbackRule6))
+}
+
+// addRule adds r and reports whether it was missing.
+func addRule(r ipv6Rule) (bool, error) {
+	err := routing(unix.RTM_NEWRULE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, r.encode())
+	if errors.Is(err, unix.EEXIST) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("add IPv6 rule %d: %w", r.priority, err)
+	}
+	return true, nil
 }
 
 // removeRule removes r, however often it is there: the kernel does not take
 // its own rule of priority 0 and one that addRule adds for the same.
 func removeRule(r ipv6Rule) error {
 	for {
-		if err := netlinkRequest(unix.RTM_DELRULE, 0, r.encode()); errors.Is(err, unix.ENOENT) {
+		if err := routing(unix.RTM_DELRULE, 0, r.encode()); errors.Is(err, unix.ENOENT) {
 			return nil
 		} else if err != nil {
 			return fmt.Errorf("remove IPv6 rule %d: %w", r.priority, err)
@@ -106,18 +124,47 @@ func rtAttr(kind uint16, size int) []byte {
 	return binary.NativeEndian.AppendUint16(b, kind)
 }
 
-// renewRoutes removes and adds each of routes, so that a connection that uses
-// one asks the rules again.
-func renewRoutes(routes []syscall.NetlinkMessage) error {
+// expireRoutes makes the connections that use one of routes ask the rules again.
+// The kernel does so when the routes to a prefix change, so a refusing route of
+// the lowest preference comes and goes beside each; routes stay as they are.
+func expireRoutes(routes []syscall.NetlinkMessage) error {
 	for _, route := range routes {
-		if err := netlinkRequest(unix.RTM_DELROUTE, 0, route.Data); err != nil && !errors.Is(err, unix.ESRCH) {
-			return fmt.Errorf("renew IPv6 route: %w", err)
+		beside, err := refusingRoute(route)
+		if err != nil {
+			return fmt.Errorf("read IPv6 route: %w", err)
 		}
-		if err := netlinkRequest(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, route.Data); err != nil && !errors.Is(err, unix.EEXIST) {
-			return fmt.Errorf("renew IPv6 route: %w", err)
+		if err := routing(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, beside); err != nil && !errors.Is(err, unix.EEXIST) {
+			return fmt.Errorf("expire IPv6 route: %w", err)
+		}
+		if err := routing(unix.RTM_DELROUTE, 0, beside); err != nil && !errors.Is(err, unix.ESRCH) {
+			return fmt.Errorf("expire IPv6 route: %w", err)
 		}
 	}
 	return nil
+}
+
+// refusingRoute returns a route of the lowest preference that refuses the
+// destinations of route, in the same table.
+func refusingRoute(route syscall.NetlinkMessage) ([]byte, error) {
+	var rt unix.RtMsg
+	if err := binary.Read(bytes.NewReader(route.Data), binary.NativeEndian, &rt); err != nil {
+		return nil, err
+	}
+	attrs, err := syscall.ParseNetlinkRouteAttr(&route)
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	_ = binary.Write(&b, binary.NativeEndian, unix.RtMsg{
+		Family: rt.Family, Dst_len: rt.Dst_len, Table: rt.Table, Protocol: unix.RTPROT_STATIC, Type: unix.RTN_PROHIBIT,
+	})
+	b.Write(binary.NativeEndian.AppendUint32(rtAttr(unix.RTA_PRIORITY, 4), math.MaxUint32))
+	for _, a := range attrs {
+		if a.Attr.Type == unix.RTA_DST || a.Attr.Type == unix.RTA_TABLE {
+			b.Write(append(rtAttr(a.Attr.Type, len(a.Value)), a.Value...))
+		}
+	}
+	return b.Bytes(), nil
 }
 
 // routesOverIPv6 lists the routes of every table that leavesOverIPv6 reports.

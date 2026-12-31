@@ -60,7 +60,8 @@ func restrictIPv6(own []string) error {
 		err = installChain(ipt6, filterTable, restrictChain, restrictRules(own), "-j", restrictChain)
 	}
 	if err == nil {
-		return nil
+		// The chain takes over from routing that refused IPv6 until now.
+		return acceptIPv6()
 	}
 	if len(own) > 1 {
 		return fmt.Errorf("restrict IPv6 egress: %w", err)
@@ -110,8 +111,12 @@ func ownAddressesAmong(ips []net.IP) (v4, v6 []string) {
 	return v4, v6
 }
 
-// OpenEgress removes the rules RestrictEgress installed.
+// OpenEgress removes the rules RestrictEgress installed. IPv4 stays restricted
+// when routing still refuses IPv6.
 func OpenEgress() error {
+	if err := acceptIPv6(); err != nil {
+		return fmt.Errorf("open IPv6 egress: %w", err)
+	}
 	for _, proto := range []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6} {
 		ipt, err := newIPTables(proto)
 		if err != nil {
@@ -132,9 +137,6 @@ func OpenEgress() error {
 		if exists, err := ipt.ChainExists(c.table, c.chain); err != nil || exists {
 			return fmt.Errorf("remove chain %s: exists=%v err=%v", c.chain, exists, err)
 		}
-	}
-	if err := acceptIPv6(); err != nil {
-		return fmt.Errorf("open IPv6 egress: %w", err)
 	}
 	log.Info("egress: outbound traffic opened")
 	return nil
