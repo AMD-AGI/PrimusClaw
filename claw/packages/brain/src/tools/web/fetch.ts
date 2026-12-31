@@ -260,10 +260,11 @@ function isSameHost(a: URL, b: URL): boolean {
 
 // ── HTML → Markdown conversion ──
 
-interface TurndownNode { nodeName: string; getAttribute?: (name: string) => string | null }
-type TurndownLike = new (opts: Record<string, string>) => {
+interface TurndownNode { nodeName: string; isBlock?: boolean; getAttribute?: (name: string) => string | null }
+type TurndownReplacement = (content: string, node: TurndownNode) => string;
+type TurndownLike = new (opts: { headingStyle: string; codeBlockStyle: string; blankReplacement: TurndownReplacement }) => {
   turndown: (html: string) => string;
-  addRule: (key: string, rule: { filter: (node: TurndownNode) => boolean; replacement: (content: string, node: TurndownNode) => string }) => void;
+  addRule: (key: string, rule: { filter: (node: TurndownNode) => boolean; replacement: TurndownReplacement }) => void;
 };
 let TurndownCtor: TurndownLike | null = null;
 
@@ -303,12 +304,40 @@ export function showCondition(raw: string | null | undefined): string | null {
   return parts.length ? `(shown only for ${parts.join("; ")})` : null;
 }
 
+/** The elements that show a moment their own way and keep it whole in `datetime`: HTML's own, and the ones GitHub's pages use. */
+const TIME_NODES = new Set(["TIME", "RELATIVE-TIME", "LOCAL-TIME", "TIME-AGO"]);
+/** A `datetime` that names a day of a year, with or without a time and a zone (`2026-07-16`, `2026-07-16T03:28:58Z`, `2026-07-16 03:12:36 UTC`). */
+const FULL_DATE_RE = /^(\d{4})-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?: ?(?:Z|UTC|[+-]\d{2}:?\d{2}))?)?$/;
+
+/**
+ * The date a page keeps in `datetime` and does not show, or null: a release page shows "16 Jul" or "last month" and the year is only in
+ * the attribute, so its text alone could not say when it was released. Null when what is shown names the year already.
+ */
+export function hiddenDate(shown: string, datetime: string | null | undefined): string | null {
+  const full = (datetime ?? "").trim();
+  const m = FULL_DATE_RE.exec(full);
+  return m && !shown.includes(m[1]!) ? full : null;
+}
+
+const withHiddenDate: TurndownReplacement = (content, node) => {
+  const date = hiddenDate(content, node.getAttribute?.("datetime"));
+  return date ? `${content}${content.trim() ? " " : ""}(${date})` : content;
+};
+
 export async function htmlToMarkdown(html: string): Promise<string> {
   if (!TurndownCtor) {
     const mod = await import("turndown");
     TurndownCtor = (mod.default ?? mod) as TurndownLike;
   }
-  const td = new TurndownCtor({ headingStyle: "atx", codeBlockStyle: "fenced" });
+  const td = new TurndownCtor({
+    headingStyle: "atx", codeBlockStyle: "fenced",
+    // An element with no text never reaches the rules below: a date its script would have written is kept here, and in what holds it.
+    blankReplacement: (content, node) => {
+      const date = TIME_NODES.has(node.nodeName) ? withHiddenDate("", node) : content.trim();
+      const kept = date && ` ${date} `;
+      return node.isBlock ? `\n\n${kept}\n\n` : kept;
+    },
+  });
   td.addRule("showCondition", {
     filter: (node) => SHOW_COND_NODES.has(node.nodeName) && !!showCondition(node.getAttribute?.("data-show-cond")),
     replacement: (content, node) => {
@@ -316,6 +345,7 @@ export async function htmlToMarkdown(html: string): Promise<string> {
       return BLOCK_NODES.has(node.nodeName) ? `\n\n${note}\n${content}\n\n` : ` ${note} ${content} `;
     },
   });
+  td.addRule("hiddenDate", { filter: (node) => TIME_NODES.has(node.nodeName), replacement: withHiddenDate });
   return td.turndown(html);
 }
 
