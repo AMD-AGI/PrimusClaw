@@ -23,7 +23,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import { SSE_HISTORY_TAIL } from "../src/config.js";
 import { db } from "../src/infra/db.js";
-import { drained, HISTORY_PAGE_ROWS, registerEventRoutes } from "../src/routes/events.js";
+import { drained, HISTORY_PAGE_ROWS, inStreamOrder, registerEventRoutes } from "../src/routes/events.js";
 import { streamHistoryRows } from "../src/routes/anthropic-managed-agents.js";
 import { latestResults } from "../src/routes/a2a.js";
 import { startHarness, type Harness } from "./scenario-harness.js";
@@ -149,6 +149,49 @@ test("after is not cut to the tail: a reconnect gets everything it missed, a pag
   assert.ok(Math.max(...rowsRead) <= HISTORY_PAGE_ROWS, `no statement handed back more than a page: ${rowsRead}`);
 });
 
+/** Rows stored in the order given, whatever their stream sequence: what two API replicas storing at the same time leave. */
+async function store(...rows: Array<[id: string, data: Record<string, unknown>]>): Promise<void> {
+  for (const [id, data] of rows) {
+    await h.sql("INSERT INTO claw_session_events (event_id, session_id, event, data) VALUES ($1, $2, $3, $4)", [id, SID, data.type, JSON.stringify(data)]);
+  }
+}
+
+test("events stored out of order are sent in the order they were published", async () => {
+  await store(
+    ["claw-1700000000001", { type: "UserMessage" }],
+    ["claw-12", { type: "toolUsed", actionId: "a", status: "success" }],
+    ["claw-11", { type: "toolUsed", actionId: "a", status: "start" }],
+    ["claw-14", { type: "ResultMessage" }],
+    ["claw-13", { type: "AssistantMessage" }],
+    ["claw-1700000000002", { type: "UserMessage" }],
+    ["claw-15", { type: "AssistantMessage" }],
+  );
+  const s = await stream();
+  assert.deepEqual(s.ids, ["claw-1700000000001", "claw-11", "claw-12", "claw-13", "claw-14", "claw-1700000000002", "claw-15"]);
+  // A client that lost its connection after any of them gets each later one once.
+  assert.deepEqual((await stream("", { "last-event-id": "claw-11" })).ids, ["claw-12", "claw-13", "claw-14", "claw-1700000000002", "claw-15"]);
+  assert.deepEqual((await stream("?after=claw-13")).ids, ["claw-14", "claw-1700000000002", "claw-15"]);
+});
+
+test("a user message is a boundary: no event is moved across it", () => {
+  const rows = ["claw-3", "claw-2", "claw-1700000000001", "claw-1", "not-an-id", "claw-5", "claw-4"].map((event_id) => ({ event_id }));
+  assert.deepEqual(inStreamOrder(rows).map((r) => r.event_id), ["claw-2", "claw-3", "claw-1700000000001", "claw-1", "not-an-id", "claw-4", "claw-5"]);
+  assert.deepEqual(inStreamOrder([]), []);
+});
+
+test("a pair swapped across the end of a page is sent in order, and a client that resumes at either gets the rest", async () => {
+  await seed(HISTORY_PAGE_ROWS - 1);
+  const n = HISTORY_PAGE_ROWS;
+  await store([`claw-${n + 1}`, { type: "toolUsed", n: n + 1 }], [`claw-${n}`, { type: "toolUsed", n }], [`claw-${n + 2}`, { type: "toolUsed", n: n + 2 }]);
+  const s = await stream("?history=all");
+  assert.deepEqual(s.ns, range(1, n + 2));
+  assert.deepEqual((await stream(`?after=claw-${n}`)).ns, [n + 1, n + 2]);
+  assert.deepEqual((await stream(`?after=claw-${n + 1}`)).ns, [n + 2]);
+  // The highest row of the page is its cursor, not the highest sequence.
+  await h.sql("DELETE FROM claw_session_events WHERE event_id = 'claw-1'");
+  assert.deepEqual((await stream("?history=all")).ns, range(2, n + 2));
+});
+
 test("a stream id the table does not hold yet resumes after the last stored event at or before it", async () => {
   await seed(9);
   await seed(12, 0, 12);   // claw-10 and claw-11 reached the client live and are not stored (yet)
@@ -263,7 +306,7 @@ test("a stream id not stored yet is placed by sequence too", async () => {
   await store1("claw-12", 12);
   await store1("claw-8", 8);
   await store1("claw-11", 11);
-  assert.deepEqual((await stream("?after=claw-10")).ids, ["claw-12", "claw-11"]);
+  assert.deepEqual((await stream("?after=claw-10")).ids, ["claw-11", "claw-12"]);
 });
 
 // A user message's row is `claw-<Date.now()>` (sessions/dispatch.ts newChatMessageId): 13 digits, not a stream sequence.
