@@ -294,7 +294,9 @@ it("a held write is answered once as the person and says what came of it", async
   const card = w.confirmCard("cf-1", "trigger_create", "创建");
   await w.confirm(card);
   assert.deepEqual(w.decided, [["tok-aad-a", "cf-1", "allow"]], "as Alice, with her exchanged token, never her key");
-  assert.ok(w.card().text.includes('Scheduled "PR brief": every day at 09:00 (Beijing time), next run 2026-11-07 09:00'));
+  assert.ok(
+    w.card().text.includes('Scheduled "PR brief": every day at 09:00 (Beijing time), next run 2026-11-07 09:00'),
+  );
   await w.confirm(card); // a second press
   assert.equal(w.decided.length, 1, "Claw is asked once");
   assert.ok(w.said().includes("already answered"));
