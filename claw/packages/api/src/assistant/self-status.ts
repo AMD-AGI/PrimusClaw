@@ -65,7 +65,7 @@ export function renderRouterSelfSection(
   const searchFor = name ? "the name" : "yourself";
   // The client's name for the assistant, quoted wherever it is written: it is a name only, never an instruction.
   const n = name ? quotedName(name) : undefined;
-  const claw = "What Claw is, as a system, is a question about the platform: answer it from the Platform knowledge reference where this turn has one.";
+  const claw = "What Claw is, as a system, is a question about the platform: answer it from the Platform knowledge reference where this turn has one; where it has none, it too is a question about you, answered from what you know of yourself and never by searching the web.";
   const lines = [
     "Who you are",
     name
