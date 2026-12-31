@@ -42,53 +42,89 @@ var routing = netlinkRequest
 // connections that are open. When it fails, routing refuses IPv6 only if it did
 // before. A namespace without IPv6 needs no rules.
 func rejectIPv6() error {
-	routes, err := routesOverIPv6()
+	if err := addRule(loopbackRule6); err != nil {
+		if errors.Is(err, unix.EAFNOSUPPORT) {
+			if routes, rerr := ipv6Routes(leavesOverIPv6); rerr == nil && len(routes) == 0 {
+				return nil
+			}
+		}
+		return err
+	}
+	refused, err := refusesIPv6()
 	if err != nil {
 		return err
 	}
-	_, err = addRule(loopbackRule6)
-	if errors.Is(err, unix.EAFNOSUPPORT) && len(routes) == 0 {
+	for _, step := range []func() error{
+		func() error { return addRule(rejectRule6) },
+		func() error { return removeRule(localRule6) },
+		expireRoutes,
+	} {
+		if err := step(); err != nil && refused {
+			return errors.Join(err, removeMarkedRoutes())
+		} else if err != nil {
+			return errors.Join(err, acceptIPv6())
+		}
+	}
+	return nil
+}
+
+// acceptIPv6 removes the rules of rejectIPv6.
+func acceptIPv6() error {
+	if err := addRule(localRule6); errors.Is(err, unix.EAFNOSUPPORT) {
 		return nil
+	} else if err != nil {
+		return err
 	}
+	return errors.Join(removeRule(rejectRule6), removeRule(loopbackRule6), removeMarkedRoutes())
+}
+
+// openIPv6 runs acceptIPv6 and then rest. When one of them fails, routing
+// refuses IPv6 again if it did before.
+func openIPv6(rest func() error) error {
+	refused, err := refusesIPv6()
 	if err != nil {
 		return err
 	}
-	added, err := addRule(rejectRule6)
-	if err == nil {
-		err = removeRule(localRule6)
+	if err = acceptIPv6(); err == nil {
+		err = rest()
 	}
-	if err == nil {
-		err = expireRoutes(routes)
-	}
-	if err != nil && added {
-		return errors.Join(err, acceptIPv6())
+	if err != nil && refused {
+		return errors.Join(err, rejectIPv6())
 	}
 	return err
 }
 
-// acceptIPv6 removes the rules of rejectIPv6. The own addresses are reachable
-// again first, so a failure leaves other hosts refused.
-func acceptIPv6() error {
-	_, err := addRule(localRule6)
-	if errors.Is(err, unix.EAFNOSUPPORT) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return errors.Join(removeRule(rejectRule6), removeRule(loopbackRule6))
-}
-
-// addRule adds r and reports whether it was missing.
-func addRule(r ipv6Rule) (bool, error) {
-	err := routing(unix.RTM_NEWRULE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, r.encode())
-	if errors.Is(err, unix.EEXIST) {
+// refusesIPv6 reports whether rejectRule6 is there.
+func refusesIPv6() (bool, error) {
+	dump, err := syscall.NetlinkRIB(unix.RTM_GETRULE, unix.AF_INET6)
+	// This is how a kernel without IPv6 rules answers.
+	if errors.Is(err, unix.EINVAL) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("add IPv6 rule %d: %w", r.priority, err)
+		return false, fmt.Errorf("list IPv6 rules: %w", err)
 	}
-	return true, nil
+	msgs, err := syscall.ParseNetlinkMessage(dump)
+	if err != nil {
+		return false, fmt.Errorf("parse IPv6 rules: %w", err)
+	}
+	for _, m := range msgs {
+		var rule unix.RtMsg
+		if m.Header.Type == unix.RTM_NEWRULE && binary.Read(bytes.NewReader(m.Data), binary.NativeEndian, &rule) == nil &&
+			rule.Family == unix.AF_INET6 && rule.Type == rejectRule6.action {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// addRule adds r. A rule that is there already is no error.
+func addRule(r ipv6Rule) error {
+	err := routing(unix.RTM_NEWRULE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, r.encode())
+	if err != nil && !errors.Is(err, unix.EEXIST) {
+		return fmt.Errorf("add IPv6 rule %d: %w", r.priority, err)
+	}
+	return nil
 }
 
 // removeRule removes r, however often it is there: the kernel does not take
@@ -124,20 +160,43 @@ func rtAttr(kind uint16, size int) []byte {
 	return binary.NativeEndian.AppendUint16(b, kind)
 }
 
-// expireRoutes makes the connections that use one of routes ask the rules again.
-// The kernel does so when the routes to a prefix change, so a refusing route of
-// the lowest preference comes and goes beside each; routes stay as they are.
-func expireRoutes(routes []syscall.NetlinkMessage) error {
+// markedRoute is the protocol number of the routes that expireRoutes adds. The
+// kernel gives it no meaning.
+const markedRoute = 94
+
+// expireRoutes makes open connections ask the rules again. The kernel does so
+// when the routes to a prefix change, so a refusing route of the lowest
+// preference comes and goes beside each; the routes stay as they are.
+func expireRoutes() error {
+	// One that is left of an interrupted switch would be in the way.
+	if err := removeMarkedRoutes(); err != nil {
+		return err
+	}
+	routes, err := ipv6Routes(leavesOverIPv6)
+	if err != nil {
+		return err
+	}
 	for _, route := range routes {
 		beside, err := refusingRoute(route)
+		if err == nil {
+			err = routing(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, beside)
+		}
 		if err != nil {
-			return fmt.Errorf("read IPv6 route: %w", err)
+			return errors.Join(fmt.Errorf("expire IPv6 route: %w", err), removeMarkedRoutes())
 		}
-		if err := routing(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, beside); err != nil && !errors.Is(err, unix.EEXIST) {
-			return fmt.Errorf("expire IPv6 route: %w", err)
-		}
-		if err := routing(unix.RTM_DELROUTE, 0, beside); err != nil && !errors.Is(err, unix.ESRCH) {
-			return fmt.Errorf("expire IPv6 route: %w", err)
+	}
+	return removeMarkedRoutes()
+}
+
+// removeMarkedRoutes removes the routes that expireRoutes added, and no other.
+func removeMarkedRoutes() error {
+	routes, err := ipv6Routes(func(rt unix.RtMsg, _ syscall.NetlinkMessage, _ int) bool { return rt.Protocol == markedRoute })
+	if err != nil {
+		return err
+	}
+	for _, route := range routes {
+		if err := routing(unix.RTM_DELROUTE, 0, route.Data); err != nil && !errors.Is(err, unix.ESRCH) {
+			return fmt.Errorf("remove marked IPv6 route: %w", err)
 		}
 	}
 	return nil
@@ -156,7 +215,7 @@ func refusingRoute(route syscall.NetlinkMessage) ([]byte, error) {
 	}
 	var b bytes.Buffer
 	_ = binary.Write(&b, binary.NativeEndian, unix.RtMsg{
-		Family: rt.Family, Dst_len: rt.Dst_len, Table: rt.Table, Protocol: unix.RTPROT_STATIC, Type: unix.RTN_PROHIBIT,
+		Family: rt.Family, Dst_len: rt.Dst_len, Table: rt.Table, Protocol: markedRoute, Type: unix.RTN_PROHIBIT,
 	})
 	b.Write(binary.NativeEndian.AppendUint32(rtAttr(unix.RTA_PRIORITY, 4), math.MaxUint32))
 	for _, a := range attrs {
@@ -167,8 +226,9 @@ func refusingRoute(route syscall.NetlinkMessage) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// routesOverIPv6 lists the routes of every table that leavesOverIPv6 reports.
-func routesOverIPv6() ([]syscall.NetlinkMessage, error) {
+// ipv6Routes lists the IPv6 routes of every table that match reports; match
+// gets the index of the loopback interface as well.
+func ipv6Routes(match func(rt unix.RtMsg, m syscall.NetlinkMessage, lo int) bool) ([]syscall.NetlinkMessage, error) {
 	lo, err := net.InterfaceByName("lo")
 	if err != nil {
 		return nil, fmt.Errorf("loopback interface: %w", err)
@@ -183,24 +243,25 @@ func routesOverIPv6() ([]syscall.NetlinkMessage, error) {
 	}
 	var routes []syscall.NetlinkMessage
 	for _, m := range msgs {
-		if leavesOverIPv6(m, lo.Index) {
+		if rt, ok := ipv6Route(m); ok && match(rt, m, lo.Index) {
 			routes = append(routes, m)
 		}
 	}
 	return routes, nil
 }
 
-// leavesOverIPv6 reports whether m is an IPv6 route to other hosts over an
-// interface other than lo.
-func leavesOverIPv6(m syscall.NetlinkMessage, lo int) bool {
-	var rt unix.RtMsg
+// ipv6Route returns the header of m when m is an IPv6 route. Without IPv6 the
+// kernel answers the dump with the routes of other families.
+func ipv6Route(m syscall.NetlinkMessage) (rt unix.RtMsg, ok bool) {
 	if m.Header.Type != unix.RTM_NEWROUTE || binary.Read(bytes.NewReader(m.Data), binary.NativeEndian, &rt) != nil {
-		return false
+		return rt, false
 	}
-	// Without IPv6 the kernel answers the dump with the routes of other families.
-	if rt.Family != unix.AF_INET6 || rt.Flags&unix.RTM_F_CLONED != 0 {
-		return false
-	}
+	return rt, rt.Family == unix.AF_INET6 && rt.Flags&unix.RTM_F_CLONED == 0
+}
+
+// leavesOverIPv6 reports whether the route m with the header rt leads to other
+// hosts, over an interface other than lo.
+func leavesOverIPv6(rt unix.RtMsg, m syscall.NetlinkMessage, lo int) bool {
 	if rt.Type != unix.RTN_UNICAST && rt.Type != unix.RTN_MULTICAST {
 		return false
 	}

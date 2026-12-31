@@ -111,12 +111,17 @@ func ownAddressesAmong(ips []net.IP) (v4, v6 []string) {
 	return v4, v6
 }
 
-// OpenEgress removes the rules RestrictEgress installed. IPv4 stays restricted
-// when routing still refuses IPv6.
+// OpenEgress removes the rules RestrictEgress installed.
 func OpenEgress() error {
-	if err := acceptIPv6(); err != nil {
-		return fmt.Errorf("open IPv6 egress: %w", err)
+	if err := openIPv6(removeChains); err != nil {
+		return fmt.Errorf("open egress: %w", err)
 	}
+	log.Info("egress: outbound traffic opened")
+	return nil
+}
+
+// removeChains removes the chains RestrictEgress installed.
+func removeChains() error {
 	for _, proto := range []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6} {
 		ipt, err := newIPTables(proto)
 		if err != nil {
@@ -138,7 +143,6 @@ func OpenEgress() error {
 			return fmt.Errorf("remove chain %s: exists=%v err=%v", c.chain, exists, err)
 		}
 	}
-	log.Info("egress: outbound traffic opened")
 	return nil
 }
 

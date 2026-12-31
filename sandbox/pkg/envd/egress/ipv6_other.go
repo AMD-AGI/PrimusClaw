@@ -14,3 +14,6 @@ func rejectIPv6() error {
 
 // acceptIPv6 has nothing to undo, as rejectIPv6 always fails.
 func acceptIPv6() error { return nil }
+
+// openIPv6 runs rest.
+func openIPv6(rest func() error) error { return rest() }
