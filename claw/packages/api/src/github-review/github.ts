@@ -111,6 +111,9 @@ export function isValidPrRef(ref: PrRef): boolean {
     && Number.isSafeInteger(ref.number) && ref.number >= 1 && ref.number <= 999_999_999;
 }
 
+/** What a `GithubError` says of an answer past the client's own size cap (`maxBodyBytes`), so that a caller can tell it from GitHub's. */
+export const TOO_LARGE = "response too large";
+
 async function readCapped(resp: Response, maxBytes: number): Promise<string> {
   if (!resp.body) return "";
   const reader = resp.body.getReader();
@@ -122,7 +125,7 @@ async function readCapped(resp: Response, maxBytes: number): Promise<string> {
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => undefined);
-      throw new GithubError(502, "response too large", resp.headers.get("x-github-request-id") ?? "");
+      throw new GithubError(502, TOO_LARGE, resp.headers.get("x-github-request-id") ?? "");
     }
     chunks.push(value);
   }

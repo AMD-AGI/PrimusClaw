@@ -19,7 +19,7 @@ import pino from "pino";
 import { z } from "zod";
 import { appOfRun, latestCheckRuns, suiteOfRun, withWorkflows } from "../github-review/checks.js";
 import { isTokenRefusal, reconnectSteps } from "../github-review/credential-refused.js";
-import { GithubError, GithubGraphqlError, isValidOwner, parseRepoRef, repoPath, type GithubClient } from "../github-review/github.js";
+import { GithubError, GithubGraphqlError, isValidOwner, parseRepoRef, repoPath, TOO_LARGE, type GithubClient } from "../github-review/github.js";
 
 const logger = pino({ name: "github-mcp-tools" });
 
@@ -190,6 +190,36 @@ const REF_RE = /^(?!.*\.\.)[A-Za-z0-9._\/-]{1,255}$/;
 function refOf(input: string): string {
   if (!REF_RE.test(input)) throw new BadInput("ref must be a branch, tag or commit sha");
   return input;
+}
+
+/** The most files `treeSummary` names, and the most extensions it counts one by one. */
+const TREE_LARGEST = 50;
+const TREE_EXTENSIONS = 20;
+
+/**
+ * Every file below one directory, from GitHub's recursive tree of it: how many, their bytes, how many per extension, the largest.
+ * Read a directory at a time, "the largest file of this repository" was answered from the directories that were looked into.
+ */
+export function treeSummary(path: string, tree: { truncated?: unknown; tree?: unknown }): Record<string, unknown> {
+  const entries = (Array.isArray(tree.tree) ? tree.tree : []) as Array<Record<string, any>>;
+  const files = entries.filter((e) => e?.type === "blob" && typeof e.path === "string")
+    .map((e) => ({ path: path ? `${path}/${e.path}` : e.path as string, size: Number(e.size) || 0 }));
+  const count = new Map<string, number>();
+  for (const f of files) {
+    const ext = /[^/](\.[^./]+)$/.exec(f.path)?.[1] ?? "(none)";
+    count.set(ext, (count.get(ext) ?? 0) + 1);
+  }
+  const byExt = [...count].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  const submodules = entries.filter((e) => e?.type === "commit").length;
+  const complete = tree.truncated === false;
+  return {
+    path: path || "/", total_files: files.length, total_bytes: files.reduce((n, f) => n + f.size, 0), complete,
+    ...(complete ? {} : { partial: "GitHub gave only a part of this tree: these counts and sizes are of that part. Ask again for its directories, one at a time" }),
+    ...(submodules ? { submodules_not_counted: submodules } : {}),
+    files_by_extension: Object.fromEntries(byExt.slice(0, TREE_EXTENSIONS)),
+    ...(byExt.length > TREE_EXTENSIONS ? { other_extensions: byExt.length - TREE_EXTENSIONS } : {}),
+    largest: files.sort((a, b) => b.size - a.size || (a.path < b.path ? -1 : 1)).slice(0, TREE_LARGEST),
+  };
 }
 
 const login = (u: unknown): string | undefined => (u && typeof u === "object" ? (u as { login?: string }).login : undefined);
@@ -703,12 +733,25 @@ export function buildGithubToolServer({ gh, fetchImpl = fetch, webHost = "github
   const repoName = (input: string): string => { const r = parseRepoRef(input); return r ? `${r.owner}/${r.repo}` : ""; };
 
   // ---- reads ----
-  mcp.tool("repo_get_file", "Read a file, or list a directory, of a repository at a ref (default branch when no ref).", {
+  mcp.tool("repo_get_file", "Read a file, or list a directory, of a repository at a ref (default branch when no ref). recursive, for a directory (the root for the whole repository): every file below it in one call: how many, their bytes, how many per extension, and the 50 largest with their sizes. Use it for the largest file or the number of files.", {
     repo: REPO, path: z.string().describe("Path inside the repository; empty or / for the root"), ref: z.string().optional(),
+    recursive: z.boolean().optional().describe("Only for a directory: count and size everything below it"),
   }, (a) => answer("repo_get_file", async () => {
     const r = repoOf(a.repo);
     const p = a.path.replace(/^\/+|\/+$/g, "");
-    const res = await gh.get<any>(repoPath(r, p ? `/contents/${filePath(p)}` : "/contents"), a.ref ? { ref: refOf(a.ref) } : undefined);
+    const at = repoPath(r, p ? `/contents/${filePath(p)}` : "/contents");
+    const query = a.ref ? { ref: refOf(a.ref) } : undefined;
+    if (a.recursive) {
+      // As an object, a directory comes with the sha of its tree, whatever the ref is written like (a branch may hold a slash).
+      const dir = (await gh.request<any>("GET", at, { query, accept: "application/vnd.github.object+json" })).json;
+      if (dir?.type !== "dir" || !/^[0-9a-f]{40,64}$/.test(String(dir.sha))) throw new BadInput("recursive is for a directory, and this path is not one: call again without it");
+      const tree = await gh.get<any>(repoPath(r, `/git/trees/${dir.sha}`), { recursive: 1 }).catch((err: unknown) => {
+        if (err instanceof GithubError && err.message.includes(TOO_LARGE)) throw new BadInput("this directory holds too many files to list in one call: ask for its directories one at a time");
+        throw err;
+      });
+      return treeSummary(p, tree.json ?? {});
+    }
+    const res = await gh.get<any>(at, query);
     const body = res.json;
     if (Array.isArray(body)) return body.map((e: Record<string, unknown>) => ({ name: e.name, type: e.type, path: e.path, size: e.size }));
     if (!body || body.type !== "file") return { type: body?.type ?? "unknown", path: body?.path };
