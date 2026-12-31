@@ -2793,6 +2793,8 @@ class AgentLoopRunner {
         argumentsDetail: { [toolName]: maskToolInput(toolName, toolInput, sandbox) },
         // Which server the call is for, as the API cannot tell it from the tool's name.
         ...(toolName.startsWith("mcp__") ? { sandbox_server: sandbox } : {}),
+        // The step that made the call, numbered as on `AssistantMessage`: calls of one step were written together, none from another's result.
+        turn,
       });
     this.totalToolCalls++;
     if (isRead) this.readsCounted++;

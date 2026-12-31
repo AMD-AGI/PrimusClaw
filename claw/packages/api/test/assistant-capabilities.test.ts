@@ -204,6 +204,15 @@ test("K4 the router is told to answer any question about itself from claw_capabi
   assert.match(abilities, /Never say every change needs a worker or a confirmation\./);
 });
 
+test("K4b a system with lookups and no write is named as one nothing here can change", () => {
+  const rule = /Only lookups reach ([^:]*): no tool of yours or of a worker's changes anything there\./;
+  const abilities = renderRouterAbilities(["agent-board", "pulse"], true);
+  assert.equal(rule.exec(abilities)?.[1], "pulse", "agent-board has writes, so it is not named");
+  assert.match(abilities, /the first line says that it cannot be made from here, also when you have looked the record up\. Never ask which record, or for a go-ahead, as if you would then make the change/);
+  // Nothing to say where every system has a write, or where a server has no catalogued tool at all.
+  assert.doesNotMatch(renderRouterAbilities(["agent-board", "no-such-server"], true), rule);
+});
+
 // What the router once said, asked what it could not do (paraphrased, one claim per line).
 const FALSE_LIMITS_ZH = [
   "我没有后台监控能力，只有在你发消息的时候才会工作。",

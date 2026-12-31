@@ -169,6 +169,17 @@ test("routes a tool call, feeds the result back, and stops on end_turn", async (
   assert.deepEqual(statuses, ["start", "success"]);
 });
 
+test("a call's start names the step that made it, the same for calls written together", async () => {
+  const session = scriptedSession([
+    { content: [toolUse("a", "read"), toolUse("b", "read")], stopReason: "tool_use" },
+    { content: [toolUse("c", "read")], stopReason: "tool_use" },
+    { content: [textBlock("done")], stopReason: "end_turn" },
+  ]);
+  const { opts, events } = makeOpts({ llmSession: session });
+  await agentLoop([{ role: "user", content: "go" }], TOOLS, opts);
+  assert.deepEqual(toolEvents(events).filter((e) => e.status === "start").map((e) => [e.actionId, e.turn]), [["a", 0], ["b", 0], ["c", 1]]);
+});
+
 test("stops at maxTurns even when the model keeps requesting tools", async () => {
   const session = scriptedSession(
     Array.from({ length: 10 }, (_, i) => ({
