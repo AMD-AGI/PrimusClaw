@@ -83,14 +83,24 @@ it("a cut inside a block's first or last line leaves no piece of that line in th
     "```py\nb = 2\n```",
     "~~~ sh\nls\n~~~",
   ]);
-  // an opening line longer than a message is said once, whole, with the code that follows it
-  const info = "i".repeat(7000);
-  const parts = wholeParts(`\`\`\`${info}\na = 1\n\`\`\``);
-  assert.deepEqual(parts, [`\`\`\`${info}\na = 1\n\`\`\``]);
   // the words already shown end inside the opening line: they stay, and the code after them has the whole line
   const shown = `${"p".repeat(1600)}\n\nHere it is:\n\`\`\`py`;
   const text = `${shown}thon\n${lines(0, 25)}\n\`\`\``;
   assert.deepEqual(replyParts(text, shown), [shown, `\`\`\`python\n${lines(0, 25)}\n\`\`\``]);
+});
+
+it("a block whose opening line is too long to be said again stays as it was cut, and nothing of it is lost", () => {
+  for (const chars of [600, 7000, 8900]) {
+    const text =
+      `Here it is:\n\`\`\`${"i".repeat(chars)}\na = 1\n\`\`\`\n${"p".repeat(chars > 1000 ? 0 : 2800)}`.trimEnd();
+    const parts = wholeParts(text);
+    assert.ok(parts.length > 1);
+    assert.equal(parts.join("").replaceAll("\n", ""), text.replaceAll("\n", ""));
+  }
+  // beyond what three messages hold it is cut with the note, its start still said
+  const [first = "", ...more] = wholeParts(`\`\`\`${"i".repeat(20_000)}\na = 1\n\`\`\``);
+  assert.equal(first, `\`\`\`${"i".repeat(2997)}`);
+  assert.ok(more.at(-1)?.endsWith(WHOLE_CUT_NOTE));
 });
 
 it("what is not cut, or holds no open block, is not changed", () => {

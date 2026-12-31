@@ -115,13 +115,17 @@ interface CodeBlock {
   readonly marks: string;
 }
 
+/** The longest opening line that is said again in every message (a language and a file name are far below it). */
+const OPENING_CHARS_MAX = 500;
+
+/** The fenced code blocks of `text`, without those whose opening line is too long to be said again. */
 function codeBlocks(text: string): CodeBlock[] {
   const found: CodeBlock[] = [];
   let start = 0;
   for (const [piece, isCode] of blocks(text)) {
     const end = start + piece.length;
-    if (isCode) {
-      const [first = "", ...code] = linesOf(piece);
+    const [first = "", ...code] = linesOf(piece);
+    if (isCode && first.length <= OPENING_CHARS_MAX) {
       const marks = fenceOf(first)?.marks ?? "";
       const last = code.at(-1) ?? "";
       const closed = closes(fenceOf(last), marks);
@@ -143,7 +147,7 @@ function codeBlocks(text: string): CodeBlock[] {
  * `parts`, the messages `text` was cut into, each with the code blocks a cut went through closed at its end and opened again, with
  * the same opening line, at the start of the next: the chat reads each message on its own, and code outside a block loses its
  * indentation. A cut inside a block's first or last line leaves no piece of that line in the code. A message grows by those lines
- * only; "" for a part that held nothing else.
+ * only; "" for a part that held nothing else. A block whose opening line is over OPENING_CHARS_MAX stays as it was cut.
  */
 export function carriedCode(parts: readonly string[], text: string): string[] {
   const code = parts.length < 2 ? [] : codeBlocks(text);
