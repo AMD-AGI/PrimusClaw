@@ -1115,6 +1115,10 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: a turn that wrote its short line ("Checking now") in the same step as a lookup, and its answer as plain text, has that
   answer delivered. When the lookup ended before the line went out, the line was taken for the answer and the answer was dropped.
   The `start` event of a tool call (`toolUsed`) now carries `turn`, the step that made the call, as `AssistantMessage` does.
+- Personal agent: a code block in an answer that takes more than one chat message is code in each of them. The messages are cut at 3,000
+  characters; a cut inside a block left the rest of the code as plain text, without its indentation. The block is now closed at the end of
+  one message and opened again, with the same first line, in the next. This goes for the assistant, for a session's own answer and for an
+  agent on a connected machine; a note that the rest was cut no longer ends up inside the code.
 - Claw: a session's event stream (`GET /v1/chat/sessions/:id/messages`) sends its history in the order the events were published. The API
   replicas store events at the same time, and the history came in the order of the rows: opened again, a session whose turn had ended could
   show as still running, and a finished tool call too, for as long as the session existed. An event stored more than 100 rows late

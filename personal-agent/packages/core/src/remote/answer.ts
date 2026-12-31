@@ -4,6 +4,7 @@
 import { masked as redactText } from "./inert.js";
 import type { Lang } from "../locales/lang.js";
 import { ANSWER_CHARS_MAX, ANSWER_MESSAGES_MAX } from "./limits.js";
+import { carryCode } from "../text/code-blocks.js";
 import { cpLength, cpSlice, pyLstrip, pyRstrip, pyStrip } from "../text/py-text.js";
 import { remoteText } from "../locales/remote.js";
 import { inertAnswer } from "./links/answer.js";
@@ -30,13 +31,14 @@ export function splitAtParagraphs(text: string, limit: number): string[] {
   return chunks;
 }
 
-/** The messages that carry a remote agent's final text: split at paragraph boundaries, at most ANSWER_MESSAGES_MAX, and what is
- * beyond that cut with a line saying so (the rest is in the session on the machine). `whole`: the text is all a turn wrote, the
- * agent's last words at its end, so its start is what is cut. Credentials are masked. */
+/** The messages that carry a remote agent's final text: split at paragraph boundaries (a code block a cut went through goes on in
+ * the next message), at most ANSWER_MESSAGES_MAX, and what is beyond that cut with a line saying so (the rest is in the session on
+ * the machine). `whole`: the text is all a turn wrote, the agent's last words at its end, so its start is what is cut. Credentials
+ * are masked. */
 export function answerParts(text: string, lang: Lang = "en", whole = false): string[] {
   // (the agent's links become words: what it writes is not ours to make clickable)
   const body = inertAnswer(redactText(pyStrip(text))) || remoteText.in(lang).noTextOutput;
-  const chunks = splitAtParagraphs(body, ANSWER_CHARS_MAX);
+  const chunks = carryCode(splitAtParagraphs(body, ANSWER_CHARS_MAX));
   if (chunks.length <= ANSWER_MESSAGES_MAX) return chunks;
   if (whole) {
     const [first = "", ...later] = chunks.slice(-ANSWER_MESSAGES_MAX);

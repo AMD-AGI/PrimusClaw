@@ -1,0 +1,79 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/** A long answer cut inside a code block: every message that carries a part of the block shows it as code. */
+
+import assert from "node:assert/strict";
+import { it } from "node:test";
+
+import { answerParts as remoteParts } from "../../src/remote/answer.js";
+import { blocks, carryCode } from "../../src/text/code-blocks.js";
+import { answerParts, replyParts, WHOLE_CUT_NOTE, wholeParts } from "../../src/turn/answer-parts.js";
+
+const line = (n: number): string => `    step_${String(n)} = run(${String(n)})  # ${"x".repeat(60)}`;
+const lines = (from: number, to: number): string =>
+  Array.from({ length: to - from }, (_, i) => line(from + i)).join("\n");
+/** What the messages show as code, joined: the lines of every fenced block without its fences. */
+const codeOf = (parts: readonly string[]): string =>
+  parts
+    .flatMap((part) => blocks(part).filter(([, isCode]) => isCode))
+    .map(([block]) => block.replace(/^.*\n/u, "").replace(/\n?(?:`{3,}|~{3,})\s*$/u, ""))
+    .join("\n");
+
+for (const [name, cut] of [
+  ["the assistant's reply", (text: string) => wholeParts(text)],
+  ["a session's answer", (text: string) => answerParts(text, "https://l")],
+  ["a remote agent's answer", (text: string) => remoteParts(text)],
+] as const)
+  it(`${name}: a script longer than a message is code in every message, no line lost or moved`, () => {
+    const script = lines(0, 60);
+    const parts = cut(`Here it is:\n\n\`\`\`python\n${script}\n\`\`\`\n\nRun it with \`python3 a.py\`.`);
+    assert.equal(parts.length, 2);
+    assert.equal(codeOf(parts), script);
+    assert.ok(parts[0]?.endsWith("\n```"));
+    assert.ok(parts[1]?.startsWith("```python\n    step_"));
+    assert.ok(parts[1]?.endsWith("```\n\nRun it with `python3 a.py`."));
+  });
+
+it("an answer shortened inside a code block has its note outside the block", () => {
+  const text = `\`\`\`\n${lines(0, 200)}\n\`\`\``;
+  for (const last of [wholeParts(text)[2], answerParts(text, "https://l")[2], remoteParts(text)[2]]) {
+    const [block, after] = blocks(last ?? "");
+    assert.equal(block?.[1], true);
+    assert.equal(after?.[1], false);
+  }
+  assert.ok(wholeParts(text)[2]?.endsWith(`\n\`\`\`${WHOLE_CUT_NOTE}`));
+});
+
+it("the rest of a reply opens again the block that the words already shown end in, and leaves those words alone", () => {
+  const shown = `\`\`\`sh\n${lines(0, 50)}\n`;
+  const parts = replyParts(`${shown}${lines(50, 60)}\n\`\`\``, shown);
+  assert.equal(parts[0], shown);
+  assert.deepEqual(parts.slice(1), [`\`\`\`sh\n${lines(50, 60)}\n\`\`\``]);
+  // the words shown lack the closing fence only: nothing is left to say
+  assert.deepEqual(replyParts(`${shown}\`\`\``, shown), [shown]);
+});
+
+it("a cut right after a block's opening line, or right before its end, leaves no empty block", () => {
+  assert.deepEqual(carryCode(["text\n```py", "a = 1\n```"]), ["text", "```py\na = 1\n```"]);
+  assert.deepEqual(carryCode(["```py\na = 1", "```\n\nafter"]), ["```py\na = 1\n```", "after"]);
+  assert.deepEqual(carryCode(["```py\na = 1", "```"]), ["```py\na = 1\n```"]);
+});
+
+it("a block is opened again with its own marks, over any number of messages; an opening line of any length is not repeated", () => {
+  assert.deepEqual(carryCode(["~~~~ sh\na", "b\n~~~", "c\n~~~~\nend"]), [
+    "~~~~ sh\na\n~~~~",
+    "~~~~ sh\nb\n~~~\n~~~~",
+    "~~~~ sh\nc\n~~~~\nend",
+  ]);
+  assert.deepEqual(carryCode([`\`\`\`${"i".repeat(200)}\na`, "b"]), [
+    `\`\`\`${"i".repeat(200)}\na\n\`\`\``,
+    "```\nb\n```",
+  ]);
+});
+
+it("what is not cut, or holds no open block, is not changed", () => {
+  assert.deepEqual(carryCode(["```py\na = 1"]), ["```py\na = 1"]);
+  assert.deepEqual(carryCode(["one ```", "two\n```x```\nthree"]), ["one ```", "two\n```x```\nthree"]);
+  assert.deepEqual(carryCode(["```\na\n```", "b"]), ["```\na\n```", "b"]);
+});

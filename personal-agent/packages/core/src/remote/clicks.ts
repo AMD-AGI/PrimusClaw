@@ -19,7 +19,7 @@ import { isStopCommand, menuCommand } from "../commands/parse.js";
 import { isGroupKey } from "./chat-key.js";
 import { backLine } from "./lines.js";
 import { breakLinks } from "./inert.js";
-import { DROPPED_BY_RICH_TEXT } from "./links/answer.js";
+import { DROPPED_BY_RICH_TEXT } from "../text/code-blocks.js";
 import { neutral } from "../text/neutral.js";
 import { cpSlice, pyStrip } from "../text/py-text.js";
 import { own } from "../own.js";
