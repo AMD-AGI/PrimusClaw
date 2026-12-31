@@ -14,7 +14,7 @@
  * carries other shapes that nothing else covers (`GH_TOKEN=abc`, `--token abc`,
  * `curl -u user:pass`), so those are masked here, for this text only.
  */
-import { scheduleWords } from "@claw/protocol";
+import { scheduleWords, TRIGGER_MCP_SERVER } from "@claw/protocol";
 import { carriedScripts, hasSecretArguments, maskToolInput, redactLogSecrets, scriptBytes, type CarriedScript } from "@claw/utils";
 import { redactPublicJson } from "../events/redaction.js";
 
@@ -260,7 +260,7 @@ type Say = { str: (v: unknown, max?: number) => string; list: (v: unknown) => st
 
 /** The services whose tools a person may be asked to approve, by the name their MCP server has in Claw's configs. */
 const SERVICE_NAMES: Record<string, string> = {
-  dispatron: "Dispatron", "agent-board": "Agent Board", autopilot: "Autopilot", safe: "SaFE", pulse: "Pulse", triggers: "Claw",
+  dispatron: "Dispatron", "agent-board": "Agent Board", autopilot: "Autopilot", safe: "SaFE", pulse: "Pulse", [TRIGGER_MCP_SERVER]: "Claw",
 };
 
 /** A service's name for a person: the known ones as they are written, any other one in words (`my-tool` -> "My Tool"). */
@@ -288,7 +288,7 @@ function serviceWords(server: string, tool: string, a: Record<string, unknown>, 
     : server === "agent-board" ? boardWords(tool, a, say)
     : server === "autopilot" ? autopilotWords(tool, a, say)
     : server === "safe" ? safeWords(tool, a, say)
-    : server === "triggers" ? triggerWords(tool, a, say)
+    : server === TRIGGER_MCP_SERVER ? triggerWords(tool, a, say)
     : undefined;
   if (known) {
     // A reason is said after what is done, wherever a known tool takes one; the preconditions are left unsaid (see `approvalAction`).
