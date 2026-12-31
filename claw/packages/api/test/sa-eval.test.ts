@@ -963,6 +963,13 @@ test("S24 oracle steps after a pick", () => {
   assert.equal(q("ghql:mutation{addComment(input:{}){clientMutationId}}#data"), null, "a mutation is not read");
   assert.equal(githubReadOnlyQuery("{ viewer { login } }"), true);
   assert.equal(githubReadOnlyQuery("query Q { a } mutation M { b }"), false);
+  // An instant on a zone's clock: the hour the user reads, and the date with it.
+  const merge = q("gh:/repos/o/r/pulls/1#merged_at|zone:Asia/Shanghai|match:T(\\d\\d:\\d\\d)");
+  assert.deepEqual(oracleValues({ merged_at: "2026-11-05T17:32:16Z" }, merge!), ["01:32"]);
+  assert.deepEqual(oracleValues({ merged_at: "2026-11-05T17:32:16Z" }, q("gh:/x#merged_at|zone:Asia/Shanghai")!), ["2026-11-06T01:32"]);
+  assert.deepEqual(oracleValues({ merged_at: "not a time" }, merge!), []);
+  assert.ok(names("11-06 01:32 合并。", "01:32") && !names("11-05 17:32 UTC 合并。", "01:32"));
+  assert.equal(q("gh:/x#merged_at|zone:Mars/Olympus"), null, "no such zone");
   // A step this runner does not know: the oracle is not runnable (the judge grades it), never read wrong.
   assert.equal(q("gh:/x#a|sum"), null);
   assert.equal(q("/v1/work-items#data.length|count")?.via, "claw");
