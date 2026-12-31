@@ -248,7 +248,7 @@ export const HISTORY_PAGE_ROWS = 500;
 /**
  * How many of the last rows read wait for the next page before they are sent, so that a row stored late is put in its place across a
  * page's end too. In two weeks of events (175,000 rows, 9 % of them stored late) none was more than 13 places late. One
- * stored later than this (an event delivered again after a failure, say) is sent where it was stored, as every late one was before.
+ * stored later than this (an event delivered again after a failure, say) can still be sent after events published later than it.
  */
 export const HISTORY_HELD_ROWS = 100;
 
