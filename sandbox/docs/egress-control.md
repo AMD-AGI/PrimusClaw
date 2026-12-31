@@ -20,7 +20,7 @@ This page uses these placeholders:
 
 Every path of a listed host is reachable under `llm-only`. Traffic to any other host is rejected, whether it addresses the host by name or by IP, over HTTP or HTTPS. Another loopback address, such as `127.0.0.2`, and a link-local address count as another host: a program in the sandbox that serves others in it listens on `127.0.0.1` or the pod IP.
 
-Over IPv6 a sandbox reaches only its own addresses under `llm-only`. On a node without ip6tables the sidecar removes the IPv6 routes of the sandbox to other hosts, and a switch back to `default` does not bring them back; IPv4 is not affected. There, a sandbox with a global IPv6 address refuses the switch with `503 sandbox_unavailable`.
+Over IPv6 a sandbox reaches only its own addresses under `llm-only`. On a node without ip6tables the sidecar refuses IPv6 with routing rules, which leave only `::1`; `default` removes them. There, a sandbox with a global IPv6 address refuses the switch with `503 sandbox_unavailable`.
 
 Under `llm-only` the egress sidecar answers the DNS queries of the sandbox. It resolves the IPv4 and IPv6 addresses of the listed hosts, gives an empty answer for other record types of these hosts, and answers `NXDOMAIN` for every other name, also for a cluster service that is not listed. No query for another name leaves the sandbox. A query to an IPv6 nameserver is rejected. A DNS socket that was open before the switch to `llm-only` can be cut, like the other open connections; a new one works.
 

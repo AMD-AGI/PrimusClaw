@@ -1099,8 +1099,7 @@ release version, and its `appVersion` stays `latest`.
 
 - Sandbox: under `llm-only` the addresses a sandbox reaches directly are `127.0.0.1`, `::1` and its pod IP. Another loopback address and a
   link-local address are treated as any other host: over IPv4 the egress sidecar answers DNS sent to them and the transparent proxy
-  takes TCP, and over IPv6 both are rejected. On a node without ip6tables the sandbox loses its IPv6 routes to other hosts at the
-  switch to `llm-only` instead, and `default` does not bring them back.
+  takes TCP, and over IPv6 both are rejected. On a node without ip6tables, routing rules refuse IPv6 instead.
   This makes `llm-only` the same on every kind of node, virtual-kubelet nodes among them. A program in the sandbox that listens on
   another loopback address, such as `127.0.0.2`, is not reachable under `llm-only`. Takes effect for sandboxes created after the
   envd-injector image is updated. See `sandbox/docs/egress-control.md`.
