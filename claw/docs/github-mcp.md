@@ -42,7 +42,7 @@ out. Pages are 50 by default, up to 100.
   or owner, `note` says so. The first page of a search of one person's (`author:`, `assignee:`, `review-requested:` and the
   like) that has no operators (`AND`, `OR`, `NOT`) or parentheses then also carries `without_words`: `total_count`, `by_repo`
   and `refs_by_repo` of the same search without the words, when they fit one page of 100 and 4,000 characters. It is left out
-  when that read fails. `total_count` and `items` stay those of the query as it was asked.
+  when that read fails or GitHub cuts it short. `total_count` and `items` stay those of the query as it was asked.
 - A search narrowed with `repo:`, `org:` or `user:` that GitHub refuses (422; GitHub refuses some fine-grained tokens
   such a search even where they read the repository) fails with words that say to list the repository with `pr_list`
   or `issue_list` instead.

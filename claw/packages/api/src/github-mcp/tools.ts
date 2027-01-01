@@ -581,9 +581,10 @@ export interface WithoutWords { total_count: number; by_repo: Record<string, num
 
 /**
  * "How many pull requests do I have open in PrimusClaw" was searched as `author:@me PrimusClaw` and answered with 0: GitHub looks for the
- * word in titles and texts, and only some of a repository's pull requests mention its name. So a person's search with words is
- * answered with the count per repository without them too. Null when that is more than one page or too long, or the read fails: it
- * is an extra beside the answer, as by_repo is.
+ * word in titles and texts, and only some of a repository's pull requests mention its name. So the first page of a
+ * person's search whose words can be left out (`splitSearch`; the handler decides) is answered with the count per repository without
+ * them too. Null when that is more than one page or over `WITHOUT_WORDS_MAX_CHARS`, GitHub cut the search short, or the read fails:
+ * it is an extra beside the answer, as by_repo is.
  */
 async function searchWithoutWords(gh: GithubClient, query: string): Promise<WithoutWords | null> {
   try {
