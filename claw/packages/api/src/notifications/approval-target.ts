@@ -45,7 +45,9 @@ export function redactCommandSecrets(text: string): string {
     .replace(PASSWORD_FIELD, "$1\"<redacted>\"");
 }
 
-const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
+/** The marks that turn the direction of a text: one in a value would reorder the words around it. */
+const TURNS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const oneLine = (s: string): string => s.replace(TURNS, (ch) => `\\u{${ch.charCodeAt(0).toString(16)}}`).replace(/\s+/g, " ").trim();
 
 /** The first `max` characters, never half of one that takes two: the database refuses JSON with such a half in it. */
 const head = (s: string, max: number): string => s.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
@@ -130,17 +132,20 @@ const asText = (value: unknown, indent = 0): string => (typeof value === "string
  * a code block, all within `max` characters. Masked, and with what does not show written out, as a script is. Where one is cut, the text
  * says how much is missing. A model may give an object as the text of one: that is shown as it is.
  */
-function objectsDetail(objects: Array<[string, unknown]>, zh: boolean, max: number): string {
+function objectsDetail(objects: Array<[string, unknown]>, zh: boolean, max: number): { detail: string; whole: boolean } {
   const room = Math.floor(max / objects.length) - 80; // the name, the fence and the words of a cut
-  return objects.map(([key, value]) => {
+  let whole = true;
+  const detail = objects.map(([key, value]) => {
     // A backtick is written as JSON may write it, so that nothing in the value ends the block.
     const written = (indent: number): string => writtenOut(redactCommandSecrets(asText(redactPublicJson(value), indent)).replace(/`/g, "\\u0060"));
     const open = written(2);
-    const whole = open.length <= room ? open : written(0);
-    const shown = head(whole, room);
-    const cut = whole.length - shown.length;
+    const text = open.length <= room ? open : written(0);
+    const shown = head(text, room);
+    const cut = text.length - shown.length;
+    if (cut) whole = false;
     return `\`${key}\`${cut ? (zh ? `（还有 ${cut} 个字符没有显示）` : ` (${cut} more characters not shown)`) : ""}${zh ? "：" : ":"}\n\`\`\`\n${shown}\n\`\`\``;
   }).join("\n");
+  return { detail, whole };
 }
 
 function salientInput(tool: string, input: unknown, sandbox?: boolean, maxFields = MAX_FIELDS): string {
@@ -276,8 +281,9 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandb
     }
     if (objects.length) {
       const names = objects.map(([key]) => key);
-      action += zh ? `（${names.join("、")} 的内容见下文）` : ` (${names.join(", ")}: see below)`;
-      detail = objectsDetail(objects, zh, APPROVAL_DETAIL_MAX);
+      const read = objectsDetail(objects, zh, APPROVAL_DETAIL_MAX);
+      detail = read.detail;
+      action += zh ? `（${names.join("、")} 的内容见下文${read.whole ? "" : "，下文没有显示全部"}）` : ` (${names.join(", ")}: see below${read.whole ? "" : ", not shown in full"})`;
     }
     if (!others) return { action, detail };
     if (mcp?.[1] === "github") return { action: zh ? `${action}（另设 ${others}）` : `${action} (also setting ${others})`, detail };

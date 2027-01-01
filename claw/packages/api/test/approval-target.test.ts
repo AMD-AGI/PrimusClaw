@@ -323,16 +323,25 @@ test("a change of a GPU pool shows what it clears, and its long settings whole u
   assert.deepEqual(said({ scaling: { idle_release_after: "10m" } }), { action: 'Change GPU pool pool-a on Autopilot, with scaling={"idle_release_after":"10m"}', detail: "" });
   const placement = { node_class: "gpu", nodes: Array.from({ length: 12 }, (_, i) => `node-${i}`), note: "a ``` b\u202e" };
   const both = said({ placement, scaling: { idle_release_after: "10m" }, submission: { users: ["u".repeat(900)] } });
-  assert.equal(both.action, 'Change GPU pool pool-a on Autopilot (placement, submission: see below), with scaling={"idle_release_after":"10m"}');
+  assert.equal(both.action, 'Change GPU pool pool-a on Autopilot (placement, submission: see below, not shown in full), with scaling={"idle_release_after":"10m"}');
   assert.match(both.detail, /^`placement`:\n```\n\{\n {2}"node_class": "gpu",[^]*"node-11"[^]*"a \\u0060\\u0060\\u0060 b\\u\{202e\}"\n\}\n```\n`submission` \(\d+ more characters not shown\):\n```\n/);
   assert.equal(both.detail.split("```").length - 1, 4, "nothing in a value ends its block");
   const all = said({ placement: { a: "p".repeat(5000) }, scaling: { a: "s".repeat(5000) }, submission: { a: "b".repeat(5000) } }, true);
   assert.ok(all.detail.length <= 1500, String(all.detail.length));
-  assert.match(all.action, /^在 Autopilot 上修改 GPU 池 pool-a（scaling、placement、submission 的内容见下文）$/);
+  assert.match(all.action, /^在 Autopilot 上修改 GPU 池 pool-a（scaling、placement、submission 的内容见下文，下文没有显示全部）$/);
+  // What a pool is given today fits with room to spare.
+  const real = said({ scaling: { a: "s".repeat(104) }, submission: { a: "b".repeat(90) }, placement: { excluded: Array.from({ length: 12 }, (_, i) => `gpu-cluster-node-${i}`) } });
+  assert.match(real.action, /\(scaling, placement, submission: see below\)$/);
   // Given as text, and with a credential in it.
   const text = said({ placement: `{"env": "GH_TOKEN=${GH}", "nodes": "${"n".repeat(90)}"}` });
   assert.match(text.detail, /^`placement`:\n```\n\{"env": /);
   assert.ok(!text.detail.includes(GH) && !said({ placement: { env: `GH_TOKEN=${GH}`, nodes: "n".repeat(90) } }).detail.includes(GH));
+  // A mark that turns the text cannot reorder the words around a value, in the words, the inputs after them or the notification's line.
+  const turned = { node: "n-1\u202e", reason: "x\u2066y", until: "\u200f", extra: "\u202d1" };
+  for (const text of [approvalAction("mcp__autopilot__apply_node_exclusion_add", turned, false).action, approvalTarget("mcp__autopilot__apply_node_exclusion_add", turned)]) {
+    assert.doesNotMatch(text, /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+    assert.match(text, /n-1\\u\{202e\}/);
+  }
   // The notification's one line, and every other tool, are as they were.
   assert.ok(approvalTarget(spec, { name: "pool-a", placement }).length <= 300);
   assert.equal(approvalAction("mcp__autopilot__apply_node_exclusion_add", { node: "n-1", reason: "fan" }, false).action, 'Exclude node n-1 from every pool on Autopilot, because "fan"');
