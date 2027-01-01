@@ -619,6 +619,9 @@ describe("B lists a turn sees whole", () => {
     // A word that is "fixture" lifts the exclusion for its own search alone; include_fixtures lifts it for both.
     await ask({ query: "is:pr author:@me retry fixture" });
     assert.deepEqual(asked.sort(), [`is:pr author:@me ${EXCLUDE}`, "is:pr author:@me retry fixture"].sort());
+    // One that excludes the word lifts it for neither.
+    await ask({ query: "is:pr author:@me retry -fixture" });
+    assert.deepEqual(asked.sort(), [`is:pr author:@me -fixture ${EXCLUDE}`, `is:pr author:@me retry -fixture ${EXCLUDE}`].sort());
     await ask({ query: "is:pr author:@me retry", include_fixtures: true });
     assert.deepEqual(asked.sort(), ["is:pr author:@me", "is:pr author:@me retry"]);
     // Nobody's in particular, a later page, or a read that fails: the note alone. No word, or a repository or owner named: neither.
@@ -629,6 +632,11 @@ describe("B lists a turn sees whole", () => {
     for (const query of ["is:pr is:open author:@me", "is:pr author:@me -fixture", "is:pr author:@me NOT retry", "is:pr author:@me repo:o/r retry", "is:pr author:@me org:o retry"]) {
       const r = await ask({ query });
       assert.equal(r.without_words, undefined, query); assert.equal(r.note, undefined, query); assert.equal(asked.length, 1, query);
+    }
+    // Operators or parentheses, whose words cannot simply be left out: the note alone.
+    for (const query of ["(is:pr OR is:issue) author:@me retry", "is:pr author:@me retry NOT flaky"]) {
+      const r = await ask({ query });
+      assert.equal(r.without_words, undefined, query); assert.equal(asked.length, 1, query); assert.match(r.note, /^"retry": .*search with repo:owner\/name instead$/);
     }
     // More than one page of them, or too many repositories to name: the note alone too.
     for (const many of [Array.from({ length: 101 }, (_, i) => at(i + 1, "o/r")), Array.from({ length: 90 }, (_, i) => at(i + 1, `some-owner/a-repository-${i}`))]) {
@@ -651,11 +659,19 @@ describe("B lists a turn sees whole", () => {
       [{ query: "is:pr is:open author:@me", include_fixtures: true }, "is:pr is:open author:@me"],
       [{ query: "is:pr base:release-gate-fixture/base" }, "is:pr base:release-gate-fixture/base"],
       [{ query: "is:pr fixture in:title" }, "is:pr fixture in:title"],
+      [{ query: "is:pr head:release-gate-fixture/head" }, "is:pr head:release-gate-fixture/head"],
     ] as const) {
       seen = [];
       const r = JSON.parse((await call(c, "issue_search", args)).text);
       assert.equal(new URL(seen[0].url).searchParams.get("q"), q, JSON.stringify(args));
       assert.equal(r.fixtures_excluded, undefined);
+    }
+    // A query that excludes the word does not ask for them: the fixtures are known by their base, not by a title alone.
+    for (const q of ["is:pr -fixture", 'is:pr -"gate fixture"', "is:pr NOT fixture", "is:pr -head:release-gate-fixture/head"]) {
+      seen = [];
+      const r = JSON.parse((await call(c, "issue_search", { query: q })).text);
+      assert.equal(new URL(seen[0].url).searchParams.get("q"), `${q} ${EXCLUDE}`);
+      assert.match(String(r.fixtures_excluded), /left out of the search and its counts/, q);
     }
   });
 

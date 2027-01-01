@@ -556,15 +556,20 @@ export function refsByRepo(items: ReadonlyArray<{ repo?: string; number?: unknow
 /** A search that names neither a repository nor an owner, of one person's pull requests or issues. */
 const PERSON_SEARCH_RE = /(^|\s)(author|assignee|involves|mentions|commenter|review-requested|user-review-requested|reviewed-by):/i;
 
+/** A search's parts, as GitHub reads them: a qualifier with its value, a phrase in quotes, a word, an operator. */
+const searchParts = (query: string): string[] => query.match(/-?[\w-]+:"[^"]*"|-?"[^"]*"|[^\s()]+/g) ?? [];
+/** Whether the search excludes what its part `i` names (`-word`, `-label:bug`, `NOT word`). */
+const isExcludedPart = (parts: string[], i: number): boolean => parts[i].startsWith("-") || parts[i - 1] === "NOT";
+
 /**
  * A search's words, which GitHub looks for in titles and texts, and the same search without them; `rest` is null where the words
  * cannot simply be left out (operators, parentheses). A phrase in quotes is one word. A word the search excludes (`-word`,
  * `NOT word`) is none of them, and stays in `rest`.
  */
 export function splitSearch(query: string): { words: string[]; rest: string | null } {
-  const parts = query.match(/-?[\w-]+:"[^"]*"|-?"[^"]*"|[^\s()]+/g) ?? [];
+  const parts = searchParts(query);
   const operator = (p: string): boolean => /^(?:AND|OR|NOT)$/.test(p);
-  const kept = (p: string, i: number): boolean => p.startsWith("-") || parts[i - 1] === "NOT" || /^[A-Za-z][\w-]*:/.test(p);
+  const kept = (p: string, i: number): boolean => isExcludedPart(parts, i) || /^[A-Za-z][\w-]*:/.test(p);
   const words = parts.filter((p, i) => !kept(p, i) && !operator(p)).map((p) => p.replace(/^"+|"+$/g, "")).filter(Boolean);
   return { words, rest: /[()]/.test(query) || parts.some(operator) ? null : parts.filter(kept).join(" ") };
 }
@@ -684,9 +689,13 @@ export { FIXTURE_BASE, isGateFixture } from "./fixtures.js";
 /** The search qualifier that leaves the fixtures out of an issue_search (it leaves issues, which have no base, as they are). */
 export const FIXTURE_SEARCH_EXCLUSION = `-base:${FIXTURE_BASE}`;
 
-/** The query issue_search sends: the user's, with the fixtures left out unless asked for or the query already names a base. */
+/**
+ * The query issue_search sends: the user's, with the fixtures left out unless asked for, by the argument or by a part of the query
+ * that looks for them (one that excludes the word does not), or the query already names a base.
+ */
 export function searchQueryOf(query: string, includeFixtures: boolean): string {
-  if (includeFixtures || /(^|\s)-?base:/i.test(query) || /fixture/i.test(query)) return query;
+  const wanted = searchParts(query).some((p, i, parts) => /fixture/i.test(p) && !isExcludedPart(parts, i));
+  if (includeFixtures || wanted || /(^|\s)-?base:/i.test(query)) return query;
   return `${query} ${FIXTURE_SEARCH_EXCLUSION}`;
 }
 
