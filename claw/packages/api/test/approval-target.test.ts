@@ -339,6 +339,12 @@ test("a change of a GPU pool shows what it clears, and its long settings whole u
     assert.match(detail, /^`placement`:\n```\n\{\n {2}"nodes": "n{90}",/);
     for (const hidden of ["AKIDEXAMPLEVALUE", "pkvalue-0123", GH]) assert.ok(!`${action}${detail}`.includes(hidden), hidden);
   }
+  // A short one stays on the line, and is masked by its keys as well, in a text inside an object too.
+  const short = { access_key: "AKIDEXAMPLEVALUE" };
+  for (const placement of [short, JSON.stringify(short), { in: JSON.stringify(short) }, JSON.stringify([JSON.stringify(short)])]) {
+    const { action, detail } = said({ placement });
+    assert.ok(detail === "" && action.includes('"access_key":"[REDACTED]"') && !action.includes("AKIDEXAMPLEVALUE"), action);
+  }
   const loose = said({ placement: `nodes: ${"n".repeat(90)}, access_key: AKIDEXAMPLEVALUE` });
   assert.ok(loose.detail === "" && loose.action.endsWith("…") && !loose.action.includes("AKIDEXAMPLEVALUE"), loose.action);
   // A mark that turns the text cannot reorder the words around a value, in the words, the inputs after them or the notification's line.

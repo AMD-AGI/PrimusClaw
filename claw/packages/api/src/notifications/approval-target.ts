@@ -125,11 +125,13 @@ function scriptLine(scripts: CarriedScript[]): string {
 /** The writes of Autopilot that set a GPU pool, and their inputs that are whole objects. */
 const POOL_WRITE = /^mcp__autopilot__apply_gpupool_(?:spec|create)$/;
 const POOL_OBJECTS = ["scaling", "placement", "submission"];
-/** The object an input is, also when a model gave it as JSON text: read as one, so that its keys are seen by the masking. */
-function asObject(value: unknown): object | undefined {
-  let v = value;
-  if (typeof v === "string") { try { v = JSON.parse(v); } catch { return undefined; } }
-  return v && typeof v === "object" ? v : undefined;
+/** A value with the objects a model gave as JSON text, at any depth, read as objects: the masking goes by their keys. Any other text stays. */
+function opened(value: unknown): unknown {
+  if (typeof value === "string") {
+    try { const v: unknown = JSON.parse(value); return v && typeof v === "object" ? opened(v) : value; } catch { return value; }
+  }
+  if (Array.isArray(value)) return value.map(opened);
+  return value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, opened(v)])) : value;
 }
 
 /**
@@ -137,7 +139,7 @@ function asObject(value: unknown): object | undefined {
  * a code block, all within `max` characters. Masked, and with what does not show written out, as a script is. Where one is cut, the text
  * says how much is missing.
  */
-function objectsDetail(objects: Array<[string, object]>, zh: boolean, max: number): { detail: string; whole: boolean } {
+function objectsDetail(objects: Array<[string, unknown]>, zh: boolean, max: number): { detail: string; whole: boolean } {
   const room = Math.floor(max / objects.length) - 80; // the name, the fence and the words of a cut
   let whole = true;
   const detail = objects.map(([key, value]) => {
@@ -249,7 +251,9 @@ function scriptsDetail(scripts: CarriedScript[], zh: boolean, max: number): { de
 export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandbox?: boolean): { action: string; detail: string } {
   const name = typeof tool === "string" ? tool : "";
   const shown = maskToolInput(name, input, sandbox);
-  const { scripts, rest: a } = carriedScripts(name, shown && typeof shown === "object" && !Array.isArray(shown) ? shown as Record<string, unknown> : {});
+  const { scripts, rest: given } = carriedScripts(name, shown && typeof shown === "object" && !Array.isArray(shown) ? shown as Record<string, unknown> : {});
+  const pool = POOL_WRITE.test(name);
+  const a = pool ? Object.fromEntries(Object.entries(given).map(([k, v]) => [k, POOL_OBJECTS.includes(k) ? opened(v) : v])) : given;
   const str = (v: unknown, max = VALUE_MAX): string => clip(oneLine(redactCommandSecrets(typeof v === "string" ? v : typeof v === "number" ? String(v) : "")), max);
   const list = (v: unknown): string => (Array.isArray(v) ? v.filter((x) => typeof x === "string" || typeof x === "number").map((x) => str(x)).join(", ") : "");
   const at = `${str(a.repo)}${a.number !== undefined ? `#${str(a.number)}` : ""}`;
@@ -264,10 +268,8 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandb
       if (!covered.has(key) && value !== null && value !== undefined && value !== "") rest[key] = value;
     }
     // A pool's settings are objects: one that the line would cut is shown under the words instead. A text that is no object stays cut.
-    const objects = !POOL_WRITE.test(name) ? [] : POOL_OBJECTS.flatMap((k): Array<[string, object]> => {
-      const value = asObject(rest[k]);
-      return value && JSON.stringify(value).length > VALUE_MAX ? [[k, value]] : [];
-    });
+    const objects = (pool ? POOL_OBJECTS : []).map((k): [string, unknown] => [k, rest[k]])
+      .filter(([, v]) => typeof v === "object" && JSON.stringify(v).length > VALUE_MAX);
     for (const [key] of objects) delete rest[key];
     // Masked as the target is: a value can carry a command line's credential shapes (`GH_TOKEN=…`), which only the target's masking knows.
     // Every one of them, not the target's first six: what is approved is what is shown.
