@@ -1126,7 +1126,7 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: a turn that wrote its short line ("Checking now") in the same step as a lookup, and its answer as plain text, has that
   answer delivered. When the lookup ended before the line went out, the line was taken for the answer and the answer was dropped.
   The `start` event of a tool call (`toolUsed`) now carries `turn`, the step that made the call, as `AssistantMessage` does.
-- Personal agent: a code block in an answer that takes more than one chat message is code in each of them. The messages are cut at 3,000
+- Personal agent 0.16.8: a code block in an answer that takes more than one chat message is code in each of them. The messages are cut at 3,000
   characters; a cut inside a block left the rest of the code as plain text, without its indentation. The block is now closed at the end of
   one message and opened again, with the same first line, in the next. This goes for the assistant, for a session's own answer and for an
   agent on a connected machine; a note that the rest was cut no longer ends up inside the code. A block whose first line is over 500
@@ -1140,7 +1140,7 @@ release version, and its `appVersion` stays `latest`.
 - Assistant: asked for a change in a system it only has lookups for, it says in the first line that the change cannot be made from
   there, and gives the record's id for whoever runs that system. It could ask which record to delete, as if it would then delete
   it, or start a work item that had no tool for it.
-- Assistant and personal agent: the assistant's cards that create or cancel a scheduled task, the line after the press and the daily
+- Assistant and personal agent 0.16.8: the assistant's cards that create or cancel a scheduled task, the line after the press and the daily
   brief's status say when the task runs in words ("每天 09:00（北京时间）", "Monday to Friday at 08:30 (Europe/Berlin)") in place of the cron
   expression, and so does the assistant when it puts a work item's `trigger_create` to the person. A schedule that a few words do not
   say exactly keeps its expression. The `approval.requested` notification of a session of one's own still lists the tool's inputs as

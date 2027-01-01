@@ -15,6 +15,29 @@ release is the tag `personal-agent-vX.Y.Z`, and its section here is the GitHub R
 (each incompatible change called out, a plugin port change in core's `src/plugins/` included, and the oldest Claw a
 feature needs), follow the repository's versioning rules in the root [CHANGELOG.md](../CHANGELOG.md#versioning).
 
+## 0.16.8
+
+A patch release over [0.16.7](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.7). Long code stays code over several chat messages, and a scheduled task is said in words. No plugin port (core's `src/plugins/`) changed and the store is unchanged.
+
+**Connector:** nothing newer is needed.
+**Claw:** nothing newer is needed. The assistant's card that creates or cancels a scheduled task is written by Claw: it says the time in words with Claw 0.7.21.
+
+**Incompatible:** two texts of `@primusclaw/personal-agent` take `when`, the schedule in words, in place of the cron expression and the zone: `scheduled` of `assistantActionText` and `isOn` of `briefText`.
+
+### Changed
+
+- The line after a scheduled task is created and the daily brief's status say when it runs in words ("每天 09:00（北京时间）", "Monday to
+  Friday at 08:30 (Europe/Berlin)") in place of the cron expression. A schedule that a few words do not say exactly keeps its expression.
+
+### Fixed
+
+- A code block in an answer that takes more than one chat message is code in each of them. The messages are cut at 3,000 characters, and
+  a cut inside a block left the rest of the code as plain text, without its indentation. The block is now closed at the end of one
+  message and opened again, with the same first line, in the next. This goes for the assistant, for a session's own answer and for an
+  agent on a connected machine. A block whose first line is over 500 characters is cut as before.
+- An assistant's reply with a code block is said in a message of its own, not in the card that comes with it: a card shows code as plain
+  lines.
+
 ## 0.16.7
 
 A patch release over [0.16.6](https://github.com/AMD-AGI/PrimusClaw/releases/tag/personal-agent-v0.16.6). It reads the end of a turn that an agent takes by itself in a terminal. No plugin port (core's `src/plugins/`) changed and the store is unchanged.
