@@ -332,10 +332,15 @@ test("a change of a GPU pool shows what it clears, and its long settings whole u
   // What a pool is given today fits with room to spare.
   const real = said({ scaling: { a: "s".repeat(104) }, submission: { a: "b".repeat(90) }, placement: { excluded: Array.from({ length: 12 }, (_, i) => `gpu-cluster-node-${i}`) } });
   assert.match(real.action, /\(scaling, placement, submission: see below\)$/);
-  // Given as text, and with a credential in it.
-  const text = said({ placement: `{"env": "GH_TOKEN=${GH}", "nodes": "${"n".repeat(90)}"}` });
-  assert.match(text.detail, /^`placement`:\n```\n\{"env": /);
-  assert.ok(!text.detail.includes(GH) && !said({ placement: { env: `GH_TOKEN=${GH}`, nodes: "n".repeat(90) } }).detail.includes(GH));
+  // Given as the text of an object: read as one, so a credential is masked by its key there too. Any other long text stays cut on the line.
+  const keyed = { nodes: "n".repeat(90), access_key: "AKIDEXAMPLEVALUE", nested: [{ private_key: "pkvalue-0123" }], env: `GH_TOKEN=${GH}` };
+  for (const placement of [keyed, JSON.stringify(keyed)]) {
+    const { action, detail } = said({ placement });
+    assert.match(detail, /^`placement`:\n```\n\{\n {2}"nodes": "n{90}",/);
+    for (const hidden of ["AKIDEXAMPLEVALUE", "pkvalue-0123", GH]) assert.ok(!`${action}${detail}`.includes(hidden), hidden);
+  }
+  const loose = said({ placement: `nodes: ${"n".repeat(90)}, access_key: AKIDEXAMPLEVALUE` });
+  assert.ok(loose.detail === "" && loose.action.endsWith("…") && !loose.action.includes("AKIDEXAMPLEVALUE"), loose.action);
   // A mark that turns the text cannot reorder the words around a value, in the words, the inputs after them or the notification's line.
   const turned = { node: "n-1\u202e", reason: "x\u2066y", until: "\u200f", extra: "\u202d1" };
   for (const text of [approvalAction("mcp__autopilot__apply_node_exclusion_add", turned, false).action, approvalTarget("mcp__autopilot__apply_node_exclusion_add", turned)]) {

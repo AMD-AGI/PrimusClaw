@@ -125,19 +125,24 @@ function scriptLine(scripts: CarriedScript[]): string {
 /** The writes of Autopilot that set a GPU pool, and their inputs that are whole objects. */
 const POOL_WRITE = /^mcp__autopilot__apply_gpupool_(?:spec|create)$/;
 const POOL_OBJECTS = ["scaling", "placement", "submission"];
-const asText = (value: unknown, indent = 0): string => (typeof value === "string" ? value : JSON.stringify(value, null, indent));
+/** The object an input is, also when a model gave it as JSON text: read as one, so that its keys are seen by the masking. */
+function asObject(value: unknown): object | undefined {
+  let v = value;
+  if (typeof v === "string") { try { v = JSON.parse(v); } catch { return undefined; } }
+  return v && typeof v === "object" ? v : undefined;
+}
 
 /**
  * Objects a call sets that are too long for the line after the words, for the person to read before they decide: each under its name in
  * a code block, all within `max` characters. Masked, and with what does not show written out, as a script is. Where one is cut, the text
- * says how much is missing. A model may give an object as the text of one: that is shown as it is.
+ * says how much is missing.
  */
-function objectsDetail(objects: Array<[string, unknown]>, zh: boolean, max: number): { detail: string; whole: boolean } {
+function objectsDetail(objects: Array<[string, object]>, zh: boolean, max: number): { detail: string; whole: boolean } {
   const room = Math.floor(max / objects.length) - 80; // the name, the fence and the words of a cut
   let whole = true;
   const detail = objects.map(([key, value]) => {
     // A backtick is written as JSON may write it, so that nothing in the value ends the block.
-    const written = (indent: number): string => writtenOut(redactCommandSecrets(asText(redactPublicJson(value), indent)).replace(/`/g, "\\u0060"));
+    const written = (indent: number): string => writtenOut(redactCommandSecrets(JSON.stringify(redactPublicJson(value), null, indent)).replace(/`/g, "\\u0060"));
     const open = written(2);
     const text = open.length <= room ? open : written(0);
     const shown = head(text, room);
@@ -258,10 +263,11 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandb
     for (const [key, value] of Object.entries(a)) {
       if (!covered.has(key) && value !== null && value !== undefined && value !== "") rest[key] = value;
     }
-    // A pool's settings are objects: one that the line would cut is shown under the words instead.
-    const objects = POOL_WRITE.test(name)
-      ? POOL_OBJECTS.filter((k) => set(rest[k]) && asText(rest[k]).length > VALUE_MAX).map((k): [string, unknown] => [k, rest[k]])
-      : [];
+    // A pool's settings are objects: one that the line would cut is shown under the words instead. A text that is no object stays cut.
+    const objects = !POOL_WRITE.test(name) ? [] : POOL_OBJECTS.flatMap((k): Array<[string, object]> => {
+      const value = asObject(rest[k]);
+      return value && JSON.stringify(value).length > VALUE_MAX ? [[k, value]] : [];
+    });
     for (const [key] of objects) delete rest[key];
     // Masked as the target is: a value can carry a command line's credential shapes (`GH_TOKEN=…`), which only the target's masking knows.
     // Every one of them, not the target's first six: what is approved is what is shown.
