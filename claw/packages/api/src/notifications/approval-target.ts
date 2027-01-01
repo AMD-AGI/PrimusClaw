@@ -125,7 +125,10 @@ function scriptLine(scripts: CarriedScript[]): string {
 /** The writes of Autopilot that set a GPU pool, and their inputs that are whole objects. */
 const POOL_WRITE = /^mcp__autopilot__apply_gpupool_(?:spec|create)$/;
 const POOL_OBJECTS = ["scaling", "placement", "submission"];
-/** A value with the objects a model gave as JSON text, at any depth, read as objects: the masking goes by their keys. Any other text stays. */
+/**
+ * A listed input with the objects a model gave as JSON text, at any depth, read as objects: the masking goes by their keys. Any other text
+ * stays. Not for what the words quote (a title, a reason, a comment): that is text to the tool, and is shown as it will be sent.
+ */
 function opened(value: unknown): unknown {
   if (typeof value === "string") {
     try { const v: unknown = JSON.parse(value); return v && typeof v === "object" ? opened(v) : value; } catch { return value; }
