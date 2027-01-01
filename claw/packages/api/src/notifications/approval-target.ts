@@ -68,6 +68,16 @@ const utf8 = (bytes: Buffer): string => bytes.toString("latin1").replace(BEYOND_
   return char.includes("\uFFFD") ? seq.replace(/[^]/g, (byte) => String.fromCharCode(0xdc00 + byte.charCodeAt(0))) : char;
 });
 
+/** What does not show, written out (`\u{1b}`, `\x{ff}` for a byte that is no text), and the runs that move text out of sight, by their length. */
+const writtenOut = (text: string): string => text.replace(UNSEEN, (ch) => {
+  const code = ch.codePointAt(0)!;
+  return code >> 8 === 0xdc ? `\\x{${(code & 0xff).toString(16)}}` : `\\u{${code.toString(16)}}`;
+}).replace(LONG_RUN, (run) => {
+  // A line break stays one: what follows a comment is not part of it.
+  const edge = run.includes("\n") ? "\n" : " ";
+  return `${edge}<${run.length} ${run[0] === "`" ? "backticks" : "blank characters"}>${edge}`;
+});
+
 const many = (count: number, what: string): string => `${count} ${what}${count === 1 ? "" : "s"}`;
 
 /**
@@ -81,14 +91,7 @@ function readScript(given: string, zh = false): { text: string; length: number; 
   const read = bytes ? utf8(bytes.subarray(0, SCAN_MAX)) : given.slice(0, SCAN_MAX);
   const unread = bytes ? bytes.subarray(SCAN_MAX).toString().length : given.length - read.length;
   // Only plain blanks go from its ends: any other character there can decide whether a line is a comment.
-  const written = redactCommandSecrets(redactLogSecrets(read.replace(/^[ \t\n]+|[ \t\n]+$/g, "")).text).replace(UNSEEN, (ch) => {
-    const code = ch.codePointAt(0)!;
-    return code >> 8 === 0xdc ? `\\x{${(code & 0xff).toString(16)}}` : `\\u{${code.toString(16)}}`;
-  }).replace(LONG_RUN, (run) => {
-    // A line break stays one: what follows a comment is not part of it.
-    const edge = run.includes("\n") ? "\n" : " ";
-    return `${edge}<${run.length} ${run[0] === "`" ? "backticks" : "blank characters"}>${edge}`;
-  });
+  const written = writtenOut(redactCommandSecrets(redactLogSecrets(read.replace(/^[ \t\n]+|[ \t\n]+$/g, "")).text));
   // Masked once more as the message is when it is sent, so that what is hidden then is counted here.
   const text = String(redactPublicJson(written));
   const redacted = text.split("<redacted").length - 1;
@@ -115,6 +118,29 @@ function scriptLine(scripts: CarriedScript[]): string {
   const missing = [redacted && many(redacted, "redacted part"), cut && many(cut, "more character"), others && many(others, "more script")].filter(Boolean).join(", ");
   // A line break is shown: without it a comment would seem to go on over the command after it.
   return `${first.at}=${line.replace(/\s*\n\s*/g, " ⏎ ")}${cut ? "…" : ""}${missing && ` (${missing})`}`;
+}
+
+/** The writes of Autopilot that set a GPU pool, and their inputs that are whole objects. */
+const POOL_WRITE = /^mcp__autopilot__apply_gpupool_(?:spec|create)$/;
+const POOL_OBJECTS = ["scaling", "placement", "submission"];
+const asText = (value: unknown, indent = 0): string => (typeof value === "string" ? value : JSON.stringify(value, null, indent));
+
+/**
+ * Objects a call sets that are too long for the line after the words, for the person to read before they decide: each under its name in
+ * a code block, all within `max` characters. Masked, and with what does not show written out, as a script is. Where one is cut, the text
+ * says how much is missing. A model may give an object as the text of one: that is shown as it is.
+ */
+function objectsDetail(objects: Array<[string, unknown]>, zh: boolean, max: number): string {
+  const room = Math.floor(max / objects.length) - 80; // the name, the fence and the words of a cut
+  return objects.map(([key, value]) => {
+    // A backtick is written as JSON may write it, so that nothing in the value ends the block.
+    const written = (indent: number): string => writtenOut(redactCommandSecrets(asText(redactPublicJson(value), indent)).replace(/`/g, "\\u0060"));
+    const open = written(2);
+    const whole = open.length <= room ? open : written(0);
+    const shown = head(whole, room);
+    const cut = whole.length - shown.length;
+    return `\`${key}\`${cut ? (zh ? `（还有 ${cut} 个字符没有显示）` : ` (${cut} more characters not shown)`) : ""}${zh ? "：" : ":"}\n\`\`\`\n${shown}\n\`\`\``;
+  }).join("\n");
 }
 
 function salientInput(tool: string, input: unknown, sandbox?: boolean, maxFields = MAX_FIELDS): string {
@@ -227,6 +253,11 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandb
     for (const [key, value] of Object.entries(a)) {
       if (!covered.has(key) && value !== null && value !== undefined && value !== "") rest[key] = value;
     }
+    // A pool's settings are objects: one that the line would cut is shown under the words instead.
+    const objects = POOL_WRITE.test(name)
+      ? POOL_OBJECTS.filter((k) => set(rest[k]) && asText(rest[k]).length > VALUE_MAX).map((k): [string, unknown] => [k, rest[k]])
+      : [];
+    for (const [key] of objects) delete rest[key];
     // Masked as the target is: a value can carry a command line's credential shapes (`GH_TOKEN=…`), which only the target's masking knows.
     // Every one of them, not the target's first six: what is approved is what is shown.
     const others = redactCommandSecrets(salientInput(name, rest, sandbox, Infinity));
@@ -242,6 +273,11 @@ export function approvalAction(tool: unknown, input: unknown, zh: boolean, sandb
     if (mcp?.[1] === "safe" && set(a.env) && (a.kind === "RayJob" || mcp[2] === "workload_update")) {
       action += a.kind === "RayJob" ? (zh ? "（Ray 任务的主命令在 env 里，env 不显示）" : " (the Ray job's main command is in env, which is hidden)")
         : zh ? "（如果是 Ray 任务，它的主命令在 env 里，env 不显示）" : " (if it is a Ray job, its main command is in env, which is hidden)";
+    }
+    if (objects.length) {
+      const names = objects.map(([key]) => key);
+      action += zh ? `（${names.join("、")} 的内容见下文）` : ` (${names.join(", ")}: see below)`;
+      detail = objectsDetail(objects, zh, APPROVAL_DETAIL_MAX);
     }
     if (!others) return { action, detail };
     if (mcp?.[1] === "github") return { action: zh ? `${action}（另设 ${others}）` : `${action} (also setting ${others})`, detail };
@@ -526,7 +562,7 @@ function triggerWords(tool: string, a: Record<string, unknown>, { str }: Say): W
   };
 }
 
-function autopilotWords(tool: string, a: Record<string, unknown>, { str }: Say): Words | undefined {
+function autopilotWords(tool: string, a: Record<string, unknown>, { str, list }: Say): Words | undefined {
   // An id is a UUID the person never reads whole: its first 8 characters, which is how Autopilot itself has it confirmed.
   const id = (v: unknown): string => (typeof v === "string" && UUID.test(v) ? `${v.slice(0, 8)}…` : str(v));
   const until = set(a.until) ? str(a.until) : "";
@@ -550,8 +586,16 @@ function autopilotWords(tool: string, a: Record<string, unknown>, { str }: Say):
         covers: ["allocation_id", "generation", ...said(a, "finding")],
       };
     }
-    case "apply_gpupool_spec":
-      return { zh: `在 Autopilot 上修改 GPU 池 ${str(a.name)} 的 QoS`, en: `Change the QoS of GPU pool ${str(a.name)} on Autopilot`, covers: ["name"] };
+    case "apply_gpupool_spec": {
+      // An empty value clears the setting, and a value left empty is not among the inputs shown after the words: the words say it.
+      const cleared = Object.keys(a).filter((k) => k !== "name" && k !== "reason" && !PRECONDITION.test(k)
+        && (a[k] === "" || (Array.isArray(a[k]) && !(a[k] as unknown[]).length)));
+      return {
+        zh: `在 Autopilot 上修改 GPU 池 ${str(a.name)}${cleared.length ? `，清空 ${list(cleared)}` : ""}`,
+        en: `Change GPU pool ${str(a.name)} on Autopilot${cleared.length ? `, clearing ${list(cleared)}` : ""}`,
+        covers: ["name", ...cleared],
+      };
+    }
     case "apply_gpupool_layout":
       return { zh: `在 Autopilot 上替换 GPU 池 ${str(a.name)} 的整个布局`, en: `Replace the whole layout of GPU pool ${str(a.name)} on Autopilot`, covers: ["name"] };
     case "apply_gpupool_delete":
@@ -564,6 +608,15 @@ function autopilotWords(tool: string, a: Record<string, unknown>, { str }: Say):
         covers: ["namespace", "node_class", ...said(a, "name")],
       };
     }
+    // Autopilot calls a host a node and a submit account a submit user from its v0.12.0 on. Both sets have words until that version stays.
+    case "apply_node_exclusion_add":
+      return { zh: `在 Autopilot 上把节点 ${str(a.node)} 排除出所有资源池${untilZh}`, en: `Exclude node ${str(a.node)} from every pool on Autopilot${untilEn}`, covers: ["node", ...untilKeys] };
+    case "apply_node_exclusion_remove":
+      return { zh: `在 Autopilot 上取消节点 ${str(a.node)} 的排除`, en: `Lift the exclusion of node ${str(a.node)} on Autopilot`, covers: ["node"] };
+    case "apply_submit_user_exclusion_add":
+      return { zh: `在 Autopilot 上停用提交用户 ${str(a.user)}${untilZh}`, en: `Take the submit user ${str(a.user)} out of new submissions on Autopilot${untilEn}`, covers: ["user", ...untilKeys] };
+    case "apply_submit_user_exclusion_remove":
+      return { zh: `在 Autopilot 上恢复提交用户 ${str(a.user)}`, en: `Put the submit user ${str(a.user)} back into new submissions on Autopilot`, covers: ["user"] };
     case "apply_host_exclusion_add":
       return { zh: `在 Autopilot 上把主机 ${str(a.host)} 排除出所有资源池${untilZh}`, en: `Exclude host ${str(a.host)} from every pool on Autopilot${untilEn}`, covers: ["host", ...untilKeys] };
     case "apply_host_exclusion_remove":

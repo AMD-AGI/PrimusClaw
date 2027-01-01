@@ -97,8 +97,8 @@ describe("MCP tool classes", () => {
     // each server's tools/list as the live servers answered it: written out here, not computed from the catalog,
     // so a tool the catalog dropped would show.
     const before: Record<string, string[]> = {
-      autopilot: ["get_allocation_marker", "get_audit", "get_events", "get_gpupools", "get_host_exclusions", "get_metrics", "get_nodeclasses", "get_pods", "get_status",
-        "get_submit_account_exclusions", "get_whoami"],
+      autopilot: ["get_allocation_marker", "get_audit", "get_events", "get_gpupools", "get_host_exclusions", "get_metrics", "get_node_exclusions",
+        "get_nodeclasses", "get_pods", "get_status", "get_submit_account_exclusions", "get_submit_user_exclusions", "get_whoami"],
       // And a failure's diagnosis, which the router reads itself (logs bounded and masked by Brain, `ROUTER_LOG_READS`):
       // cluster_logs, flavor_avail, node_pod_logs, node_reboot_logs and the workload_events/logs/pod_containers/pod_logs reads.
       // Also of SaFE: its addon, fault, storage-node, access-catalog and own-limit reads.

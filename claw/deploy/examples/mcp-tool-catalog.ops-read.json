@@ -283,6 +283,13 @@
       "apply_host_exclusion_remove": {
         "readOnlyHint": false
       },
+      "apply_node_exclusion_add": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "apply_node_exclusion_remove": {
+        "readOnlyHint": false
+      },
       "apply_pool_limits": {
         "readOnlyHint": false
       },
@@ -291,6 +298,13 @@
         "destructiveHint": true
       },
       "apply_submit_account_exclusion_remove": {
+        "readOnlyHint": false
+      },
+      "apply_submit_user_exclusion_add": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "apply_submit_user_exclusion_remove": {
         "readOnlyHint": false
       },
       "get_allocation_marker": {
@@ -311,6 +325,9 @@
       "get_metrics": {
         "readOnlyHint": true
       },
+      "get_node_exclusions": {
+        "readOnlyHint": true
+      },
       "get_nodeclasses": {
         "readOnlyHint": true
       },
@@ -321,6 +338,9 @@
         "readOnlyHint": true
       },
       "get_submit_account_exclusions": {
+        "readOnlyHint": true
+      },
+      "get_submit_user_exclusions": {
         "readOnlyHint": true
       },
       "get_whoami": {
@@ -347,6 +367,12 @@
       "preview_host_exclusion_remove": {
         "readOnlyHint": false
       },
+      "preview_node_exclusion_add": {
+        "readOnlyHint": false
+      },
+      "preview_node_exclusion_remove": {
+        "readOnlyHint": false
+      },
       "preview_pool_limits": {
         "readOnlyHint": false
       },
@@ -354,6 +380,12 @@
         "readOnlyHint": false
       },
       "preview_submit_account_exclusion_remove": {
+        "readOnlyHint": false
+      },
+      "preview_submit_user_exclusion_add": {
+        "readOnlyHint": false
+      },
+      "preview_submit_user_exclusion_remove": {
         "readOnlyHint": false
       }
     },
@@ -366,9 +398,13 @@
       "preview_gpupool_spec": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
       "preview_host_exclusion_add": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
       "preview_host_exclusion_remove": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_node_exclusion_add": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_node_exclusion_remove": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
       "preview_pool_limits": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
       "preview_submit_account_exclusion_add": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
-      "preview_submit_account_exclusion_remove": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends"
+      "preview_submit_account_exclusion_remove": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_submit_user_exclusion_add": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends",
+      "preview_submit_user_exclusion_remove": "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends"
     }
   },
   "dispatron": {

@@ -232,6 +232,11 @@ const LIVE_WRITES: Record<string, Record<string, string[]>> = {
     apply_submit_account_exclusion_add: ["account", "confirm_token", "reason", "until"],
     apply_submit_account_exclusion_remove: ["account", "confirm_token", "reason"],
     apply_gpupool_create: ["external_budget", "name", "namespace", "node_class", "qos"],
+    // From its v0.12.0 on, as its maintainers gave them.
+    apply_node_exclusion_add: ["confirm_token", "node", "reason", "until"],
+    apply_node_exclusion_remove: ["confirm_token", "node", "reason"],
+    apply_submit_user_exclusion_add: ["confirm_token", "reason", "until", "user"],
+    apply_submit_user_exclusion_remove: ["confirm_token", "reason", "user"],
   },
   "safe": {
     workspace_manage_nodes: ["action", "node_ids", "workspace_id"],
@@ -292,7 +297,7 @@ const liveCalls = (): Array<[string, Record<string, unknown>]> => Object.entries
 
 test("a held write of any non-GitHub server is said in words, never by its mcp__ name, in the action and the message the person reads", () => {
   const calls = liveCalls();
-  assert.equal(calls.length, 26 + 2 + 10 + 6 + 4 + 2 + 11 + 29, "every live write, each method its own");
+  assert.equal(calls.length, 26 + 2 + 10 + 6 + 4 + 2 + 15 + 29, "every live write, each method its own");
   for (const [label, input] of calls) {
     const tool = label.split("#")[0]!;
     for (const zh of [true, false]) {
@@ -305,6 +310,33 @@ test("a held write of any non-GitHub server is said in words, never by its mcp__
       assert.doesNotMatch(pendingText("approval", approvalTarget(tool, input), zh, action), /\bmcp__/, `${label} ${zh ? "zh" : "en"} pending`);
     }
   }
+});
+
+test("a change of a GPU pool shows what it clears, and its long settings whole under the words", () => {
+  const spec = "mcp__autopilot__apply_gpupool_spec";
+  const said = (input: Record<string, unknown>, zh = false) => approvalAction(spec, { name: "pool-a", expected_generation: 4, confirm_token: "ct-abcdefgh", ...input }, zh);
+  assert.deepEqual(said({ host_network: true }), { action: "Change GPU pool pool-a on Autopilot, with host_network=true", detail: "" });
+  // Left out changes nothing, empty clears: the person has to see which.
+  assert.equal(said({ service_user: "", namespace_quota: [], reason: "moved" }).action, 'Change GPU pool pool-a on Autopilot, clearing service_user, namespace_quota, because "moved"');
+  assert.equal(said({ service_user: "" }, true).action, "在 Autopilot 上修改 GPU 池 pool-a，清空 service_user");
+  // A short object stays on the line.
+  assert.deepEqual(said({ scaling: { idle_release_after: "10m" } }), { action: 'Change GPU pool pool-a on Autopilot, with scaling={"idle_release_after":"10m"}', detail: "" });
+  const placement = { node_class: "gpu", nodes: Array.from({ length: 12 }, (_, i) => `node-${i}`), note: "a ``` b\u202e" };
+  const both = said({ placement, scaling: { idle_release_after: "10m" }, submission: { users: ["u".repeat(900)] } });
+  assert.equal(both.action, 'Change GPU pool pool-a on Autopilot (placement, submission: see below), with scaling={"idle_release_after":"10m"}');
+  assert.match(both.detail, /^`placement`:\n```\n\{\n {2}"node_class": "gpu",[^]*"node-11"[^]*"a \\u0060\\u0060\\u0060 b\\u\{202e\}"\n\}\n```\n`submission` \(\d+ more characters not shown\):\n```\n/);
+  assert.equal(both.detail.split("```").length - 1, 4, "nothing in a value ends its block");
+  const all = said({ placement: { a: "p".repeat(5000) }, scaling: { a: "s".repeat(5000) }, submission: { a: "b".repeat(5000) } }, true);
+  assert.ok(all.detail.length <= 1500, String(all.detail.length));
+  assert.match(all.action, /^在 Autopilot 上修改 GPU 池 pool-a（scaling、placement、submission 的内容见下文）$/);
+  // Given as text, and with a credential in it.
+  const text = said({ placement: `{"env": "GH_TOKEN=${GH}", "nodes": "${"n".repeat(90)}"}` });
+  assert.match(text.detail, /^`placement`:\n```\n\{"env": /);
+  assert.ok(!text.detail.includes(GH) && !said({ placement: { env: `GH_TOKEN=${GH}`, nodes: "n".repeat(90) } }).detail.includes(GH));
+  // The notification's one line, and every other tool, are as they were.
+  assert.ok(approvalTarget(spec, { name: "pool-a", placement }).length <= 300);
+  assert.equal(approvalAction("mcp__autopilot__apply_node_exclusion_add", { node: "n-1", reason: "fan" }, false).action, 'Exclude node n-1 from every pool on Autopilot, because "fan"');
+  assert.equal(approvalAction("mcp__autopilot__apply_submit_user_exclusion_remove", { user: "u-1" }, true).action, "在 Autopilot 上恢复提交用户 u-1");
 });
 
 test("the writes of Dispatron, Agent Board and Autopilot have their own words, and the service's name otherwise", () => {
