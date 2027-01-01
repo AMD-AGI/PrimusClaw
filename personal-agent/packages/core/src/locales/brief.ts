@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+import { scheduleWords } from "../protocol.js";
 import { defineCatalog } from "./catalog.js";
 
 /**
@@ -18,7 +19,8 @@ const en = {
   noTriggers: "The daily brief is not available yet: this PrimusClaw does not have scheduled triggers turned on.",
   tooMany: "You already have the maximum number of scheduled triggers. Remove one first.",
   refused: (p: { status: number }) => `PrimusClaw did not accept that (error ${String(p.status)}).`,
-  isOn: (p: { when: string }) => `The daily brief is on: ${p.when}.`,
+  isOn: (p: { schedule: string; timezone: string }) =>
+    `The daily brief is on: ${scheduleWords(p.schedule, p.timezone, false)}.`,
   isOff: "The daily brief is off. Turn it on with `/brief on 08:30`.",
   unreadable: "The brief could not be read just now (PrimusClaw did not answer); try again in a moment.",
   badTime: "Use a 24-hour time, for example `/brief on 08:30`.",
@@ -37,7 +39,8 @@ export const briefText = defineCatalog({
   zh: {
     ...en,
     unavailable: "每日简报还用不了：它需要 PrimusClaw 的定时触发器，这里还没部署。能打开时我会告诉你。",
-    isOn: (p: { when: string }) => `每日简报已开：${p.when}。`,
+    isOn: (p: { schedule: string; timezone: string }) =>
+      `每日简报已开：${scheduleWords(p.schedule, p.timezone, true)}。`,
     isOff: "每日简报是关的。用 `/brief on 08:30` 打开。",
     unreadable: "现在拿不到简报（PrimusClaw 没有回应），请稍后再试。",
     onAssistant: (p: { clock: string; timezone: string }) =>
