@@ -438,7 +438,7 @@ changed after the session is created.
 | a key is a Kubernetes label key: an optional DNS-subdomain prefix and `/`, then a name of 1-63 characters, alphanumeric at both ends with `-`, `_` or `.` inside | anything else |
 | a value is one label value: a string of 1-63 characters, alphanumeric at both ends with `-`, `_` or `.` inside, no whitespace (the platform would read `"a b"` as "a or b") | a number or boolean (send `"false"`, not `false`), an empty string, whitespace |
 | at most 8 entries | a ninth |
-| not a key the platform reads itself: `kubernetes.io/hostname`, `specified-nodes`, `excluded-nodes`, `autopilot.amd.com/w`, `safe-exec.amd.com/w`, or any key starting with `primus-safe.` (the workspace id label among them) | any of those |
+| not a key the platform reads itself: `kubernetes.io/hostname`, `specified-nodes`, `excluded-nodes`, `autopilot.amd.com/w`, `autopilot.amd.com/namespace`, `safe-exec.amd.com/w`, or any key starting with `primus-safe.` (the workspace id label among them) | any of those |
 
 `placement` absent, `null`, `{}` or `{"nodeLabels": {}}` means no placement: nothing is stored and the workload
 request is exactly what it was before the field existed. `config.placement` is server-managed and refused

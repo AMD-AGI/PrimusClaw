@@ -45,6 +45,7 @@ export const SANDBOX_PLACEMENT_RESERVED_KEYS: readonly string[] = Object.freeze(
   "specified-nodes",
   "excluded-nodes",
   "autopilot.amd.com/w",
+  "autopilot.amd.com/namespace",
   "safe-exec.amd.com/w",
 ]);
 

@@ -89,6 +89,7 @@ const RESERVED = [
   "primus-safe.nodeflavor.id",
   "primus-safe.owner",
   "autopilot.amd.com/w",
+  "autopilot.amd.com/namespace",
   "safe-exec.amd.com/w",
 ];
 

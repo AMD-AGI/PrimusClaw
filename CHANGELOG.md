@@ -719,6 +719,8 @@ release version, and its `appVersion` stays `latest`.
   that restarts after the move does not start (its schema step needs the dropped columns). A rollback has to put the
   columns back with their values first, or the previous release deletes sessions whose artifacts are held: see
   "Rolling back to a release from before `claw_task_artifacts`" in [`claw/deploy/README.md`](claw/deploy/README.md).
+- Claw: `placement.nodeLabels` of `POST /v1/sessions` refuses the key `autopilot.amd.com/namespace` with `400`, as it refuses
+  `autopilot.amd.com/w` and `safe-exec.amd.com/w`: it is a label the platform sets on nodes itself.
 - Assistant: the router's answers follow more of what the user asked. Advice or an explanation is at most five
   short points or one paragraph; only a list, table, document or result asked for in full, or the list of the user's own pull requests, is longer than the brief length, and an answer whose form the user fixed (only the number, yes or no) is that alone, unless none in that form would be true.
   A scheduled task asked at a shorter interval than the minimum is proposed at the minimum and says so. A resolve or release
