@@ -123,8 +123,8 @@ const OUTS: readonly Record<string, unknown>[] = [
   { status: "failed", answered_now: true, result: { ok: false, error: "constructor" } },
 ];
 const SAID = [
-  "已创建定时任务「PR brief」：0 9 * * *（Asia/Shanghai），下次 2026-11-07 09:00。每次结果会发到这里。",
-  'Scheduled "PR brief": 0 9 * * * (Asia/Shanghai), next run 2026-11-07 09:00. Each result comes here.',
+  "已创建定时任务「PR brief」：每天 09:00（北京时间），下次 2026-11-07 09:00。每次结果会发到这里。",
+  'Scheduled "PR brief": every day at 09:00 (Beijing time), next run 2026-11-07 09:00. Each result comes here.',
   "已创建定时任务「x」：@daily（UTC），下次 2026-11-07 01:00。每次结果会发到这里。",
   'Scheduled "x": @daily (UTC), next run 2026-11-07 01:00. Each result comes here.',
   "已创建定时任务「7」：（Nowhere/Land），下次 tomorrow。每次结果会发到这里。",

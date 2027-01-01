@@ -12,3 +12,4 @@ export * from "./session-events.js";
 export * from "./model-key.js";
 export * from "./model-refused.js";
 export * from "./platform-key.js";
+export * from "./schedule-words.js";

@@ -13,6 +13,31 @@ test("08:00 in Asia/Shanghai is 00:00 UTC", () => {
   assert.equal(next?.toISOString(), "2026-10-28T00:00:00.000Z");
 });
 
+test("one time of day runs once on a day the clock changes; any other schedule leaves skipped times out and runs repeated ones twice", () => {
+  /** When `expr` runs in Berlin from `from` until `to`, as HH:MM in UTC. */
+  const runs = (expr: string, from: string, to: string): string => {
+    const seen: string[] = [];
+    let at = nextFireAfter(expr, "Europe/Berlin", new Date(from));
+    while (at && at < new Date(to)) {
+      seen.push(at.toISOString().slice(11, 16));
+      at = nextFireAfter(expr, "Europe/Berlin", at);
+    }
+    return seen.join(" ");
+  };
+  // On 2027-03-28 Berlin's clock goes from 02:00 to 03:00 at 01:00Z; on 2027-10-31 from 03:00 back to 02:00 at 01:00Z.
+  const cases: [expr: string, skipped: string, repeated: string][] = [
+    ["30 2 * * *", "01:00", "00:30"],
+    ["30 2,9 * * *", "07:30", "00:30 01:30 08:30"],
+    ["0,30 2 * * *", "", "00:00 00:30 01:00 01:30"],
+    ["*/30 2 * * *", "", "00:00 00:30 01:00 01:30"],
+    ["*/60 2 * * *", "", "00:00 01:00"],
+  ];
+  for (const [expr, skipped, repeated] of cases) {
+    assert.equal(runs(expr, "2027-03-27T23:00:00Z", "2027-03-28T22:00:00Z"), skipped, `${expr} on the day a time is skipped`);
+    assert.equal(runs(expr, "2027-10-30T22:00:00Z", "2027-10-31T23:00:00Z"), repeated, `${expr} on the day a time is repeated`);
+  }
+});
+
 test("the same wall-clock time moves in UTC across a spring-forward day", () => {
   const before = nextFireAfter("0 8 * * *", "America/New_York", new Date("2026-03-07T00:00:00Z"));
   const after = nextFireAfter("0 8 * * *", "America/New_York", before!);

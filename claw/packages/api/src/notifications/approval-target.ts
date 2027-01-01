@@ -14,6 +14,7 @@
  * carries other shapes that nothing else covers (`GH_TOKEN=abc`, `--token abc`,
  * `curl -u user:pass`), so those are masked here, for this text only.
  */
+import { scheduleWords, TRIGGER_MCP_SERVER } from "@claw/protocol";
 import { carriedScripts, hasSecretArguments, maskToolInput, redactLogSecrets, scriptBytes, type CarriedScript } from "@claw/utils";
 import { redactPublicJson } from "../events/redaction.js";
 
@@ -198,7 +199,7 @@ function scriptsDetail(scripts: CarriedScript[], zh: boolean, max: number): { de
  * What a held tool call would do, in plain words of the person's language (`zh`: Chinese, else English), for the message that asks
  * them: `action` says what is done and where, `detail` is the text it would write (a comment's or an issue's body) or the scripts it
  * would run (SaFE's), when there is one.
- * The tools of the API's GitHub server, and the writes of Dispatron, Agent Board, Autopilot and SaFE, are named by what they do; any
+ * The tools of the API's GitHub server, the writes of Dispatron, Agent Board, Autopilot and SaFE, and Claw's scheduled tasks are named by what they do; any
  * other MCP tool by the service it belongs to and its own name in words; never by its `mcp__<server>__<tool>` name, which is text a
  * person is never shown (one run: "需要你批准：执行 mcp__dispatron__put_plans_plan_id_automation plan_id=…" in four
  * cases). A tool that is not an MCP tool is named as `approvalTarget` gives it. Masked as the target is, and cut.
@@ -259,7 +260,7 @@ type Say = { str: (v: unknown, max?: number) => string; list: (v: unknown) => st
 
 /** The services whose tools a person may be asked to approve, by the name their MCP server has in Claw's configs. */
 const SERVICE_NAMES: Record<string, string> = {
-  dispatron: "Dispatron", "agent-board": "Agent Board", autopilot: "Autopilot", safe: "SaFE", pulse: "Pulse", triggers: "Claw",
+  dispatron: "Dispatron", "agent-board": "Agent Board", autopilot: "Autopilot", safe: "SaFE", pulse: "Pulse", [TRIGGER_MCP_SERVER]: "Claw",
 };
 
 /** A service's name for a person: the known ones as they are written, any other one in words (`my-tool` -> "My Tool"). */
@@ -278,7 +279,7 @@ const VERBS: Record<string, [string, string]> = {
 const PRECONDITION = /^(expected_|confirm_)/;
 
 /**
- * The words for a write of Dispatron, Agent Board, Autopilot or SaFE, and the inputs they say; for any other tool of an MCP server,
+ * The words for a write of Dispatron, Agent Board, Autopilot or SaFE, or of Claw's scheduled tasks, and the inputs they say; for any other tool of an MCP server,
  * the service and the tool's own name in words, saying no input. Never undefined: an MCP tool is never named by its `mcp__` name.
  */
 function serviceWords(server: string, tool: string, a: Record<string, unknown>, say: Say): Words {
@@ -287,6 +288,7 @@ function serviceWords(server: string, tool: string, a: Record<string, unknown>, 
     : server === "agent-board" ? boardWords(tool, a, say)
     : server === "autopilot" ? autopilotWords(tool, a, say)
     : server === "safe" ? safeWords(tool, a, say)
+    : server === TRIGGER_MCP_SERVER ? triggerWords(tool, a, say)
     : undefined;
   if (known) {
     // A reason is said after what is done, wherever a known tool takes one; the preconditions are left unsaid (see `approvalAction`).
@@ -509,6 +511,19 @@ function boardWords(tool: string, a: Record<string, unknown>, { str, list }: Say
     default:
       return undefined;
   }
+}
+
+/** Claw's own scheduled tasks. The prompt, an end and a number of runs are said as any other input. */
+function triggerWords(tool: string, a: Record<string, unknown>, { str }: Say): Words | undefined {
+  if (tool === "trigger_cancel") {
+    return { zh: `在 Claw 上取消定时任务 ${str(a.trigger_id)}`, en: `Cancel the scheduled task ${str(a.trigger_id)} on Claw`, covers: ["trigger_id"] };
+  }
+  if (tool !== "trigger_create" || !set(a.schedule) || !set(a.timezone)) return undefined;
+  const when = (zh: boolean): string => scheduleWords(str(a.schedule), str(a.timezone), zh);
+  return {
+    zh: `在 Claw 上新建定时任务「${str(a.name)}」，运行时间：${when(true)}`, en: `Create the scheduled task "${str(a.name)}" on Claw, running ${when(false)}`,
+    covers: ["name", "schedule", "timezone"],
+  };
 }
 
 function autopilotWords(tool: string, a: Record<string, unknown>, { str }: Say): Words | undefined {
