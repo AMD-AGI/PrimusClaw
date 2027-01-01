@@ -558,14 +558,15 @@ const PERSON_SEARCH_RE = /(^|\s)(author|assignee|involves|mentions|commenter|rev
 
 /**
  * A search's words, which GitHub looks for in titles and texts, and the same search without them; `rest` is null where the words
- * cannot simply be left out (operators, parentheses). A phrase in quotes is one word.
+ * cannot simply be left out (operators, parentheses). A phrase in quotes is one word. A word the search excludes (`-word`,
+ * `NOT word`) is none of them, and stays in `rest`.
  */
 export function splitSearch(query: string): { words: string[]; rest: string | null } {
-  const parts = query.match(/-?[\w-]+:"[^"]*"|"[^"]*"|[^\s()]+/g) ?? [];
+  const parts = query.match(/-?[\w-]+:"[^"]*"|-?"[^"]*"|[^\s()]+/g) ?? [];
   const operator = (p: string): boolean => /^(?:AND|OR|NOT)$/.test(p);
-  const qualifier = (p: string): boolean => /^-?[A-Za-z][\w-]*:/.test(p);
-  const words = parts.filter((p) => !qualifier(p) && !operator(p)).map((p) => p.replace(/^[-"]+|"+$/g, "")).filter(Boolean);
-  return { words, rest: /[()]/.test(query) || parts.some(operator) ? null : parts.filter(qualifier).join(" ") };
+  const kept = (p: string, i: number): boolean => p.startsWith("-") || parts[i - 1] === "NOT" || /^[A-Za-z][\w-]*:/.test(p);
+  const words = parts.filter((p, i) => !kept(p, i) && !operator(p)).map((p) => p.replace(/^"+|"+$/g, "")).filter(Boolean);
+  return { words, rest: /[()]/.test(query) || parts.some(operator) ? null : parts.filter(kept).join(" ") };
 }
 
 /** The most of an answer that `without_words` takes: an answer's own matches come first. */
@@ -966,7 +967,7 @@ export function buildGithubToolServer({ gh, fetchImpl = fetch, webHost = "github
     // Words count as such only where the query names no repository or owner. The search without them starts beside the first one.
     const { words, rest } = SCOPED_SEARCH_RE.test(a.query) ? { words: [], rest: null } : splitSearch(a.query);
     const wordless = page === 1 && words.length > 0 && rest !== null && PERSON_SEARCH_RE.test(rest)
-      ? searchWithoutWords(gh, query === a.query ? rest : `${rest} ${FIXTURE_SEARCH_EXCLUSION}`) : null;
+      ? searchWithoutWords(gh, searchQueryOf(rest, a.include_fixtures === true)) : null;
     let res: any;
     try {
       res = (await gh.get<any>("/search/issues", { q: query, sort: a.sort ?? "updated", order: "desc", per_page: perPage, page })).json;

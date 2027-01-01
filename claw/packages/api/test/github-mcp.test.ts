@@ -594,8 +594,10 @@ describe("B lists a turn sees whole", () => {
   test("B23a a person's issue_search with a word also counts per repository without it: a repository's name is no word of its pull requests", async () => {
     assert.deepEqual(splitSearch("is:pr is:open author:@me"), { words: [], rest: "is:pr is:open author:@me" });
     assert.deepEqual(splitSearch("is:pr is:open author:@me PrimusClaw"), { words: ["PrimusClaw"], rest: "is:pr is:open author:@me" });
-    assert.deepEqual(splitSearch('label:"good first issue" "read timeout" -flaky in:title'), { words: ["read timeout", "flaky"], rest: 'label:"good first issue" in:title' });
+    assert.deepEqual(splitSearch('label:"good first issue" "read timeout" -flaky in:title'), { words: ["read timeout"], rest: 'label:"good first issue" -flaky in:title' });
     assert.deepEqual(splitSearch("(is:pr OR is:issue) author:@me retry"), { words: ["retry"], rest: null });
+    assert.deepEqual(splitSearch('is:pr author:@me -fixture -"do not merge" -label:bug'), { words: [], rest: 'is:pr author:@me -fixture -"do not merge" -label:bug' });
+    assert.deepEqual(splitSearch("is:pr author:@me NOT fixture"), { words: [], rest: null });
     const at = (n: number, repo: string) => ({ ...hit(n), repository_url: `${API}/repos/${repo}` });
     const mine = [at(7, "AMD-AGI/PrimusClaw"), at(5, "AMD-AGI/PrimusClaw"), at(3, "ROCm/spur")];
     let asked: string[] = [], failing = false, others = mine;
@@ -614,12 +616,17 @@ describe("B lists a turn sees whole", () => {
     });
     assert.match(byWord.note, /^"PrimusClaw": looked for in titles and texts, not as the name of a repository.* are in without_words/);
     assert.deepEqual(asked.sort(), [`is:pr is:open author:@me ${EXCLUDE}`, `is:pr is:open author:@me PrimusClaw ${EXCLUDE}`].sort(), "the fixtures are left out of both");
+    // A word that is "fixture" lifts the exclusion for its own search alone; include_fixtures lifts it for both.
+    await ask({ query: "is:pr author:@me retry fixture" });
+    assert.deepEqual(asked.sort(), [`is:pr author:@me ${EXCLUDE}`, "is:pr author:@me retry fixture"].sort());
+    await ask({ query: "is:pr author:@me retry", include_fixtures: true });
+    assert.deepEqual(asked.sort(), ["is:pr author:@me", "is:pr author:@me retry"]);
     // Nobody's in particular, a later page, or a read that fails: the note alone. No word, or a repository or owner named: neither.
     for (const args of [{ query: "is:pr is:open retry" }, { query: "is:pr author:@me retry", page: 2 }]) {
       const r = await ask(args);
       assert.equal(r.without_words, undefined); assert.equal(asked.length, 1); assert.match(r.note, /search with repo:owner\/name instead$/);
     }
-    for (const query of ["is:pr is:open author:@me", "is:pr author:@me repo:o/r retry", "is:pr author:@me org:o retry"]) {
+    for (const query of ["is:pr is:open author:@me", "is:pr author:@me -fixture", "is:pr author:@me NOT retry", "is:pr author:@me repo:o/r retry", "is:pr author:@me org:o retry"]) {
       const r = await ask({ query });
       assert.equal(r.without_words, undefined, query); assert.equal(r.note, undefined, query); assert.equal(asked.length, 1, query);
     }
