@@ -159,7 +159,7 @@ function salientInput(tool: string, input: unknown, sandbox?: boolean, maxFields
   if (!input || typeof input !== "object" || Array.isArray(input)) return "";
   // Keys that look like credentials are masked by value, and kept, so the reader
   // sees that one was passed.
-  const safe = redactPublicJson(maskToolInput(tool, input, sandbox)) as Record<string, unknown>;
+  const safe = redactPublicJson(opened(maskToolInput(tool, input, sandbox))) as Record<string, unknown>;
   const parts: string[] = [];
   for (const [key, value] of Object.entries(safe)) {
     if (parts.length >= maxFields) break;

@@ -747,6 +747,8 @@ release version, and its `appVersion` stays `latest`.
   `apply_gpupool_create`, is shown under the text, up to 1,500 characters for the three together, instead of cut at 80.
 - Claw: a mark in an input that turns the direction of a text (`U+202E` and the like) is written out in an approval's text. It could reorder
   the words around it.
+- Claw: an input of an approval's text or of its notification line that is the text of a JSON object is masked by its keys, as the object
+  is. A credential in such a text was masked only where its shape told.
 - Agent Sandbox: `deploy/upgrade.sh` applies the `sandbox-pod-guardrails` admission policy of the checkout before it upgrades
   the charts, on a cluster that has the policy; its parameter ConfigMap and binding are kept. `sandbox/deploy/scripts/check.sh`
   reports whether the policy in the cluster matches the checkout, and warns when `SANDBOX_EGRESS_LLM_HOSTS` is set and the

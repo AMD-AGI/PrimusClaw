@@ -345,6 +345,12 @@ test("a change of a GPU pool shows what it clears, and its long settings whole u
     const { action, detail } = said({ placement });
     assert.ok(detail === "" && action.includes('"access_key":"[REDACTED]"') && !action.includes("AKIDEXAMPLEVALUE"), action);
   }
+  // So are the raw line of a notification and the inputs of any other tool.
+  for (const tool of ["mcp__autopilot__apply_gpupool_spec", "mcp__other__put_it", "mcp__safe__workload_update"]) {
+    for (const text of [approvalTarget(tool, { name: "x", placement: JSON.stringify(short) }), approvalAction(tool, { name: "x", placement: JSON.stringify(short) }, false).action]) {
+      assert.ok(text.includes('"access_key":"[REDACTED]"') && !text.includes("AKIDEXAMPLEVALUE"), text);
+    }
+  }
   const loose = said({ placement: `nodes: ${"n".repeat(90)}, access_key: AKIDEXAMPLEVALUE` });
   assert.ok(loose.detail === "" && loose.action.endsWith("…") && !loose.action.includes("AKIDEXAMPLEVALUE"), loose.action);
   // A mark that turns the text cannot reorder the words around a value, in the words, the inputs after them or the notification's line.
