@@ -1126,6 +1126,12 @@ release version, and its `appVersion` stays `latest`.
 - Brain: `web_fetch` keeps the whole date of a page that shows only a part of it. An element such as `<time>` or GitHub's `<relative-time>`
   that shows "16 Jul", "last month" or nothing, and holds the date in `datetime`, is followed by that date, `16 Jul 03:28
   (2026-07-16T03:28:58Z)`, unless the year is shown. Before, the assistant could not tell the year of a release from its GitHub page.
+- Sandboxes: a sandbox whose node Autopilot has not bought yet waits in more of the cases that end on their own. It was given up on after 5
+  minutes (`SANDBOX_UNSCHEDULABLE_TIMEOUT_SECONDS`, `sandbox_unschedulable`) when the account of its creator was at the scheduler's per-user
+  limit in a pool that submits as the creator, and when the pool's last job was not taken, did not start or brought no node up, a purchase was
+  still being made or had no answer yet, or a read that comes before a purchase failed. These are waits for capacity now, and the user is told
+  the reason. A refusal that needs a person still ends after 5 minutes: an account that is not authorized or has no association, a
+  pool whose configuration or partition is wrong, an excluded host.
 - Sandbox: under `llm-only` the addresses a sandbox reaches directly are `127.0.0.1`, `::1` and its pod IP. Another loopback address and a
   link-local address are treated as any other host: over IPv4 the egress sidecar answers DNS sent to them and the transparent proxy
   takes TCP, and over IPv6 both are rejected. On a node without ip6tables, routing rules refuse IPv6 instead.

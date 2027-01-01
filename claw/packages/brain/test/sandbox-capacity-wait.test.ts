@@ -49,6 +49,15 @@ const FAILED_SCHEDULING = onWorkload("FailedScheduling: 0/7 nodes are available:
 const running: Body = { phase: "Running" };
 const repeat = (n: number, b: Body): Body[] => Array.from({ length: n }, () => b);
 
+/** A pool's purchase held back for `why`, as the autoscaler tells it for every reason of the pool's. */
+const held = (why: string) => "NotTriggerScaleUp: pod didn't trigger scale-up: the pool's purchase of a node for the Pod's "
+  + `group is held back: ${why}; the Pod stays Pending and is retried every cycle`;
+/** What the autoscaler says of the pod itself. */
+const told = (why: string) => `NotTriggerScaleUp: pod didn't trigger scale-up: ${why}`;
+/** A pool that buys as the pod's creator, whose account the scheduler just refused for its limit. */
+const CREATOR_AT_LIMIT = told('site site-a refused account jdoe at its per-user submit limit under QoS "burst-qos"; '
+  + "Autopilot submits again within 2m0s; the Pod waits");
+
 /** Reasons the autoscaler gives that end on their own, in its own words. */
 const CAPACITY_REFUSALS = [
   PER_USER_LIMIT,
@@ -77,6 +86,38 @@ const CAPACITY_REFUSALS = [
     + `${POOL}/3's submit is not decided yet (SubmitUnknown), and nothing more is bought in the pool until a read of the scheduler decides it`,
   "NotTriggerScaleUp: pod didn't trigger scale-up: 2 max node group size reached",
   "NotTriggerScaleUp: pod didn't trigger scale-up: 1 in backoff after failed scale-up",
+  // An account at a limit, as the pool says it of one account.
+  CREATOR_AT_LIMIT,
+  held("the account of the Pod's creator cannot be used now, and the pool may submit as no other for it (site site-a refused "
+    + 'account jdoe at its per-user submit limit under QoS "burst-qos"; Autopilot submits again within 2m0s; the Pod waits)'),
+  told('no account can be submitted as for this Pod under QoS "burst-qos": the creator\'s account is full: jdoe has 4 job(s) '
+    + "submitted and not yet ended, at the scheduler's limit of 4 jobs per user; nor as the pool's service user: svc has not "
+    + "authorized Autopilot on this site; the Pod waits"),
+  told('no account can be submitted as for this Pod under QoS "burst-qos": the creator\'s account is full: jdoe holds 3 node(s) in '
+    + "jobs not yet ended, which leaves room under the scheduler's limit of 4 nodes per user for a job of at most 1; nor as the "
+    + "pool's service user: svc was refused at its per-user limit; the Pod waits"),
+  told('no account can be submitted as for this Pod under QoS "burst-qos": the creator\'s account is full: jdoe has submitted 8 of 8 '
+    + "MaxSubmit under account team-a, which every QoS shares; nor as the pool's service user: svc was refused by the scheduler as "
+    + "unusable (no account association); the Pod waits"),
+  told("the Pod's group needs a job of 1 nodes and the pool's resources have room for 0 more of them; the Pod stays Pending"),
+  told("the Pod did not fit the job its workload bought earlier; the pool buys a job for it beside the first, which is given back once it is idle"),
+  // The pool's last job, or one still being bought.
+  held("the scheduler did not take the pool's last job, and the pool asks again later (QOSMaxSubmitJobPerUserLimit)"),
+  held("the site did not start the pool's last job, and the pool waits before the next (job 41 ended before it started)"),
+  held("the pool's last job started and brought no node up, and the pool waits before the next"),
+  held("the last node on the host the pool is pinned to did not come up, and the pool waits before the next"),
+  held("the pool's last submission has no answer yet, and it buys no more until it knows whether that made a job"),
+  held("another purchase for a group of Pods is still being made"),
+  // Where the job could land, and who would take it.
+  held("every node the pool could land on is held by another job this deployment runs, which a new job would preempt or wait behind"),
+  held("another job of the pool holds or waits for the host the pool is pinned to"),
+  held("the site's scheduler has no confirmed leader to take a job now"),
+  // A read that did not answer.
+  held("the Pods that wait for a node could not all be read"),
+  held("what still holds the pool's nodes could not be read"),
+  held("the Pods on a node of the pool could not be listed"),
+  held("what a ProvisioningRequest asks for, or a node booked for it, could not be read"),
+  held("the ledger refused the purchase or could not be read"),
 ];
 
 /** Reasons no wait settles: the pod has to fail fast, as before. */
@@ -94,6 +135,24 @@ const NEVER_REFUSALS = [
   "NotTriggerScaleUp: pod didn't trigger scale-up: the pool's purchase of a node for the Pod's group is held back: no scheduler "
     + "partition admits the QoS and account the pool submits under; the Pod stays Pending and is retried every cycle",
   "NotTriggerScaleUp: pod didn't trigger scale-up: 3 node(s) didn't match Pod's node affinity/selector",
+  // The pool's own settings, or an exclusion an operator made.
+  held("the pool's placement policy refuses another node"),
+  held("the pool's configuration is refused, and it buys no node until that is corrected"),
+  held("none of the scheduler partitions the pool names exists"),
+  held("the host the pool is pinned to is excluded for every pool"),
+  // An account that someone has to authorize or repair: "the Pod waits", but for a person.
+  held("none of the accounts the pool trusts can submit for it"),
+  held("the account of the Pod's creator cannot be used now, and the pool may submit as no other for it"),
+  held("every account the pool submits as is excluded from its nodes"),
+  held("no account the pool submits as may use the scheduler QoS the node needs"),
+  held('no account the pool submits as can be used now (no submit account has room under QoS "burst-qos": svc was refused by the '
+    + "scheduler as unusable (no account association))"),
+  told("site site-a lists no scheduler association for account jdoe; ask the scheduler's administrators to add one (authorizing "
+    + "again does not help); the Pod waits"),
+  told("account jdoe has not authorized Autopilot to submit jobs as jdoe on site site-a; authorize https://example.test/authorize "
+    + "and this Pod starts on its own, no resubmit needed"),
+  told('account jdoe may not submit under QoS "burst-qos" on site site-a: it has no association with it; ask the scheduler\'s '
+    + "administrators; the Pod waits"),
 ];
 
 // ── reading the state ────────────────────────────────────────────────────────
@@ -109,6 +168,13 @@ test("an account at its per-user limit is a wait for capacity, not an unschedula
     assert.match(w!.reason, /every account the pool submits as is at the scheduler's per-user limit/);
     assert.equal(w!.detail, onWorkload(PER_USER_LIMIT));
   }
+});
+
+test("the account of the sandbox's creator at its per-user submit limit is a wait for capacity", () => {
+  const w = readWaitingState(admitted(onWorkload(CREATOR_AT_LIMIT)));
+  assert.equal(w?.kind, "queued");
+  assert.equal(w?.capacityWait, true);
+  assert.match(w!.reason, /refused account jdoe at its per-user submit limit/);
 });
 
 test("every reason that ends on its own is a wait for capacity", () => {

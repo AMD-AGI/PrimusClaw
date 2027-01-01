@@ -146,33 +146,55 @@ function scaleUpWithdrawn(text: string): boolean {
  * What an autoscaler writes when it is not adding a node for the pod now, but one
  * can come without anyone changing anything: an account at its limit, a node being
  * returned, a pool at its running limit that releases idle nodes, a purchase in
- * backoff or not decided yet, purchases paused. Each is the autoscaler's own
- * wording, matched as a phrase so that ordinary prose does not match it.
+ * backoff or not decided yet, something it could not read this time, purchases
+ * paused. Each is the autoscaler's own wording, matched as a phrase so that
+ * ordinary prose does not match it.
  *
  * A closed list rather than "any refusal": a refusal that no wait can settle (no
  * pool serves the workspace, the pod does not fit any node of a pool, it needs
  * more nodes at once than the pool may ever hold, its lease is longer than any
- * node lives, a pool that keeps no node for it below its target) is what the
- * unschedulable limit is for, and must keep failing fast. Text that matches none
- * of these is read as that.
+ * node lives, a pool that keeps no node for it below its target, an account that
+ * someone has to authorize or repair first) is what the unschedulable limit is
+ * for, and must keep failing fast. Text that matches none of these is read as
+ * that. "The Pod stays Pending" and "the Pod waits" are no sign of a wait that
+ * ends: Autopilot writes them after both kinds.
  *
  * Exported for its test.
  */
 export const CAPACITY_WAIT_PHRASES: readonly RegExp[] = [
-  // Autopilot: why a pool bought no node for the pod's group this cycle.
+  // Autopilot: the accounts a pool may buy the node as are at a limit. The pool's
+  // reason, then what it says of one account: the pod's creator's, or any it tried.
   /\bat the scheduler's per-user limit\b/,
+  /\bat its per-user (?:submit )?limit\b/,
+  /\bthe scheduler's limit of \d+ (?:jobs|nodes) per user\b/,
+  /\bof \d+ (?:MaxJobs|MaxSubmit) under account\b/,
+  // Autopilot: why a pool bought no node for the pod's group this cycle.
   /\bis still being given back\b/,
   /\bthe pool is at its limit of running or submitted nodes\b/,
-  /\bthe scheduler refused the pool's last submission and the pool waits before the next\b/,
+  /\bthe pool waits before the next\b/,
+  /\bthe scheduler did not take the pool's last job, and the pool asks again later\b/,
   /\bnode purchases are paused\b/,
   /\bcan take a job of this pool yet\b/,
-  /\bcould not be read yet\b/,
+  /\bis held by another job this deployment runs\b/,
+  /\banother job of the pool holds or waits for the host the pool is pinned to\b/,
+  /\bthe site's scheduler has no confirmed leader to take a job now\b/,
   /\bbought no node for the Pod's group this cycle and recorded no reason\b/,
   /\bthe pool has room for \d+ more\b/,
+  /\bthe pool's resources have room for \d+ more\b/,
   /\bthe pool may have \d+ more submitted\b/,
+  /\bthe pool buys a job for it beside the first\b/,
   // Autopilot: a purchase of the pool that has not been decided yet holds it back.
   /\bsubmit is not decided yet\b/,
   /\bnothing more is bought in the pool until\b/,
+  /\bthe pool's last submission has no answer yet\b/,
+  /\banother purchase for a group of Pods is still being made\b/,
+  // Autopilot: something it reads before it buys did not answer, and it reads it again.
+  /\bcould not be read yet\b/,
+  /\bthe Pods that wait for a node could not all be read\b/,
+  /\bwhat still holds the pool's nodes could not be read\b/,
+  /\bthe Pods on a node of the pool could not be listed\b/,
+  /\bwhat a ProvisioningRequest asks for, or a node booked for it, could not be read\b/,
+  /\bthe ledger refused the purchase or could not be read\b/,
   // Autopilot: a pool at its budget whose nodes are released to make room for the pod.
   /\bthe pod waits for a node of the pool to be given back\b/,
   /\ban idle one is given back after\b/,
