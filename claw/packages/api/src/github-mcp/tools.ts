@@ -553,7 +553,7 @@ export function refsByRepo(items: ReadonlyArray<{ repo?: string; number?: unknow
   return Object.fromEntries([...groups.entries()].sort((x, y) => rank(x[0]) - rank(y[0]) || y[1].length - x[1].length));
 }
 
-/** A search that names neither a repository nor an owner, of one person's pull requests or issues. */
+/** A search of one person's pull requests or issues. */
 const PERSON_SEARCH_RE = /(^|\s)(author|assignee|involves|mentions|commenter|review-requested|user-review-requested|reviewed-by):/i;
 
 /** A search's parts, as GitHub reads them: a qualifier with its value, a phrase in quotes, a word, an operator. */
@@ -974,10 +974,11 @@ export function buildGithubToolServer({ gh, fetchImpl = fetch, webHost = "github
     const page = a.page ?? 1;
     // The release-gate fixtures are left out by GitHub's search itself, so total_count and by_repo count without them.
     const query = searchQueryOf(a.query, a.include_fixtures === true);
-    // Words count as such only where the query names no repository or owner. The search without them starts beside the first one.
+    // Words count as such only where the query names no repository or owner. The search without them starts beside the first one
+    // and holds the fixtures where that one does: a query that asks for them by a word loses the word, not them.
     const { words, rest } = SCOPED_SEARCH_RE.test(a.query) ? { words: [], rest: null } : splitSearch(a.query);
     const wordless = page === 1 && words.length > 0 && rest !== null && PERSON_SEARCH_RE.test(rest)
-      ? searchWithoutWords(gh, searchQueryOf(rest, a.include_fixtures === true)) : null;
+      ? searchWithoutWords(gh, searchQueryOf(rest, query === a.query)) : null;
     let res: any;
     try {
       res = (await gh.get<any>("/search/issues", { q: query, sort: a.sort ?? "updated", order: "desc", per_page: perPage, page })).json;

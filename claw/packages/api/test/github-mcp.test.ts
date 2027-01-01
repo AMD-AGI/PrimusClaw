@@ -616,10 +616,10 @@ describe("B lists a turn sees whole", () => {
     });
     assert.match(byWord.note, /^"PrimusClaw": looked for in titles and texts, not as the name of a repository.* are in without_words/);
     assert.deepEqual(asked.sort(), [`is:pr is:open author:@me ${EXCLUDE}`, `is:pr is:open author:@me PrimusClaw ${EXCLUDE}`].sort(), "the fixtures are left out of both");
-    // A word that is "fixture" lifts the exclusion for its own search alone; include_fixtures lifts it for both.
+    // The fixtures are in both or in neither: a word that is "fixture" asks for them, as include_fixtures does.
     await ask({ query: "is:pr author:@me retry fixture" });
-    assert.deepEqual(asked.sort(), [`is:pr author:@me ${EXCLUDE}`, "is:pr author:@me retry fixture"].sort());
-    // One that excludes the word lifts it for neither.
+    assert.deepEqual(asked.sort(), ["is:pr author:@me", "is:pr author:@me retry fixture"]);
+    // One that excludes the word does not.
     await ask({ query: "is:pr author:@me retry -fixture" });
     assert.deepEqual(asked.sort(), [`is:pr author:@me -fixture ${EXCLUDE}`, `is:pr author:@me retry -fixture ${EXCLUDE}`].sort());
     await ask({ query: "is:pr author:@me retry", include_fixtures: true });
