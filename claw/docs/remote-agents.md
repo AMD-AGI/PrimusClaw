@@ -762,6 +762,9 @@ are never in the roster: the seat cards (`seat_set`, a guess, a task) show them,
 one, and Claw compares them with the user's words when they name a seat that way (`seat_roster` and `seat_set` with `name`, whole
 names before parts of them). A name the user's message does not hold was read from what a machine wrote: `seat_roster` then marks
 the turn as having read untrusted text, and `seat_set` refuses it (`name_not_said`). A task still goes only to a `seat_id`.
+When `seat_set` cannot tell which seat is meant (`which_seat`, `no_seat`), each of its `choices` is `{seat_id, seat}`, `seat` being the
+machine, agent, folder and name to ask the user with. Their answer comes in a later message, when the machine may have renamed the
+session: the router then passes the chosen `seat_id`, not the name.
 
 The connector reports each folder's git remote and branch in its heartbeat (`workspaces`, agent capability `git_info`), read from
 the files git keeps (never by running git) and normalized on the machine and again by Claw: `host/owner/repo` with no user or

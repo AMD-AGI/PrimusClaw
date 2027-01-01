@@ -211,7 +211,8 @@ export class DispatchStub {
         if (!s) {
           // The refusal lists the seats as their machines name them: the turn has read those (`resolveSeat`'s `read`).
           this.untrusted = true;
-          return refuse("no_seat", "no seat of the user's matches that: ask which one they mean", { choices: SEATS.map((x) => x.alias ?? x.seat_id) });
+          return refuse("no_seat", "no seat of the user's matches that: ask which one they mean, naming each as its seat says, never by its seat_id; when they "
+            + "have answered, call seat_set with seat = the seat_id of the one they chose, and no name", { choices: SEATS.map((x) => ({ seat_id: x.seat_id, seat: x.alias ?? x.seat_id })) });
         }
         if (typeof input.confirm_each === "boolean") {
           return ok({ ok: true, seat_id: s.seat_id, alias: s.alias, confirm_each: input.confirm_each,

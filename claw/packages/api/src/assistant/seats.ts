@@ -692,9 +692,12 @@ export function saidByUser(message: string | null | undefined, name: string): bo
   return !!n && norm(message ?? "").includes(n);
 }
 
-/** Whether the user's words name a seat by its alias or a name its sessions go by on their machine (whole, or a part of 2+ characters). */
+/**
+ * Whether the user's words name a seat by its alias or a name its sessions go by on their machine (whole, or a part of 2+ characters).
+ * A long name is shown cut, with "…" at its end, and may be quoted back that way: the cut's mark is not part of the name.
+ */
 export function seatNameIs(asked: string, alias: string | null | undefined, names: readonly string[], exact = false): boolean {
-  const a = asked.trim().toLowerCase();
+  const a = asked.trim().toLowerCase().replace(/\s*(?:…|\.{3})$/, "");
   if (!a) return false;
   if (alias && alias.toLowerCase() === a) return true;
   return names.some((n) => {
@@ -835,11 +838,12 @@ export function folderIs(asked: string, cwd: string): boolean {
   return c.endsWith(`/${a}`);
 }
 
-/** The user's seats as the roster lists them, newest first (confirmed ones before the rest). */
+/** The user's seats as the roster lists them, newest first (confirmed ones before the rest), at most {@link ROSTER_MAX} of those asked for. */
 export async function rosterOf(
   owner: string, onlineWindowMs: number = REMOTE_AGENT_TIMING.onlineWindowMs, where: RosterWhere = {},
 ): Promise<RosterSeat[]> {
   const q: Querier = (t, p) => db.query(t, p);
+  const filtered = Object.values(where).some(Boolean);
   // The latest item of each seat: a task handed to it, or the item of a session at its place, whichever moved last.
   const seats = (await q(
     `SELECT s.seat_id, s.connector_id, s.agent_id, s.cwd, s.conversation_ref, s.alias, s.role, s.role_state, s.dispatch_mode, s.confirm_each, it.seq AS item_seq, it.board_state AS item_state
@@ -859,7 +863,8 @@ export async function rosterOf(
          ) x ORDER BY updated_at DESC LIMIT 1) it ON TRUE
       WHERE s.owner_user_id = $1 AND (s.role_state = 'confirmed' OR s.alias IS NOT NULL OR s.last_seen_at > NOW() - make_interval(days => $2::int))
       ORDER BY (s.role_state = 'confirmed') DESC NULLS LAST, s.last_seen_at DESC LIMIT $3`,
-    [owner, LISTED_DAYS, ROSTER_MAX],
+    // (Asked for by place or name: every seat is compared, and the limit counts the ones that match.)
+    [owner, LISTED_DAYS, filtered ? null : ROSTER_MAX],
   )).rows as Row[];
   const live = await seatsLive(owner, onlineWindowMs, seats.map((s) => String(s.seat_id)));
   const there = seats.filter((s) => {
@@ -872,7 +877,7 @@ export async function rosterOf(
     const now = live.get(String(s.seat_id));
     return seatNameIs(where.name!, typeof s.alias === "string" ? s.alias : null, now?.known_names ?? [], exact);
   });
-  const picked = where.name ? (named(true).length ? named(true) : named(false)) : there;
+  const picked = (where.name ? (named(true).length ? named(true) : named(false)) : there).slice(0, ROSTER_MAX);
   // A seat's conversation, or one of its sessions' (a conversation open on the machine is listed by its own id), that the user muted.
   const mutes = new Map((await listTerminalMutes(owner, q)).map((m) => [muteKey(m.connector_id, m.ref), m.muted_at]));
   return picked.map((s) => {
@@ -1002,9 +1007,13 @@ async function resolveSeat(owner: string, args: SeatSetArgs, onlineWindowMs: num
   // What each seat is called on the machine: only read when the user named one that way, or when the choices are said.
   let live: Map<string, SeatLive> | null = null;
   const names = async () => (live ??= await seatsLive(owner, onlineWindowMs));
-  const label = (s: Row) => {
+  // A choice carries its seat's id: the user answers in a later message, and the machine may have renamed the session by then.
+  const choice = (s: Row) => {
     const called = seatDisplayName(null, live?.get(String(s.seat_id))?.names ?? []);
-    return `${machineOf(connectors.get(String(s.connector_id)))}/${String(s.agent_id)}: ${flat(s.cwd, 200) ?? ""}${called ? ` (${called})` : ""}`;
+    return {
+      seat_id: String(s.seat_id),
+      seat: `${machineOf(connectors.get(String(s.connector_id)))}/${String(s.agent_id)}: ${flat(s.cwd, 200) ?? ""}${called ? ` (${called})` : ""}`,
+    };
   };
   const seatAsked = str(args.seat).toLowerCase();
   const machine = str(args.machine).toLowerCase();
@@ -1044,11 +1053,11 @@ async function resolveSeat(owner: string, args: SeatSetArgs, onlineWindowMs: num
   if (pool.length === 1 && (named || seats.length === 1)) return { seat: pool[0]!, machine: machineOf(connectors.get(String(pool[0]!.connector_id))) };
   if (!seats.length) return { refused: new ToolRefused("no_seat", "the user has no seat yet: no folder of an agent on their machines is known"), read: false };
   await names();
-  const choices = (pool.length ? pool : seats).slice(0, 20).map(label);
-  if (!pool.length) {
-    return { refused: new ToolRefused("no_seat", "no seat of the user's matches that: ask which one they mean", { choices }), read: true };
-  }
-  return { refused: new ToolRefused("which_seat", "more than one seat matches: ask which one they mean (machine, agent and folder)", { choices }), read: true };
+  const choices = (pool.length ? pool : seats).slice(0, 20).map(choice);
+  const ask = "ask which one they mean, naming each as its seat says, never by its seat_id; when they have answered, call seat_set with seat = "
+    + "the seat_id of the one they chose, and no name";
+  if (!pool.length) return { refused: new ToolRefused("no_seat", `no seat of the user's matches that: ${ask}`, { choices }), read: true };
+  return { refused: new ToolRefused("which_seat", `more than one seat matches: ${ask}`, { choices }), read: true };
 }
 
 /** A card's line naming the sessions in a seat as the user named them on their machine (the machine's words, made inert), or none. */
