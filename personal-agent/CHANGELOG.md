@@ -22,7 +22,7 @@ A patch release over [0.16.7](https://github.com/AMD-AGI/PrimusClaw/releases/tag
 **Connector:** nothing newer is needed.
 **Claw:** nothing newer is needed. The assistant's card that creates or cancels a scheduled task is written by Claw: it says the time in words with Claw 0.7.21.
 
-**Incompatible:** two texts of `@primusclaw/personal-agent` take `when`, the schedule in words, in place of the cron expression and the zone: `scheduled` of `assistantActionText` and `isOn` of `briefText`.
+**Incompatible:** none.
 
 ### Changed
 

@@ -13,7 +13,7 @@ import type { CommandHandler, CommandRoute } from "../ports/routing.js";
 import type { LinkRepository } from "../ports/store/link.js";
 import type { PrefsRepository } from "../ports/store/people.js";
 import { richMessage, textMessage } from "../ports/surface.js";
-import { scheduleWords, zoneWords } from "../protocol.js";
+import { zoneWords } from "../protocol.js";
 import { decimalInt, pySplit, pyStr } from "../text/py-text.js";
 import { DAILY_BRIEF } from "./template.js";
 
@@ -94,7 +94,7 @@ export class DailyBrief implements CommandHandler {
   private state(found: JsonObject | undefined, lang: Lang): string {
     const T = briefText.in(lang);
     if (!found) return T.isOff;
-    return T.isOn({ when: scheduleWords(pyStr(found["schedule"]), pyStr(found["timezone"]), lang === "zh") });
+    return T.isOn({ schedule: pyStr(found["schedule"]), timezone: pyStr(found["timezone"]) });
   }
 
   /** The brief itself, now, as one message; `/brief` adds whether it comes on its own, `/brief now` is the brief alone. */
