@@ -9,17 +9,13 @@
  * `://` and into every `](`; and every `www.` and `://` of the result, an escaped one too, holds one. Claw's own answers keep their
  * links: they are the assistant's, with citations a person follows on purpose.
  */
-import { PY_SPACE, pyRstrip, pyStrip } from "../../text/py-text.js";
+import { blocks, DROPPED_BY_RICH_TEXT, linesOf, TABLE_SEP } from "../../text/code-blocks.js";
+import { pyRstrip, pyStrip } from "../../text/py-text.js";
 import { hostOf } from "./hosts.js";
 import { CODE, type Mark, bare, emails, leftoverDomains, links, referenceDefinitions, tags } from "./scans.js";
 
 const ZWSP = "\u{200b}";
 const LOOK_ALIKE = "\u{2cb}"; // (a backtick the rich text cannot pair: what a code span of a host shows for one too)
-/** What the chat's rich text drops before it reads anything: controls and bidi overrides (the rich text's own set). */
-// eslint-disable-next-line no-control-regex -- the control characters are exactly what the rich text drops
-export const DROPPED_BY_RICH_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u{202a}-\u{202e}\u{2066}-\u{2069}]/gu;
-/** A fence line as the rich text reads one. */
-const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)/su;
 /** `www` before a dot and a colon before two slashes, escapes before any of them counted (a markdown escape is gone once the
  * message is read); the lookahead reads its own run of characters, so it stays linear. */
 const SEPARATOR = /www(?=\\*\.)|:(?=\\*\/\\*\/)/giu;
@@ -45,90 +41,6 @@ function unlinkable(code: string): string {
   return code.replaceAll("://", `:${ZWSP}//`).replaceAll("](", `]${ZWSP}(`);
 }
 
-/** `text`'s lines with their ends, a line ending at `\r\n`, `\r` or `\n` and nowhere else (unlike `str.splitlines`). */
-function linesOf(text: string): string[] {
-  const lines: string[] = [];
-  let start = 0;
-  for (let at = 0; at < text.length; at += 1) {
-    const ch = text.charAt(at);
-    if (ch === "\n" || (ch === "\r" && text.charAt(at + 1) !== "\n")) {
-      lines.push(text.slice(start, at + 1));
-      start = at + 1;
-    }
-  }
-  if (start < text.length) lines.push(text.slice(start));
-  return lines;
-}
-
-interface Fence {
-  readonly marks: string;
-  readonly info: string;
-}
-
-/** The fence a line is, as the rich text reads it (its end and the characters it drops taken off first); null for none. */
-function fenceOf(line: string): Fence | null {
-  const m = FENCE.exec(line.replace(/[\r\n]+$/u, "").replace(DROPPED_BY_RICH_TEXT, ""));
-  return m ? { marks: m[2] ?? "", info: m[3] ?? "" } : null;
-}
-
-function closes(fence: Fence | null, marks: string): boolean {
-  return (
-    fence !== null &&
-    fence.marks.charAt(0) === marks.charAt(0) &&
-    fence.marks.length >= marks.length &&
-    pyStrip(fence.info) === ""
-  );
-}
-
-/** Whether a fence opens a code block (a backtick fence whose info string holds a backtick is no fence). */
-function opens(fence: Fence | null): fence is Fence {
-  return fence !== null && !(fence.marks.startsWith("`") && fence.info.includes("`"));
-}
-
-/** Whether lines[n], which opens no code block, is a table's head: it holds a `|` and a separator line follows. */
-function isTableHead(lines: readonly string[], n: number): boolean {
-  const line = lines[n] ?? "";
-  const next = lines[n + 1];
-  return pyStrip(line) !== "" && line.includes("|") && next !== undefined && TABLE_SEP.test(pyRstrip(next, "\r\n"));
-}
-
-/** `text` in pieces, each with whether it is a fenced code block (one that is not closed runs to the end), lines and fences read
- * as the rich text reads them: a backtick fence whose info string holds a backtick is no fence, and a table comes first (its
- * head, its separator line and the rows after it that hold a `|` are prose, a row that looks like a fence included). */
-function blocks(text: string): [string, boolean][] {
-  const pieces: [string, boolean][] = [];
-  let prose: string[] = [];
-  let code: string[] = [];
-  let marks = "";
-  let inTable = false;
-  const lines = linesOf(text);
-  for (const [n, line] of lines.entries()) {
-    inTable &&= pyStrip(line) !== "" && line.includes("|");
-    const fence = fenceOf(line);
-    if (inTable || (!marks && !opens(fence) && isTableHead(lines, n))) {
-      prose.push(line);
-      inTable = true;
-    } else if (marks) {
-      code.push(line);
-      if (closes(fence, marks)) {
-        pieces.push([code.join(""), true]);
-        code = [];
-        marks = "";
-      }
-    } else if (opens(fence)) {
-      if (prose.length > 0) pieces.push([prose.join(""), false]);
-      prose = [];
-      marks = fence.marks;
-      code = [line];
-    } else {
-      prose.push(line);
-    }
-  }
-  if (code.length > 0) pieces.push([code.join(""), true]);
-  if (prose.length > 0) pieces.push([prose.join(""), false]);
-  return pieces;
-}
-
 /** The first of the ascending `positions` past `at` (bisection), or undefined. */
 function firstAfter(positions: readonly number[], at: number): number | undefined {
   let lo = 0;
@@ -141,11 +53,7 @@ function firstAfter(positions: readonly number[], at: number): number | undefine
   return positions[lo];
 }
 
-/** A table's separator line as the rich text reads one (`|---|:--:|`), and where it splits a row into cells (a bar not escaped). */
-const TABLE_SEP = new RegExp(
-  `^[${PY_SPACE}]*(?:\\|[${PY_SPACE}]*)?:?-+:?[${PY_SPACE}]*\\|(?:[${PY_SPACE}]*:?-+:?[${PY_SPACE}]*\\|)*(?:[${PY_SPACE}]*:?-+:?[${PY_SPACE}]*)?$`,
-  "u",
-);
+/** Where the rich text splits a table's row into cells: a bar not escaped. */
 const CELL_BAR = /((?<!\\)\|)/u;
 
 /** Prose as the rich text reads it: a table (a line with a `|` over a separator line, and the rows after it that hold a `|`) is

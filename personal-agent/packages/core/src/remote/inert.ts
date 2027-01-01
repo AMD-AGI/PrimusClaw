@@ -7,9 +7,10 @@
  * from it); `defang` keeps a JSON value whole but inert; `lit` is `neutral` for a card TextBlock, which reads markdown.
  */
 import { redactText as redact } from "../security/redact.js";
+import { DROPPED_BY_RICH_TEXT } from "../text/code-blocks.js";
 import { neutral as neutralText } from "../text/neutral.js";
 import { clipLine, pyStr } from "../text/py-text.js";
-import { DROPPED_BY_RICH_TEXT, breakAddresses } from "./links/answer.js";
+import { breakAddresses } from "./links/answer.js";
 import { breakDomainsAndMails } from "./links/scans.js";
 
 const MARKDOWN = /([\\`*_[\]<])/g;
