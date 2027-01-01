@@ -4,7 +4,7 @@
 /**
  * When a scheduled task runs, as a person says it: a card or a chat line never shows a cron expression that a few words say exactly.
  * Only shapes whose words name the same days and wall-clock times as the expression are put in words; any other is shown as it is. On
- * the one day a year a zone's clock skips such a time, words and expression say the same of it too: nothing (`triggers/schedule.ts`
+ * the two days a year a zone's clock skips or repeats such a time, words and expression say the same of it too: nothing (`triggers/schedule.ts`
  * of the API says what runs then).
  */
 

@@ -4,11 +4,12 @@
 /**
  * Cron schedules in a user's timezone.
  *
- * croner owns the calendar arithmetic, including daylight-saving transitions: a
- * wall-clock time that does not exist on a spring-forward day fires when the gap
- * ends (02:30 at 03:00), or not at all that day when the expression names more
- * than one hour, and one that occurs twice on a fall-back day fires once. Nothing
- * here re-derives a UTC offset by hand.
+ * croner owns the calendar arithmetic, including daylight-saving transitions. With
+ * one hour in the expression, a wall-clock time that does not exist on a
+ * spring-forward day fires when the gap ends (02:30 at 03:00), and one that occurs
+ * twice on a fall-back day fires once. With more than one hour it does not fire at
+ * all in the gap, and fires both times it occurs. Nothing here re-derives a UTC
+ * offset by hand.
  */
 import { Cron } from "croner";
 

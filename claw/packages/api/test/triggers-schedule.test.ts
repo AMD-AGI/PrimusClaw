@@ -13,16 +13,20 @@ test("08:00 in Asia/Shanghai is 00:00 UTC", () => {
   assert.equal(next?.toISOString(), "2026-10-28T00:00:00.000Z");
 });
 
-test("a time the clock skips on a spring-forward day runs when the gap ends, or not that day beside another hour", () => {
+test("at a clock change one hour runs once that day; beside another hour a skipped time does not run and a repeated one runs twice", () => {
   // Berlin goes from 02:00 to 03:00 (01:00Z) on 2027-03-28.
   const noonBefore = new Date("2027-03-27T12:00:00Z");
   const next = (expr: string, after: Date): string | undefined => nextFireAfter(expr, "Europe/Berlin", after)?.toISOString();
   assert.equal(next("30 2 * * *", noonBefore), "2027-03-28T01:00:00.000Z");
   assert.equal(next("30 2 * * *", new Date("2027-03-28T01:00:00Z")), "2027-03-29T00:30:00.000Z");
   assert.equal(next("30 2,9 * * *", noonBefore), "2027-03-28T07:30:00.000Z");
-  // and one that comes twice on a fall-back day (2027-10-31, 03:00 to 02:00) runs once
-  const first = nextFireAfter("30 2 * * *", "Europe/Berlin", new Date("2027-10-30T12:00:00Z"));
-  assert.equal(first && next("30 2 * * *", first), "2027-11-01T01:30:00.000Z");
+  // Berlin goes from 03:00 back to 02:00 (01:00Z) on 2027-10-31: 02:30 is 00:30Z and 01:30Z.
+  const eve = new Date("2027-10-30T12:00:00Z");
+  assert.equal(next("30 2 * * *", eve), "2027-10-31T00:30:00.000Z");
+  assert.equal(next("30 2 * * *", new Date("2027-10-31T00:30:00Z")), "2027-11-01T01:30:00.000Z");
+  assert.equal(next("30 2,9 * * *", eve), "2027-10-31T00:30:00.000Z");
+  assert.equal(next("30 2,9 * * *", new Date("2027-10-31T00:30:00Z")), "2027-10-31T01:30:00.000Z");
+  assert.equal(next("30 2,9 * * *", new Date("2027-10-31T01:30:00Z")), "2027-10-31T08:30:00.000Z");
 });
 
 test("the same wall-clock time moves in UTC across a spring-forward day", () => {
