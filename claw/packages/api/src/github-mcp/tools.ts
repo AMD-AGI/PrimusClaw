@@ -276,7 +276,7 @@ export function listAnswer(
   items: readonly unknown[],
   meta: {
     total_count?: number | null; complete: boolean; next_page?: number | null; note?: string; by_repo?: Record<string, number>;
-    refs_by_repo?: Record<string, string[]>; since?: string; fixtures_excluded?: number | string;
+    refs_by_repo?: Record<string, string[]>; without_words?: WithoutWords | null; since?: string; fixtures_excluded?: number | string;
     /** The page of the list these items are (1 for the first); false `count_exact` when total_count may be low (a search that timed out). */
     page?: number; count_exact?: boolean;
   },
@@ -290,6 +290,7 @@ export function listAnswer(
       : {}),
     ...(meta.refs_by_repo && refs ? { refs_by_repo: meta.refs_by_repo } : {}),
     ...(meta.refs_by_repo && !refs ? { refs_by_repo_cut: "too many repositories for every number to fit: by_repo counts them; list one repository's with its repo: qualifier" } : {}),
+    ...(meta.without_words ? { without_words: meta.without_words } : {}),
     ...(meta.since ? { since: meta.since } : {}),
     ...(meta.fixtures_excluded !== undefined && meta.fixtures_excluded !== 0 ? { fixtures_excluded: meta.fixtures_excluded } : {}),
     ...(meta.note ? { note: meta.note } : {}),
@@ -550,6 +551,54 @@ export function refsByRepo(items: ReadonlyArray<{ repo?: string; number?: unknow
   const order = byRepo ? Object.keys(byRepo) : [];
   const rank = (r: string): number => { const k = order.indexOf(r); return k < 0 ? order.length : k; };
   return Object.fromEntries([...groups.entries()].sort((x, y) => rank(x[0]) - rank(y[0]) || y[1].length - x[1].length));
+}
+
+/** A search that names neither a repository nor an owner, of one person's pull requests or issues. */
+const PERSON_SEARCH_RE = /(^|\s)(author|assignee|involves|mentions|commenter|review-requested|user-review-requested|reviewed-by):/i;
+
+/**
+ * A search's words, which GitHub looks for in titles and texts, and the same search without them; `rest` is null where the words
+ * cannot simply be left out (operators, parentheses). A phrase in quotes is one word.
+ */
+export function splitSearch(query: string): { words: string[]; rest: string | null } {
+  const parts = query.match(/-?[\w-]+:"[^"]*"|"[^"]*"|[^\s()]+/g) ?? [];
+  const operator = (p: string): boolean => /^(?:AND|OR|NOT)$/.test(p);
+  const qualifier = (p: string): boolean => /^-?[A-Za-z][\w-]*:/.test(p);
+  const words = parts.filter((p) => !qualifier(p) && !operator(p)).map((p) => p.replace(/^[-"]+|"+$/g, "")).filter(Boolean);
+  return { words, rest: /[()]/.test(query) || parts.some(operator) ? null : parts.filter(qualifier).join(" ") };
+}
+
+/** The most of an answer that `without_words` takes: an answer's own matches come first. */
+const WITHOUT_WORDS_MAX_CHARS = 4_000;
+/** What the same search finds without its words: how many, and in which repositories. */
+export interface WithoutWords { total_count: number; by_repo: Record<string, number>; refs_by_repo: Record<string, string[]> }
+
+/**
+ * "How many pull requests do I have open in PrimusClaw" was searched as `author:@me PrimusClaw` and answered with 0: GitHub looks for the
+ * word in titles and texts, and only some of a repository's pull requests mention its name. So a person's search with words is
+ * answered with the count per repository without them too. Null when that is more than one page or too long, or the read fails: it
+ * is an extra beside the answer, as by_repo is.
+ */
+async function searchWithoutWords(gh: GithubClient, query: string): Promise<WithoutWords | null> {
+  try {
+    const res = (await gh.get<any>("/search/issues", { q: query, sort: "updated", order: "desc", per_page: 100, page: 1 })).json;
+    const items = (res?.items ?? []).map((i: any) => ({ repo: repoOfUrl(i.repository_url), number: i.number }));
+    if (res?.incomplete_results === true || items.length !== res?.total_count) return null;
+    const refs = refsByRepo(items, null);
+    const found = { total_count: items.length, by_repo: Object.fromEntries(Object.entries(refs).map(([r, list]) => [r, list.length])), refs_by_repo: refs };
+    return JSON.stringify(found).length <= WITHOUT_WORDS_MAX_CHARS ? found : null;
+  } catch (err) {
+    const status = err instanceof GithubError && err.status > 0 ? err.status : null;
+    logger.warn({ tool: "issue_search", status, errorClass: (err as Error)?.constructor?.name }, "github_mcp.without_words_read_failed");
+    return null;
+  }
+}
+
+/** What a search with words says of them. */
+function searchWordsNote(words: string[], without: WithoutWords | null): string {
+  const named = words.slice(0, 3).map((w) => `"${w.slice(0, 40)}"`).join(", ") + (words.length > 3 ? " and more" : "");
+  return `${named}: looked for in titles and texts, not as the name of a repository, and the counts above are of the matches that hold it. `
+    + (without ? "A repository's own are in without_words, the same search without it, per repository" : "For a repository's own, search with repo:owner/name instead");
 }
 
 /** What starts the failure a read answers for a pull request that does not exist (`missingPullRequest`): the prompt names it. */
@@ -914,6 +963,10 @@ export function buildGithubToolServer({ gh, fetchImpl = fetch, webHost = "github
     const page = a.page ?? 1;
     // The release-gate fixtures are left out by GitHub's search itself, so total_count and by_repo count without them.
     const query = searchQueryOf(a.query, a.include_fixtures === true);
+    // Words count as such only where the query names no repository or owner. The search without them starts beside the first one.
+    const { words, rest } = SCOPED_SEARCH_RE.test(a.query) ? { words: [], rest: null } : splitSearch(a.query);
+    const wordless = page === 1 && words.length > 0 && rest !== null && PERSON_SEARCH_RE.test(rest)
+      ? searchWithoutWords(gh, query === a.query ? rest : `${rest} ${FIXTURE_SEARCH_EXCLUSION}`) : null;
     let res: any;
     try {
       res = (await gh.get<any>("/search/issues", { q: query, sort: a.sort ?? "updated", order: "desc", per_page: perPage, page })).json;
@@ -931,7 +984,9 @@ export function buildGithubToolServer({ gh, fetchImpl = fetch, webHost = "github
     const incomplete = res?.incomplete_results === true;
     const counted = page === 1 && total !== null && !incomplete ? await searchCountByRepo(gh, query, items, total) : null;
     const byRepo = counted && "byRepo" in counted ? counted.byRepo : null;
+    const without = await wordless;
     const notes = [
+      ...(words.length ? [searchWordsNote(words, without)] : []),
       ...(incomplete ? ["GitHub's search timed out before it found every match: total_count may be low"] : []),
       ...(page === 1 && total !== null && incomplete ? ["by_repo is not counted for a search that timed out; ask again"] : []),
       ...(counted && "unavailable" in counted ? [byRepoNote(counted.unavailable)] : []),
@@ -942,7 +997,7 @@ export function buildGithubToolServer({ gh, fetchImpl = fetch, webHost = "github
       next_page: total !== null && seen < total && items.length === perPage ? page + 1 : null,
       page, count_exact: !incomplete,
       ...(byRepo ? { by_repo: byRepo } : {}),
-      refs_by_repo: refsByRepo(items, byRepo),
+      refs_by_repo: refsByRepo(items, byRepo), without_words: without,
       ...(query !== a.query ? { fixtures_excluded: `release-gate fixture pull requests (base ${FIXTURE_BASE}) are left out of the search and its counts; include_fixtures: true counts them` } : {}),
       ...(notes.length ? { note: notes.join("; ") } : {}),
     });

@@ -25,7 +25,7 @@ process.env.USER_ENV_ENCRYPTION_KEY = randomBytes(32).toString("base64");
 
 const { encryptUserEnvValue, initUserEnvCrypto } = await import("../src/crypto/user-env.js");
 const { githubMcpServers, registerGithubMcpRoutes } = await import("../src/github-mcp/mcp.js");
-const { READ_TOOLS, MAX_LOG_BYTES } = await import("../src/github-mcp/tools.js");
+const { READ_TOOLS, MAX_LOG_BYTES, splitSearch, FIXTURE_SEARCH_EXCLUSION: EXCLUDE } = await import("../src/github-mcp/tools.js");
 const { mintSessionToolToken, verifySessionToolToken } = await import("../src/github-review/token.js");
 const { approvalPolicyFromMcp } = await import("../../brain/src/agent/approval-policy.js");
 const { readGithubMcpSettings } = await import("../src/github-mcp/settings.js");
@@ -589,6 +589,49 @@ describe("B lists a turn sees whole", () => {
     assert.deepEqual([all.items.map((p: any) => p.number), all.total_count, all.fixtures_excluded], [[381, 380, 294], 3, undefined]);
     const done = JSON.parse((await call(c, "pr_list", { repo: "o/r", state: "merged" })).text);
     assert.deepEqual([done.items.map((p: any) => p.number), done.total_count, done.fixtures_excluded], [[378], 1, 2]);
+  });
+
+  test("B23a a person's issue_search with a word also counts per repository without it: a repository's name is no word of its pull requests", async () => {
+    assert.deepEqual(splitSearch("is:pr is:open author:@me"), { words: [], rest: "is:pr is:open author:@me" });
+    assert.deepEqual(splitSearch("is:pr is:open author:@me PrimusClaw"), { words: ["PrimusClaw"], rest: "is:pr is:open author:@me" });
+    assert.deepEqual(splitSearch('label:"good first issue" "read timeout" -flaky in:title'), { words: ["read timeout", "flaky"], rest: 'label:"good first issue" in:title' });
+    assert.deepEqual(splitSearch("(is:pr OR is:issue) author:@me retry"), { words: ["retry"], rest: null });
+    const at = (n: number, repo: string) => ({ ...hit(n), repository_url: `${API}/repos/${repo}` });
+    const mine = [at(7, "AMD-AGI/PrimusClaw"), at(5, "AMD-AGI/PrimusClaw"), at(3, "ROCm/spur")];
+    let asked: string[] = [], failing = false, others = mine;
+    respond = (url) => {
+      const q = url.searchParams.get("q") ?? "";
+      asked.push(q);
+      if (/PrimusClaw|retry/.test(q)) return json({ total_count: 1, incomplete_results: false, items: [mine[0]] });
+      return failing ? json({ message: "rate limited" }, 403) : json({ total_count: others.length, incomplete_results: false, items: others.slice(0, 100) });
+    };
+    const c = await connect(token());
+    const ask = async (args: Record<string, unknown>) => { asked = []; return JSON.parse((await call(c, "issue_search", args)).text); };
+    const byWord = await ask({ query: "is:pr is:open author:@me PrimusClaw" });
+    assert.equal(byWord.total_count, 1, "the answer is still of the query as it was asked");
+    assert.deepEqual(byWord.without_words, {
+      total_count: 3, by_repo: { "AMD-AGI/PrimusClaw": 2, "ROCm/spur": 1 }, refs_by_repo: { "AMD-AGI/PrimusClaw": ["#7", "#5"], "ROCm/spur": ["#3"] },
+    });
+    assert.match(byWord.note, /^"PrimusClaw": looked for in titles and texts, not as the name of a repository.* are in without_words/);
+    assert.deepEqual(asked.sort(), [`is:pr is:open author:@me ${EXCLUDE}`, `is:pr is:open author:@me PrimusClaw ${EXCLUDE}`].sort(), "the fixtures are left out of both");
+    // Nobody's in particular, a later page, or a read that fails: the note alone. No word, or a repository or owner named: neither.
+    for (const args of [{ query: "is:pr is:open retry" }, { query: "is:pr author:@me retry", page: 2 }]) {
+      const r = await ask(args);
+      assert.equal(r.without_words, undefined); assert.equal(asked.length, 1); assert.match(r.note, /search with repo:owner\/name instead$/);
+    }
+    for (const query of ["is:pr is:open author:@me", "is:pr author:@me repo:o/r retry", "is:pr author:@me org:o retry"]) {
+      const r = await ask({ query });
+      assert.equal(r.without_words, undefined, query); assert.equal(r.note, undefined, query); assert.equal(asked.length, 1, query);
+    }
+    // More than one page of them, or too many repositories to name: the note alone too.
+    for (const many of [Array.from({ length: 101 }, (_, i) => at(i + 1, "o/r")), Array.from({ length: 90 }, (_, i) => at(i + 1, `some-owner/a-repository-${i}`))]) {
+      others = many;
+      const r = await ask({ query: "is:pr author:@me retry" });
+      assert.equal(r.without_words, undefined); assert.match(r.note, /search with repo:owner\/name instead$/);
+    }
+    others = mine; failing = true;
+    const failed = await ask({ query: "is:pr author:@me retry" });
+    assert.equal(failed.total_count, 1); assert.equal(failed.without_words, undefined); assert.match(failed.note, /search with repo:owner\/name instead$/);
   });
 
   test("B24 issue_search leaves the fixtures out in the search itself, so total_count and by_repo count without them", async () => {
