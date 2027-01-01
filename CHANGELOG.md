@@ -741,6 +741,17 @@ release version, and its `appVersion` stays `latest`.
   agent the Agent tool started, a dialog that waited until somebody answered. The main conversation's requests, the other
   permission modes and questions (`AskUserQuestion`) behave as before. A running connector records each as
   `approval_refused_subagent` in `audit.jsonl`.
+- Claw: the built-in MCP tool catalog and the approval text know the exclusion tools of Autopilot v0.12.0 (`*_node_exclusion*`,
+  `*_submit_user_exclusion*`) beside the old names. A site that mounts a catalog of its own (`MCP_TOOL_CATALOG_FILE`) adds the ten names
+  to it before it upgrades: a file without a write of the built-in catalog is refused.
+- Claw: the approval text of a GPU pool change (`apply_gpupool_spec`) says "Change GPU pool X", no longer that the QoS changes, and names
+  the settings an empty value clears, which it left out. A `scaling`, `placement` or `submission` of more than 80 characters, there and in
+  `apply_gpupool_create`, is shown under the text, up to 1,500 characters for the three together, instead of cut at 80.
+- Claw: a mark in an input that turns the direction of a text (`U+202E` and the like) is written out in an approval's text. It could reorder
+  the words around it.
+- Claw: an input that an approval's text or its notification line lists as `key=value`, and that is the text of a JSON object, is masked by
+  its keys, as the object is. A credential in such a text was masked only where its shape told. A title, a reason or a comment that the
+  words quote stays the text that is sent.
 - Agent Sandbox: `deploy/upgrade.sh` applies the `sandbox-pod-guardrails` admission policy of the checkout before it upgrades
   the charts, on a cluster that has the policy; its parameter ConfigMap and binding are kept. `sandbox/deploy/scripts/check.sh`
   reports whether the policy in the cluster matches the checkout, and warns when `SANDBOX_EGRESS_LLM_HOSTS` is set and the

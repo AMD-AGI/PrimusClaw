@@ -232,6 +232,11 @@ const LIVE_WRITES: Record<string, Record<string, string[]>> = {
     apply_submit_account_exclusion_add: ["account", "confirm_token", "reason", "until"],
     apply_submit_account_exclusion_remove: ["account", "confirm_token", "reason"],
     apply_gpupool_create: ["external_budget", "name", "namespace", "node_class", "qos"],
+    // From its v0.12.0 on, as its maintainers gave them.
+    apply_node_exclusion_add: ["confirm_token", "node", "reason", "until"],
+    apply_node_exclusion_remove: ["confirm_token", "node", "reason"],
+    apply_submit_user_exclusion_add: ["confirm_token", "reason", "until", "user"],
+    apply_submit_user_exclusion_remove: ["confirm_token", "reason", "user"],
   },
   "safe": {
     workspace_manage_nodes: ["action", "node_ids", "workspace_id"],
@@ -292,7 +297,7 @@ const liveCalls = (): Array<[string, Record<string, unknown>]> => Object.entries
 
 test("a held write of any non-GitHub server is said in words, never by its mcp__ name, in the action and the message the person reads", () => {
   const calls = liveCalls();
-  assert.equal(calls.length, 26 + 2 + 10 + 6 + 4 + 2 + 11 + 29, "every live write, each method its own");
+  assert.equal(calls.length, 26 + 2 + 10 + 6 + 4 + 2 + 15 + 29, "every live write, each method its own");
   for (const [label, input] of calls) {
     const tool = label.split("#")[0]!;
     for (const zh of [true, false]) {
@@ -305,6 +310,59 @@ test("a held write of any non-GitHub server is said in words, never by its mcp__
       assert.doesNotMatch(pendingText("approval", approvalTarget(tool, input), zh, action), /\bmcp__/, `${label} ${zh ? "zh" : "en"} pending`);
     }
   }
+});
+
+test("a change of a GPU pool shows what it clears, and its long settings whole under the words", () => {
+  const spec = "mcp__autopilot__apply_gpupool_spec";
+  const said = (input: Record<string, unknown>, zh = false) => approvalAction(spec, { name: "pool-a", expected_generation: 4, confirm_token: "ct-abcdefgh", ...input }, zh);
+  assert.deepEqual(said({ host_network: true }), { action: "Change GPU pool pool-a on Autopilot, with host_network=true", detail: "" });
+  // Left out changes nothing, empty clears: the person has to see which.
+  assert.equal(said({ service_user: "", namespace_quota: [], reason: "moved" }).action, 'Change GPU pool pool-a on Autopilot, clearing service_user, namespace_quota, because "moved"');
+  assert.equal(said({ service_user: "" }, true).action, "在 Autopilot 上修改 GPU 池 pool-a，清空 service_user");
+  // A short object stays on the line.
+  assert.deepEqual(said({ scaling: { idle_release_after: "10m" } }), { action: 'Change GPU pool pool-a on Autopilot, with scaling={"idle_release_after":"10m"}', detail: "" });
+  const placement = { node_class: "gpu", nodes: Array.from({ length: 12 }, (_, i) => `node-${i}`), note: "a ``` b\u202e" };
+  const both = said({ placement, scaling: { idle_release_after: "10m" }, submission: { users: ["u".repeat(900)] } });
+  assert.equal(both.action, 'Change GPU pool pool-a on Autopilot (placement, submission: see below, not shown in full), with scaling={"idle_release_after":"10m"}');
+  assert.match(both.detail, /^`placement`:\n```\n\{\n {2}"node_class": "gpu",[^]*"node-11"[^]*"a \\u0060\\u0060\\u0060 b\\u\{202e\}"\n\}\n```\n`submission` \(\d+ more characters not shown\):\n```\n/);
+  assert.equal(both.detail.split("```").length - 1, 4, "nothing in a value ends its block");
+  const all = said({ placement: { a: "p".repeat(5000) }, scaling: { a: "s".repeat(5000) }, submission: { a: "b".repeat(5000) } }, true);
+  assert.ok(all.detail.length <= 1500, String(all.detail.length));
+  assert.match(all.action, /^在 Autopilot 上修改 GPU 池 pool-a（scaling、placement、submission 的内容见下文，下文没有显示全部）$/);
+  // What a pool is given today fits with room to spare.
+  const real = said({ scaling: { a: "s".repeat(104) }, submission: { a: "b".repeat(90) }, placement: { excluded: Array.from({ length: 12 }, (_, i) => `gpu-cluster-node-${i}`) } });
+  assert.match(real.action, /\(scaling, placement, submission: see below\)$/);
+  // Given as the text of an object: read as one, so a credential is masked by its key there too. Any other long text stays cut on the line.
+  const keyed = { nodes: "n".repeat(90), access_key: "AKIDEXAMPLEVALUE", nested: [{ private_key: "pkvalue-0123" }], env: `GH_TOKEN=${GH}` };
+  for (const placement of [keyed, JSON.stringify(keyed)]) {
+    const { action, detail } = said({ placement });
+    assert.match(detail, /^`placement`:\n```\n\{\n {2}"nodes": "n{90}",/);
+    for (const hidden of ["AKIDEXAMPLEVALUE", "pkvalue-0123", GH]) assert.ok(!`${action}${detail}`.includes(hidden), hidden);
+  }
+  // A short one stays on the line, and is masked by its keys as well, in a text inside an object too.
+  const short = { access_key: "AKIDEXAMPLEVALUE" };
+  for (const placement of [short, JSON.stringify(short), { in: JSON.stringify(short) }, JSON.stringify([JSON.stringify(short)])]) {
+    const { action, detail } = said({ placement });
+    assert.ok(detail === "" && action.includes('"access_key":"[REDACTED]"') && !action.includes("AKIDEXAMPLEVALUE"), action);
+  }
+  // So are the raw line of a notification and the inputs of any other tool.
+  for (const tool of ["mcp__autopilot__apply_gpupool_spec", "mcp__other__put_it", "mcp__safe__workload_update"]) {
+    for (const text of [approvalTarget(tool, { name: "x", placement: JSON.stringify(short) }), approvalAction(tool, { name: "x", placement: JSON.stringify(short) }, false).action]) {
+      assert.ok(text.includes('"access_key":"[REDACTED]"') && !text.includes("AKIDEXAMPLEVALUE"), text);
+    }
+  }
+  const loose = said({ placement: `nodes: ${"n".repeat(90)}, access_key: AKIDEXAMPLEVALUE` });
+  assert.ok(loose.detail === "" && loose.action.endsWith("…") && !loose.action.includes("AKIDEXAMPLEVALUE"), loose.action);
+  // A mark that turns the text cannot reorder the words around a value, in the words, the inputs after them or the notification's line.
+  const turned = { node: "n-1\u202e", reason: "x\u2066y", until: "\u200f", extra: "\u202d1" };
+  for (const text of [approvalAction("mcp__autopilot__apply_node_exclusion_add", turned, false).action, approvalTarget("mcp__autopilot__apply_node_exclusion_add", turned)]) {
+    assert.doesNotMatch(text, /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+    assert.match(text, /n-1\\u\{202e\}/);
+  }
+  // The notification's one line, and every other tool, are as they were.
+  assert.ok(approvalTarget(spec, { name: "pool-a", placement }).length <= 300);
+  assert.equal(approvalAction("mcp__autopilot__apply_node_exclusion_add", { node: "n-1", reason: "fan" }, false).action, 'Exclude node n-1 from every pool on Autopilot, because "fan"');
+  assert.equal(approvalAction("mcp__autopilot__apply_submit_user_exclusion_remove", { user: "u-1" }, true).action, "在 Autopilot 上恢复提交用户 u-1");
 });
 
 test("the writes of Dispatron, Agent Board and Autopilot have their own words, and the service's name otherwise", () => {

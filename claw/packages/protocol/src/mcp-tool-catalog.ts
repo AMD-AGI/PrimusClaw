@@ -108,23 +108,28 @@ export const TOOL_CATALOG: ToolCatalog = {
     },
   },
   // Autopilot's admin MCP: get_* read; preview_* answer what an apply would do; apply_* change the fleet.
+  // Its v0.12.0 renames the host and submit account exclusions to node and submit user ones; no server has both. Both are listed until
+  // that version stays: a tool that is not listed is held for approval, even one that only reads.
   autopilot: {
     listedAt: "2026-12-22",
     tools: {
       apply_allocation_resolve: WD, apply_allocation_stop: WD, apply_gpupool_create: W, apply_gpupool_delete: WD, apply_gpupool_layout: W,
       apply_gpupool_spec: W, apply_host_exclusion_add: WD, apply_host_exclusion_remove: W, apply_pool_limits: W,
+      apply_node_exclusion_add: WD, apply_node_exclusion_remove: W, apply_submit_user_exclusion_add: WD, apply_submit_user_exclusion_remove: W,
       apply_submit_account_exclusion_add: WD, apply_submit_account_exclusion_remove: W, get_allocation_marker: R, get_audit: R,
       get_events: R, get_gpupools: R, get_host_exclusions: R, get_metrics: R, get_nodeclasses: R, get_pods: R, get_status: R,
-      get_submit_account_exclusions: R,
+      get_submit_account_exclusions: R, get_node_exclusions: R, get_submit_user_exclusions: R,
       get_whoami: R, preview_allocation_resolve: W, preview_allocation_stop: W, preview_gpupool_delete: W, preview_gpupool_layout: W,
       preview_gpupool_spec: W, preview_host_exclusion_add: W, preview_host_exclusion_remove: W, preview_pool_limits: W,
       preview_submit_account_exclusion_add: W, preview_submit_account_exclusion_remove: W,
+      preview_node_exclusion_add: W, preview_node_exclusion_remove: W, preview_submit_user_exclusion_add: W, preview_submit_user_exclusion_remove: W,
     },
     reviewed: {},
     releasable: Object.fromEntries([
       "preview_allocation_resolve", "preview_allocation_stop", "preview_gpupool_delete", "preview_gpupool_layout", "preview_gpupool_spec",
       "preview_host_exclusion_add", "preview_host_exclusion_remove", "preview_pool_limits", "preview_submit_account_exclusion_add",
       "preview_submit_account_exclusion_remove",
+      "preview_node_exclusion_add", "preview_node_exclusion_remove", "preview_submit_user_exclusion_add", "preview_submit_user_exclusion_remove",
     ].map((t) => [t, "writes nothing: it answers the rows before and after and a confirm token that only the held apply_* call spends"])),
   },
   // Dispatron's MCP is its HTTP API under the deployment's profile, one tool per route, named by method.
