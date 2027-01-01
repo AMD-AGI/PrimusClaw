@@ -377,6 +377,81 @@ describe("seats", { skip }, () => {
     assert.deepEqual([seat.alias, seat.role, seat.role_state], ["hl-rel", "负责 Hyperloom 发布", "confirmed"]);
   });
 
+  test("S3b which seat: each choice carries its seat's id, so the answer holds after the machine renamed the session; a cut name is found", async () => {
+    const alice = await w.user("alice");
+    await w.subscribe(alice.userId);
+    const now = Math.floor(Date.now() / 1000);
+    const long = "在 /home/u/proj/with/a/rather/long/folder/name 里新建文件 s6.txt，内容是 S6";
+    const attach = (first: string) => ({
+      agent_id: "claude-sessions", kind: "attach", name: "Claude Code (existing sessions)",
+      capabilities: { resumable: [
+        { ref: "11111111-1111-4111-8111-111111111111", title: first, cwd: "/home/u/proj", updated_at: now - 60, state: "idle" },
+        { ref: "22222222-2222-4222-8222-222222222222", title: "只回复 READY 这一个词", cwd: "/home/u/proj", updated_at: now - 120, state: "idle" },
+      ] },
+    });
+    const cid = await machine("alice", "devbox", { agents: [CLAUDE, attach(long)] });
+    type Choice = { seat_id: string; seat: string };
+    const asked = async (p: Promise<unknown>): Promise<{ code: string; message: string; choices: Choice[] }> => {
+      try { await p; } catch (err) {
+        const e = err as { code: string; message: string; data?: { choices: Choice[] } };
+        return { code: e.code, message: e.message, choices: e.data?.choices ?? [] };
+      }
+      assert.fail("not refused");
+    };
+    const words = { alias: "示例", role: "示例项目" };
+    const t1 = await userTurn(alice, "devbox 上 proj 那个工位叫示例，用途是示例项目");
+    const which = await asked(seats.seatSet(t1, { machine: "devbox", cwd: "/home/u/proj", ...words }));
+    assert.equal(which.code, "which_seat");
+    assert.match(which.message, /never by its seat_id; when they have answered, call seat_set with seat = the seat_id/);
+    const rows = await seatRows();
+    const first = rows.find((r) => r.conversation_ref === "11111111-1111-4111-8111-111111111111")!;
+    const shown = which.choices.find((c) => c.seat_id === first.seat_id)!;
+    const called = /\((.+)\)$/.exec(shown.seat)![1]!;
+    assert.match(called, /^在 \/home\/u\/proj.*…$/, "a long name is shown cut");
+    assert.deepEqual(which.choices.map((c) => c.seat_id).sort(), rows.map((r) => String(r.seat_id)).sort());
+    // The name as it was shown, the cut's mark included, finds the seat while the session is still called that.
+    const t2 = await userTurn(alice, `设给「${called}」那个`);
+    const byName = await seats.seatSet(t2, { name: called, ...words });
+    assert.equal(byName.seat_id, first.seat_id);
+    assert.deepEqual([seats.seatNameIs("hosting…", null, ["hosting the site"]), seats.seatNameIs("hosting ...", null, ["hosting the site"]), seats.seatNameIs("…", null, ["a…"])], [true, true, false]);
+    // The machine renames it between the question and the answer: the name is gone, the choice's id still names the seat.
+    await beat("alice", cid, { agents: [CLAUDE, attach("s6.txt 新文件")] });
+    const t3 = await userTurn(alice, `设给「${called}」那个`);
+    assert.equal((await asked(seats.seatSet(t3, { name: called, ...words }))).code, "no_seat");
+    const t4 = await userTurn(alice, "A");
+    const card = await seats.seatSet(t4, { seat: shown.seat_id, ...words });
+    assert.deepEqual([card.done, card.seat_id, await untrusted(t4)], [false, first.seat_id, false]);
+    await press(card.confirmation_id);
+    const kept = (await seatRows()).find((r) => r.seat_id === first.seat_id)!;
+    assert.deepEqual([kept.alias, kept.role, kept.role_state], ["示例", "示例项目", "confirmed"]);
+    // Another user's seat is nobody's choice.
+    const t5 = await userTurn(alice, "A");
+    await w.q("UPDATE claw_devenv_seats SET owner_user_id = 'bob' WHERE seat_id = $1", [first.seat_id]);
+    assert.equal((await asked(seats.seatSet(t5, { seat: String(first.seat_id), ...words }))).code, "no_seat");
+  });
+
+  test("S3c the roster asked for a place looks at every seat: its limit counts the ones that match", async () => {
+    const alice = await w.user("alice");
+    const cid = await machine("alice", "devbox");
+    await chatSession("alice", cid, "/home/u/new");
+    await seats.syncSeats("alice");
+    // More confirmed seats than the roster lists, all of them before the new one in its order.
+    await w.q(
+      `INSERT INTO claw_devenv_seats (seat_id, owner_user_id, connector_id, agent_id, cwd, alias, role, role_state, last_seen_at)
+       SELECT 'seat_old' || n, 'alice', $1::uuid, 'claude', '/home/u/old' || n || '/work', 'old' || n, 'old', 'confirmed', NOW() FROM generate_series(1, $2::int) n`,
+      [cid, seats.ROSTER_MAX + 2],
+    );
+    const turn = await userTurn(alice, "devbox 上 new 那个工位负责什么");
+    const all = await seats.seatRoster(turn) as { seats: Recorded[] };
+    assert.equal(all.seats.length, seats.ROSTER_MAX);
+    assert.ok(all.seats.every((s) => s.role_state === "confirmed"));
+    const there = await seats.seatRoster(turn, { machine: "devbox", folder: "/home/u/new" }) as { seats: Recorded[]; where: string };
+    assert.deepEqual(there.seats.map((s) => s.role_state), ["new"]);
+    assert.match(there.where, /^only the seats/);
+    const many = await seats.seatRoster(turn, { folder: "work" }) as { seats: Recorded[] };
+    assert.equal(many.seats.length, seats.ROSTER_MAX, "still at most that many");
+  });
+
   test("S4 the question: only when idle and quiet for ten minutes, at most once, answer-only, nobody's item; once more after a refresh", async () => {
     const alice = await w.user("alice");
     const cid = await machine("alice", "devbox");

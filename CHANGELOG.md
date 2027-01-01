@@ -1132,6 +1132,11 @@ release version, and its `appVersion` stays `latest`.
   agent on a connected machine; a note that the rest was cut no longer ends up inside the code. A block whose first line is over 500
   characters is the exception: it is cut as before, and such a note can stand inside it. And an assistant's reply with a code block is
   said in a message of its own, not in the card that comes with it: a card shows code as plain lines.
+- Naming one of several seats (`seat_set`): when the assistant asks which one is meant, the answer now works after the machine has
+  renamed the session, or when the user answers only "A". Each of the tool's choices carries its seat's id, and the assistant passes
+  that id instead of a name that may be gone. A long session name, shown cut with "…", is found when it is quoted back that way.
+- `seat_roster` with a machine, agent, folder or name looks at all of the user's listed seats. It used to take the first 40 (confirmed
+  ones first) and compare only those, so for a user with more it could say that no seat was there.
 - Claw: a session's event stream (`GET /v1/chat/sessions/:id/messages`) sends its history in the order the events were published. The API
   replicas store events at the same time, and the history came in the order of the rows: opened again, a session whose turn had ended could
   show as still running, and a finished tool call too, for as long as the session existed. An event stored more than 100 rows late

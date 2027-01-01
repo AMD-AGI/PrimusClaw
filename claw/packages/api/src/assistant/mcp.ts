@@ -782,11 +782,11 @@ export function createAssistantMcpServer(
           "Keep what the user says one of their seats is called or handles (\"mi300 上那个 claude 以后专门管 Hyperloom 发布\", \"把这个改名叫发布台\", "
           + "\"this one handles the release\"), or ask Claw for a fresh guess of what it handles (refresh: 重新看看它负责什么). It shows the user a "
           + "card with the seat it found and their words, kept when they press it. Name the seat the way they did: seat (its seat_id or "
-          + "alias from seat_roster), or name (the name of one of its sessions as /agents shows it, as they wrote it), or machine, agent "
-          + "and folder, or session_id for the session this chat is attached to (\"this one\"). "
+          + "alias from seat_roster, or the seat_id of the choice they made when seat_set answered which_seat or no_seat), or name (the name "
+          + "of one of its sessions as /agents shows it, as they wrote it), or machine, agent and folder, or session_id for the session this chat is attached to (\"this one\"). "
           + "Only the user's own words, in a turn answering their own message; call it directly, never after devenv_list.",
           {
-            seat: z.string().max(200).optional().describe("The seat_id or alias from seat_roster."),
+            seat: z.string().max(200).optional().describe("The seat_id or alias from seat_roster, or the seat_id of the choice they made."),
             machine: z.string().max(200).optional().describe("The machine they named."),
             agent: z.string().max(64).optional().describe("The agent they named: claude, codex, cursor."),
             cwd: z.string().max(1024).optional().describe("The folder they named, as they wrote it (~/repo, or its last part)."),
