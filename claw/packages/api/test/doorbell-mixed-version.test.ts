@@ -355,6 +355,7 @@ test("the same flip on the pending-message drain behaves identically", async () 
     opened.length = 0;
     published.length = 0;
     pendingDispatchPorts.admit = async () => ({ kind: "admit" });
+    pendingDispatchPorts.holdQueued = async () => true;
     pendingDispatchPorts.bindWorkspace = (async () => "kws_1") as typeof pendingDispatchPorts.bindWorkspace;
     pendingDispatchPorts.requireWorkspaceBinding =
       ((workspaceId?: string) => workspaceId as string) as typeof pendingDispatchPorts.requireWorkspaceBinding;

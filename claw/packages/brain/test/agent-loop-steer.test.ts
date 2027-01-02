@@ -22,11 +22,13 @@ let api: Server;
 let waiting: SteerMessage[];
 let status: number;
 let asked: Array<[string | undefined, string | undefined]>;
+let onAsked: () => void = () => {};
 
 beforeEach(async () => {
   [waiting, status, asked] = [[], 200, []];
   api = createServer((req, res) => {
     asked.push([req.url, req.headers.authorization]);
+    onAsked();
     res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, messages: waiting }));
   });
   await new Promise<void>((done) => api.listen(0, "127.0.0.1", done));
@@ -66,7 +68,7 @@ const last = (messages: Message[]) => String(messages.at(-1)!.content);
 test("a message that comes during a tool call is shown to the model in its next turn, once, and is in the checkpoint", async () => {
   const note = { id: 7, content: "it needs 8 GPUs" };
   const { shown, checkpoints, steer, events } = await run([USE, USE, say("the quota is full")], (turn) => { if (turn === 0) waiting = [note]; });
-  assert.match(last(shown[1]!), /^\[system-notice\]: The user sent this while you were working[^]*\n\nit needs 8 GPUs$/);
+  assert.match(last(shown[1]!), /^\[new message from the user\]: The user sent this while you were working[^]*\n\nit needs 8 GPUs$/);
   assert.equal(JSON.stringify(shown[2]).split("it needs 8 GPUs").length, 2);
   assert.deepEqual([steer.read, checkpoints[0]!.steered], [[note], [note]]);
   assert.ok(JSON.stringify(checkpoints[0]!.messages).includes("it needs 8 GPUs"));
@@ -119,4 +121,50 @@ test("only a turn that says so has an inbox, and a sub-agent has none", async ()
   assert.equal(SteerInbox.of(request({ run_lease: undefined })), undefined);
   waiting = [{ id: 1, content: "and train-b?" }];
   assert.deepEqual((await run([say("done")], undefined, { depth: 1 })).steer.read, []);
+});
+
+test("every message stays in front of the model, however many come", async () => {
+  const notes = [1, 2, 3, 4, 5].map((id) => ({ id, content: `note ${id}.` }));
+  const { shown } = await run([USE, USE, USE, USE, USE, say("done")], (turn) => { waiting = notes.slice(0, turn + 1); });
+  for (const note of notes) assert.equal(JSON.stringify(shown.at(-1)).split(note.content).length, 2, note.content);
+});
+
+test("a message that the model was not shown before a stop is not read", async () => {
+  // Stopped while the API answers, and once more after the answer, before the model is asked again.
+  const fetching = new AbortController();
+  waiting = [{ id: 1, content: "and train-b?" }];
+  onAsked = () => fetching.abort();
+  assert.deepEqual((await run([USE, say("done")], undefined, { signal: fetching.signal })).steer.read, []);
+  onAsked = () => {};
+  const later = new AbortController();
+  const { steer, checkpoints } = await run([USE, say("done")], undefined, {
+    signal: later.signal, onCheckpoint: async () => { later.abort(); },
+  });
+  assert.deepEqual([steer.read, checkpoints], [[], []]);
+});
+
+test("an answer that a message follows is in the checkpoint before the model goes on", async () => {
+  const { checkpoints } = await run([say("train-a waits for quota"), say("train-b as well")], (turn) => {
+    if (turn === 0) waiting = [{ id: 1, content: "and train-b?" }];
+  });
+  assert.equal(checkpoints.length, 1);
+  assert.deepEqual([checkpoints[0]!.turns_completed, checkpoints[0]!.text_parts], [1, ["train-a waits for quota"]]);
+  assert.match(last(checkpoints[0]!.messages), /and train-b\?$/);
+});
+
+test("no message is read when a sub-agent has used up the turns of the run", async () => {
+  const turnPool = { left: 3, used: 0 };
+  waiting = [{ id: 1, content: "and train-b?" }];
+  const { steer } = await run([USE], undefined, {
+    turnPool, router: { route: async () => { turnPool.left = 0; return "pending"; }, setHands: () => {}, spillToolResult: async () => null },
+  } as unknown as Partial<LoopOptions>);
+  assert.deepEqual(steer.read, []);
+});
+
+test("what a completion says about long messages is bounded, and the model is shown all of them", async () => {
+  const long = [1, 2, 3].map((id) => ({ id, content: `${"x".repeat(300_000)} end ${id}` }));
+  const { shown, steer } = await run([USE, say("done")], (turn) => { if (turn === 0) waiting = long; });
+  assert.match(last(shown[1]!), /end 1[^]*end 2[^]*end 3$/);
+  assert.deepEqual(steer.read.map((m) => m.id), [1, 2, 3]);
+  assert.ok(JSON.stringify(steer.read).length < 100_000, String(JSON.stringify(steer.read).length));
 });

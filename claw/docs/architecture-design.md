@@ -350,7 +350,7 @@ queued rather than rejected. A `steer` message can be read by the running turn (
 | `text` | Next-turn semantics: dispatched immediately if the session is idle, queued if it is running |
 | `inject` | Same next-turn semantics as `text` |
 | `steer` | Queued like `text`, and read by the running turn if that turn can be steered (§7.4). On an idle session it starts a turn that can be |
-| `interrupt` | Published immediately on the interrupt subject; does not queue. With `drop_queued: true` the sender's waiting messages leave the queue first |
+| `interrupt` | Published immediately on the interrupt subject; does not queue. With `drop_queued: true` the sender's waiting `steer` messages leave the queue first |
 | Human decisions | A separate endpoint, so an approval is not competing with conversation for admission |
 
 ### 7.2 Admission
@@ -377,8 +377,9 @@ losing it.
 
 A message of a service whose turns only read (see "A service whose turns only read" in
 [identity-client.md](identity-client.md)) waits with the token it was sent with. When that
-token has less than a minute left at the drain, the turn is not started: it ends as failed
-with `read_only_credential_expired`, and the service sends the message again.
+token has less than a minute left at the drain, by the end recorded with the message, the turn
+is not started: it ends as failed with `read_only_credential_expired`, and the service sends
+the message again.
 
 ### 7.4 Steering the running turn
 
@@ -388,16 +389,22 @@ such a turn -- after the results of a batch of tool calls, and before it ends wi
 gives the new ones to the model. Other turns do not ask.
 
 - **The queue is not touched while the turn runs.** The answer has every waiting message.
-  Brain knows which ones the turn has read, its checkpoints carry them, and `exec_complete`
-  names them in `steered`. The completion deletes those from the queue and stores them with
-  the user's side of the turn. A message it does not name becomes the next turn, whatever
-  became of the worker.
+  Brain knows which ones are in the conversation, its checkpoints carry them, and
+  `exec_complete` names in `steered` those that the model was shown, with up to 32,000
+  characters of their text. The completion deletes them from the queue and stores their whole
+  text with the user's side of the turn. A message it does not name becomes the next turn,
+  whatever became of the worker.
 - **Who can steer.** The sender of the turn, with a message on the same kind of credential: a
   read-only service does not reach a turn that runs on the person's key. Other messages wait.
-- **What is read.** The text and the names of its files. The turn keeps its own tools, servers and
-  credentials. A message with images waits for its own turn, and so do those after it.
+- **What is read.** The text. The turn keeps its own tools, servers and credentials. A message
+  with files, of any type, waits for its own turn, and so do those after it. A `text` message
+  without files does not hold back a later `steer` message.
 - **When nothing is read.** On the last turn a run may take, after a stop, and when the API does
   not answer. A message to an assistant's session is always a turn of its own.
+- **During a rollout.** No client may send `steer` before every API and Brain replica has this
+  version, nor while one is rolled back. An API replica from before it does not take the
+  messages off the queue that a completion names, so they are answered twice, and it sends a
+  queued message of a read-only service on without the limits of a read-only turn.
 - **For the client.** A `statusUpdate` event with `event: "message_read"` has the `ids` of what was
   read. The `message_id` of the send's answer is `claw-pending-<id>`.
 

@@ -172,7 +172,7 @@ export const REQUIRED_SCHEMA: SchemaRequirement[] = [
       // The same: the files sent with a queued message.
       "files",
       // The same: whether the running turn may read it, and what a message on a read-only token runs with.
-      "steer", "read_only", "mcp_servers",
+      "steer", "read_only", "mcp_servers", "credential_expires_at",
       // Absent, a message that can never be sent cannot be counted, so it is
       // never quarantined and holds every later message on its session behind
       // it for good (tasks/pending-quarantine.ts).

@@ -157,6 +157,8 @@ async function attempt(opts: {
   drainAfterPost: boolean;
   /** What the request has beside its prompt. */
   request?: Partial<ExecuteRequest>;
+  /** No sandbox can be had. */
+  noSandbox?: boolean;
 }) {
   const calls: string[] = [];
   const writes: string[] = [];
@@ -190,7 +192,9 @@ async function attempt(opts: {
       return result();
     },
   };
-  bindTaskRunnerDeps({ kv, kvCkpt, emitter, engine, sideEffects: stubSideEffects(calls) });
+  const sideEffects = stubSideEffects(calls);
+  if (opts.noSandbox) sideEffects.ensureHands = (async () => { throw new Error("no sandbox"); }) as never;
+  bindTaskRunnerDeps({ kv, kvCkpt, emitter, engine, sideEffects });
   const request = { session_id: SESSION, prompt: "review the PR", user_id: "u1", platform_key: "pk", ...opts.request } as ExecuteRequest;
   const lockKey = `lock.${SESSION}`;
   activeAbort.set(lockKey, abortCtrl);
@@ -236,4 +240,26 @@ test("RJ2: a completion names the messages that the turn has read, also those it
 
   const plain = await attempt({ deliveryCount: 1, posted: [], drainAfterPost: false });
   assert.ok(plain.completion && !("steered" in plain.completion), "a turn that reads none says nothing");
+});
+
+test("RJ3: a resumed run that fails before its loop starts names what the run had read", async () => {
+  const state = {
+    messages: [
+      { role: "user", content: "review the PR" },
+      { role: "assistant", content: [{ type: "tool_use", id: "b1", name: "bash", input: { command: "ls" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "b1", content: "ok" }] },
+      { role: "user", content: "and the tests?" },
+    ],
+    turns_completed: 1, usage: { input_tokens: 1, output_tokens: 1, cache_read: 0, cache_create: 0, turns: 1 }, text_parts: [], error_count: 0,
+    tool_calls_by_name: { bash: 1 }, total_tool_calls: 1, elapsed_ms_before: 1, setup_commands: [],
+    steered: [{ id: 7, content: "and the tests?", shown: true }, { id: 8, content: "and the docs?" }],
+  };
+  const ckpt = { version: 3, session_id: SESSION, message_id: MESSAGE, user_id: "u1", has_workspace_sync: false, last_sync_turn: 0, checkpointed_at: Date.now(), seq: 1, ...state };
+  const store = new Map([[CKPT_KEY, new TextEncoder().encode(JSON.stringify(ckpt))]]);
+  const run = await attempt({
+    ckptStore: store, deliveryCount: 99, posted: [], drainAfterPost: false, noSandbox: true,
+    request: { steerable: "person", run_lease: { url: "http://127.0.0.1:1/v1/internal/tasks/run-1/lease", token: "t" } } as Partial<ExecuteRequest>,
+  });
+  assert.equal(run.completion?.failed, true, JSON.stringify(run.completion));
+  assert.deepEqual(run.completion?.steered, [{ id: 7, content: "and the tests?" }], "and not the one the model was not shown");
 });

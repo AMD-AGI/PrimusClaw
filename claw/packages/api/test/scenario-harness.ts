@@ -136,6 +136,7 @@ CREATE TABLE claw_pending_messages (
   steer       BOOLEAN NOT NULL DEFAULT FALSE,
   read_only   BOOLEAN NOT NULL DEFAULT FALSE,
   mcp_servers JSONB,
+  credential_expires_at TIMESTAMPTZ,
   created_at  TIMESTAMPTZ DEFAULT NOW()
 );
 

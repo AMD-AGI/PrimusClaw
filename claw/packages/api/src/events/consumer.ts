@@ -14,7 +14,7 @@ import { sessionEffortFromRow, sessionModelFromRow } from "../sessions/session-m
 import { sessionRepoFromRow } from "../sessions/session-repo.js";
 import { sessionPlacementFromRow } from "../sessions/session-placement.js";
 import { withPendingDrainClaim } from "../sessions/drain-claim.js";
-import { dropSteered, steerableBy, steeredOf } from "../sessions/steer.js";
+import { settleSteered, steerableBy } from "../sessions/steer.js";
 import { releaseWorkspaceSaveHold, workspaceSaveHoldSet } from "../sessions/save-hold.js";
 import {
   RUN_FAILURE_MESSAGE_FIELD, RUN_FAILURE_REASON_FIELD,
@@ -359,6 +359,7 @@ async function processCompletionEvent(
     let owed: RunFinished | undefined;
     if (alreadyProcessed) {
       if (messageId && event.completion_source !== "sweeper") {
+        event = await settleSteered(sessionId, event);
         await recordCompletionTurns(sessionId, event, messageId, () => !lease.lost());
       }
       logger.info({ sessionId, rowId, messageId }, "exec_complete.skipped_already_processed");
@@ -368,6 +369,7 @@ async function processCompletionEvent(
         owed = await handleComplete(sessionId, event, rowId, provenance, () => !lease.lost());
       } else {
         if (verdict === "settled" && messageId && event.completion_source !== "sweeper") {
+          event = await settleSteered(sessionId, event);
           await recordCompletionTurns(sessionId, event, messageId, () => !lease.lost());
         }
         logger.info(
@@ -1335,7 +1337,7 @@ async function handleComplete(
   }
 
   // The messages the turn has read are part of it. They go before the gate opens, which lets the queue be sent on.
-  await dropSteered(sessionId, steeredOf(event));
+  event = await settleSteered(sessionId, event);
 
   // 2. Hand the conversation back -- but only if this was the last run on it.
   //
@@ -1767,7 +1769,7 @@ async function drainNextPendingMessage(sessionId: string, userId: string): Promi
   // A worker's report queued for the assistant waits behind what its user sent: the user is waiting for an answer,
   // and the report is on the board already, where the turn answering the user reads it.
   const pending = (await db.query(
-  "SELECT id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist, files, steer, mcp_servers, (SELECT model FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_model, (SELECT effort FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_effort, (SELECT config->'repo' FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_repo, (SELECT config->'placement' FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_placement FROM claw_pending_messages WHERE session_id = $1 ORDER BY starts_with(content, $2), created_at LIMIT 1",
+  "SELECT id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist, files, steer, mcp_servers, credential_expires_at, (SELECT model FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_model, (SELECT effort FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_effort, (SELECT config->'repo' FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_repo, (SELECT config->'placement' FROM claw_sessions WHERE session_id = claw_pending_messages.session_id AND deleted_at IS NULL) AS session_placement FROM claw_pending_messages WHERE session_id = $1 ORDER BY starts_with(content, $2), created_at LIMIT 1",
   [sessionId, WORK_EVENT_PREFIX],
 )).rows[0];
 
@@ -1921,6 +1923,7 @@ async function dispatchQueuedRow(
     workspaceId,
     pluginId: pluginId !== undefined && Number.isFinite(pluginId) ? pluginId : undefined,
     sandboxImage: readOnly ? undefined : finalSandboxImage,
+    credentialExpiresAt: pending.credential_expires_at ?? undefined,
     task,
   });
 }

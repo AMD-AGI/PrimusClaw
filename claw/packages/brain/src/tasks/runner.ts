@@ -94,7 +94,7 @@ import { MODEL_REFUSED, modelKeyFailureCode, modelKeyRefusalOf, modelKeyRefusalO
 import { randomUUID } from "node:crypto";
 import { declareFinalReport } from "../delivery/doorbell-delivery.js";
 import { settleClaimedRun } from "../clients/run-claim.js";
-import { SteerInbox } from "../clients/steer.js";
+import { shownOf, SteerInbox } from "../clients/steer.js";
 import { beginRun, endRun, phaseOf, runTimeOf } from "./run-phase.js";
 import { resolveRunIdentity, type RunIdentity, taskIdFromLease } from "./run-identity.js";
 import {
@@ -1947,9 +1947,14 @@ class TaskRunner {
   /** The messages that the user sends while this run works, for a run that reads them. */
   private readonly steer: SteerInbox | undefined;
 
-  /** What a completion says about the messages the turn has read: they are part of it, and leave the queue. */
+  /**
+   * What a completion says about the messages the turn has read: they are part of it, and leave the queue. With those of the checkpoint
+   * the run is resumed from, for one that ends before its loop has taken them over.
+   */
   private steered(): Record<string, unknown> {
-    return this.steer?.read.length ? { [STEERED_FIELD]: this.steer.read } : {};
+    if (!this.steer) return {};
+    const read = new Map([...shownOf(this.reportedCkpt?.steered), ...this.steer.read].map((m) => [m.id, m]));
+    return read.size ? { [STEERED_FIELD]: [...read.values()] } : {};
   }
 
   /** The environment values of this run's Agent Sandbox calls, hidden in its plain-text checkpoints. */

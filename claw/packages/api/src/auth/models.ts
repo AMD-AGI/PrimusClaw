@@ -9,6 +9,8 @@ export interface UserInfo {
   roles: string[];
   platformKey: string;
   virtualKey: string;
+  /** When `platformKey` ends, in epoch milliseconds: of a read-only token (auth/read-only-credential.ts), and absent for a key. */
+  platformKeyExpiresAt?: number;
   /**
    * Who acted for this user, when an upstream service presented the user's
    * identity-provider access token (RFC 8693 `act` and `client_id` claims).

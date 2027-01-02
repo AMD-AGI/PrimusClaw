@@ -11,6 +11,9 @@
  *   S4 only the messages of the same user and the same kind of credential reach a turn, and only a turn that a steer message started
  *   S5 a message on a read-only token waits, and its turn has its own token and servers and the limits of a read-only turn
  *   S6 one whose token is over is not started: its turn fails with the reason, and the next message is sent on
+ *   S7 messages are read in their order: one with files waits for a turn of its own, and so do those after it
+ *   S8 a stop that drops what waits drops the steer messages of its sender, also one that a drain is about to start
+ *   S9 a completion that comes after the sweeper's has what its turn read in the user's side of the conversation
  */
 import test, { after, before, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -77,9 +80,9 @@ describe("messages to a running session", { skip: postgresSkipReason() }, () => 
   }
 
   async function send(content: string, over: Record<string, unknown> = {}): Promise<number> {
-    const { platformKey = "ak-person", ...rest } = over;
+    const { platformKey = "ak-person", expiresAt, ...rest } = over;
     const sent = await submit.submitSessionMessage({
-      sessionId: SESSION, userId: USER, user: { userId: USER, platformKey, virtualKey: "vk" } as any, content, messageType: "steer",
+      sessionId: SESSION, userId: USER, user: { userId: USER, platformKey, virtualKey: "vk", platformKeyExpiresAt: expiresAt } as any, content, messageType: "steer",
       toolIds: [], sessionEnv: {}, steer: true, ...rest,
     } as any);
     assert.equal(sent.kind, "queued", JSON.stringify(sent));
@@ -174,6 +177,84 @@ describe("messages to a running session", { skip: postgresSkipReason() }, () => 
   test("S5 the servers of another message are not stored, since they may carry a credential", async () => {
     await send("and train-b?", { mcpServers: { own: { type: "http", url: "https://own.example/mcp", token: "secret" } } });
     assert.equal((await rows("SELECT mcp_servers FROM claw_pending_messages"))[0]!.mcp_servers, null);
+  });
+
+  test("S4 a turn does not read the message that started it", async () => {
+    const own = await send("why is train-a pending?");
+    await rows("UPDATE claw_pending_messages SET dispatch_task_id = 'run-1' WHERE id = $1", [own]);
+    await send("and train-b?");
+    assert.deepEqual(await waiting(), ["and train-b?"]);
+  });
+
+  test("S7 a message with files waits, and so do those after it, whatever its type", async () => {
+    const files = [{ name: "a.png", path: "uploads/a.png", type: "image/png", size: 10 }];
+    for (const [over, kind] of [[{ files }, "steer"], [{ files, steer: false }, "text"], [{ files: [{ ...files[0], name: "a.log", path: "uploads/a.log", type: "text/plain" }] }, "a log"]] as const) {
+      await running("person");
+      await send("before");
+      await send("with a file", over);
+      await send("after");
+      assert.deepEqual(await waiting(), ["before"], kind);
+    }
+  });
+
+  test("S8 a stop drops the steer messages of its sender, and nothing the server has queued", async () => {
+    await send("and train-b?");
+    await send("later", { steer: false });
+    await steer.dropQueued(SESSION, "u-other");
+    assert.deepEqual(await queued(), ["and train-b?", "later"]);
+    await steer.dropQueued(SESSION, USER);
+    assert.deepEqual(await queued(), ["later"]);
+  });
+
+  test("S8 a message that is dropped while a drain prepares it starts no run", async () => {
+    await send("and train-b?");
+    const { db } = h.app.db;
+    const query = db.query;
+    db.query = (async (text: string, params?: unknown[]) => {
+      const result = await query.call(db, text, params);
+      // The drain has the message and its run id from here on, and has opened no run.
+      if (text.includes("SET dispatch_task_id = COALESCE")) await query.call(db, "DELETE FROM claw_pending_messages WHERE steer");
+      return result;
+    }) as typeof query;
+    try { await complete({ interrupted: true }); } finally { db.query = query; }
+    assert.deepEqual([published, (await rows("SELECT count(*)::int AS n FROM claw_tasks"))[0]!.n], [[], 1]);
+  });
+
+  test("S9 a completion after the sweeper's repairs the user's side of the turn", async () => {
+    const id = await send("and train-b?");
+    await rows("UPDATE claw_pending_messages SET created_at = NOW() + INTERVAL '1 hour'");
+    await complete({ failed: true, failure_reason: "worker_lost", final_text: "", completion_source: "sweeper" });
+    await complete({ steered: [{ id, content: "and train-b?" }] });
+    const turns = await rows("SELECT role, content FROM claw_conversation_turns WHERE message_id = $1 ORDER BY turn_index", [TURN]);
+    assert.deepEqual(turns.map((t) => [t.role, t.content]), [["user", "first\n\nand train-b?"], ["assistant", "done"]]);
+  });
+
+  test("S9 a completion after the sweeper's takes what its turn read off the queue as well", async () => {
+    await send("later", { steer: false });
+    const id = await send("and train-b?");
+    await complete({ failed: true, failure_reason: "worker_lost", final_text: "", completion_source: "sweeper" });
+    assert.deepEqual([published.map((t) => t.prompt), await queued()], [["later"], ["and train-b?"]]);
+    await complete({ steered: [{ id, content: "and train-b?" }] });
+    assert.deepEqual([published.length, await queued()], [1, []]);
+  });
+
+  test("S5 a read-only turn that would wait for a free slot fails, when the queue sends it on without a doorbell", async () => {
+    const { pendingDispatchPorts: ports } = dispatch;
+    const admit = ports.admit;
+    ports.admit = (async (ask: { cannotWait?: boolean }) => ask.cannotWait ? { kind: "reject", reason: "runs_soft_limit" } : { kind: "queue", position: 1 }) as unknown as typeof admit;
+    try {
+      await send("and train-b?", { platformKey: readOnlyToken(900), mcpServers: SERVERS });
+      await complete();
+    } finally { ports.admit = admit; }
+    assert.deepEqual([published, events.find((e) => e.type === "exec_complete")?.failure_reason], [[], "runs_soft_limit"]);
+  });
+
+  test("S6 the recorded end of a token counts when the token does not say it", async () => {
+    const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const silent = `${part({ alg: "ES256" })}.${part({ sub: USER })}.c2ln`;
+    await send("too late", { platformKey: silent, mcpServers: SERVERS, expiresAt: Date.now() + 30_000 });
+    await complete();
+    assert.deepEqual([published, events.find((e) => e.type === "exec_complete")?.failure_reason], [[], "read_only_credential_expired"]);
   });
 
   test("S6 a message whose token is over is not started, and the next one is sent on", async () => {

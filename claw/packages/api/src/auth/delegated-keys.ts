@@ -31,7 +31,7 @@ import { IdentityUnreachableError, IdentityUpstreamError } from "./identity-veri
 
 /** The keys SaFE holds for a token's subject, or why the caller has none. */
 export type SaFeKeys =
-  | { status: "keys"; platformKey: string; virtualKey: string }
+  | { status: "keys"; platformKey: string; virtualKey: string; expiresAt?: number }
   | { status: "none"; reason: string }
   | { status: "unavailable"; source: "safe" | "identity" }
   | { status: "misconfigured"; message: string };

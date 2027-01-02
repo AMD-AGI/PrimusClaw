@@ -197,6 +197,8 @@ export interface PendingMessageRow {
   /** It runs on a read-only token, and so with the MCP servers of its own request and nothing else. */
   readOnly?: boolean;
   mcpServers?: Record<string, Record<string, unknown>>;
+  /** When that token ends, in epoch milliseconds. */
+  credentialExpiresAt?: number;
   dedupeKey?: string;
 }
 
@@ -241,14 +243,15 @@ export async function insertPendingMessage(
     row.steer === true,
     row.readOnly === true,
     row.mcpServers ? JSON.stringify(storableJson(row.mcpServers)) : null,
+    row.credentialExpiresAt !== undefined ? new Date(row.credentialExpiresAt) : null,
   ];
   const keyed = row.dedupeKey !== undefined;
   if (keyed) params.push(optional(row.dedupeKey));
   const inserted = await q.query(
-    "INSERT INTO claw_pending_messages (session_id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist, files, steer, read_only, mcp_servers"
+    "INSERT INTO claw_pending_messages (session_id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist, files, steer, read_only, mcp_servers, credential_expires_at"
     + (keyed ? ", dedupe_key" : "")
-    + ") VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18, $19, $20::jsonb"
-    + (keyed ? ", $21) ON CONFLICT (session_id, dedupe_key) DO NOTHING" : ")")
+    + ") VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18, $19, $20::jsonb, $21"
+    + (keyed ? ", $22) ON CONFLICT (session_id, dedupe_key) DO NOTHING" : ")")
     + " RETURNING id",
     params,
   );
@@ -385,6 +388,7 @@ export async function submitSessionMessage(
         readOnly,
         // Only of a read-only turn, where the API has checked that they carry no credential of their own (auth/read-only-service.ts).
         ...(readOnly && mcpServers ? { mcpServers } : {}),
+        ...(readOnly ? { credentialExpiresAt: user?.platformKeyExpiresAt } : {}),
         dedupeKey,
       });
       if (inserted.id !== null) await input.accepted?.(client, queuedMessageId(inserted.id));

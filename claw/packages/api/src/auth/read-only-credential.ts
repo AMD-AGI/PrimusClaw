@@ -32,15 +32,21 @@ const MIN_START_MS = 60_000;
 /** Why a queued turn is not started, when the read-only token it was sent with has no time left for it. */
 export const READ_ONLY_CREDENTIAL_EXPIRED = "read_only_credential_expired";
 
-/** Whether a turn that waited has a read-only token that is over, or too close to it. A token that does not say when it ends is not. */
-export function readOnlyCredentialExpired(platformKey: unknown, now = Date.now()): boolean {
-  if (!isReadOnlyCredential(platformKey)) return false;
+/** When a read-only token says it ends, in epoch milliseconds, or undefined when it does not say. */
+function endOf(token: string): number | undefined {
   try {
-    const { exp } = JSON.parse(Buffer.from((platformKey as string).split(".")[1], "base64url").toString("utf8")) as { exp?: unknown };
-    return typeof exp === "number" && exp * 1000 - now < MIN_START_MS;
+    const { exp } = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as { exp?: unknown };
+    return typeof exp === "number" ? exp * 1000 : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/** Whether a turn that waited has a read-only token that is over, or too close to it. `expiresAt` is what was recorded with the message. */
+export function readOnlyCredentialExpired(platformKey: unknown, expiresAt?: Date | string | number, now = Date.now()): boolean {
+  if (!isReadOnlyCredential(platformKey)) return false;
+  const end = expiresAt !== undefined ? new Date(expiresAt).getTime() : endOf(platformKey as string);
+  return end !== undefined && end - now < MIN_START_MS;
 }
 
 /** Exchanges the access token a service sent for a person for that person's read-only credential. */
@@ -69,7 +75,9 @@ export async function readOnlyCredentialOf(
   const granted = new Set(token.scope?.split(/\s+/).filter(Boolean));
   if (granted.size !== READ_ONLY_SCOPES.length || !READ_ONLY_SCOPES.every((s) => granted.has(s))) return { status: "none", reason: "read_only_scope_not_granted" };
   if (!isReadOnlyCredential(token.accessToken)) return { status: "none", reason: "read_only_token_malformed" };
-  return { status: "keys", platformKey: token.accessToken, virtualKey: "" };
+  // The earlier of what the provider said with the token and what the token says itself.
+  const ends = [token.expiresAt ?? undefined, endOf(token.accessToken)].filter((end) => end !== undefined);
+  return { status: "keys", platformKey: token.accessToken, virtualKey: "", ...(ends.length ? { expiresAt: Math.min(...ends) } : {}) };
 }
 
 /**

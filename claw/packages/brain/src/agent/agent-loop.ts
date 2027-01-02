@@ -276,11 +276,14 @@ const EMPTY_TURN_NUDGE = `${RESUME_NOTICE_PREFIX} Your last reply was empty: no 
   + "If the task is not finished, continue working on it. If it is finished, reply with a short "
   + "report of what you did and the result.";
 
-/** What stands before a message that the user sent while the run worked. */
-const STEER_NOTICE = `${RESUME_NOTICE_PREFIX} The user sent this while you were working. It counts from here on, together with what `
-  + "is still open:";
+/**
+ * What stands before a message that the user sent while the run worked. Not a notice of the system: those are dropped from what the model
+ * is shown when newer ones come (`filterResumeNotices`), and this is the user's own word.
+ */
+const STEER_NOTICE = "[new message from the user]: The user sent this while you were working. It counts from here on, together with "
+  + "what is still open:";
 /** The same, for a message that came as the run was about to end with its answer. */
-const STEER_NOTICE_AFTER_ANSWER = `${RESUME_NOTICE_PREFIX} The user sent this while you were answering. Your answer above has been `
+const STEER_NOTICE_AFTER_ANSWER = "[new message from the user]: The user sent this while you were answering. Your answer above has been "
   + "delivered, so do not repeat it. Go on with what this adds or changes:";
 
 /**
@@ -1812,7 +1815,7 @@ class AgentLoopRunner {
       rebuilds_used: this.rebuildsUsed,
       recoveries_used: this.recoveriesUsed,
       ...(this.movedToFallback ? { refusal_fallback_model: this.model } : {}),
-      ...(this.opts.steer?.read.length ? { steered: [...this.opts.steer.read] } : {}),
+      ...(this.opts.steer?.state().length ? { steered: this.opts.steer.state() } : {}),
       ...(this.sandboxServers.length ? { sandbox_servers: this.sandboxServers } : {}),
       ...(this.mcpServers.length ? { mcp_servers: this.mcpServers } : {}),
     };
@@ -1931,14 +1934,39 @@ class AgentLoopRunner {
     await write;
   }
 
-  /** What the user has sent since the last call, as one message for the model, or undefined when nothing came. */
-  private async steered(notice: string): Promise<Message | undefined> {
-    if (this.depth !== 0 || this.signal?.aborted) return undefined;
-    const fresh = await this.opts.steer?.next();
-    if (!fresh?.length) return undefined;
-    logger.info({ sessionId: this.sessionId, ids: fresh.map((m) => m.id) }, "agent-loop.steered");
-    await this.onEvent({ type: "statusUpdate", agentStatus: "running", event: "message_read", ids: fresh.map((m) => m.id) });
-    return { role: "user", content: `${notice}\n\n${fresh.map((m) => m.content).join("\n\n")}` };
+  /** Whether the model can be asked again after this turn. Asked when it matters: a tool call can use up the run's pool. */
+  private hasNextTurn(turn: number): boolean {
+    return !(this.maxTurns > 0 && turn + 1 >= this.maxTurns + this.initialTurn)
+      && !(this.opts.turnPool !== undefined && this.opts.turnPool.left <= 0);
+  }
+
+  /** Put what the user has sent since the last call into the conversation, after `before`. Returns whether anything came. */
+  private async takeSteered(turn: number, notice: string, before: Message[] = []): Promise<boolean> {
+    const inbox = this.opts.steer;
+    if (!inbox || this.depth !== 0 || this.signal?.aborted || !this.hasNextTurn(turn)) return false;
+    const fresh = await inbox.next(this.signal);
+    if (!fresh.length) return false;
+    const ids = fresh.map((m) => m.id);
+    logger.info({ sessionId: this.sessionId, ids }, "agent-loop.steered");
+    await this.onEvent({ type: "statusUpdate", agentStatus: "running", event: "message_read", ids });
+    this.workingMessages.push(...before, { role: "user", content: `${notice}\n\n${fresh.map((m) => m.content).join("\n\n")}` });
+    inbox.take(fresh);
+    return true;
+  }
+
+  /** Write the checkpoint of a turn that is complete, for a run that goes on. */
+  private async checkpoint(turn: number): Promise<void> {
+    if (!this.opts.onCheckpoint) return;
+    // lastCheckpointAt only advances on success. Advancing it unconditionally
+    // made a failing checkpoint look like a fresh one, so the wall-clock
+    // fallback stopped retrying and the run kept going with no durable state.
+    try {
+      await this.opts.onCheckpoint(this.snapshotState(turn + 1));
+      this.lastCheckpointAt = Date.now();
+    } catch (e) {
+      logger.error({ err: e, sessionId: this.sessionId, turn },
+        "checkpoint.write_failed");
+    }
   }
 
   /** One full loop iteration: LLM call → tool dispatch → bookkeeping.
@@ -2209,8 +2237,7 @@ class AgentLoopRunner {
     }
 
     const toolUses = content.filter((b: any) => b.type === "tool_use");
-    const lastTurn = (this.maxTurns > 0 && turn + 1 >= this.maxTurns + this.initialTurn)
-      || (this.opts.turnPool !== undefined && this.opts.turnPool.left <= 0);
+    const lastTurn = !this.hasNextTurn(turn);
     const saidSomething = content.some(
       (b: any) => b.type === "text" && typeof b.text === "string" && b.text.trim() !== "",
     );
@@ -2252,12 +2279,11 @@ class AgentLoopRunner {
       this.emptyTurnNudged = false;
     }
     // What the user has sent meanwhile is answered in this run, unless the model has no turn left for it.
-    if (!toolUses.length && saidSomething && stopReason === "end_turn" && !lastTurn) {
-      const steered = await this.steered(STEER_NOTICE_AFTER_ANSWER);
-      if (steered) {
-        this.workingMessages.push({ role: "assistant", content: content as any }, steered);
-        return false;
-      }
+    if (!toolUses.length && saidSomething && stopReason === "end_turn"
+      && await this.takeSteered(turn, STEER_NOTICE_AFTER_ANSWER, [{ role: "assistant", content: content as any }])) {
+      // The answer is out, so a run that is resumed goes on after it.
+      if (!this.signal?.aborted) await this.checkpoint(turn);
+      return false;
     }
     if (!toolUses.length || stopReason === "end_turn") {
       logger.info({ turn, sessionId: this.sessionId, stopReason, textPartsCount: this.textParts.length }, "agent-loop.end_turn");
@@ -2449,8 +2475,7 @@ class AgentLoopRunner {
     }
 
     // After the compaction, which would sum the message up, and before the checkpoint, which has to hold it.
-    const steered = lastTurn ? undefined : await this.steered(STEER_NOTICE);
-    if (steered) this.workingMessages.push(steered);
+    await this.takeSteered(turn, STEER_NOTICE);
 
     // Track setup commands from bash tool calls in this turn.
     for (const tc of otherCalls) {
@@ -2484,18 +2509,7 @@ class AgentLoopRunner {
         turnsFromStart % CHECKPOINT_TURN_INTERVAL === 0
         || elapsedSinceCkpt > CHECKPOINT_MAX_WALL_GAP_MS
       );
-    if (this.opts.onCheckpoint && shouldCheckpoint) {
-      // lastCheckpointAt only advances on success. Advancing it unconditionally
-      // made a failing checkpoint look like a fresh one, so the wall-clock
-      // fallback stopped retrying and the run kept going with no durable state.
-      try {
-        await this.opts.onCheckpoint(this.snapshotState(turn + 1));
-        this.lastCheckpointAt = Date.now();
-      } catch (e) {
-        logger.error({ err: e, sessionId: this.sessionId, turn },
-          "checkpoint.write_failed");
-      }
-    }
+    if (shouldCheckpoint) await this.checkpoint(turn);
 
     logger.info({
       turn, sessionId: this.sessionId,
@@ -2599,6 +2613,7 @@ class AgentLoopRunner {
    * call is a model call of its own, so under a pool it takes a turn, as the compaction summary does.
    */
   private async askModel(turn: number, turnStart: number): Promise<LlmTurnResult> {
+    this.opts.steer?.show();
     const first = await this.streamTurnWithRetry(turn, turnStart);
     const fallbackModel = MODEL_REFUSAL_FALLBACK_MODEL;
     // One move a run: a run that moved, under this setting or an earlier one, ends when its model refuses.

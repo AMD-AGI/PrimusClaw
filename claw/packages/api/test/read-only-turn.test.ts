@@ -215,11 +215,13 @@ test("R4 a message to a running session waits on its own token, and a stop can d
     const r = await send(id, body);
     assert.deepEqual([r.status, r.body.queued, typeof r.body.message_id], [200, true, "string"], JSON.stringify(r.body));
   }
+  const ends = await h.sql("SELECT credential_expires_at > NOW() AND credential_expires_at <= NOW() + INTERVAL '15 minutes' AS recorded FROM claw_pending_messages");
+  assert.deepEqual(ends, [{ recorded: true }, { recorded: true }]);
   const rows = await h.sql("SELECT steer, read_only, mcp_servers, user_env FROM claw_pending_messages ORDER BY id");
   const { mcp_servers } = published[0]!;
   assert.deepEqual(rows, [false, true].map((steer) => ({ steer, read_only: true, mcp_servers, user_env: {} })), "as the first turn has them");
   assert.equal(published.length, 1);
-  for (const [stop, left] of [[{ messageType: "interrupt" }, 2], [{ messageType: "interrupt", drop_queued: true }, 0]] as const) {
+  for (const [stop, left] of [[{ messageType: "interrupt" }, 2], [{ messageType: "interrupt", drop_queued: true }, 1]] as const) {
     await send(id, stop);
     assert.equal(await count("claw_pending_messages"), left);
   }

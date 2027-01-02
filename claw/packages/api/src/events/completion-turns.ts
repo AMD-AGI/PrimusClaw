@@ -116,12 +116,26 @@ export async function recordCompletionTurns(
   // tool calls and results are read from the session's stored events, which the consumer masked as it wrote them.
   if (prompt) {
     // With what the user sent while the turn ran, which the answer covers as well.
-    const words = [await userWords(sessionId, messageId, prompt), ...steeredOf(event).map((m) => m.content)];
+    const steered = steeredOf(event);
+    const words = [await userWords(sessionId, messageId, prompt), ...steered.map((m) => m.content)];
     const said = redactStoredText(words.join("\n\n")).text;
     await db.query(
       "INSERT INTO claw_conversation_turns (session_id, turn_index, role, content, token_count, message_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
       [sessionId, lastIdx + 1, "user", said, estimateTokens(said), messageId],
     );
+    // The sweeper's placeholder for a turn whose worker was thought lost has the prompt alone. The longer text is the whole one: a
+    // completion that is handled again has only the start of a long message.
+    if (steered.length && messageId) {
+      await db.query(
+        `WITH repaired AS (
+           UPDATE claw_conversation_turns SET content = $3, token_count = $4
+            WHERE session_id = $1 AND message_id = $2 AND role = 'user' AND deleted_at IS NULL AND length(content) < length($3)
+           RETURNING turn_index
+         )
+         DELETE FROM claw_session_summaries s USING repaired r WHERE s.session_id = $1 AND s.summarized_up_to > r.turn_index`,
+        [sessionId, messageId, said, estimateTokens(said)],
+      );
+    }
   }
 
   const { toolCalls, toolResults } = await readTurnTools(sessionId, messageId);

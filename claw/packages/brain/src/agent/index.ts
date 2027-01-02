@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-import type { ExecuteRequest, ExecuteResult, EventCallback, TokenUsage, Message, SteerMessage } from "@claw/protocol";
+import type { ExecuteRequest, ExecuteResult, EventCallback, TokenUsage, Message } from "@claw/protocol";
 import type { RunIdentity } from "../tasks/run-identity.js";
 import type { HandsClient } from "../clients/hands.js";
 import type { ScriptProgress } from "../tasks/script-runner.js";
@@ -106,8 +106,8 @@ export interface CheckpointState {
    * Absent for a run that is on its own model.
    */
   refusal_fallback_model?: string;
-  /** The messages of the user that the turn has read while it ran (clients/steer.ts). They stand in `messages` as well. */
-  steered?: SteerMessage[];
+  /** The messages of the user in `messages` that came while the turn ran (clients/steer.ts). */
+  steered?: import("../clients/steer.js").SteeredMessage[];
   /** The names this run gives its Agent Sandbox MCP servers, so that a plaintext checkpoint masks their calls and answers. */
   sandbox_servers?: string[];
   /** All configured MCP server names for this run, used to disambiguate prefix-overlapping server names. */
