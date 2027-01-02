@@ -135,6 +135,23 @@ describe("U coverage groups", () => {
     assert.deepEqual(checkCoverage(moved, [{ path: "src/a.ts", status: "reviewed" }, group("tests/**")]).refused[0]?.files, ["tests/moved.test.ts"]);
   });
 
+  test("U4c a changed file named as a group is a group of that file, judged by its kind", () => {
+    const c = checkCoverage(FILES, [...core, group("tests"), group("docs/guide.md")]);
+    assert.deepEqual([c.missing, c.refused, c.problems], [[], [], []]);
+    assert.deepEqual(c.groups.map((g) => [g.group, g.files]), [["docs/guide.md", 1], ["tests/**", 3]], "a directory is still one");
+    // What is kept of a batch is read again with the next call, and says the same.
+    assert.deepEqual(checkCoverage(FILES, c.entries).groups, c.groups);
+    // At the root and with ./ before it; a skipped one is not reviewed.
+    const root = checkCoverage(changed("src/a.ts", "CHANGELOG.md"), [core[0], group("./CHANGELOG.md", "skipped", "not read")]);
+    assert.deepEqual([root.missing, root.refused, coverageSkipped(root)], [[], [], 1]);
+    // Core code is not grouped by its name either, and a slash at the end says a directory.
+    const named = checkCoverage(FILES, [core[1], group("src/a.ts"), group("tests"), group("docs/guide.md/")]);
+    assert.deepEqual(named.refused.map((r) => [r.group, r.files ?? r.reason]), [["docs/guide.md/**", "matches no changed file"], ["src/a.ts", ["src/a.ts"]]]);
+    assert.deepEqual(named.missing, ["src/a.ts", "docs/guide.md"]);
+    // A file that is not in the change is none.
+    assert.match(checkCoverage(FILES, [...core, group("tests"), group("docs"), group("README.md")]).refused[0]?.reason ?? "", /matches no changed file/);
+  });
+
   test("U4b a workflow that is named like a test cannot be grouped away: the group that matches it is refused, and its own entry is what covers it", () => {
     const files = changed("src/a.ts", ".github/workflows/unit-test.yml", "tests/t.test.ts");
     const a = { path: "src/a.ts", status: "reviewed" };

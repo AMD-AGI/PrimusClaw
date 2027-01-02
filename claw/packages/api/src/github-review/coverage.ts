@@ -184,8 +184,11 @@ const hasWildcard = (s: string): boolean => s.includes("*") || s.includes("?");
  * run of characters inside one directory level, `?` one such character and a segment `**` any number of levels (at least one when it is
  * the last). A name without wildcards, or ending in `/`, is that directory and everything below it. Nothing else is special: no braces,
  * classes or negation, so an extension list is one group per extension.
+ *
+ * `name` is a name without wildcards and without a `/` at its end, as written: where it is a changed file the group is that one file
+ * ({@link checkCoveragePlan}), which only the caller knows.
  */
-export function parseGroup(raw: unknown): { ok: true; pattern: string } | { ok: false; error: string } {
+export function parseGroup(raw: unknown): { ok: true; pattern: string; name?: string } | { ok: false; error: string } {
   if (typeof raw !== "string") return { ok: false, error: "a group is a text" };
   let text = raw.trim();
   while (text.startsWith("./")) text = text.slice(2);
@@ -195,11 +198,13 @@ export function parseGroup(raw: unknown): { ok: true; pattern: string } | { ok: 
     return { ok: false, error: "only * ** and ? are special in a group: no braces, classes, negation or escapes (one group per extension)" };
   }
   const segments = text.replace(/^\/+/, "").split("/");
-  if (segments[segments.length - 1] === "") segments.pop();
+  const slashEnded = segments[segments.length - 1] === "";
+  if (slashEnded) segments.pop();
   if (segments.length === 0) return { ok: false, error: "the group is empty" };
   if (segments.some((s) => s === "" || s === "." || s === "..")) return { ok: false, error: "a group names a path from the repository root: no empty, . or .. parts" };
-  if (!segments.some(hasWildcard)) segments.push("**");
-  return { ok: true, pattern: segments.join("/") };
+  if (segments.some(hasWildcard)) return { ok: true, pattern: segments.join("/") };
+  const name = segments.join("/");
+  return { ok: true, pattern: `${name}/**`, ...(slashEnded ? {} : { name }) };
 }
 
 /**
@@ -291,10 +296,13 @@ export function checkCoveragePlan(plan: CoveragePlan, raw: unknown, steps: numbe
     if (group) {
       const parsed = parseGroup(group);
       if (!parsed.ok) { refused.push({ group, reason: parsed.error }); return; }
-      if (!note) { dropped(`say how the group ${parsed.pattern} was covered (note)`, parsed.pattern, true); return; }
-      if (!asked.has(parsed.pattern) && asked.size >= MAX_GROUPS) { refused.push({ group: parsed.pattern, reason: `at most ${MAX_GROUPS} groups in a review` }); return; }
-      asked.set(parsed.pattern, { group: parsed.pattern, status, note });
-      entries.push({ group: parsed.pattern, status, note });
+      // A changed file named as a group (CHANGELOG.md) is a group of that file, judged by its kind like any other. Read as a directory it
+      // matched nothing, and a third of the reviews were sent twice for it.
+      const pattern = parsed.name !== undefined && known.has(parsed.name) ? parsed.name : parsed.pattern;
+      if (!note) { dropped(`say how the group ${pattern} was covered (note)`, pattern, true); return; }
+      if (!asked.has(pattern) && asked.size >= MAX_GROUPS) { refused.push({ group: pattern, reason: `at most ${MAX_GROUPS} groups in a review` }); return; }
+      asked.set(pattern, { group: pattern, status, note });
+      entries.push({ group: pattern, status, note });
       return;
     }
     if (!known.has(path)) { problems.push(`coverage ${i}: ${path} is not a changed file of this pull request`); return; }

@@ -878,7 +878,8 @@ These parts of the deep review are mechanisms rather than instructions, borrowed
     `{"group": "tests/**", "status": "reviewed", "note": "checked against the implementation"}`, in
     place of `path`. A group is a glob over the whole path from the repository root (`*` is any run
     of characters inside one directory level, `?` one character, a segment `**` any number of levels;
-    no braces, classes or negation) or a directory (`tests`, `tests/`), and its `note` is required.
+    no braces, classes or negation), a directory (`tests`, `tests/`) or one changed file
+    (`CHANGELOG.md`), and its `note` is required.
     Only files that are no product code may be concluded that way, and the kinds are fixed in code
     (`coverage.ts` `groupKind`): **tests** and **documentation** as the risk rules read them
     (`isTest`, `isDoc` in `risk-signals.ts`; a test runner's own configuration and setup, such as
