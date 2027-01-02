@@ -1123,6 +1123,10 @@ release version, and its `appVersion` stays `latest`.
   writes it, could be passed on as if it were local. In a worker's report a time with a `T` or marked UTC is converted, any other is
   repeated as the worker wrote it. "Your dev environment is offline (last online ...)" gives its time in the zone the
   user's chat names too, and in UTC when it names none.
+- Assistant: "how many pull requests do I have open in PrimusClaw" is no longer answered with 0 when there are some. The assistant searched
+  for the user's pull requests with the repository's name as a word, which GitHub looks for in titles and texts. `issue_search` now says so, and
+  a search of one person's pull requests or issues with a word can also carry the count and the numbers per repository without the
+  word (`without_words`). When it does is under "Lists" in `claw/docs/github-mcp.md`.
 - Brain: `web_fetch` keeps the whole date of a page that shows only a part of it. An element such as `<time>` or GitHub's `<relative-time>`
   that shows "16 Jul", "last month" or nothing, and holds the date in `datetime`, is followed by that date, `16 Jul 03:28
   (2026-07-16T03:28:58Z)`, unless the year is shown. Before, the assistant could not tell the year of a release from its GitHub page.

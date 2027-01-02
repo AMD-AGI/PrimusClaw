@@ -37,6 +37,14 @@ out. Pages are 50 by default, up to 100.
   below it in two requests: `{ path, total_files, total_bytes, complete, files_by_extension, largest }`, the 50 largest
   first. `complete: false` when GitHub gave only a part of the tree.
 - `checks_list` gives a GitHub Actions job's `run_id`, which `checks_rerun_failed` takes.
+- GitHub looks for a word of an `issue_search` query in titles and texts, so a repository's name as a word misses most of
+  its pull requests. Where a query has such a word, `note` says so. A word the query excludes (`-word`) is none, and a query
+  with `repo:`, `org:` or `user:` gets neither this note nor `without_words`.
+- `without_words` is `total_count`, `by_repo` and `refs_by_repo` of the same search without its words, beside the
+  `total_count` and `items` of the query as it was asked. An answer carries it when all of these hold: the query has a word
+  and a person (`author:`, `assignee:`, `review-requested:` and the like); it has no `repo:`, `org:` or `user:`, no operator
+  (`AND`, `OR`, `NOT`) and no parentheses; the first page was asked for; that second search was read whole; and it fits one
+  page of 100 and 4,000 characters.
 - A search narrowed with `repo:`, `org:` or `user:` that GitHub refuses (422; GitHub refuses some fine-grained tokens
   such a search even where they read the repository) fails with words that say to list the repository with `pr_list`
   or `issue_list` instead.
