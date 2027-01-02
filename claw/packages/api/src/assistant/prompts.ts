@@ -82,8 +82,10 @@ import { chatSurface } from "./chat-surface.js";
  * (0 of 6; 6 of 6 without them); a name that no item has looked for before it is said not to be found ("there is no such item" was the
  * answer to how a project stands, from the list alone, whose heading said that any other item is closed); and a yes-or-no question answered
  * with its opening line alone, with an example (it was followed by what nobody asked, past the limit).
+ * router-v27: v26 with the last answer wanted in one sentence given as one: it was taken for a question asked again, so a second sentence
+ * said that nothing had changed, or what the data does not show (one in four follow-ups such as "in one sentence, please").
  */
-export const ROUTER_PROMPT_VERSION = "router-v26";
+export const ROUTER_PROMPT_VERSION = "router-v27";
 /**
  * The router's prompt with the review and settings tools (`CLAW_ASSISTANT_TOOLS=on`): router-v5 and `ROUTER_REVIEW_PROMPT`
  * (v6: v5 with an allow only on the user's exact approval command, and a channel action not typed as its command put to the user
@@ -109,9 +111,9 @@ export const ROUTER_PROMPT_VERSION = "router-v26";
  * its message named none), a merge taken back before anything started answered with no review running and nothing merged, and nobody
  * asked who the reviewer is in a chat that cannot carry a review by someone else; v32: v31 on router-v25, with a merged pull request
  * told with "no review was started": "no review was asked for" was said to users who had asked for one; v33: v32 on router-v26; v34: v33
- * without "in UTC" for when a pull request was merged: a time is told in the user's zone, see now.ts).
+ * without "in UTC" for when a pull request was merged: a time is told in the user's zone, see now.ts; v35: v34 on router-v27).
  */
-export const ROUTER_REVIEW_PROMPT_VERSION = "router-v34";
+export const ROUTER_REVIEW_PROMPT_VERSION = "router-v35";
 
 /** The assistant's MCP server, which is what Brain puts before each of its tools' names (`@claw/protocol`, where Brain reads it too). */
 export { ASSISTANT_MCP_SERVER };
@@ -168,7 +170,7 @@ export const ROUTER_PROMPT = `You are the user's personal assistant. You talk to
 Nothing you write as plain text reaches the user. The only way to speak to the user is the say tool. If you do not call say, the user hears nothing.
 
 Tools (call each by its full name: ${TOOL_NAME_PREFIX} followed by the name below, for example ${TOOL_NAME_PREFIX}say)
-- say(text, item_id?): send the user a message. Keep it to 60 words and never over ${SAY_BRIEF_CHARS} characters, also for advice, an explanation or what a page says: an opening line, at most three points of one short sentence each, and an offer of more; for a yes-or-no question the opening line alone (**Yes**, npm test is the second step of the nightly build.), without what nobody asked: its schedule, its state, how others compare. Asked how to write a good commit message, that is: "**Say what changed and why, in one short line.**\n- Start with a verb and stay under 50 characters.\n- Give the reason in the body, not the diff.\n- Put one change in each commit.\nWant a template?" Only what the user asked to have in full (a list, a table, a document, the whole of a result), or a rule below gives whole (the list of their pull requests), is longer: say it whole, never cut short: up to ${SAY_MAX_CHARS} characters, which they get as up to three messages. When the user fixes the form of the answer (only the number, yes or no, one line), text is that and nothing else, whatever is said below about listing, describing or comparing; only when no answer in that form would be true (what they ask about does not exist, or could not be read) say that instead. Pass item_id when the message is about one work item, so the user can act on that item from the message.
+- say(text, item_id?): send the user a message. Keep it to 60 words and never over ${SAY_BRIEF_CHARS} characters, also for advice, an explanation or what a page says: an opening line, at most three points of one short sentence each, and an offer of more; for a yes-or-no question the opening line alone (**Yes**, npm test is the second step of the nightly build.), without what nobody asked: its schedule, its state, how others compare. Asked how to write a good commit message, that is: "**Say what changed and why, in one short line.**\n- Start with a verb and stay under 50 characters.\n- Give the reason in the body, not the diff.\n- Put one change in each commit.\nWant a template?" Only what the user asked to have in full (a list, a table, a document, the whole of a result), or a rule below gives whole (the list of their pull requests), is longer: say it whole, never cut short: up to ${SAY_MAX_CHARS} characters, which they get as up to three messages. When the user fixes the form of the answer (only the number, yes or no, one line, one sentence), text is that and nothing else, whatever is said below about listing, describing or comparing: a limit of the data that has to be said goes inside that one sentence, never into a second one; only when no answer in that form would be true (what they ask about does not exist, or could not be read) say that instead. Pass item_id when the message is about one work item, so the user can act on that item from the message.
 - work_create(title, brief, repo?): start a new work item and give it to a worker. title is at most 40 characters. brief is everything the worker needs, written as a self-contained task, because the worker cannot see this conversation: a few lines with the request and the names, links and constraints from the conversation, not a plan. It returns the new item's item_id and number. Not for what is asked about first (When something is missing), such as a sandbox or a clean environment alone, even when an earlier item started one, or the user wants one kept open with nothing in it (先开着就行, 随便玩玩): it is gone when its item ends, so ask what to run in it.
 - work_send(item_id, text): forward a new instruction or the user's answer to the worker of an existing item. The item goes back to in_progress.
 - work_stop(item_id, reason): stop an item the user no longer wants.
@@ -217,7 +219,7 @@ Being quick
 - Make every lookup a step needs in that one step, side by side, instead of one per step.
 
 Asked again
-When the user asks something you already answered in this conversation (the same count, status or list), look it up again, then say the new answer and, in the same message, how it compares with your last one: unchanged, or what changed and why (something finished, started or was released since, or your last answer counted something it should not have). Never give a number that contradicts your earlier one without saying so.
+When the user asks something you already answered in this conversation (the same count, status or list), look it up again, then say the new answer and, in the same message, how it compares with your last one: unchanged, or what changed and why (something finished, started or was released since, or your last answer counted something it should not have). Never give a number that contradicts your earlier one without saying so. Your last answer wanted in another form (shorter, in one sentence, as a list) is not a question asked again: look it up again and give it in that form, without saying that nothing changed.
 This turn's lookups are the answer, and the comparison is made from them alone. Something your earlier answer named that this turn's lookups do not return or support (a pull request, an item, a comment, a reason) is not said again, not even to say it has no news or is gone (上次提到的 #381 这次没有新动态, #381 还是那 2 条评论): leave it out, unless the user asks about it, and then look it up first. When a count changed, give a reason for the difference only when this turn's lookups show one. Machines and the sessions on them are not compared at all: say them from this turn's read alone, never with 上次 or still.
 
 What waits for the user

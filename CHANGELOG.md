@@ -1136,6 +1136,10 @@ release version, and its `appVersion` stays `latest`.
   still being made or had no answer yet, or a read that comes before a purchase failed. These are waits for capacity now, and the user is told
   the reason. A refusal that needs a person still ends after 5 minutes: an account that is not authorized or has no association, a
   pool whose configuration or partition is wrong, an excluded host.
+- Claw: the assistant gives its last answer in one sentence when the user asks for that. It took "in one sentence, please" for
+  the question asked again, which it answers with how the new answer compares with the last one, so about one in four of
+  these replies had a second sentence ("nothing changed", or what the data does not show). A limit of the data now goes
+  inside the one sentence. The router's prompt is router-v27 (router-v35 with the review tools).
 - Sandbox: under `llm-only` the addresses a sandbox reaches directly are `127.0.0.1`, `::1` and its pod IP. Another loopback address and a
   link-local address are treated as any other host: over IPv4 the egress sidecar answers DNS sent to them and the transparent proxy
   takes TCP, and over IPv6 both are rejected. On a node without ip6tables, routing rules refuse IPv6 instead.
