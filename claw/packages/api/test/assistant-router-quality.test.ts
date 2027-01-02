@@ -533,13 +533,13 @@ describe("router quality, the prompt", () => {
     // request pr_state says is not_found said not to exist; v26: v25 on router-v20); router-read-v9 adds
     // "how many" answered with the list, and a pull request that does not exist said so; router-read-v10 adds current facts read
     // now from the source that states them.
-    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v26");
+    assert.equal(p.ROUTER_PROMPT_VERSION, "router-v27");
     // router-read-v19: a read the catalog keeps from the router is handed to a work item, no API key is created for the user, and no
     // value of an environment variable or a secret is quoted (`assistant-knowledge-text.test.ts`, KT4); router-read-v20: "my ..." is the
     // asking user's own, a remainder is not a per-unit figure, a change the user may not make is not started (KT6); router-read-v21: how a
     // scheduled run is going is read from its scheduler (KT8).
     assert.equal(p.ROUTER_READ_PROMPT_VERSION, "router-read-v27");
-    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v34");
+    assert.equal(p.ROUTER_REVIEW_PROMPT_VERSION, "router-v35");
     const system = p.renderRouterPrompt({ servers: ["agent-board"], github: ["issue_search", "repo_get_file", "pr_list"] });
     const rules: Array<[string, RegExp]> = [
       ["the system confirms work_create", /the system tells the user at once that it has, with its number and title \(the result says announced: true\): a say after it in the turn is added to that same message, so never repeat the start/],
@@ -614,7 +614,7 @@ describe("router quality, the prompt", () => {
       ["the brief length, with an example", /Keep it to 60 words and never over 600 characters, also for advice, an explanation or what a page says: an opening line, at most three points of one short sentence each, and an offer of more; for a yes-or-no question the opening line alone \(\*\*Yes\*\*, npm test is the second step of the nightly build\.\), without what nobody asked: its schedule, its state, how others compare\. Asked how to write a good commit message, that is: "/],
       ["only what was asked for in full is long", /Want a template\?" Only what the user asked to have in full \(a list, a table, a document, the whole of a result\), or a rule below gives whole \(the list of their pull requests\), is longer/],
       ["an answer in a fixed form that would be false is not given", /only when no answer in that form would be true \(what they ask about does not exist, or could not be read\) say that instead\./],
-      ["a fixed form is all there is", /When the user fixes the form of the answer \(only the number, yes or no, one line\), text is that and nothing else/],
+      ["a fixed form is all there is", /When the user fixes the form of the answer \(only the number, yes or no, one line, one sentence\), text is that and nothing else/],
       ["only the number is allowed for how many", /When the user fixes the form of the answer \(only the number, [^\n]*whatever is said below about listing/],
       ["a resolve or release is asked about", /which allocation to resolve or release and whether they checked that nothing on it still runs/],
       // On router-read-v23 "did anyone mention me lately" was read from the notifications, which name no author, and from one to three boards.
@@ -632,6 +632,9 @@ describe("router quality, the prompt", () => {
       // router-v25 and router-read-v24: replies that told the user no for what a worker does, or an older release as the latest.
       ["who has the shell and the files", /You do not do work yourself: a worker does it, in a sandbox of its own with a shell and files\./],
       ["a sandbox with nothing to run in it is asked about", /Give me a clean Linux box, start a sandbox \(nothing named to run in it\) → Each task gets its own sandbox, so none is started first\. What should run in it\?/],
+      // router-v27: "in one sentence, please" was answered with a sentence and then "nothing changed since my last answer".
+      ["a limit of the data goes inside the one sentence", /a limit of the data that has to be said goes inside that one sentence, never into a second one; only when no answer in that form would be true/],
+      ["the last answer in another form is no question asked again", /Your last answer wanted in another form \(shorter, in one sentence, as a list\) is not a question asked again: look it up again and give it in that form, without saying that nothing changed\./],
       // router-v26: the closed items of the same title were followed as a precedent, over the example.
       ["a sandbox alone is no work item, whatever an earlier item did", /work_create\(title, brief, repo\?\)[^\n]*Not for what is asked about first \(When something is missing\), such as a sandbox or a clean environment alone, even when an earlier item started one, or the user wants one kept open with nothing in it \(先开着就行, 随便玩玩\): it is gone when its item ends, so ask what to run in it\./],
       ["a legacy repository's release is not the latest version", /when it lands on a legacy or archived repository, the release notes of the project's own documentation instead\)/],
