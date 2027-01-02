@@ -7,6 +7,7 @@ import { connectionLost, db, type StatementRunner } from "../infra/db.js";
 import { singleflightCreate, type FlightResult } from "../shared/singleflight.js";
 import { loadUserEnvSnapshot } from "../crypto/user-env.js";
 import { asJsonObject, dispatchTaskToBrain, newChatMessageId } from "../sessions/dispatch.js";
+import { dropQueued } from "../sessions/steer.js";
 import { submitSessionMessage } from "../sessions/submit-message.js";
 import { CLAW_ASSISTANT_ENABLED, CLAW_ASSISTANT_FIRST_ACK_USERS, SESSION_SANDBOX_HOLD_MS, SESSION_SANDBOX_START_ENABLED } from "../config.js";
 import { attendedViaOfRequest, parseChannelContext, preemptReportTurn, recordAssistantMessage } from "../assistant/inbound.js";
@@ -1906,6 +1907,8 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       if (!canWriteSessionAsOperator(row.user_id, user)) {
         return reply.status(403).send({ ok: false, error: "access denied" });
       }
+      // Before the stop, whose end sends the next queued message on.
+      if (body.drop_queued === true) await dropQueued(sessionId, userId);
       // The forced-idle timer below would hand back a gate nothing cancelled.
       try {
         await stopSessionRuns(sessionId);
@@ -1964,7 +1967,8 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       return { ok: true, session_id: sessionId, action_id: built.message.action_id, decision: built.message.decision };
     }
 
-    // messageType: "text" | "inject" | default → require content.
+    // messageType: "text" | "inject" | "steer" | default → require content.
+    // "steer" queues the same way, and the running turn may read it before it ends (sessions/steer.ts).
     // For "inject" we fall through to the normal path; if the agent is busy it
     // queues into claw_pending_messages (next-turn semantics); if idle it dispatches immediately.
     if (!content) return reply.status(400).send({ ok: false, error: "content required" });
@@ -1992,6 +1996,8 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       content, messageType, toolIds, pluginId,
       requestImage, requestResource, requestTimeout, topology, toolsAllowlist,
       workspaceId, mcpServers, sessionEnv, files,
+      // Every message to an assistant is a turn of its own: its role decides what the turn is given.
+      steer: messageType === "steer" && !(CLAW_ASSISTANT_ENABLED && await sessionRole(sessionId)),
       isCancelled: () => isClientGone(req),
       // A turn in a session that acts as a user is the person's say, like creating it: the key a sandbox holds is the owner's own and
       // reaches this route, so it must not be able to put work in front of a model that holds the person's GitHub account.
@@ -2028,8 +2034,6 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
         return reply.status(403).send({ ok: false, error: "only the session creator can send messages" });
       case "refused":
         return reply.status(403).send({ ok: false, error: submitted.reason });
-      case "busy":
-        return reply.status(409).send({ ok: false, error: "session_running", message: "the session is running a turn; send the message again when it has ended" });
       case "queued":
         // No `run_id`: what this call accepted is a queued message, and the run
         // row is opened later by the drain -- see docs/run-api.md. The message id

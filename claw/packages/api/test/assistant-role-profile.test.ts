@@ -118,6 +118,7 @@ describe("assistant role profile", { skip }, () => {
       bindWorkspace: async () => "kws_1",
       requireWorkspaceBinding: (x?: string) => x as string,
       publishSessionEvent: async () => {},
+      holdQueued: async () => true,
       openChatRun: async () => ({ taskId: runId, workspaceId: "kws_1", lease: { url: "http://api/lease", token: "t" } }),
       publish: async (_s: string, payload: string) => { published.push(payload); return published.length; },
     });

@@ -420,6 +420,7 @@ describe("session-level app MCP", { skip }, () => {
           bindWorkspace: async () => "kws_1",
           requireWorkspaceBinding: (w?: string) => w as string,
           publishSessionEvent: async () => {},
+          holdQueued: async () => true,
           openChatRun: async () => ({ taskId: "ktsk_p", workspaceId: "kws_1", lease: { url: "http://api/lease", token: "t" } }),
           publish: async (_s: string, payload: string) => { published.push(payload); return published.length; },
         });

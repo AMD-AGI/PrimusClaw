@@ -28,6 +28,8 @@
  *   C7 Session delete with three brains: every brain forgets the session, and
  *      one of them tears it down (each used to do the whole teardown, so
  *      production logged every incomplete teardown three times)
+ *   C8 Brain lost (SIGTERM, then SIGKILL) while its turn answers a steer message: the brain that takes over reads the
+ *      message again, the turn answers it, and the queue is empty after it
  *
  * Every scenario asserts the turn completed, exactly once (one `exec_complete`
  * event, one row), and within 60 seconds of the disruption (C5: 120 seconds).
@@ -367,6 +369,50 @@ test("C7 a session delete is forgotten by every brain and torn down by one", { s
       assert.equal(sum(teardowns(sessionId)), 1,
         `${sessionId}: torn down by one brain, not one per brain: ${JSON.stringify(teardowns(sessionId))}\n${c.logs()}`);
       assert.equal(sum(BRAINS.map((b) => count(b, "session.cleanup_done", sessionId))), 1, `${sessionId}: the teardown completed`);
+    }
+  } finally {
+    await c.close();
+  }
+});
+
+/**
+ * C8: a message that the running turn has read stays in the queue until the turn ends (sessions/steer.ts), so a brain that is lost
+ * after it read the message loses nothing. The turn has no tool call, so there is no checkpoint and the next brain starts it again.
+ */
+test("C8 a steer message is answered once by the turn it reached, when the brain that read it is lost", { skip, timeout: 10 * 60_000 }, async () => {
+  const c = await startCluster({ natsServer: NATS_SERVER, adminDbUrl: ADMIN_DB });
+  try {
+    await c.startApi("api-1");
+    await api(c, "POST", "/v1/internal/brain/doorbell-semantics", { semantics: 1 }, { authorization: "Bearer chaos-internal-token" });
+    for (const [signal, lost, next] of [["SIGTERM", "brain-a", "brain-b"], ["SIGKILL", "brain-b", "brain-b"]] as const) {
+      if (!c.brains.get(lost)?.alive) await c.startBrain(lost);
+      c.model.holdMs = 3_000;
+      c.model.asked = [];
+      const session = (await api<{ data: { session_id: string } }>(c, "POST", "/v1/sessions", {})).data.session_id;
+      const send = (content: string) => api<{ run_id?: string; queued?: boolean; message_id: string }>(
+        c, "POST", `/v1/sessions/${session}/messages`, { content, messageType: "steer" },
+      );
+      const runId = (await send("why is train-a pending?")).run_id!;
+      await until(`${signal} the first answer is streaming`, async () => c.model.asked.length === 1, 60_000);
+      const added = await send("and train-b?");
+      assert.equal(added.queued, true);
+      await until(`${signal} the model is shown the message`, async () => c.model.asked.length === 2, 60_000);
+      assert.match(c.model.asked[1]!, /and train-b\?$/);
+      const lostAt = Date.now();
+      await c.brains.get(lost)!.stop(signal);
+      await c.startBrain(next);
+      await assertCompletedOnce(c, session, runId, lostAt, `C8 ${signal}`);
+      assert.match(c.model.asked.at(-1)!, /and train-b\?$/, "the brain that took over has read it too");
+      const end = await c.db.query("SELECT data FROM claw_session_events WHERE session_id = $1 AND event = 'exec_complete'", [session]);
+      const id = Number(added.message_id.replace("claw-pending-", ""));
+      assert.deepEqual(end.rows.map((row) => row.data.steered), [[{ id, content: "and train-b?" }]]);
+      await until(`${signal} the turn is stored`, async () => (await c.db.query(
+        "SELECT 1 FROM claw_conversation_turns WHERE session_id = $1 AND role = 'user' AND content = $2", [session, "why is train-a pending?\n\nand train-b?"],
+      )).rowCount === 1, 20_000);
+      const left = await c.db.query(
+        "SELECT (SELECT count(*)::int FROM claw_pending_messages) AS queued, (SELECT count(*)::int FROM claw_tasks WHERE session_id = $1) AS runs", [session],
+      );
+      assert.deepEqual(left.rows[0], { queued: 0, runs: 1 });
     }
   } finally {
     await c.close();

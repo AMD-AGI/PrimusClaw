@@ -98,6 +98,6 @@ export async function readOnlyServiceRefusal(
   if (await readOnlyServiceOfSession(decodeURIComponent(session)) !== service) return refuse(403, "read_only_session_required", "a read-only service works only in the sessions it created");
   const type = String(fields.messageType || fields.message_type || "text").toLowerCase();
   if (type === "interrupt") return null;
-  if (type !== "text") return refuse(403, "read_only_service", `a message of type ${type} is not available to a read-only service`);
+  if (type !== "text" && type !== "steer") return refuse(403, "read_only_service", `a message of type ${type} is not available to a read-only service`);
   return unknownField(fields, MESSAGE_FIELDS) ?? readOnlyToolsProblem(fields);
 }

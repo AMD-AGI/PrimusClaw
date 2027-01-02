@@ -852,6 +852,7 @@ export class AgentEngine {
           // of anyone, a web client or an A2A caller.
           questionDispatcher: decisions ?? undefined,
           ...(waitMs !== undefined ? { questionTimeoutMs: waitMs } : {}),
+          steer: extras?.steer,
           onCheckpoint: extras?.onCheckpoint,
           onTurnJournal: extras?.onTurnJournal,
           onCacheUse: extras?.onCacheUse,

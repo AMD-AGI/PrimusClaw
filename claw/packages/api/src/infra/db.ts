@@ -1759,6 +1759,13 @@ export async function initDb(): Promise<void> {
     await client.query(
       `ALTER TABLE claw_pending_messages ADD COLUMN IF NOT EXISTS files JSONB`,
     ).catch(() => {});
+    // Whether the running turn may read the message (sessions/steer.ts), whether it runs on a read-only token, when that token ends, and
+    // the MCP servers of such a message, whose tools are all it has.
+    for (const column of [
+      "steer BOOLEAN NOT NULL DEFAULT FALSE", "read_only BOOLEAN NOT NULL DEFAULT FALSE", "mcp_servers JSONB", "credential_expires_at TIMESTAMPTZ",
+    ]) {
+      await client.query(`ALTER TABLE claw_pending_messages ADD COLUMN IF NOT EXISTS ${column}`).catch(() => {});
+    }
     // How many times replaying this message has been refused a workspace.
     //
     // The replay is driven by a redelivered completion event, which the consumer

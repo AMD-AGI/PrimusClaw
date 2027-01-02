@@ -90,10 +90,11 @@ import {
   AgentDoneDeliveryError, AgentDoneRejectedError, postAgentDone, postAppFinishDone, postAppFinishHandOver, postRunLease, postTaskRunning, sandboxForLease,
   type LeaseRenewal, type RunAttemptToken,
 } from "./callback.js";
-import { MODEL_REFUSED, modelKeyFailureCode, modelKeyRefusalOf, modelKeyRefusalOfCode, TURN_FAILURE_REASON_FIELD, taskSubject, type RunTimeReport, RUN_FAILURE_MESSAGE_FIELD, RUN_FAILURE_REASON_FIELD, WORKSPACE_SAVE_EVENT, WORKSPACE_SAVE_ID_FIELD, WORKSPACE_SAVE_PENDING, WORKSPACE_SAVE_PENDING_FIELD, type WorkspaceSaveFinishedEvent, type WorkspaceSaveOutcome } from "@claw/protocol";
+import { MODEL_REFUSED, modelKeyFailureCode, modelKeyRefusalOf, modelKeyRefusalOfCode, TURN_FAILURE_REASON_FIELD, taskSubject, type RunTimeReport, RUN_FAILURE_MESSAGE_FIELD, RUN_FAILURE_REASON_FIELD, STEERED_FIELD, WORKSPACE_SAVE_EVENT, WORKSPACE_SAVE_ID_FIELD, WORKSPACE_SAVE_PENDING, WORKSPACE_SAVE_PENDING_FIELD, type WorkspaceSaveFinishedEvent, type WorkspaceSaveOutcome } from "@claw/protocol";
 import { randomUUID } from "node:crypto";
 import { declareFinalReport } from "../delivery/doorbell-delivery.js";
 import { settleClaimedRun } from "../clients/run-claim.js";
+import { shownOf, SteerInbox } from "../clients/steer.js";
 import { beginRun, endRun, phaseOf, runTimeOf } from "./run-phase.js";
 import { resolveRunIdentity, type RunIdentity, taskIdFromLease } from "./run-identity.js";
 import {
@@ -1740,6 +1741,7 @@ class TaskRunner {
 
     this.msg = msg;
     this.request = request;
+    this.steer = SteerInbox.of(request);
     this.sessionId = sessionId;
     this.lockKey = lockKey;
     this.messageId = messageId;
@@ -1941,6 +1943,19 @@ class TaskRunner {
       this.scriptProgressAt = now;
     }
   };
+
+  /** The messages that the user sends while this run works, for a run that reads them. */
+  private readonly steer: SteerInbox | undefined;
+
+  /**
+   * What a completion says about the messages the turn has read: they are part of it, and leave the queue. With those of the checkpoint
+   * the run is resumed from, for one that ends before its loop has taken them over.
+   */
+  private steered(): Record<string, unknown> {
+    if (!this.steer) return {};
+    const read = new Map([...shownOf(this.reportedCkpt?.steered), ...this.steer.read].map((m) => [m.id, m]));
+    return read.size ? { [STEERED_FIELD]: [...read.values()] } : {};
+  }
 
   /** The environment values of this run's Agent Sandbox calls, hidden in its plain-text checkpoints. */
   private readonly sandboxValues = new SandboxValues();
@@ -3773,7 +3788,9 @@ class TaskRunner {
           onProgress: this.onScriptProgress,
         }, this.onEvent);
       } else {
+        this.steer?.restore(this.resumeCheckpoint?.steered);
         result = await this.engine.execute(this.request, this.onEvent, this.abortCtrl.signal, this.workHands(), {
+          steer: this.steer,
           recreateHands: this.recreateHands,
           onCheckpoint: this.onCheckpoint,
           onTurnJournal: this.onTurnJournal,
@@ -4025,6 +4042,7 @@ class TaskRunner {
         [RUN_FAILURE_MESSAGE_FIELD]: provisionFailure.message,
       } : {}),
       ...(saveId ? { [WORKSPACE_SAVE_PENDING_FIELD]: WORKSPACE_SAVE_PENDING, [WORKSPACE_SAVE_ID_FIELD]: saveId } : {}),
+      ...this.steered(),
       ...runIdentity(this.request, this.claimed ? this.attempt.claimCount : undefined),
     };
     const secrets = this.sandboxValues.joined(runtimeSecrets(this.request, this.platformKey));
@@ -4656,6 +4674,7 @@ class TaskRunner {
       selected_skills: Object.keys(this.request.skills || {}),
       prompt: this.request.prompt,
       delivery_count: this.msg.info.deliveryCount,
+      ...this.steered(),
       ...runIdentity(this.request, this.claimed ? this.attempt.claimCount : undefined),
     });
     await deliverAgentDone(
@@ -4955,6 +4974,7 @@ class TaskRunner {
       selected_skills: Object.keys(this.request.skills || {}),
       prompt: this.request.prompt,
       delivery_count: this.msg.info.deliveryCount,
+      ...this.steered(),
       ...runIdentity(this.request, this.claimed ? this.attempt.claimCount : undefined),
     });
     // Task DAG: tell Backend the task failed so the scheduler can cascade

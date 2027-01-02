@@ -12,6 +12,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { JsMsg, KV } from "nats";
 import type { ExecuteRequest, ExecuteResult, Message, ToolSchema } from "@claw/protocol";
 import {
@@ -153,6 +155,10 @@ async function attempt(opts: {
   posted: string[];
   /** SIGTERM the run once the comment has been posted. */
   drainAfterPost: boolean;
+  /** What the request has beside its prompt. */
+  request?: Partial<ExecuteRequest>;
+  /** No sandbox can be had. */
+  noSandbox?: boolean;
 }) {
   const calls: string[] = [];
   const writes: string[] = [];
@@ -160,7 +166,8 @@ async function attempt(opts: {
   const { kv } = fakeKv(writes, "kv");
   const { kv: kvCkpt, store } = fakeKv(writes, "ckpt");
   for (const [k, v] of opts.ckptStore ?? []) store.set(k, v);
-  const emitter = { async emit() {} } as unknown as NatsEmitter;
+  const emitted: Array<Record<string, unknown>> = [];
+  const emitter = { async emit(_session: string, event: Record<string, unknown>) { emitted.push(event); } } as unknown as NatsEmitter;
   const model = reviewer();
   const abortCtrl = new AbortController();
   const engine: Engine = {
@@ -169,6 +176,7 @@ async function attempt(opts: {
         model: "m", apiUrl: "http://localhost:0", apiKey: "k", maxTurns: 5,
         sessionId: SESSION, userId: "u1", onEvent, signal,
         llmSession: model.session,
+        steer: extras?.steer,
         onCheckpoint: extras?.onCheckpoint,
         onTurnJournal: extras?.onTurnJournal,
         resumeFrom: extras?.resumeCheckpoint,
@@ -184,12 +192,14 @@ async function attempt(opts: {
       return result();
     },
   };
-  bindTaskRunnerDeps({ kv, kvCkpt, emitter, engine, sideEffects: stubSideEffects(calls) });
-  const request = { session_id: SESSION, prompt: "review the PR", user_id: "u1", platform_key: "pk" } as ExecuteRequest;
+  const sideEffects = stubSideEffects(calls);
+  if (opts.noSandbox) sideEffects.ensureHands = (async () => { throw new Error("no sandbox"); }) as never;
+  bindTaskRunnerDeps({ kv, kvCkpt, emitter, engine, sideEffects });
+  const request = { session_id: SESSION, prompt: "review the PR", user_id: "u1", platform_key: "pk", ...opts.request } as ExecuteRequest;
   const lockKey = `lock.${SESSION}`;
   activeAbort.set(lockKey, abortCtrl);
   await runHandleTask(msg, request, SESSION, lockKey, MESSAGE, "u1", abortCtrl);
-  return { verdicts, calls, store, modelCalls: model.calls };
+  return { verdicts, calls, store, modelCalls: model.calls, completion: emitted.find((e) => e.type === "exec_complete") };
 }
 
 test("RJ1: a comment posted just before a SIGTERM drain is not posted again by the delivery that takes the run over", async () => {
@@ -207,4 +217,49 @@ test("RJ1: a comment posted just before a SIGTERM drain is not posted again by t
   assert.deepEqual(posted, ["LGTM"], "one comment across both deliveries");
   assert.equal(second.modelCalls, 1, "the taking-over run asks the model only for the turn after the interrupted one");
   assert.ok(second.verdicts.includes("ack"), `the resumed run completes, got ${second.verdicts}`);
+});
+
+test("RJ2: a completion names the messages that the turn has read, also those it read before a SIGTERM drain", async (t) => {
+  const waiting = [{ id: 7, content: "and the tests?" }];
+  const api = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify(req.url?.endsWith("/steer") ? { ok: true, messages: waiting } : { ok: true, status: "running" }));
+  });
+  await new Promise<void>((done) => api.listen(0, "127.0.0.1", done));
+  t.after(() => { api.close(); });
+  const url = `http://127.0.0.1:${(api.address() as AddressInfo).port}/v1/internal/tasks/run-1/lease`;
+  const request = { steerable: "person", run_lease: { url, token: "t" } } as Partial<ExecuteRequest>;
+
+  // The message is read after the first comment, and the model posts a second one for it, at which the drain lands.
+  const posted: string[] = [];
+  const first = await attempt({ deliveryCount: 1, posted, request, get drainAfterPost() { return posted.length === 2; } });
+  assert.equal(first.completion, undefined, "a drained run has not ended");
+
+  const second = await attempt({ ckptStore: first.store, deliveryCount: 2, posted, drainAfterPost: false, request });
+  assert.deepEqual([posted.length, second.completion?.steered], [2, waiting]);
+
+  const plain = await attempt({ deliveryCount: 1, posted: [], drainAfterPost: false });
+  assert.ok(plain.completion && !("steered" in plain.completion), "a turn that reads none says nothing");
+});
+
+test("RJ3: a resumed run that fails before its loop starts names what the run had read", async () => {
+  const state = {
+    messages: [
+      { role: "user", content: "review the PR" },
+      { role: "assistant", content: [{ type: "tool_use", id: "b1", name: "bash", input: { command: "ls" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "b1", content: "ok" }] },
+      { role: "user", content: "and the tests?" },
+    ],
+    turns_completed: 1, usage: { input_tokens: 1, output_tokens: 1, cache_read: 0, cache_create: 0, turns: 1 }, text_parts: [], error_count: 0,
+    tool_calls_by_name: { bash: 1 }, total_tool_calls: 1, elapsed_ms_before: 1, setup_commands: [],
+    steered: [{ id: 7, content: "and the tests?", shown: true }, { id: 8, content: "and the docs?" }],
+  };
+  const ckpt = { version: 3, session_id: SESSION, message_id: MESSAGE, user_id: "u1", has_workspace_sync: false, last_sync_turn: 0, checkpointed_at: Date.now(), seq: 1, ...state };
+  const store = new Map([[CKPT_KEY, new TextEncoder().encode(JSON.stringify(ckpt))]]);
+  const run = await attempt({
+    ckptStore: store, deliveryCount: 99, posted: [], drainAfterPost: false, noSandbox: true,
+    request: { steerable: "person", run_lease: { url: "http://127.0.0.1:1/v1/internal/tasks/run-1/lease", token: "t" } } as Partial<ExecuteRequest>,
+  });
+  assert.equal(run.completion?.failed, true, JSON.stringify(run.completion));
+  assert.deepEqual(run.completion?.steered, [{ id: 7, content: "and the tests?" }], "and not the one the model was not shown");
 });

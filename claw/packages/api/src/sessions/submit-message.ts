@@ -88,6 +88,8 @@ interface SubmitSessionMessageBase {
   toolsAllowlist?: string[];
   /** The `env` map of the request, already parsed. */
   sessionEnv: Record<string, string>;
+  /** The running turn may read the message, and the turn that the message starts may read others (sessions/steer.ts). */
+  steer?: boolean;
   /**
    * Files sent with the message (`channel_context.files`, already parsed): the turn's prompt names them and it is shown the images,
    * while `content` stays what the sender typed. Not for an assistant's router or observer session, whose role tells its turn.
@@ -162,8 +164,6 @@ export type SubmitSessionMessageResult =
   | { kind: "not_owner" }
   /** `refuse` gave a reason; nothing was written. */
   | { kind: "refused"; reason: string }
-  /** The message would have to wait, and it runs on a read-only token, which does not outlast a wait. Nothing was written. */
-  | { kind: "busy" }
   /**
    * Written to `claw_pending_messages`. No run exists yet and none is named: the
    * row is opened later by the drain, which may yet refuse it.
@@ -192,6 +192,13 @@ export interface PendingMessageRow {
   topology?: EnvironmentTopology;
   toolsAllowlist?: string[];
   files?: ChannelFile[];
+  /** The running turn may read it (sessions/steer.ts). */
+  steer?: boolean;
+  /** It runs on a read-only token, and so with the MCP servers of its own request and nothing else. */
+  readOnly?: boolean;
+  mcpServers?: Record<string, Record<string, unknown>>;
+  /** When that token ends, in epoch milliseconds. */
+  credentialExpiresAt?: number;
   dedupeKey?: string;
 }
 
@@ -233,14 +240,18 @@ export async function insertPendingMessage(
     row.topology ? JSON.stringify(storableJson(row.topology)) : null,
     row.toolsAllowlist?.length ? JSON.stringify(storableJson(row.toolsAllowlist)) : null,
     row.files?.length ? JSON.stringify(storableJson(row.files)) : null,
+    row.steer === true,
+    row.readOnly === true,
+    row.mcpServers ? JSON.stringify(storableJson(row.mcpServers)) : null,
+    row.credentialExpiresAt !== undefined ? new Date(row.credentialExpiresAt) : null,
   ];
   const keyed = row.dedupeKey !== undefined;
   if (keyed) params.push(optional(row.dedupeKey));
   const inserted = await q.query(
-    "INSERT INTO claw_pending_messages (session_id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist, files"
+    "INSERT INTO claw_pending_messages (session_id, content, user_id, plugin_id, tool_ids, workspace_id, platform_key, llm_api_key, credentials_blob, image, resources, timeout, user_env, session_env, topology, tools_allowlist, files, steer, read_only, mcp_servers, credential_expires_at"
     + (keyed ? ", dedupe_key" : "")
-    + ") VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb"
-    + (keyed ? ", $18) ON CONFLICT (session_id, dedupe_key) DO NOTHING" : ")")
+    + ") VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18, $19, $20::jsonb, $21"
+    + (keyed ? ", $22) ON CONFLICT (session_id, dedupe_key) DO NOTHING" : ")")
     + " RETURNING id",
     params,
   );
@@ -276,7 +287,7 @@ export async function submitSessionMessage(
   const {
     sessionId, userId, user, content, messageType, toolIds, pluginId,
     requestImage, requestResource, requestTimeout, workspaceId, mcpServers,
-    topology, toolsAllowlist, sessionEnv, dedupeKey, files,
+    topology, toolsAllowlist, sessionEnv, dedupeKey, files, steer,
   } = input;
   const mode = input.mode ?? "dispatch";
   // Caller bugs, not data, so they throw: an empty key would dedupe every
@@ -336,10 +347,6 @@ export async function submitSessionMessage(
     const saveHeld = lockResult.rows[0].save_held === true;
     const mustWait = status === "running" || mode === "enqueue" || drainUnderWay || saveHeld;
     const readOnly = isReadOnlyCredential(user?.platformKey);
-    if (readOnly && mustWait) {
-      await client.query("ROLLBACK");
-      return { kind: "busy" };
-    }
     // Snapshot per-user env at message creation time. Decrypted once here,
     // frozen on the pending_messages row (queue path) or NATS task body
     // (immediate path) so Brain reads plaintext without touching the
@@ -377,6 +384,11 @@ export async function submitSessionMessage(
         topology,
         toolsAllowlist,
         files,
+        steer,
+        readOnly,
+        // Only of a read-only turn, where the API has checked that they carry no credential of their own (auth/read-only-service.ts).
+        ...(readOnly && mcpServers ? { mcpServers } : {}),
+        ...(readOnly ? { credentialExpiresAt: user?.platformKeyExpiresAt } : {}),
         dedupeKey,
       });
       if (inserted.id !== null) await input.accepted?.(client, queuedMessageId(inserted.id));
@@ -448,7 +460,7 @@ export async function submitSessionMessage(
       sessionId, userId, user,
       content, messageType, toolIds, pluginId,
       requestImage, requestResource, requestTimeout, topology, toolsAllowlist,
-      workspaceId, mcpServers, files,
+      workspaceId, mcpServers, files, steer,
       capturedUserEnvSnapshot,
       capturedSessionEnv: sessionEnv,
       messageId: turnMessageId,

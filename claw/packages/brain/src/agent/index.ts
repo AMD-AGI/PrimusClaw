@@ -106,6 +106,8 @@ export interface CheckpointState {
    * Absent for a run that is on its own model.
    */
   refusal_fallback_model?: string;
+  /** The messages of the user in `messages` that came while the turn ran (clients/steer.ts). */
+  steered?: import("../clients/steer.js").SteeredMessage[];
   /** The names this run gives its Agent Sandbox MCP servers, so that a plaintext checkpoint masks their calls and answers. */
   sandbox_servers?: string[];
   /** All configured MCP server names for this run, used to disambiguate prefix-overlapping server names. */
@@ -244,6 +246,8 @@ export interface ExecuteExtras {
   /** Called when a turn uses the prefix cache, so a SIGTERM mid-tool-batch can
    *  persist a fresher last_cache_use_at than the last turn boundary wrote. */
   onCacheUse?: (at: number | undefined) => void;
+  /** The messages that the user sends while the turn runs, for a turn that reads them. */
+  steer?: import("../clients/steer.js").SteerInbox;
   /** If present, resume from this checkpoint instead of starting fresh. */
   resumeCheckpoint?: CheckpointState;
   /**

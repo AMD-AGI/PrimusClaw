@@ -398,6 +398,7 @@ export async function verifyIdentityAccessToken(
       // connector-token path.
       roles: ["default", ...adopted],
       platformKey: keys.status === "keys" ? keys.platformKey : "",
+      ...(keys.status === "keys" && keys.expiresAt !== undefined ? { platformKeyExpiresAt: keys.expiresAt } : {}),
       virtualKey: keys.status === "keys" ? keys.virtualKey : "",
       ...(actorSub || clientId
         ? {

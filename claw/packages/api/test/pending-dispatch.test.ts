@@ -113,6 +113,7 @@ function harness(opts: {
     ? { taskId: "ktsk_1", workspaceId: "kws_1", lease: { url: "http://api/lease", token: "t0ken" } }
     : opts.run;
 
+  pendingDispatchPorts.holdQueued = async () => true;
   pendingDispatchPorts.openChatRun = (async (args: Record<string, unknown>) => {
     rec.calls.push("open");
     rec.opened.push(args);

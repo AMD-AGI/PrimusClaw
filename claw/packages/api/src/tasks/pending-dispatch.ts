@@ -52,8 +52,10 @@ import {
 import type { PoolClient } from "pg";
 import { decideAdmission } from "./admission.js";
 import { withOwnedAdmissionLock } from "./admission.js";
+import { holdQueued } from "../sessions/steer.js";
 import { newTaskId } from "./ids.js";
 import { admissionAskFor, handOffAssembledRun, publishRunMessage } from "./run-dispatch.js";
+import { isReadOnlyCredential, READ_ONLY_CREDENTIAL_EXPIRED, readOnlyCredentialExpired } from "../auth/read-only-credential.js";
 import { stripRunSecrets } from "./run-spec.js";
 import { declaredBudgetSec } from "./run-budget.js";
 import { injectLiveUserEnv } from "./run-claim.js";
@@ -152,6 +154,8 @@ export interface PendingDispatchInput {
    * path sends.
    */
   task: Record<string, unknown>;
+  /** When the read-only token of the message ends, as recorded when it was queued. */
+  credentialExpiresAt?: Date | string;
 }
 
 export interface PendingDispatchResult {
@@ -175,6 +179,7 @@ export const pendingDispatchPorts = {
   failChatRunDispatch,
   doorbellDispatch: beginDoorbellDispatch,
   admit: decideAdmission,
+  holdQueued,
   requireWorkspaceBinding,
   async bindWorkspace(sessionId: string, userId: string): Promise<string | undefined> {
     return (await ensureSessionWorkspace(sessionId, userId))?.workspace_id;
@@ -277,6 +282,9 @@ export async function publishRefusedTurn(
       + "Nothing ran, and it can be sent again."
     : failureReason === PENDING_DRAIN_QUARANTINED
       ? "This message was not started: it could not be sent after repeated attempts. "
+        + "Nothing ran, and it can be sent again."
+    : failureReason === READ_ONLY_CREDENTIAL_EXPIRED
+      ? "This message was not started: its access token ended while it waited. "
         + "Nothing ran, and it can be sent again."
       : "This message was not started: the cluster refused it. "
         + "Nothing ran, and it can be sent again.";
@@ -619,7 +627,6 @@ export async function dispatchPendingMessage(
   input: PendingDispatchInput,
 ): Promise<PendingDispatchResult> {
   const { sessionId, task } = input;
-  const subject = taskSubject();
 
   // Bound before the row is opened, and bound once. A refusal here leaves
   // nothing behind -- no row, no reference -- which is what lets the retry above
@@ -641,6 +648,37 @@ export async function dispatchPendingMessage(
 
   const handoff = await preparePendingHandoff(input);
   if (handoff.kind === "settled") return handoff.result;
+  // The service that sent it holds the means to get a new token, so the message is refused for it to send again.
+  if (readOnlyCredentialExpired(task.platform_key, input.credentialExpiresAt)) {
+    return await refusePendingAdmission(input, READ_ONLY_CREDENTIAL_EXPIRED, handoff.taskId);
+  }
+  try {
+    return await dispatchPreparedMessage(input, task, filesWorkspaceId, handoff.taskId);
+  } catch (err) {
+    if (err instanceof MessageDropped) return handedOffElsewhere(input);
+    throw err;
+  }
+}
+
+/** The message left the queue after the drain had read it, and before its run was opened (`dropQueued` in sessions/steer.ts). */
+class MessageDropped extends Error {}
+
+/**
+ * Decide the admission of a queued message in the transaction that opens its run, when the message is still queued. A read-only turn's
+ * token is not spent on a wait for a free slot, as on the immediate path.
+ */
+async function admitPending(input: PendingDispatchInput, ...[ask, client, limits]: Parameters<typeof decideAdmission>) {
+  if (client && !await pendingDispatchPorts.holdQueued(client, input.pendingId)) throw new MessageDropped();
+  const cannotWait = isReadOnlyCredential(input.task.platform_key);
+  return await pendingDispatchPorts.admit(cannotWait ? { ...ask, cannotWait } : ask, client, limits);
+}
+
+/** Open the run of a queued message that is ready to go, and publish it. */
+async function dispatchPreparedMessage(
+  input: PendingDispatchInput, task: Record<string, unknown>, filesWorkspaceId: string, handoffId: string,
+): Promise<PendingDispatchResult> {
+  const { sessionId } = input;
+  const subject = taskSubject();
 
   const doorbellToken = pendingDispatchPorts.doorbellDispatch();
   if (doorbellToken) {
@@ -648,7 +686,7 @@ export async function dispatchPendingMessage(
     // doorbell, on every path out -- the publish resolving, the publish
     // throwing and its compensation returning, or any early return between.
     try {
-      return await finishPendingDoorbell(input, task, handoff.taskId);
+      return await finishPendingDoorbell(input, task, handoffId);
     } finally {
       doorbellToken.release();
     }
@@ -676,7 +714,7 @@ export async function dispatchPendingMessage(
     publish: async () => undefined,
   } as Parameters<typeof admissionAskFor>[0]);
   const fatOpen = await withOwnedAdmissionLock(async (client: PoolClient) => {
-    const admission = await pendingDispatchPorts.admit(fatAsk, client);
+    const admission = await admitPending(input, fatAsk, client);
     if (admission.kind === "reject") return { admission } as const;
     return {
       admission,
@@ -700,7 +738,7 @@ export async function dispatchPendingMessage(
         // `preparePendingHandoff`'s answer above, read from the reservation
         // itself rather than from a second statement, and the reserved id is
         // the better stand-down evidence of the two.
-        taskId: handoff.taskId,
+        taskId: handoffId,
         sessionId,
         userId: input.userId,
         messageId: input.messageId,
@@ -724,7 +762,7 @@ export async function dispatchPendingMessage(
     // the turn. The refusal reads it once more before it publishes: see
     // `refusePendingAdmission` for what a refusal published over a live run for
     // this message does to that run.
-    return await refusePendingAdmission(input, fatOpen.admission.reason, handoff.taskId);
+    return await refusePendingAdmission(input, fatOpen.admission.reason, handoffId);
   }
   // Deliberately not deferred, and logged rather than queued silently: a
   // deferral means leaving the row at `queued` for a claimer, and no claimer
@@ -1237,7 +1275,7 @@ async function finishPendingDoorbell(
       failureReason,
       { statuses: SWEEPABLE_RUN_STATUSES },
     ),
-    admit: pendingDispatchPorts.admit,
+    admit: (...args) => admitPending(input, ...args),
   });
   if (result.kind === "open_failed") {
     logger.error({ sessionId: input.sessionId, pendingId: input.pendingId }, "pending.open_failed");
