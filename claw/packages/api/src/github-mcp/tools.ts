@@ -556,8 +556,8 @@ export function refsByRepo(items: ReadonlyArray<{ repo?: string; number?: unknow
 /** A search of one person's pull requests or issues. */
 const PERSON_SEARCH_RE = /(^|\s)(author|assignee|involves|mentions|commenter|review-requested|user-review-requested|reviewed-by):/i;
 
-/** A search's parts, as GitHub reads them: a qualifier with its value, a phrase in quotes, a word, an operator. */
-const searchParts = (query: string): string[] => query.match(/-?[\w-]+:"[^"]*"|-?"[^"]*"|[^\s()]+/g) ?? [];
+/** A search's parts, as GitHub reads them: a qualifier with its value or values (`label:bug,"help wanted"`), a phrase in quotes, a word, an operator. */
+const searchParts = (query: string): string[] => query.match(/-?[\w-]+:(?:"[^"]*(?:"|$)|[^\s()"])*|-?"[^"]*"|[^\s()]+/g) ?? [];
 /** Whether the search excludes what its part `i` names (`-word`, `-label:bug`, `NOT word`). */
 const isExcludedPart = (parts: string[], i: number): boolean => parts[i].startsWith("-") || parts[i - 1] === "NOT";
 
@@ -574,7 +574,7 @@ export function splitSearch(query: string): { words: string[]; rest: string | nu
   return { words, rest: /[()]/.test(query) || parts.some(operator) ? null : parts.filter(kept).join(" ") };
 }
 
-/** The most of an answer that `without_words` takes: an answer's own matches come first. */
+/** The most of an answer that `without_words` takes: the rest of it stays for the answer's own matches. */
 const WITHOUT_WORDS_MAX_CHARS = 4_000;
 /** What the same search finds without its words: how many, and in which repositories. */
 export interface WithoutWords { total_count: number; by_repo: Record<string, number>; refs_by_repo: Record<string, string[]> }
