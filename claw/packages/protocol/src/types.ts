@@ -249,6 +249,21 @@ export interface RunLeaseRequest {
 }
 
 /** What the lease endpoint answers a caller it accepted. */
+/** A message that the running turn reads, as the API holds it in the queue of the session. */
+export interface SteerMessage {
+  id: number;
+  content: string;
+}
+
+/** What `GET /v1/internal/tasks/:taskId/steer` answers: every message that waits for the turn, those it has read already included. */
+export interface SteerMessagesResponse {
+  ok: true;
+  messages: SteerMessage[];
+}
+
+/** The field of `exec_complete` with the messages that the turn has read (`SteerMessage[]`). */
+export const STEERED_FIELD = "steered";
+
 export interface RunLeaseResponse {
   ok: true;
   status: string;
@@ -661,6 +676,12 @@ export interface ExecuteRequest {
    * settings, as before the field existed.
    */
   decision_wait_ms?: number;
+  /**
+   * Set on a turn that a `steer` message started: Brain asks the API for the waiting `steer` messages between two steps of the turn and
+   * gives them to the model (`SteerMessagesResponse`). The value says whose messages these are, by the credential they run on: those of a
+   * person, or those of a service whose turns only read. Absent: the turn reads none.
+   */
+  steerable?: "person" | "read_only";
   /** Pass-through MCP server configs (resolved at admission time). */
   mcp_servers?: Record<string, Record<string, unknown>>;
 

@@ -26,6 +26,23 @@ export function isReadOnlyCredential(platformKey: unknown): boolean {
   return typeof platformKey === "string" && !isApiKey(platformKey) && JWT_SHAPE.test(platformKey);
 }
 
+/** How much of a token's life a turn that has waited in the queue needs to start with. */
+const MIN_START_MS = 60_000;
+
+/** Why a queued turn is not started, when the read-only token it was sent with has no time left for it. */
+export const READ_ONLY_CREDENTIAL_EXPIRED = "read_only_credential_expired";
+
+/** Whether a turn that waited has a read-only token that is over, or too close to it. A token that does not say when it ends is not. */
+export function readOnlyCredentialExpired(platformKey: unknown, now = Date.now()): boolean {
+  if (!isReadOnlyCredential(platformKey)) return false;
+  try {
+    const { exp } = JSON.parse(Buffer.from((platformKey as string).split(".")[1], "base64url").toString("utf8")) as { exp?: unknown };
+    return typeof exp === "number" && exp * 1000 - now < MIN_START_MS;
+  } catch {
+    return false;
+  }
+}
+
 /** Exchanges the access token a service sent for a person for that person's read-only credential. */
 export async function readOnlyCredentialOf(
   identity: { exchange(req: ExchangeRequest): Promise<ExchangedToken> }, serviceToken: string, audience: string,

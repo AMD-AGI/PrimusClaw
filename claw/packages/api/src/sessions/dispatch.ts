@@ -16,6 +16,7 @@ import { resolveTaskPlugin } from "../marketplace/plugins.js";
 import { js, sc, nc, publishCertainlyFailed } from "../infra/nats.js";
 import { isAdmin, type UserInfo } from "../auth/models.js";
 import { applyReadOnlyTurn, isReadOnlyCredential } from "../auth/read-only-credential.js";
+import { steerableBy } from "./steer.js";
 import { stampSessionCredentials } from "../auth/session-credentials.js";
 import { buildMessages } from "./context-builder.js";
 import { memoryAccess } from "../memory/service.js";
@@ -92,6 +93,8 @@ export interface DispatchInput {
   requestTimeout: number | undefined;
   workspaceId: string | undefined;
   mcpServers: Record<string, Record<string, unknown>> | undefined;
+  /** The turn may read the steer messages that come while it runs (sessions/steer.ts). */
+  steer?: boolean;
   capturedUserEnvSnapshot: Record<string, string>;
   capturedSessionEnv: Record<string, string>;
   /** Supplied by a caller that took the gate, so marker and turn are one string. */
@@ -168,7 +171,7 @@ export async function dispatchTaskToBrain(
   const {
     sessionId, userId, user, content, toolIds, pluginId,
     requestImage, requestResource, requestTimeout, workspaceId,
-    mcpServers, capturedUserEnvSnapshot, capturedSessionEnv, topology, toolsAllowlist,
+    mcpServers, steer, capturedUserEnvSnapshot, capturedSessionEnv, topology, toolsAllowlist,
   } = input;
   const sandboxOnly = input.sandboxOnly === true;
   // What the model is asked: the sender's words, then where the files sent with them are. The run row keeps this, so later turns'
@@ -340,6 +343,7 @@ export async function dispatchTaskToBrain(
     const promptImages = promptImagesOf(files);
     if (promptImages.length) task.prompt_images = promptImages;
     if (toolsAllowlist?.length) task.tools_allowlist = toolsAllowlist;
+    if (steer) task.steerable = steerableBy(task.platform_key);
     if (sandboxOnly) {
       // Brain opens the sandbox up front for script mode and the empty script
       // then has nothing to run: the run ends with the sandbox up and parked.

@@ -276,6 +276,13 @@ const EMPTY_TURN_NUDGE = `${RESUME_NOTICE_PREFIX} Your last reply was empty: no 
   + "If the task is not finished, continue working on it. If it is finished, reply with a short "
   + "report of what you did and the result.";
 
+/** What stands before a message that the user sent while the run worked. */
+const STEER_NOTICE = `${RESUME_NOTICE_PREFIX} The user sent this while you were working. It counts from here on, together with what `
+  + "is still open:";
+/** The same, for a message that came as the run was about to end with its answer. */
+const STEER_NOTICE_AFTER_ANSWER = `${RESUME_NOTICE_PREFIX} The user sent this while you were answering. Your answer above has been `
+  + "delivered, so do not repeat it. Go on with what this adds or changes:";
+
 /**
  * What a sub-agent is told when it has used every turn it was given.
  *
@@ -591,6 +598,8 @@ export interface LoopOptions {
   questionTimeoutMs?: number;
   /** Start in plan mode (read-only tools only until exit_plan_mode). */
   startInPlanMode?: boolean;
+  /** The messages that the user sends while the run works, read between two turns. Top level only. */
+  steer?: import("../clients/steer.js").SteerInbox;
   /** Called after each complete turn (tool results appended to messages).
    *  Caller persists state to NATS KV for cross-Brain resume. */
   onCheckpoint?: (state: CheckpointState) => Promise<void>;
@@ -1803,6 +1812,7 @@ class AgentLoopRunner {
       rebuilds_used: this.rebuildsUsed,
       recoveries_used: this.recoveriesUsed,
       ...(this.movedToFallback ? { refusal_fallback_model: this.model } : {}),
+      ...(this.opts.steer?.read.length ? { steered: [...this.opts.steer.read] } : {}),
       ...(this.sandboxServers.length ? { sandbox_servers: this.sandboxServers } : {}),
       ...(this.mcpServers.length ? { mcp_servers: this.mcpServers } : {}),
     };
@@ -1919,6 +1929,16 @@ class AgentLoopRunner {
     });
     j.chain = write;
     await write;
+  }
+
+  /** What the user has sent since the last call, as one message for the model, or undefined when nothing came. */
+  private async steered(notice: string): Promise<Message | undefined> {
+    if (this.depth !== 0 || this.signal?.aborted) return undefined;
+    const fresh = await this.opts.steer?.next();
+    if (!fresh?.length) return undefined;
+    logger.info({ sessionId: this.sessionId, ids: fresh.map((m) => m.id) }, "agent-loop.steered");
+    await this.onEvent({ type: "statusUpdate", agentStatus: "running", event: "message_read", ids: fresh.map((m) => m.id) });
+    return { role: "user", content: `${notice}\n\n${fresh.map((m) => m.content).join("\n\n")}` };
   }
 
   /** One full loop iteration: LLM call → tool dispatch → bookkeeping.
@@ -2189,6 +2209,8 @@ class AgentLoopRunner {
     }
 
     const toolUses = content.filter((b: any) => b.type === "tool_use");
+    const lastTurn = (this.maxTurns > 0 && turn + 1 >= this.maxTurns + this.initialTurn)
+      || (this.opts.turnPool !== undefined && this.opts.turnPool.left <= 0);
     const saidSomething = content.some(
       (b: any) => b.type === "text" && typeof b.text === "string" && b.text.trim() !== "",
     );
@@ -2209,8 +2231,6 @@ class AgentLoopRunner {
       // The nudge is only an answer if the model is asked again. On the last
       // allowed turn it never is: the loop would end on the cap with the same
       // empty result the nudge exists to prevent.
-      const lastTurn = (this.maxTurns > 0 && turn + 1 >= this.maxTurns + this.initialTurn)
-        || (this.opts.turnPool !== undefined && this.opts.turnPool.left <= 0);
       if (lastTurn && failsWhenSilent) {
         logger.warn({ turn, sessionId: this.sessionId, stopReason }, "agent-loop.empty_turn_failed");
         throw new EmptyAgentTurnError(true);
@@ -2230,6 +2250,14 @@ class AgentLoopRunner {
       }
     } else {
       this.emptyTurnNudged = false;
+    }
+    // What the user has sent meanwhile is answered in this run, unless the model has no turn left for it.
+    if (!toolUses.length && saidSomething && stopReason === "end_turn" && !lastTurn) {
+      const steered = await this.steered(STEER_NOTICE_AFTER_ANSWER);
+      if (steered) {
+        this.workingMessages.push({ role: "assistant", content: content as any }, steered);
+        return false;
+      }
     }
     if (!toolUses.length || stopReason === "end_turn") {
       logger.info({ turn, sessionId: this.sessionId, stopReason, textPartsCount: this.textParts.length }, "agent-loop.end_turn");
@@ -2419,6 +2447,10 @@ class AgentLoopRunner {
         this.compactionRound--; // rollback if no-op
       }
     }
+
+    // After the compaction, which would sum the message up, and before the checkpoint, which has to hold it.
+    const steered = lastTurn ? undefined : await this.steered(STEER_NOTICE);
+    if (steered) this.workingMessages.push(steered);
 
     // Track setup commands from bash tool calls in this turn.
     for (const tc of otherCalls) {

@@ -3,6 +3,7 @@
 
 import { redactStoredText } from "@claw/utils";
 import { db } from "../infra/db.js";
+import { steeredOf } from "../sessions/steer.js";
 import { estimateTokens } from "../shared/tokens.js";
 
 async function readTurnTools(sessionId: string, messageId: string | null) {
@@ -114,7 +115,9 @@ export async function recordCompletionTurns(
   // What is stored is masked (`redactStoredText`): these rows are the history later turns are handed, never this turn's prompt. The
   // tool calls and results are read from the session's stored events, which the consumer masked as it wrote them.
   if (prompt) {
-    const said = redactStoredText(await userWords(sessionId, messageId, prompt)).text;
+    // With what the user sent while the turn ran, which the answer covers as well.
+    const words = [await userWords(sessionId, messageId, prompt), ...steeredOf(event).map((m) => m.content)];
+    const said = redactStoredText(words.join("\n\n")).text;
     await db.query(
       "INSERT INTO claw_conversation_turns (session_id, turn_index, role, content, token_count, message_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
       [sessionId, lastIdx + 1, "user", said, estimateTokens(said), messageId],

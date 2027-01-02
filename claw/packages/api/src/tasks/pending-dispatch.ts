@@ -54,6 +54,7 @@ import { decideAdmission } from "./admission.js";
 import { withOwnedAdmissionLock } from "./admission.js";
 import { newTaskId } from "./ids.js";
 import { admissionAskFor, handOffAssembledRun, publishRunMessage } from "./run-dispatch.js";
+import { isReadOnlyCredential, READ_ONLY_CREDENTIAL_EXPIRED, readOnlyCredentialExpired } from "../auth/read-only-credential.js";
 import { stripRunSecrets } from "./run-spec.js";
 import { declaredBudgetSec } from "./run-budget.js";
 import { injectLiveUserEnv } from "./run-claim.js";
@@ -277,6 +278,9 @@ export async function publishRefusedTurn(
       + "Nothing ran, and it can be sent again."
     : failureReason === PENDING_DRAIN_QUARANTINED
       ? "This message was not started: it could not be sent after repeated attempts. "
+        + "Nothing ran, and it can be sent again."
+    : failureReason === READ_ONLY_CREDENTIAL_EXPIRED
+      ? "This message was not started: its access token ended while it waited. "
         + "Nothing ran, and it can be sent again."
       : "This message was not started: the cluster refused it. "
         + "Nothing ran, and it can be sent again.";
@@ -641,6 +645,8 @@ export async function dispatchPendingMessage(
 
   const handoff = await preparePendingHandoff(input);
   if (handoff.kind === "settled") return handoff.result;
+  // The service that sent it holds the means to get a new token, so the message is refused for it to send again.
+  if (readOnlyCredentialExpired(task.platform_key)) return await refusePendingAdmission(input, READ_ONLY_CREDENTIAL_EXPIRED, handoff.taskId);
 
   const doorbellToken = pendingDispatchPorts.doorbellDispatch();
   if (doorbellToken) {
@@ -1237,7 +1243,10 @@ async function finishPendingDoorbell(
       failureReason,
       { statuses: SWEEPABLE_RUN_STATUSES },
     ),
-    admit: pendingDispatchPorts.admit,
+    // As on the immediate path: a read-only turn's token is not spent on a wait for a free slot.
+    admit: isReadOnlyCredential(task.platform_key)
+      ? (ask, ...rest) => pendingDispatchPorts.admit({ ...ask, cannotWait: true }, ...rest)
+      : pendingDispatchPorts.admit,
   });
   if (result.kind === "open_failed") {
     logger.error({ sessionId: input.sessionId, pendingId: input.pendingId }, "pending.open_failed");

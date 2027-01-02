@@ -341,7 +341,7 @@ and workers below it stop accepting new deliveries while finishing what they alr
 ## 7. Handling New Messages During Execution
 
 A session executes one turn at a time. A message that arrives while a turn is running is
-queued rather than rejected or merged into the running turn.
+queued rather than rejected. A `steer` message can be read by the running turn (§7.4).
 
 ### 7.1 Message types
 
@@ -349,7 +349,8 @@ queued rather than rejected or merged into the running turn.
 |---|---|
 | `text` | Next-turn semantics: dispatched immediately if the session is idle, queued if it is running |
 | `inject` | Same next-turn semantics as `text` |
-| `interrupt` | Published immediately on the interrupt subject; does not queue |
+| `steer` | Queued like `text`, and read by the running turn if that turn can be steered (§7.4). On an idle session it starts a turn that can be |
+| `interrupt` | Published immediately on the interrupt subject; does not queue. With `drop_queued: true` the sender's waiting messages leave the queue first |
 | Human decisions | A separate endpoint, so an approval is not competing with conversation for admission |
 
 ### 7.2 Admission
@@ -373,6 +374,32 @@ skills are rebuilt at that moment rather than reused from enqueue time, because 
 conversation has grown since. The queue row is deleted only after the stream has accepted
 the publish, so a failed publish leaves the message in place to be retried rather than
 losing it.
+
+A message of a service whose turns only read (see "A service whose turns only read" in
+[identity-client.md](identity-client.md)) waits with the token it was sent with. When that
+token has less than a minute left at the drain, the turn is not started: it ends as failed
+with `read_only_credential_expired`, and the service sends the message again.
+
+### 7.4 Steering the running turn
+
+A turn that a `steer` message started has `steerable` on its request. Between two steps of
+such a turn -- after the results of a batch of tool calls, and before it ends with an answer
+-- Brain asks `GET /v1/internal/tasks/:taskId/steer` for the `steer` messages that wait, and
+gives the new ones to the model. Other turns do not ask.
+
+- **The queue is not touched while the turn runs.** The answer has every waiting message.
+  Brain knows which ones the turn has read, its checkpoints carry them, and `exec_complete`
+  names them in `steered`. The completion deletes those from the queue and stores them with
+  the user's side of the turn. A message it does not name becomes the next turn, whatever
+  became of the worker.
+- **Who can steer.** The sender of the turn, with a message on the same kind of credential: a
+  read-only service does not reach a turn that runs on the person's key. Other messages wait.
+- **What is read.** The text and the names of its files. The turn keeps its own tools, servers and
+  credentials. A message with images waits for its own turn, and so do those after it.
+- **When nothing is read.** On the last turn a run may take, after a stop, and when the API does
+  not answer. A message to an assistant's session is always a turn of its own.
+- **For the client.** A `statusUpdate` event with `event: "message_read"` has the `ids` of what was
+  read. The `message_id` of the send's answer is `claw-pending-<id>`.
 
 ---
 

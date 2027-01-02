@@ -132,6 +132,10 @@ CREATE TABLE claw_pending_messages (
   dispatch_task_id TEXT,
   -- The files sent with a queued message, which every queue insert names.
   files       JSONB,
+  -- Whether the running turn may read it, and what a message on a read-only token runs with: named by every insert as well.
+  steer       BOOLEAN NOT NULL DEFAULT FALSE,
+  read_only   BOOLEAN NOT NULL DEFAULT FALSE,
+  mcp_servers JSONB,
   created_at  TIMESTAMPTZ DEFAULT NOW()
 );
 

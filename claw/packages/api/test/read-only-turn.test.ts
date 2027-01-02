@@ -9,7 +9,7 @@
  *   R1 the turn carries the read-only token as its only credential, no sandbox and no platform defaults, and what its request carries
  *   R2 an `x-api-key` beside the token is not read, whatever other list names the service
  *   R3 no read-only token, or one that can do more or less: the turn is refused and nothing is written; a provider that is down is a 503
- *   R4 a message to a running session is refused, not queued
+ *   R4 a message to a running session waits on the token it was sent with (what becomes of it then is in steer.test.ts)
  *   R5 the token does not replace the key stored on a session, and a turn on a person's key keeps its sandbox and defaults
  *   R6 only the named service: another one, and a token that is not delegated, are judged as before
  *   R7 a turn that Brain claims from its stored row has the same limits, though the person's stored variables are read at the claim
@@ -205,12 +205,29 @@ test("R3 without the read-only token the turn is refused and nothing is written"
   assert.deepEqual([published.length, await count("claw_session_events")], [0, 0]);
 });
 
-test("R4 a message to a running session is refused, not queued", async () => {
+test("R4 a message to a running session waits on its own token, and a stop can drop it", async () => {
   const id = await agentSession();
-  assert.equal((await send(id)).status, 200);
-  const r = await send(id);
-  assert.deepEqual([r.status, r.body.error], [409, "session_running"], JSON.stringify(r.body));
-  assert.deepEqual([published.length, await count("claw_pending_messages")], [1, 0]);
+  const steer = { ...ASK, messageType: "steer" };
+  assert.equal((await send(id, steer)).status, 200);
+  assertReadOnly(published[0]!);
+  assert.equal(published[0]!.steerable, "read_only");
+  for (const body of [ASK, steer]) {
+    const r = await send(id, body);
+    assert.deepEqual([r.status, r.body.queued, typeof r.body.message_id], [200, true, "string"], JSON.stringify(r.body));
+  }
+  const rows = await h.sql("SELECT steer, read_only, mcp_servers, user_env FROM claw_pending_messages ORDER BY id");
+  const { mcp_servers } = published[0]!;
+  assert.deepEqual(rows, [false, true].map((steer) => ({ steer, read_only: true, mcp_servers, user_env: {} })), "as the first turn has them");
+  assert.equal(published.length, 1);
+  for (const [stop, left] of [[{ messageType: "interrupt" }, 2], [{ messageType: "interrupt", drop_queued: true }, 0]] as const) {
+    await send(id, stop);
+    assert.equal(await count("claw_pending_messages"), left);
+  }
+});
+
+test("R4 a steer message names its tools like every other message of the service", async () => {
+  const r = await send(await agentSession(), { ...hi, messageType: "steer" });
+  assert.deepEqual([r.status, r.body.error, published.length], [400, "read_only_tools_required", 0]);
 });
 
 test("R4 a turn that would wait for a free slot is refused, and the session is free again", async () => {

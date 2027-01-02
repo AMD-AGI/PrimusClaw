@@ -33,7 +33,8 @@ import { metrics } from "../infra/metrics.js";
 import { getTask, transitionStatus } from "../tasks/db.js";
 import { markFinishOnlyHandedOver, settleFinishedAppRun } from "../tasks/sweeper.js";
 import { parseSandboxHandle, type SandboxHandle } from "../tasks/sandbox-handle.js";
-import { effectiveRunLeaseTtlMs, MAX_RUN_LEASE_TTL_MS } from "@claw/protocol";
+import { effectiveRunLeaseTtlMs, MAX_RUN_LEASE_TTL_MS, type SteerMessagesResponse } from "@claw/protocol";
+import { steerMessagesFor } from "../sessions/steer.js";
 import { RUN_LEASE_TTL_MS } from "../config.js";
 import { db, inTransaction, type Querier } from "../infra/db.js";
 import { decodeRunTimeReport } from "@claw/protocol";
@@ -1258,6 +1259,7 @@ export async function registerInternalTaskRoutes(app: FastifyInstance): Promise<
   registerAgentDoneRoute(app);
   registerEventRoute(app);
   registerLeaseRoute(app);
+  registerSteerRoute(app);
   registerAppFinishDoneRoute(app);
   registerAppFinishHandOverRoute(app);
   registerBackendMcpRoute(app);
@@ -1537,6 +1539,15 @@ function registerLeaseRoute(app: FastifyInstance): void {
       );
       return reply.status(409).send({ ok: false, error: "run is not active", ...refusal });
     },
+  );
+}
+
+/** Brain → Backend: the messages that wait for the running turn (sessions/steer.ts). A read: they leave the queue at its completion. */
+function registerSteerRoute(app: FastifyInstance): void {
+  app.get<{ Params: { taskId: string } }>(
+    "/v1/internal/tasks/:taskId/steer",
+    { preHandler: internalTaskAuth("lease") },
+    async (req): Promise<SteerMessagesResponse> => ({ ok: true, messages: await steerMessagesFor(req.params.taskId) }),
   );
 }
 

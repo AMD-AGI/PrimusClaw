@@ -121,13 +121,15 @@ export class FakeModel {
   port = 0;
   calls = 0;
   completed = 0;
+  /** What each streamed call ended with: the text of the last message that the model was given. */
+  asked: string[] = [];
   holdMs = 8_000;
 
   async start(): Promise<void> {
     this.server = http.createServer(async (req, res) => {
       let body = "";
       for await (const c of req) body += c;
-      const j = body ? JSON.parse(body) as { stream?: boolean; model?: string } : {};
+      const j = body ? JSON.parse(body) as { stream?: boolean; model?: string; messages?: Array<{ content?: unknown }> } : {};
       if (!j.stream) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({
@@ -138,6 +140,8 @@ export class FakeModel {
         return;
       }
       const n = ++this.calls;
+      const last = j.messages?.at(-1)?.content;
+      this.asked.push(typeof last === "string" ? last : JSON.stringify(last));
       // Read once per call: a test that shortens the next call (the one a resumed turn makes) must not hurry the call
       // in flight to its end before the disruption it is about to cause.
       const holdMs = this.holdMs;

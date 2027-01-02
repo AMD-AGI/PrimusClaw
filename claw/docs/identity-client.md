@@ -255,9 +255,9 @@ exchanges the service's delegated token for one for SaFE's audience (`CLAW_IDENT
   session it created or interrupt it (`POST /v1/sessions/{id}/messages`), and read (`GET` below `/v1/sessions`, `/v1/chat/sessions`
   and `/v1/runs`). A service that is also in `CLAW_A2A_IDENTITY_CLIENT_IDS` may do the same over `POST /a2a`: see "A service whose tasks
   only read" in [a2a.md](a2a.md). Every other route is a 403 `read_only_service`, the answer to an approval included, and another session is a 403
-  `read_only_session_required`. A message takes `content`, `mcp_servers` and `tools_allowlist`, and any other field is a 400. A session
-  that is running a turn answers 409 `session_running`, and a turn that would wait for a free slot 429 `runs_soft_limit`: nothing is
-  queued.
+  `read_only_session_required`. A message is of the type `text` or `steer`, takes `content`, `mcp_servers` and `tools_allowlist`, and any
+  other field is a 400. A session that is running a turn queues it (section 7 of [architecture-design.md](architecture-design.md)). A
+  turn that would wait for a free slot is a 429 `runs_soft_limit`, or fails with that reason when it comes from the queue.
 - **What the turn can do.** `tools_allowlist` is required, and each entry names tools of the request's own `mcp_servers`
   (`mcp__<server>__*`). Model calls authenticate with the token, and so do these servers: each takes `type` (`http` or `sse`), `url` and `token`, and its
   `token` is `<SAFE_API_KEY>`. The `url` has to be one of `CLAW_IDENTITY_TOKEN_READ_ONLY_MCP_URLS`. SaFE decides by
