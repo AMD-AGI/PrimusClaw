@@ -595,6 +595,8 @@ describe("B lists a turn sees whole", () => {
     assert.deepEqual(splitSearch("is:pr is:open author:@me"), { words: [], rest: "is:pr is:open author:@me" });
     assert.deepEqual(splitSearch("is:pr is:open author:@me PrimusClaw"), { words: ["PrimusClaw"], rest: "is:pr is:open author:@me" });
     assert.deepEqual(splitSearch('label:"good first issue" "read timeout" -flaky in:title'), { words: ["read timeout"], rest: 'label:"good first issue" -flaky in:title' });
+    assert.deepEqual(splitSearch('is:pr author:@me label:bug,"help wanted" crash'), { words: ["crash"], rest: 'is:pr author:@me label:bug,"help wanted"' });
+    for (const q of ['is:pr assignee:@me label:"good first issue","help wanted"', 'assignee:@me -label:"won\'t fix",later milestone:"v 1"', 'author:@me label:"not closed']) assert.deepEqual(splitSearch(q), { words: [], rest: q });
     assert.deepEqual(splitSearch("(is:pr OR is:issue) author:@me retry"), { words: ["retry"], rest: null });
     assert.deepEqual(splitSearch('is:pr author:@me -fixture -"do not merge" -label:bug'), { words: [], rest: 'is:pr author:@me -fixture -"do not merge" -label:bug' });
     assert.deepEqual(splitSearch("is:pr author:@me NOT fixture"), { words: [], rest: null });
