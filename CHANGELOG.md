@@ -1155,6 +1155,9 @@ release version, and its `appVersion` stays `latest`.
   agent on a connected machine; a note that the rest was cut no longer ends up inside the code. A block whose first line is over 500
   characters is the exception: it is cut as before, and such a note can stand inside it. And an assistant's reply with a code block is
   said in a message of its own, not in the card that comes with it: a card shows code as plain lines.
+- Claw: a review that names one file as a group (`CHANGELOG.md`) is accepted the first time, where a group may hold that file
+  (tests, documentation, generated, vendored and lock files). The name was read as a directory, matched nothing and had the whole
+  review refused (`coverage_group_refused`), so about one review in three was sent twice. Other files still need an entry each.
 - Naming one of several seats (`seat_set`): when the assistant asks which one is meant, the answer now works after the machine has
   renamed the session, or when the user answers only "A". Each of the tool's choices carries its seat's id, and the assistant passes
   that id instead of a name that may be gone. A long session name, shown cut with "…", is found when it is quoted back that way.
